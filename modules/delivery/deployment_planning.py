@@ -15,6 +15,7 @@ from modules.delivery.environment_commands import check_resources
 from modules.delivery.environment_secrets import get_active_registry_credential, validate_binding_references
 from modules.delivery.release_recipe import delivery_digest, parameter_contract_digest
 from modules.delivery.remote_capacity import remaining_target_capacity
+from modules.delivery.target_build import check_target_archive
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
 from packages.contracts.p0.permit_contracts import PlanStep, STEP_LIMITS
 from packages.contracts.p0.resource_contracts import ResourceVector
@@ -673,6 +674,8 @@ def plan_steps(
         "total_writable_disk_limit_bytes": config.resources.disk_bytes,
         "require_load_unpack_space_preflight": True,
     }
+    if getattr(manifest, "archive_store_id", None) is not None:
+        artifact_prepare["archive_store_id"] = manifest.archive_store_id
     if registry_sources:
         artifact_prepare["registry_sources"] = {
             item.role: {
@@ -887,6 +890,8 @@ def create_plan(context, binding_id, request):
     )
     if any(step.kind not in target.supported_steps for step in steps):
         raise TaskBoundaryError("deployment_step_unsupported")
+    if "artifact_prepare" in inputs and len(request.registry_sources) < len(release.value.artifacts):
+        check_target_archive(release.value, connection=connection, installation_id=binding.installation_id)
     if "artifact_prepare" in inputs and inputs["artifact_prepare"]["archive_bytes"] > config.resources.disk_bytes:
         raise TaskBoundaryError("deployment_archive_space_insufficient")
     identity = delivery_digest({
@@ -925,7 +930,7 @@ def create_plan(context, binding_id, request):
         policy_revision=context.authorization.envelope.policy_revision,
         authorization_revision=context.authorization.envelope.permission_revision,
     )
-    return write_object(context, "plan", plan.plan_id, plan)
+    return write_object(context, "plan", plan.plan_id, plan, task_id=release.value.task_id)
 
 
 def deployment_baseline(connection, project_id, row, observed, recovery_of, manifest, config):

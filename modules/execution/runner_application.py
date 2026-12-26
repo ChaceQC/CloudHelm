@@ -18,6 +18,7 @@ from modules.delivery.runner_dispatch import (
 from modules.execution.application import ResourceApplication, read_reservation
 from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.errors import ResourceError
+from modules.execution.operation_index import read_operation
 from modules.execution.runner_auth import RegisteredRunner, RunnerChannelError, authenticate_runner, read_enrollment
 from modules.execution.runner_check_dispatch import check_authority, poll_check, record_report
 from modules.identity.errors import IdentityError
@@ -103,8 +104,12 @@ class RunnerChannelApplication:
                         or dispatch["executor_instance_id"] != registration.executor_instance_id):
                     raise _closed()
                 _current_build(uow, dispatch_submission(dispatch))
-            elif reservation["operation_id"] == reference.reservation_id:
-                check_authority(uow, reference, required=False)
+            else:
+                operation = read_operation(uow.connection, reservation["operation_id"])
+                if operation["kind"] in {"final_check", "release_check"}:
+                    check_authority(uow, reference)
+                elif operation["kind"] == "build":
+                    raise _closed()
         try:
             # Its own short transaction: the caller holds the executor's host lock meanwhile.
             self.resources.check_start(reference.reservation_id, initial_launch=True)
@@ -122,7 +127,7 @@ class RunnerChannelApplication:
             with UnitOfWork(self.engine) as uow:
                 _, registration = authenticate_runner(uow, token, reference.binding)
                 _reservation(uow, reference.reservation_id, registration)
-                check_authority(uow, reference, required=True)
+                check_authority(uow, reference)
             self.resources.check_start(reference.reservation_id)
         except RunnerChannelError:
             raise

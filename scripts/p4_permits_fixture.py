@@ -30,12 +30,13 @@ from packages.contracts.p1.identity_requests import CreateProjectRequest, Create
 from packages.contracts.p1.migration_chain import REFERENCE_CHAIN, REFERENCE_HEAD, REFERENCE_MIGRATION_FILES
 from packages.contracts.p1.project_descriptor import REFERENCE_NOTES_DESCRIPTOR
 from packages.contracts.p1.workspace_git import content_digest
+from scripts.p1.target_fixture import register_target_pool
 
 _BUILTIN_NOTES_COMPOSE = import_module("services.dev-runner.engineering_definition")._BUILTIN_NOTES_COMPOSE
 
 PROJECT = "p4-permits"
 TARGET = TargetRegistration(target_id="p4-target", installation_id="p4-installation", executor_instance="p4-executor",
-    generation=1, docker_identity_kind="oci_manifest", supported_steps=SUPPORTED_STEPS,
+    physical_host_id="p4-permits-host", generation=1, docker_identity_kind="oci_manifest", supported_steps=SUPPORTED_STEPS,
     capacity=ResourceVector(memory_mib=512, cpu_millicores=1000, disk_bytes=4 * 1024**3, pids=128))
 CONFIG = ComposeEnvironmentConfig(config_revision_id="p4-config", secret_refs=VALIDATION_DATABASE_REFS,
     parameters={"NGINX_WORKER_PROCESSES": "1"})
@@ -47,6 +48,7 @@ def enroll(maintenance, directory):
     token = SecretStr("chra1_" + token_urlsafe(32))
     with UnitOfWork(maintenance.engine) as uow:
         producer = SimpleNamespace(read_registration=lambda: TARGET)
+        register_target_pool(uow, TARGET)
         register_target(uow, PROJECT, collect_target_registration(producer))
         enroll_remote(uow, credential_id="p4-credential", project_id=PROJECT, target_id=TARGET.target_id,
             installation_id=TARGET.installation_id, token=token, expires_at=datetime.now(UTC) + timedelta(hours=1))

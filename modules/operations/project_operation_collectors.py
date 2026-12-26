@@ -4,18 +4,20 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import DateTime, and_, select
+from sqlalchemy import select
 
 from modules.delivery.tables import build_runs
 from modules.integration.actions_tables import github_actions_operations
 from modules.operations.project_operation_support import (
     CollectorContext,
+    OperationRecords,
     build_artifacts_match,
     build_cancellation_state,
     build_head_observation,
     clean_identifier,
     clean_text,
     latest_utc,
+    operation_fields,
     to_utc,
 )
 from modules.projects.source_import_tables import project_source_imports
@@ -26,11 +28,11 @@ from modules.sandboxes.development_tables import (
     workspace_development_environments as dev_envs,
 )
 from modules.workspaces.operations import OPERATION_SCHEMA as WORKSPACE_OPERATION_SCHEMA
-from modules.workspaces.tables import workspaces
 from packages.contracts.p1.project_operations import ProjectOperationSummary
+from packages.contracts.p2.product_checks import ProductCheck
 
 
-def collect_build_operations(db, ctx: CollectorContext, limit: int) -> list[ProjectOperationSummary]:
+def collect_build_operations(db, ctx: CollectorContext, records: OperationRecords) -> list[ProjectOperationSummary]:
     br = build_runs.c
     rows = db.execute(
         select(
@@ -38,9 +40,7 @@ def collect_build_operations(db, ctx: CollectorContext, limit: int) -> list[Proj
             br.candidate_id, br.control_revision, br.accepted_at,
             br.fixed_inputs_json["definition"]["platform"].astext.label("platform"),
         )
-        .where(br.project_id == ctx.project_id)
-        .order_by(br.accepted_at.desc(), br.operation_id.desc())
-        .limit(limit)
+        .where(br.project_id == ctx.project_id, br.build_run_id.in_(records.keys()))
     ).mappings().all()
     if not rows:
         return []
@@ -94,27 +94,23 @@ def collect_build_operations(db, ctx: CollectorContext, limit: int) -> list[Proj
         )
         platform = row["platform"] or "linux/amd64"
         items.append(ProjectOperationSummary(
-            operation_id=row["operation_id"], kind="build", owner_kind="task", owner_id=row["task_id"],
+            **operation_fields(records[row["build_run_id"]]),
             object_id=row["build_run_id"], object_name=clean_text(row["candidate_id"], 160),
-            task_id=row["task_id"], action="build", state=state, code=code,
+            action="build", state=state, code=code,
             summary=clean_text(f"候选 {row['candidate_id']} 镜像构建（{platform}）", 512),
             created_at=to_utc(row["accepted_at"]), updated_at=updated,
         ))
     return items
 
 
-def collect_workspace_operations(db, ctx: CollectorContext, limit: int) -> list[ProjectOperationSummary]:
-    ev, ws = event_log.c, workspaces.c
+def collect_workspace_operations(db, ctx: CollectorContext, records: OperationRecords) -> list[ProjectOperationSummary]:
+    ev = event_log.c
     rows = db.execute(
-        select(ev.command_id, ev.aggregate_id.label("workspace_id"), ev.payload, ev.created_at, ws.task_id)
-        .select_from(event_log.join(workspaces, and_(ws.workspace_id == ev.aggregate_id, ws.project_id == ev.project_id)))
+        select(ev.event_id, ev.command_id, ev.aggregate_id.label("workspace_id"), ev.payload, ev.created_at)
         .where(
-            ev.project_id == ctx.project_id,
-            ev.schema_version == WORKSPACE_OPERATION_SCHEMA,
-            ev.event_type == "workspace.operation_accepted",
+            ev.project_id == ctx.project_id, ev.event_id.in_(records.keys()),
+            ev.schema_version == WORKSPACE_OPERATION_SCHEMA, ev.event_type == "workspace.operation_accepted",
         )
-        .order_by(ev.created_at.desc(), ev.event_id.desc())
-        .limit(limit)
     ).mappings().all()
     if not rows:
         return []
@@ -130,7 +126,6 @@ def collect_workspace_operations(db, ctx: CollectorContext, limit: int) -> list[
         payload = row["payload"] or {}
         result, req = payload.get("result") or {}, payload.get("request") or {}
         ws_kind = str(result.get("kind") or "mutate")
-        op_id = result.get("operation_id") or f"workspace-{ws_kind}-{row['command_id']}"
         rec_row = receipts.get(row["command_id"])
         rec_body = ((rec_row["payload"] or {}).get("receipt") or {}) if rec_row else {}
         code = clean_text(rec_body.get("outcome"), 128) if ws_kind == "mutate" and rec_row else None
@@ -146,8 +141,8 @@ def collect_workspace_operations(db, ctx: CollectorContext, limit: int) -> list[
             summary_text = f"准备并检出工作区 {row['workspace_id']}"
             obj_id, obj_name = row["workspace_id"], clean_text(row["workspace_id"], 160)
         items.append(ProjectOperationSummary(
-            operation_id=op_id, kind="workspace", owner_kind="workspace", owner_id=row["workspace_id"],
-            object_id=obj_id, object_name=obj_name, task_id=row["task_id"], action=clean_text(ws_kind, 64),
+            **operation_fields(records[row["event_id"]]),
+            object_id=obj_id, object_name=obj_name, action=clean_text(ws_kind, 64),
             state="registered" if rec_row is not None else "accepted", code=code,
             summary=clean_text(summary_text, 512),
             created_at=to_utc(row["created_at"]), updated_at=to_utc(rec_row["created_at"]) if rec_row else None,
@@ -155,24 +150,21 @@ def collect_workspace_operations(db, ctx: CollectorContext, limit: int) -> list[
     return items
 
 
-def collect_development_operations(db, ctx: CollectorContext, limit: int) -> list[ProjectOperationSummary]:
+def collect_development_operations(db, ctx: CollectorContext, records: OperationRecords) -> list[ProjectOperationSummary]:
     op, env = dev_ops.c, dev_envs.c
     rows = db.execute(
         select(
-            op.operation_id, op.environment_id, op.task_id, op.workspace_id, op.action,
+            op.operation_id, op.environment_id, op.workspace_id, op.action,
             op.operation_state, op.accepted_at, op.closed_at,
             op.observation_json["failure_code"].astext.label("failure_code"), env.profile_revision,
         )
         .select_from(dev_ops.join(dev_envs, env.environment_id == op.environment_id))
-        .where(op.project_id == ctx.project_id)
-        .order_by(op.accepted_at.desc(), op.operation_id.desc())
-        .limit(limit)
+        .where(op.project_id == ctx.project_id, op.operation_id.in_(records.keys()))
     ).mappings().all()
     return [
         ProjectOperationSummary(
-            operation_id=row["operation_id"], kind="development", owner_kind="development_environment",
-            owner_id=row["environment_id"], object_id=row["workspace_id"],
-            object_name=clean_text(row["environment_id"], 160), task_id=row["task_id"],
+            **operation_fields(records[row["operation_id"]]), object_id=row["workspace_id"],
+            object_name=clean_text(row["environment_id"], 160),
             action=clean_text(row["action"], 64), state=row["operation_state"],
             code=clean_text(row["failure_code"], 128),
             summary=clean_text(f"开发环境 {row['action']}（{row['profile_revision']}）", 512),
@@ -182,7 +174,7 @@ def collect_development_operations(db, ctx: CollectorContext, limit: int) -> lis
     ]
 
 
-def collect_source_operations(db, ctx: CollectorContext, limit: int) -> list[ProjectOperationSummary]:
+def collect_source_operations(db, ctx: CollectorContext, records: OperationRecords) -> list[ProjectOperationSummary]:
     si = project_source_imports.c
     rows = db.execute(
         select(
@@ -191,9 +183,7 @@ def collect_source_operations(db, ctx: CollectorContext, limit: int) -> list[Pro
             si.spec_json["git_ref"].astext.label("git_ref"),
             si.accepted_at, si.registered_at, si.failure_code, si.failed_at,
         )
-        .where(si.project_id == ctx.project_id)
-        .order_by(si.accepted_at.desc(), si.operation_id.desc())
-        .limit(limit)
+        .where(si.project_id == ctx.project_id, si.operation_id.in_(records.keys()))
     ).mappings().all()
     items: list[ProjectOperationSummary] = []
     for row in rows:
@@ -206,8 +196,7 @@ def collect_source_operations(db, ctx: CollectorContext, limit: int) -> list[Pro
         repo, ref, source_kind = row["repository_url"], row["git_ref"], row["source_kind"] or "git_url"
         summary = "初始化空代码仓库" if source_kind == "empty_repo" else f"{source_kind}: {repo or ''} ({ref or ''})"
         items.append(ProjectOperationSummary(
-            operation_id=row["operation_id"], kind="source", owner_kind="project",
-            owner_id=ctx.project_id, owner_name=ctx.project_name, object_id=row["source_id"],
+            **operation_fields(records[row["operation_id"]]), owner_name=ctx.project_name, object_id=row["source_id"],
             object_name=clean_text(repo or source_kind, 160), action=clean_text(source_kind, 64),
             state=state, code=clean_text(code, 128), summary=clean_text(summary, 512),
             created_at=to_utc(row["accepted_at"]), updated_at=to_utc(updated),
@@ -215,13 +204,12 @@ def collect_source_operations(db, ctx: CollectorContext, limit: int) -> list[Pro
     return items
 
 
-def collect_source_push_operations(db, ctx: CollectorContext, limit: int) -> list[ProjectOperationSummary]:
+def collect_source_push_operations(db, ctx: CollectorContext, records: OperationRecords) -> list[ProjectOperationSummary]:
     items: list[ProjectOperationSummary] = []
-    for view in read_push_views(db, ctx.project_id, limit=limit):
+    for view in read_push_views(db, ctx.project_id, limit=len(records), operation_ids=tuple(records)):
         summary = f"推送 {view.source_branch} -> {view.remote_branch}" + (f"：{view.detail}" if view.detail else "")
         items.append(ProjectOperationSummary(
-            operation_id=view.operation_id, kind="source_push", owner_kind="project",
-            owner_id=ctx.project_id, owner_name=ctx.project_name,
+            **operation_fields(records[view.operation_id]), owner_name=ctx.project_name,
             object_id=view.source_id, object_name=clean_text(view.repository_url, 160),
             action=view.trigger, state=view.state, code=view.code, summary=clean_text(summary, 512),
             created_at=to_utc(view.accepted_at), updated_at=to_utc(view.finished_at),
@@ -229,13 +217,11 @@ def collect_source_push_operations(db, ctx: CollectorContext, limit: int) -> lis
     return items
 
 
-def collect_github_actions_operations(db, ctx: CollectorContext, limit: int) -> list[ProjectOperationSummary]:
+def collect_github_actions_operations(db, ctx: CollectorContext, records: OperationRecords) -> list[ProjectOperationSummary]:
     op = github_actions_operations.c
     rows = db.execute(
         select(op.operation_id, op.record_json)
-        .where(op.project_id == ctx.project_id)
-        .order_by(op.record_json["created_at"].astext.cast(DateTime(timezone=True)).desc(), op.operation_id.desc())
-        .limit(limit)
+        .where(op.project_id == ctx.project_id, op.operation_id.in_(records.keys()))
     ).mappings().all()
     items: list[ProjectOperationSummary] = []
     for row in rows:
@@ -252,11 +238,30 @@ def collect_github_actions_operations(db, ctx: CollectorContext, limit: int) -> 
         run_id, repo = rec.get("run_id"), target.get("repository") or ""
         summary = f"GitHub Actions {repo} #{target.get('workflow_id')}" + (f" (run {run_id})" if run_id else "")
         items.append(ProjectOperationSummary(
-            operation_id=row["operation_id"], kind="github_actions", owner_kind="project",
-            owner_id=ctx.project_id, owner_name=ctx.project_name,
+            **operation_fields(records[row["operation_id"]]), owner_name=ctx.project_name,
             object_id=clean_identifier(str(run_id)) if run_id is not None else None,
             object_name=clean_text(repo, 160), action=clean_text(rec.get("action"), 64),
             state=clean_text(state, 64) or "requested", code=code, summary=clean_text(summary, 512),
             created_at=to_utc(rec.get("created_at")) or ctx.now, updated_at=to_utc(rec.get("updated_at")),
         ))
     return items
+
+
+def check_summary(operation, run: ProductCheck, owner_name=None) -> ProjectOperationSummary:
+    label = "集成验收" if operation["kind"] == "final_check" else "发布验证"
+    return ProjectOperationSummary(
+        **operation_fields(operation), owner_name=owner_name, object_id=run.subject_id,
+        action=run.stage, state=run.state, code=clean_text(run.reason_code, 128),
+        summary=f"{label} · {run.subject_id}", created_at=to_utc(operation["created_at"]),
+    )
+
+
+def collect_check_operations(db, ctx: CollectorContext, records: OperationRecords) -> list[ProjectOperationSummary]:
+    ev = event_log.c
+    checks = db.execute(select(ev.command_id, ev.payload).where(
+        ev.project_id == ctx.project_id, ev.aggregate_kind == "product_check", ev.command_id.in_(records.keys()),
+    ).distinct(ev.command_id).order_by(ev.command_id, ev.created_at.desc(), ev.aggregate_version.desc()))
+    return [
+        check_summary(records[row.command_id], ProductCheck.model_validate(row.payload), ctx.project_name)
+        for row in checks
+    ]

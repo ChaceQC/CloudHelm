@@ -88,35 +88,14 @@ export interface AppNavigation {
   openDrawer: (drawer: DrawerRequest) => void;
 }
 
-export function inferOperationKind(operationId: string, fallback: OperationKind = "build"): OperationKind {
-  const lower = operationId.toLowerCase();
-  if (lower.startsWith("source-import") || lower.includes("source_import")) return "source";
-  if (lower.startsWith("build-") || lower.includes("build_")) return "build";
-  if (lower.startsWith("workspace-dev-env-") || lower.startsWith("dev-env-")
-      || lower.startsWith("dev-") || lower.includes("development")) return "development";
-  if (lower.startsWith("ws-") || lower.startsWith("workspace")) return "workspace";
-  if (lower.startsWith("plan-") || lower.startsWith("deploy")) return "deployment";
-  return fallback;
-}
-
 export function buildOperationJump(
   operationId: string,
-  options?: {
+  _options?: {
     taskId?: string;
     workspaceId?: string;
     environmentId?: string;
     fallback?: OperationKind;
   },
 ): Omit<OperationJumpTarget, "nonce"> {
-  const kind = inferOperationKind(operationId, options?.fallback ?? "build");
-  if (kind === "build") {
-    return { kind, ownerId: options?.taskId, operationId, autoQuery: true };
-  }
-  if (kind === "workspace") {
-    return { kind, ownerId: options?.workspaceId, operationId, autoQuery: true };
-  }
-  if (kind === "development") {
-    return { kind, ownerId: options?.environmentId, operationId, autoQuery: true };
-  }
-  return { kind, operationId, autoQuery: true };
+  return { operationId, autoQuery: true };
 }

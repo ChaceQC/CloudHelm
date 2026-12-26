@@ -89,7 +89,6 @@ class TaskView(Contract):
     completion_report_id: Identifier | None = None
     input_status: Literal["valid", "needs_review", "superseded"]
     ordinary_progress_closed: bool
-    is_internal: bool = False
     collaboration_mode: CollaborationMode = "single"
     stage: TaskStage = "starting"
     attention: TaskAttention | None = None

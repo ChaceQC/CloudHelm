@@ -2077,9 +2077,11 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
     delivery_app = DeliveryApplication(hub.api.normal, hub.api.control, enqueue_deployment=lambda *a, **kw: None)
     reg_target = TargetRegistration(
         target_id="target-p2", installation_id="inst-p2", executor_instance="exec-p2",
+        physical_host_id="host-p2",
         generation=1, docker_identity_kind="oci_config", supported_steps=SUPPORTED_STEPS,
         capacity=ResourceVector(memory_mib=1024, cpu_millicores=2000, disk_bytes=4 * 1024**3, pids=256),
     )
+    hub.register_target_hosts(reg_target)
     with UnitOfWork(hub.api.normal) as uow:
         register_target(
             uow, project_id, collect_target_registration(SimpleNamespace(read_registration=lambda: reg_target)),
@@ -2184,7 +2186,7 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
 
     # 验证 autopilot_rework 通用归因（同时核对多工作项精确归因到 api 且零便签硬编码）
     fake_check = ProductCheck(
-        command_id="chk-v1", project_id=project_id, task_id=task_id,
+        command_id="chk-v1", operation_id="candidate-verification-chk-v1", project_id=project_id, task_id=task_id,
         subject_id=entry_v1.attempt_id, sequence=1, stage="reporting", state="failed",
         request=FinalCheckRequest(expected_version=1, entry_id=entry_v1.entry_id, attempt_id=entry_v1.attempt_id),
         build_operation_id=build_v1_id, report_id=rep_v1.report_id,

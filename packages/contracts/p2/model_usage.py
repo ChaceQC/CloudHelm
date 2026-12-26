@@ -80,11 +80,22 @@ class ModelUsageResult(Contract):
 
 
 class ModelUsageScope(Contract):
-    """Current authorization revisions, not the stale scope of the original Run."""
+    """按原请求的归属和当前权限核对费用。仅开发任务需要控制版本和输入版本。"""
 
-    task_id: Identifier
+    task_id: Identifier | None = None
+    analysis_id: Identifier | None = None
+    incident_id: Identifier | None = None
     session_id: Identifier
     run_id: Identifier
-    control_revision: Revision
-    input_validity_revision: Revision
+    control_revision: Revision | None = None
+    input_validity_revision: Revision | None = None
     permission_revision: Revision
+
+    @model_validator(mode="after")
+    def check_scope(self):
+        if sum(key is not None for key in (self.task_id, self.analysis_id, self.incident_id)) != 1:
+            raise ValueError("model_reconciliation_scope_mismatch")
+        if any((revision is None) != (self.task_id is None)
+               for revision in (self.control_revision, self.input_validity_revision)):
+            raise ValueError("model_reconciliation_scope_revision_invalid")
+        return self

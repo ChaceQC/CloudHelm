@@ -18,7 +18,6 @@ from database.uow import UnitOfWork
 from modules.agent_runtime import application as runtime
 from modules.agent_runtime.context import read_context_spec_in_uow
 from modules.agent_runtime.model_config_application import ModelConfigApplication
-from modules.collaboration.application import TaskApplication
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import read_task
 from modules.collaboration.records import read_registered_reference
@@ -36,6 +35,7 @@ from packages.contracts.p1.identity_requests import DisableUserRequest
 from packages.contracts.p2.model_configs import UpsertModelConfigRequest
 from packages.contracts.p2.task_agent import StartTaskAgentRequest
 from scripts.p1.check_deployment_requirements import _import
+from scripts.p1.investigation_checks import exercise_investigation
 from scripts.p4_sessions_fixture import guard, isolated_hub, services
 from scripts.p4_sessions_workspace import engineering
 from scripts.p6_autopilot_dev_check import _sse_tool_call
@@ -113,23 +113,30 @@ def exercise(hub, worker, maintenance):
         post(base, dict(body, reason="变更"), "start", 409)
         detail = base + "/" + started["analysis_id"]
         queued = http.get(detail).json()
-        assert queued["state"] == "queued" and queued["run"]["workspace_id"] is None
-        view = hub.tasks.query(hub.actor, started["task_id"])
-        attempt = StartTaskAgentRequest(**guard(view), work_item_id=queued["run"]["work_item_id"])
-        code, refusal = hub.agents.start(hub.actor, started["task_id"], attempt, idempotency_key="develop")
-        assert code == 403 and refusal.code == "deployment_analysis_role_mismatch"
+        assert queued["state"] == "queued" and queued["run"]["analysis_id"] == started["analysis_id"]
+        assert {"task_id", "work_item_id", "workspace_id"}.isdisjoint(queued["run"])
+        assert queued["run"]["budget"]["remaining_budget"] == "1"
+        # Worker 已登记开始，首个模型请求尚未发出时中断。
+        runtime.RuntimeAdmission(hub.worker.normal, started["run_id"]).begin()
         result = agent.advance_session(started["run_id"])
         assert result["state"] == "succeeded", (result["turn"]["reason_code"], len(model_calls))
+        assert agent.advance_session(started["run_id"]) == result and len(model_calls) == 6
         view = http.get(detail).json()
-        assert view["task_state"] == "completed" and view["completion_report_id"]
+        assert view["state"] == "succeeded" and view["budget"] == body["budget"]
         assert view["run"]["outcome"] == "submitted" and len(view["run"]["evidence_refs"]) == 1
-        assert hub.tasks.report(hub.actor, started["task_id"]).basis.required_check_ids[0] == "deployment.structure"
+        assert view["run"]["evidence_refs"][0]["object_id"] == started["run_id"]
         assert view["handoff"]["proposed_changes"][0]["diff"].startswith("--- /dev/null")
         assert len(view["run"]["requests"]) == 6 and all(r["calculated_cost"] for r in view["run"]["requests"])
+        assert view["run"]["budget"]["known_calculated_cost"] == "0.009"
         with UnitOfWork(hub.api.normal) as uow:
             db = uow.connection
             assert not db.scalar(select(func.count()).select_from(workspaces))
             assert list(db.scalars(select(workflow_bindings.c.workflow_name))) == ["agent_runtime.advance.v1"]
+        exercise_investigation(hub, agent, http, post, entry.source_record.registered_by_command_id)
+        assert http.get(detail).json()["run"]["budget"] == view["run"]["budget"]
+        with hub.api.control.connect() as db:
+            for table in (tasks, work_items, workspaces):
+                assert not db.scalar(select(func.count()).select_from(table)), table.name
         adoption = {"expected_source_ref": source, "decision": "create_work_item", "selected_paths": ["site/Dockerfile"],
             "development": {"title": "补齐构建文件", "goal": "为观星手册补齐构建文件", "budget": body["budget"],
                 "resource_policy": "project-development", "human_test": "disabled"}}
@@ -162,14 +169,11 @@ def exercise(hub, worker, maintenance):
             assert spec.workspace.base_commit == source["revision"]
 
         cancel = post(base, body, "cancel-analysis", 202)
-        waiting = http.get(base + "/" + cancel["analysis_id"]).json()
-        stop = post("/api/tasks/" + cancel["task_id"] + "/cancel", {"expected_version": waiting["version"],
-             "expected_control_revision": waiting["control_revision"], "cancel_reason": "停止分析"}, "stop", 202)
+        cancel_url = base + "/" + cancel["analysis_id"] + "/cancel"
+        assert post(cancel_url, {}, "stop", 202) == post(cancel_url, {}, "stop", 202) == cancel
         result = agent.advance_session(cancel["run_id"])
         assert result["state"] == "interrupted" and result["turn"]["reason_code"] == "agent_run_cancelled"
         assert len(model_calls) == 6
-        control = TaskApplication(hub.worker.normal, hub.worker.control, hub.client)
-        assert control.run_control(stop["command_id"]).state == "cancelled"
 
         model_calls.clear()
         another = post(base, body, "source-only", 202)
@@ -217,7 +221,7 @@ def exercise(hub, worker, maintenance):
         with patch.object(runtime, "run_turn", partial(runtime.run_turn, transport=httpx.MockTransport(revoke))):
             result = agent.advance_session(revoked["run_id"])
         assert calls == ["POST"] and result["state"] != "succeeded"
-        print("部署分析、独立报告、请求计费、撤权、预算回滚、采纳去重、分支变化、六项输入、开发上下文与取消通过。")
+        print("部署分析和故障调查均未创建开发任务。只读工具、恢复、计费、撤权、采纳、分支变化与取消检查通过。")
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
-from packages.contracts.p0.decision_common import Contract, Identifier
+from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import UtcTimestamp
 
 ProjectOperationKind = Literal[
@@ -20,11 +20,17 @@ ProjectOperationKind = Literal[
     "restart",
     "backup",
     "restore",
+    "final_check",
+    "release_check",
+    "merge",
+    "preview",
+    "preview_stop",
+    "storage",
+    "runner_warmup",
 ]
 ProjectOperationOwnerKind = Literal[
     "task",
-    "workspace",
-    "development_environment",
+    "human_test",
     "environment",
     "incident",
     "project",
@@ -36,6 +42,11 @@ class ProjectOperationSummary(Contract):
     kind: ProjectOperationKind
     owner_kind: ProjectOperationOwnerKind
     owner_id: Identifier
+    command_id: Identifier
+    record_id: Identifier
+    authorization_action: Identifier
+    input_version: Identifier
+    control_revision: Revision | None
     owner_name: Annotated[str, Field(max_length=160)] | None = None
     object_id: Identifier | None = None
     object_name: Annotated[str, Field(max_length=160)] | None = None

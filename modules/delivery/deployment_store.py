@@ -7,6 +7,7 @@ from modules.delivery.deployment_tables import (
     deployment_approvals, deployment_closeouts, deployment_plans, environment_bindings, environment_configs, releases,
 )
 from modules.delivery.release_recipe import delivery_digest
+from modules.execution.operation_index import register_operation
 from packages.contracts.p1.closeout_contracts import DeploymentCloseout
 from packages.contracts.p1.delivery_records import (
     DeliveryObject, DeploymentApproval, DeploymentPlan, EnvironmentBinding, EnvironmentConfigRevision, ReleaseManifest,
@@ -38,7 +39,7 @@ def read_object(connection, project_id, kind, object_id):
     return DeliveryObject(object_id=object_id, digest=row["digest"], value=value)
 
 
-def write_object(context, kind, object_id, value):
+def write_object(context, kind, object_id, value, *, task_id=None):
     table, key, schema = OBJECTS[kind]
     value = schema.model_validate(value.model_dump(mode="python"))
     digest = delivery_digest(value)
@@ -47,6 +48,16 @@ def write_object(context, kind, object_id, value):
         if existing != digest:
             raise TaskBoundaryError("delivery_identity_conflict")
         return read_object(context.uow.connection, context.project_id, kind, object_id)
+    if kind in {"plan", "approval"}:
+        # 审批之前可按计划 ID 查进度。审批后执行器使用独立的部署操作 ID。
+        register_operation(
+            context.uow.connection, project_id=context.project_id, kind="deployment",
+            operation_id=value.plan_id if kind == "plan" else value.operation_id,
+            owner_kind="environment", owner_id=value.binding.binding_id if kind == "plan" else value.binding_id,
+            record_id=value.plan_id, command_id=context.envelope.command_id, task_id=task_id,
+            request_digest=context.envelope.request_digest, authorization_action=context.envelope.action,
+            input_version=digest if kind == "plan" else value.plan_digest,
+        )
     context.uow.connection.execute(insert(table).values(**{key: object_id}, project_id=context.project_id,
         digest=digest, value_json=value.model_dump(mode="json"), command_id=context.envelope.command_id,
         authorization_decision_id=context.authorization.envelope.decision_id))

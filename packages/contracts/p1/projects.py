@@ -6,6 +6,7 @@ from pydantic import Field, StrictBool, field_validator, model_validator
 
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.identity_contracts import canonical_decimal
+from packages.contracts.p0.resource_contracts import ResourceVector
 from packages.contracts.p2.web_tools import validate_public_domain
 
 CollaborationMode = Literal["single", "multi"]
@@ -17,6 +18,7 @@ ProjectBudgetCurrency = Literal["USD", "CNY"]
 
 class DeliveryPolicy(Contract):
     target_branch: str | None = Field(default=None, max_length=200)
+    default_resources: ResourceVector | None = None
     acceptance: Literal["project", "required"] = "project"
     release: Literal["manual", "after_acceptance", "after_push"] = "after_acceptance"
     auto_deploy: StrictBool = False
@@ -24,6 +26,13 @@ class DeliveryPolicy(Contract):
     incident_actions: tuple[Literal["investigate", "restart", "rollback", "repair"], ...] = Field(
         default=("investigate",), max_length=4,
     )
+
+    @field_validator("default_resources")
+    @classmethod
+    def deployment_limits(cls, limits: ResourceVector | None) -> ResourceVector | None:
+        if limits and min(limits.memory_mib, limits.cpu_millicores, limits.disk_bytes, limits.pids) <= 0:
+            raise ValueError("deployment_resource_limit_required")
+        return limits
 
     @field_validator("target_branch")
     @classmethod

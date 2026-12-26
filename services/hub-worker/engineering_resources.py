@@ -1,4 +1,4 @@
-"""Task-owned admission, immutable operation bindings and shared backing ownership."""
+"""按工程操作预留整组资源。共享工作盘由独立操作长期持有。"""
 
 from contextlib import contextmanager
 from datetime import timedelta
@@ -7,24 +7,35 @@ from importlib import import_module
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.collaboration.guards import read_task
 from modules.execution.application import ResourceApplication
+from modules.execution.commands import reserve_in_uow
 from modules.execution.dispatch import ResourceDispatcher
+from modules.execution.operation_index import read_operation, register_operation
 from modules.execution.registry import read_runner
 from modules.execution.tables import resource_reservations
 from modules.identity.actors import actor_for_command
 from modules.operations.priority import build_deadline
 from packages.contracts.p0.resource_contracts import AllocationIdentity, ResourceAllocation, ResourceRequest, ResourceVector
+from packages.contracts.p1.development_environment import workspace_development_operation_id
 from packages.contracts.p1.resource_protocol import (
     DEVELOPMENT_BACKEND, STORAGE_BACKEND, ReserveResourcesRequest, canonical_digest, match_runner,
-    resource_request_digest,
+    engineering_group_id, engineering_reservation_id as _reservation_id, resource_request_digest, storage_operation_id,
 )
 
 runner_module = "services.dev-runner."
 
 
-def _reservation_id(key, storage):
-    return "engineering-resource-" + canonical_digest({"key": key, "storage": storage.model_dump(mode="json")})[7:47]
+def register_storage_operation(db, backing, reservation_id, source):
+    """首次使用工作盘的命令提供授权。任务结束后仍按项目保留工作盘。"""
+    operation_id = storage_operation_id(reservation_id)
+    digest = canonical_digest({"reservation_id": reservation_id, "executor": backing.executor_instance_id,
+                               "storage": backing.storage.model_dump(mode="json")})
+    register_operation(db, operation_id=operation_id, project_id=source["project_id"], kind="storage",
+        owner_kind="project", owner_id=source["project_id"], command_id=source["command_id"],
+        request_digest=digest, record_id=reservation_id, input_version=backing.storage.storage_id,
+        authorization_action=source["authorization_action"],
+        task_id=source["task_id"] if source["owner_kind"] in {"task", "human_test"} else None)
+    return read_operation(db, operation_id)
 
 
 def _scoped_conflict_key(prefix: str, value: str) -> str:
@@ -38,7 +49,6 @@ class EngineeringResources:
     def __init__(self, engine, control_engine, registry):
         self.application = ResourceApplication(engine, control_engine)
         self.registry = registry
-        self.registry.endpoint_context = self.storage_context
 
     @contextmanager
     def admitted(self):
@@ -79,32 +89,41 @@ class EngineeringResources:
         channel = import_module(runner_module + "resource_channel").ResourceChannel(registration)
         return ResourceDispatcher(self.application, channel)
 
-    def _reserve(self, registration, reservation_id, task_id, command_id, operation_id, vector, deadline, conflicts):
-        existing = self._existing(reservation_id)
-        if existing is not None:
-            request, allocation = existing
-            if (request.resources.identity.executor_instance_id != registration.executor_instance_id
-                    or request.resources.identity.resource_group_digest != registration.recipe_digest):
-                raise ValueError("engineering_resource_existing_binding_mismatch")
-            return request, allocation
-        with UnitOfWork(self.application.control_engine) as uow:
-            actor = actor_for_command(uow, command_id)
-            task = read_task(uow.connection, task_id)
-        request = self.reservation_request(registration, reservation_id, task, operation_id, vector, deadline, conflicts)
-        try:
-            result = self.application.reserve(actor, task_id, request, idempotency_key=reservation_id)
-        except Exception:
-            # Another Task may have acquired the same permanent backing owner.
-            existing = self._existing(reservation_id)
-            if existing is None or existing[0].resources.identity.executor_instance_id != registration.executor_instance_id:
-                raise
-            return existing
+    def _reserve(self, process, backing, operation_id, vector, deadline, conflicts, disk_bytes):
+        reservation_id = _reservation_id(operation_id, process.storage)
+        owner_id = process.storage_owner_reservation_id
+        with UnitOfWork(self.application.engine) as uow:
+            db = uow.connection
+            operation = read_operation(db, operation_id)
+            if operation is None:
+                raise ValueError("operation_not_found")
+            actor = actor_for_command(uow, operation["command_id"])
+            request = self.reservation_request(process, reservation_id, operation, vector, deadline, conflicts)
+            result = reserve_in_uow(uow, actor, request, idempotency_key=reservation_id)
+            # 当前事务已锁定资源池。首次使用工作盘时，两笔预留一起提交或回滚。
+            reservations = resource_reservations.c
+            owner = db.execute(select(reservations.request_json, reservations.allocation_json).where(
+                reservations.reservation_id == owner_id)).one_or_none()
+            if owner is None:
+                storage = register_storage_operation(db, backing, owner_id, operation)
+                request_disk = self.reservation_request(
+                    backing, owner_id, storage, ResourceVector(disk_bytes=disk_bytes), deadline, ())
+                reserve_in_uow(uow, actor, request_disk, idempotency_key=owner_id)
+            else:
+                disk = ReserveResourcesRequest.model_validate(owner.request_json)
+                match_runner(backing, disk.resources, disk.backend)
+                if (disk.resources.identity.operation_id != storage_operation_id(owner_id)
+                        or disk.resources.accounted_vector.disk_bytes != disk_bytes):
+                    raise ValueError("engineering_resource_existing_binding_mismatch")
+                if owner.allocation_json["accounted_vector"]["disk_bytes"] != disk_bytes:
+                    raise ValueError("engineering_backing_ownership_unconfirmed")
         return request, result.allocation
 
     @staticmethod
-    def reservation_request(registration, reservation_id, task, operation_id, vector, deadline, conflicts):
+    def reservation_request(registration, reservation_id, operation, vector, deadline, conflicts):
+        operation_id = operation["operation_id"]
         identity = AllocationIdentity(reservation_id=reservation_id, operation_id=operation_id,
-            resource_group_id=reservation_id, resource_group_digest=registration.recipe_digest,
+            resource_group_id=engineering_group_id(operation_id), resource_group_digest=registration.recipe_digest,
             host_resource_pool_id=registration.host_resource_pool_id,
             executor_instance_id=registration.executor_instance_id, hub_incarnation=registration.hub_incarnation,
             resource_generation=registration.resource_generation, cpu_period_us=registration.cpu_period_us,
@@ -112,50 +131,50 @@ class EngineeringResources:
         resource = ResourceRequest(identity=identity, request_digest="sha256:" + "0" * 64,
                                    request_vector=vector, accounted_vector=vector, hard_limits=vector)
         resource = ResourceRequest.model_validate(resource.model_dump() | {"request_digest": resource_request_digest(resource)})
-        return ReserveResourcesRequest(protocol_revision="p1-resources-r2", expected_version=task["version"],
-            expected_control_revision=task["control_revision"], expected_input_validity_revision=task["input_validity_revision"],
+        return ReserveResourcesRequest(protocol_revision="p1-resources-r2",
+            operation_request_digest=operation["request_digest"],
             expires_at_utc=deadline, resources=resource, backend=registration.backend)
 
-    def _storage_owner(self, registration, process, storage, task_id, command_id, deadline):
-        identity = registration.storage_owner_reservation_id
-        vector = ResourceVector(disk_bytes=storage.admission.snapshot.accounted_backing_bytes)
-        request, allocation = self._reserve(process, identity, task_id, command_id, identity, vector, deadline, ())
-        dispatcher = self._dispatcher(process)
+    def _storage_owner(self, process, backing, storage):
+        identity = process.storage_owner_reservation_id
+        _, allocation = self._existing(identity)
+        dispatcher = self._dispatcher(backing)
         if allocation.state == "reserved":
-            dispatcher.deliver(identity)
-            allocation = dispatcher.start(identity)
+            allocation = dispatcher.deliver(identity)
+            if allocation.state == "reserved":
+                allocation = dispatcher.start(identity)
         else:
             allocation = dispatcher.reconcile(identity)
-        if allocation.accounted_vector.disk_bytes != vector.disk_bytes or allocation.state not in {"active", "releasing"}:
+        if (allocation.accounted_vector.disk_bytes != storage.admission.snapshot.accounted_backing_bytes
+                or allocation.state not in {"active", "releasing"}):
             raise ValueError("engineering_backing_ownership_unconfirmed")
 
-    def binding(self, *, key, task_id, command_id, deadline, storage, start, preview=False, conflict_keys=None):
+    def binding(self, *, operation_id, deadline, storage, start, preview=False, conflict_keys=None):
         process, backing = self._configuration()
-        identity = _reservation_id(key, process.storage)
+        identity = _reservation_id(operation_id, process.storage)
         existing = self._existing(identity)
         if existing is None and not start:
             return None
-        if existing is None:
-            self._storage_owner(self.registry.registration, backing, storage, task_id, command_id, deadline)
         profiles = import_module(runner_module + "resource_development")
         envelope = profiles.PREVIEW_ENVELOPE if preview else profiles.ENVELOPE
-        conflicts = (
-            tuple(conflict_keys)
-            if conflict_keys is not None
-            else (_scoped_conflict_key("resource-group", identity),)
-        )
-        request, allocation = self._reserve(
-            process, identity, task_id, command_id, identity, envelope, deadline, conflicts,
-        )
-        if preview and (request.resources.request_vector != envelope
-                        or request.resources.accounted_vector != envelope
-                        or request.resources.hard_limits != envelope):
-            raise ValueError("engineering_preview_requires_new_resource_reservation")
+        if existing is None:
+            conflicts = conflict_keys if conflict_keys is not None else (engineering_group_id(operation_id),)
+            request, allocation = self._reserve(process, backing, operation_id, envelope, deadline, conflicts,
+                                                storage.admission.snapshot.accounted_backing_bytes)
+        else:
+            request, allocation = existing
+            match_runner(process, request.resources, request.backend)
+            bound = request.resources.identity
+            if (bound.operation_id != operation_id or bound.resource_group_id != engineering_group_id(operation_id)
+                    or bound.reservation_id != identity or (start and request.resources.hard_limits != envelope)):
+                raise ValueError("engineering_resource_existing_binding_mismatch")
         dispatcher = self._dispatcher(process)
         if start:
+            self._storage_owner(process, backing, storage)
             if allocation.state == "reserved":
-                dispatcher.deliver(identity)
-                allocation = dispatcher.start(identity)
+                allocation = dispatcher.deliver(identity)
+                if allocation.state == "reserved":
+                    allocation = dispatcher.start(identity)
             else:
                 allocation = dispatcher.reconcile(identity)
             if allocation.state != "active":
@@ -174,8 +193,8 @@ class EngineeringResources:
             "workspace-preview" if preview else "workspace-dev",
             environment["environment_id"] if preview else environment["workspace_id"],
         )
-        return self.binding(key="environment:" + environment["environment_id"],
-            task_id=environment["task_id"], command_id=environment["created_by_command_id"],
+        prepare_id = workspace_development_operation_id("prepare", environment["created_by_command_id"])
+        return self.binding(operation_id=prepare_id,
             deadline=environment["created_at"] + timedelta(hours=2), storage=storage, start=start,
             preview=preview, conflict_keys=(scope,))
 
@@ -194,8 +213,8 @@ class EngineeringResources:
         request = ReserveResourcesRequest.model_validate(row["request_json"])
         allocation = ResourceAllocation.model_validate(row["allocation_json"])
         bound = request.resources.identity
-        if (row["task_id"] != record.task_id or row["reservation_id"] != reservation_id
-                or bound.reservation_id != reservation_id or bound.resource_group_id != reservation_id
+        if (request.operation_request_digest != record.request_digest or row["reservation_id"] != reservation_id
+                or bound.reservation_id != reservation_id or bound.resource_group_id != engineering_group_id(record.operation_id)
                 or bound.operation_id != record.operation_id
                 or allocation.identity != bound or allocation.creation_request_digest != request.resources.request_digest
                 or process.backend != DEVELOPMENT_BACKEND or process.storage != storage):
@@ -206,13 +225,13 @@ class EngineeringResources:
 
     def reserve_build(self, record, storage):
         process, backing = self._configuration()
-        reservation_id = _reservation_id(record.operation_id, process.storage)
         with UnitOfWork(self.application.control_engine) as uow:
             deadline = build_deadline(uow.connection, record)
-        self._storage_owner(self.registry.registration, backing, storage, record.task_id, record.command_id, deadline)
         profiles = import_module(runner_module + "resource_development")
-        self._reserve(process, reservation_id, record.task_id, record.command_id, record.operation_id,
-                      profiles.ENVELOPE, deadline, (_scoped_conflict_key("build-op", record.operation_id),))
+        self._reserve(process, backing, record.operation_id, profiles.ENVELOPE, deadline,
+                      (_scoped_conflict_key("build-op", record.operation_id),),
+                      storage.admission.snapshot.accounted_backing_bytes)
+        self._storage_owner(process, backing, storage)
         group = self.build(record)
         if group is None:
             raise ValueError("engineering_build_resource_binding_mismatch")
@@ -226,28 +245,3 @@ class EngineeringResources:
             if group.dispatcher.start(reservation_id).state == "active":
                 return
         raise ValueError("engineering_resource_start_unconfirmed")
-
-    @contextmanager
-    def storage_context(self):
-        registration = self.registry.registration
-        if registration is None or registration.resource_runner_id is None:
-            yield
-            return
-        context = import_module(runner_module + "resource_context")
-        if context.current_group() is not None:
-            yield
-            return
-        with UnitOfWork(self.application.control_engine) as uow:
-            rows = uow.connection.execute(select(resource_reservations).where(
-                resource_reservations.c.executor_instance_id == registration.resource_runner_id,
-            )).mappings().all()
-        live = [row for row in rows if ResourceAllocation.model_validate(row["allocation_json"]).state
-                not in {"released", "releasing"}]
-        if len(live) != 1:
-            yield
-            return
-        row = live[0]
-        request = ReserveResourcesRequest.model_validate(row["request_json"])
-        process, _ = self._configuration()
-        with context.BoundGroup(request, process, self._dispatcher(process)).context():
-            yield

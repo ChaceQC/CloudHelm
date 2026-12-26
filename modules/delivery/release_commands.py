@@ -122,7 +122,8 @@ def create_release(context, request):
         build_input_digest=record.build_input_digest, source_commit=record.fixed_inputs.candidate.candidate_commit,
         input_set=record.fixed_inputs.input_set, definition=definition, variant=build_variant(definition),
         variant_digest=request.variant_digest,
-        node_runner_id=node_runner_id, artifacts=artifacts, runtime=runtime, build_observation_id=observation.observation_id,
+        node_runner_id=node_runner_id, archive_store_id=view.content.archive_store_id,
+        artifacts=artifacts, runtime=runtime, build_observation_id=observation.observation_id,
         build_method_ref=observation.method_ref, verification_configuration=request.verification_configuration,
         verification_refs=tuple(sorted(request.verification_refs, key=lambda ref: ref.model_dump_json())))
     return write_object(context, "release", manifest.release_id, manifest)

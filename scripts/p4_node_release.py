@@ -3,12 +3,10 @@
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
-from io import BytesIO
-import json
 import os
 from secrets import token_urlsafe
-import subprocess
-import tarfile
+from shlex import quote
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -18,60 +16,39 @@ from database.uow import UnitOfWork
 from modules.delivery.deployment_application import DeliveryApplication
 from modules.delivery.remote_application import RemoteApplication
 from modules.delivery.remote_http import create_app as remote_app
+from modules.delivery.target_build import register_build_binding
+from modules.delivery.target_facts import collect_target_registration, register_target
 from modules.execution.registry import register_pool_in_uow, register_runner_in_uow
 from modules.execution.runner_application import RunnerChannelApplication
 from modules.execution.runner_auth import enroll_runner
 from modules.execution.runner_http import create_app as runner_app
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from scripts.p4_integrated import serve_https
-from scripts.p4_node_hub import exercise
+from scripts.p4_node_hub import exercise, node_target
 from scripts.p4_node_ssh import ssh, tunnel
 from scripts.p4_node_tools import check_tools, tools_directory
 from scripts.p4_release_host import runner
+from scripts.stack_node import _reserve_warmup, package
 
 
-def package(ca, token):
-    files = subprocess.check_output(["git", "ls-files", "-z", "--cached",
-        "--", "database", "modules", "packages/contracts", "services/dev-runner", "services/remote-agent",
-        "scripts", "infra/p1/reference-build", "infra/p1/p4-buildkit.apparmor", "examples/standalone-project",
-        "docs/acceptance/reference",
-        "docs/acceptance/research", "docs/acceptance/p3", "docs/implementation/reference-requirements-r1.md",
-        "pyproject.toml"], encoding="utf-8")
-    output = BytesIO()
-    with tarfile.open(fileobj=output, mode="w:gz", compresslevel=1) as archive:
-        for name in files.split("\0"):
-            if (name.endswith(".py") or name == "pyproject.toml"
-                    or name.startswith(("examples/", "infra/", "docs/", "packages/contracts/p0/official-model-prices-"))):
-                archive.add(name, recursive=False)
-        archive.add(ca, arcname="ca.crt")
-        data = token.get_secret_value().encode("ascii")
-        member = tarfile.TarInfo("credential")
-        member.size, member.mode = len(data), 0o600
-        archive.addfile(member, BytesIO(data))
-    return output.getvalue()
-
-
-def enroll(task, config, token):
+def enroll(task, config, token, target, projects):
+    builder = config.registrations[1].runner
     with UnitOfWork(task.maintenance_engine) as uow:
+        register_pool_in_uow(uow, config.registrations[0].pool)
         for entry in config.registrations:
-            register_pool_in_uow(uow, entry.pool)
             register_runner_in_uow(uow, entry.runner)
-        enroll_runner(uow, credential_id="p4-node-channel", host_resource_pool_id=entry.runner.host_resource_pool_id,
+        enroll_runner(uow, credential_id="p4-node-channel", host_resource_pool_id=builder.host_resource_pool_id,
                       token=token, expires_at=datetime.now(UTC) + timedelta(hours=2))
-    jobs = []
-    for entry in config.registrations:
-        process = entry.runner
-        backing = process.storage_owner_reservation_id is None
-        key = "p4-node-volume" if backing else "p4-node-warm"
-        request, _ = task.eng.resources._reserve(process, key, task.task_id, task.start.command_id,
-            key, process.maximum, datetime.now(UTC) + timedelta(hours=2),
-            () if backing else ("engineering-storage-" + process.storage.storage_id,))
-        jobs.append(request.model_dump(mode="json"))
-    return json.dumps(jobs).encode("utf-8")
+        proof = collect_target_registration(SimpleNamespace(read_registration=lambda: target))
+        for project in projects:
+            register_target(uow, project, proof)
+            register_build_binding(uow, project, target_id=target.target_id, installation_id=target.installation_id,
+                                   runner_id=builder.executor_instance_id, archive_store_id=builder.archive_store_id)
+    return _reserve_warmup(task.pools.normal, task.actor, projects[0], config, "p4-node").encode("utf-8")
 
 
 @contextmanager
-def independent(task, db, tools, ca, *, site=False):
+def independent(task, db, tools, ca, *, projects, site=False):
     name = "trial-" + uuid4().hex[:12]
     trial = tools + "/" + name
     # 路径太长时 containerd 会把 PostgreSQL 的 lowerdir 改成相对路径，无法核实所属设备。
@@ -87,7 +64,9 @@ def independent(task, db, tools, ca, *, site=False):
     print("独立节点目录", trial, flush=True)
     ssh(f"! getent passwd {uid} && ! getent group {uid} && cd {tools} && chgrp {uid} . && chmod 750 . && "
         f"mkdir -m 755 {trial} && tar --no-same-owner --no-same-permissions -xzf - -C {trial}", data=package(ca, token))
-    raw = ssh(f"{command} init {db.baseline.installation_id}")
+    target = node_target()
+    raw = ssh(f"{command} init {quote(db.baseline.installation_id)} p4-node {quote(target.physical_host_id)} "
+              f"{quote(target.capacity.model_dump_json())}")
     host = runner("resource_host").HostConfiguration.model_validate_json(raw)
     builder = host.registrations[1].runner
     # 节点可能已有同名配置。本轮使用独立名称，连同规则中的 peer 引用一起替换。
@@ -95,7 +74,7 @@ def independent(task, db, tools, ca, *, site=False):
     profile = f"sed 's/cloudhelm-p4-buildkit/{profile_name}/g' {trial}/infra/p1/p4-buildkit.apparmor"
     loaded = False
     try:
-        jobs = enroll(task, host, token)
+        jobs = enroll(task, host, token, target, projects)
         print(ssh(command + (" warm-site" if site else " warm"), data=jobs, timeout=2400), flush=True)
         ssh(f"{profile} | apparmor_parser -a")
         loaded = True
@@ -109,8 +88,7 @@ def independent(task, db, tools, ca, *, site=False):
             f"/usr/bin/setpriv --reuid={uid} --regid={uid} --clear-groups "
             f"{python} -X utf8 -B -u "
             f"-m services.dev-runner.runner_agent --config {state}/agent.json", data=cfg.model_dump_json().encode("utf-8"))
-        with patch.dict(os.environ, CLOUDHELM_INDEPENDENT_BUILD_RUNNER_ID=builder.executor_instance_id,
-                        CLOUDHELM_BUILD_ARTIFACT_DESTINATION="node"):
+        with patch.dict(os.environ, CLOUDHELM_TARGET_BUILD_REQUIRED="1", CLOUDHELM_BUILD_ARTIFACT_DESTINATION="node"):
             yield f"{state}/development-storage/{builder.storage.storage_id}/data/archive/artifacts"
     finally:
         for unit in (name + "-runner", name + "-host"):
@@ -149,7 +127,7 @@ def run(db, tasks, prepared):
     repairs = os.environ.get("P5_REPAIRS") == "1"
     versions = []
     with (serve_https(root / "runner-tls", runner) as address, tunnel(address[0], 58088),
-          independent(task, db, tools, address[1]) as archives):
+          independent(task, db, tools, address[1], projects=(task.project_id,)) as archives):
         for current, inputs in zip(tasks, prepared, strict=True):
             entry, ids, status, view = verify(current, inputs, None)
             review(current, entry, ids, view, versions[-1].source_commit if versions else COMMIT)

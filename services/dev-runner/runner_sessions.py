@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 
 from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, exists_at, read_regular
 from packages.contracts.p1.build_records import BuildExecutionObservation, build_artifact_record
-from packages.contracts.p1.resource_protocol import canonical_digest, match_runner
+from packages.contracts.p1.resource_protocol import engineering_reservation_id, match_runner
 from packages.contracts.p1.runner_channel import (
     RunnerBinding, RunnerBuildAcceptance, RunnerBuildInspection, RunnerBuildRef, RunnerBuildSubmission,
 )
@@ -69,8 +69,9 @@ class RunnerHost:
 def check_submission(host, submission: RunnerBuildSubmission) -> None:
     """Refuse a hand-off that is not bound to this host's registered executors and generation."""
     record, group, owner = submission.record, submission.resources, submission.storage_owner
-    expected = "engineering-resource-" + canonical_digest({
-        "key": record.operation_id, "storage": host.process.storage.model_dump(mode="json")})[7:47]
+    if submission.artifact_destination == "node" and submission.archive_store_id != host.process.archive_store_id:
+        raise ValueError("runner_archive_store_binding_mismatch")
+    expected = engineering_reservation_id(record.operation_id, host.process.storage)
     try:
         match_runner(host.process, group.resources, group.backend)
         match_runner(host.backing, owner.resources, owner.backend)
@@ -250,6 +251,7 @@ class BuildSession:
         value = RunnerBuildInspection(
             **self.reference, accepted_at=inspection.accepted_at, stop_requested_at=inspection.stop_requested_at,
             observation=observation, predecessor=inspection.predecessor,
+            archive_store_id=self.host.process.archive_store_id if node_artifacts else None,
             resource_receipt=inspection.resource_receipt, node_artifacts=node_artifacts)
         if value == self._posted and (observation is None or observation == self._registered):
             return
@@ -274,6 +276,7 @@ def discover(host: RunnerHost, storage) -> dict[str, BuildSession]:
                 read_regular(root.fd, SUBMISSION, MAX_JOURNAL_BYTES))
         if submission.record.command_id != directory.name:
             raise ProbeFailure("runner_session_journal_mismatch")
+        check_submission(host, submission)
         session = BuildSession(host, submission)
         session._registered = read_registered(storage, directory.name)
         sessions[submission.record.operation_id] = session

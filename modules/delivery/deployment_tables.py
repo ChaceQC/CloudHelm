@@ -1,7 +1,7 @@
 """Delivery-owned immutable objects, target facts and a single binding control head."""
 
 from sqlalchemy import (
-    BigInteger, CheckConstraint, Column, DateTime, ForeignKey, String, Table, UniqueConstraint, func,
+    BigInteger, CheckConstraint, Column, DateTime, ForeignKey, ForeignKeyConstraint, String, Table, UniqueConstraint, func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -34,12 +34,32 @@ delivery_targets = Table("delivery_targets", metadata,
     Column("project_id", String(160), ForeignKey("cloudhelm.projects.project_id"), primary_key=True),
     Column("target_id", String(160), primary_key=True),
     Column("installation_id", String(160), nullable=False),
+    Column("physical_host_id", String(160), nullable=False, index=True),
     Column("registration_json", JSONB, nullable=False),
     Column("digest", String(71), nullable=False),
     Column("executor_reconciliation", JSONB),
     CheckConstraint("octet_length(registration_json::text) <= 16384", name="bounded_registration"),
     CheckConstraint("jsonb_typeof(executor_reconciliation) = 'object' "
                     "AND octet_length(executor_reconciliation::text) <= 4096", name="bounded_executor_reconciliation"),
+)
+
+# 每个库只允许登记的 Runner 写入。项目绑定中的安装是该库的只读方。
+delivery_archive_stores = Table("delivery_archive_stores", metadata,
+    Column("archive_store_id", String(160), primary_key=True),
+    Column("physical_host_id", String(160), ForeignKey("cloudhelm.resource_pools.physical_host_id"), nullable=False),
+    Column("runner_id", String(160), ForeignKey("cloudhelm.resource_runners.executor_instance_id"), nullable=False,
+           unique=True),
+)
+
+project_build_bindings = Table("project_build_bindings", metadata,
+    Column("project_id", String(160), primary_key=True),
+    Column("installation_id", String(160), primary_key=True),
+    Column("platform", String(32), primary_key=True),
+    Column("target_id", String(160), nullable=False),
+    Column("runner_id", String(160), ForeignKey("cloudhelm.resource_runners.executor_instance_id"), nullable=False),
+    Column("archive_store_id", String(160), ForeignKey("cloudhelm.delivery_archive_stores.archive_store_id")),
+    ForeignKeyConstraint(["project_id", "target_id"],
+                         ["cloudhelm.delivery_targets.project_id", "cloudhelm.delivery_targets.target_id"]),
 )
 
 environment_bindings = Table("environment_bindings", metadata,

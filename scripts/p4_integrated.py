@@ -34,6 +34,7 @@ from modules.delivery.remote_http import create_app
 from modules.delivery.ssh_executor_switch import require_idle_ledger
 from modules.delivery.target_facts import collect_target_registration, register_target
 from modules.identity.bootstrap import IdentityMaintenance
+from modules.platform_paths import observed_host_id
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from packages.contracts.p1.cancel_contracts import CancelDeploymentRequest
 from packages.contracts.p1.delivery_requests import (
@@ -96,6 +97,7 @@ class TargetBackend(local._LocalBackend):
         facts = local.archives.prepare(self.channel, self.docker, deployment, directory,
             check_resources=lambda: self.resources.verify(deployment.plan.configuration.resources),
             node_root=os.environ.get("CLOUDHELM_NODE_ARTIFACT_ROOT"),
+            archive_store_id=os.environ.get("CLOUDHELM_ARCHIVE_STORE_ID"),
             previous_completion=self.previous_completion(deployment),
             work_deadline=time.monotonic() + step.max_runtime_seconds)
         receipts.record_completed(deployment, directory, facts)
@@ -317,11 +319,15 @@ def revoke(root, maintenance, agent, delivery, actor, binding, config, release):
     print("用有效会话完成两项应用恢复，保留迁移", *facts, flush=True)
 
 
-def provision(root, maintenance_engine, delivery, actor, manifest, *, identity="oci_manifest"):
+def trial_target(physical_host_id, identity):
+    uid = uuid4().hex
+    return TARGET.model_copy(update={"installation_id": uid, "target_id": "target-" + uid,
+        "executor_instance": "remote-" + uid, "docker_identity_kind": identity, "physical_host_id": physical_host_id})
+
+
+def provision(root, maintenance_engine, delivery, actor, manifest, *, target):
     root.mkdir(mode=0o700)
-    project, uid = manifest.project_id, uuid4().hex
-    target = TARGET.model_copy(update={"installation_id": uid, "target_id": "target-" + uid,
-                                      "executor_instance": "remote-" + uid, "docker_identity_kind": identity})
+    project, uid = manifest.project_id, target.installation_id
     token = SecretStr("chra1_" + token_urlsafe(32))
     write_private_file(root / "credential", token.get_secret_value())
     with UnitOfWork(maintenance_engine) as uow:
@@ -344,7 +350,8 @@ def provision(root, maintenance_engine, delivery, actor, manifest, *, identity="
 
 @contextmanager
 def environment(root, address, maintenance_engine, delivery, actor, manifest):
-    target, binding, config = provision(root, maintenance_engine, delivery, actor, manifest)
+    target, binding, config = provision(root, maintenance_engine, delivery, actor, manifest,
+                                        target=trial_target(observed_host_id(), "oci_manifest"))
     uid = target.installation_id
     group = SimpleNamespace(unit="p4" + uid + ".slice", socket="/var/run/docker.sock", binding=uid)
     docker = local._RunnerDocker(root / "docker", group)

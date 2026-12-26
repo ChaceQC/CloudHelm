@@ -10,7 +10,7 @@ from sqlalchemy import insert, select
 
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import read_task
+from modules.execution.operation_index import read_operation
 from modules.delivery.runner_dispatch import dispatch_submission, node_executor, read_dispatch
 from modules.execution.application import read_reservation
 from modules.execution.commands import reserve_in_uow
@@ -31,6 +31,7 @@ def node_runner(connection, build) -> RunnerRegistration | None:
         resource_runners.c.executor_instance_id == executor.executor_instance_id))
     process = RunnerRegistration.model_validate(registration)
     if (process.resource_generation != executor.resource_generation
+            or process.archive_store_id != build.content.archive_store_id
             or process.hub_incarnation != executor.hub_incarnation
             or process.host_resource_pool_id != executor.host_resource_pool_id
             or process.recipe_digest != executor.resource_group_digest):
@@ -97,24 +98,24 @@ def recover_node_check(resources, run, progress):
 
 
 class NodeChecks:
-    def __init__(self, resources, process, build, run_id, *, task_id, command_id,
+    def __init__(self, resources, process, build, run_id, *, operation_id,
                  candidate=None, asset_digest=None, configuration=None):
         engineering = import_module("services.hub-worker.engineering_resources")
-        key = ("candidate-verification-" if candidate else "release-validation:") + run_id
-        reservation = engineering._reservation_id(key, process.storage)
+        reservation = engineering._reservation_id(operation_id, process.storage)
         self.application = resources.application
-        self.task_id, self.command_id = task_id, command_id
         self.receipt = None
         self.failed = False
         with UnitOfWork(self.application.control_engine) as uow:
-            task = read_task(uow.connection, task_id)
+            operation = read_operation(uow.connection, operation_id, project_id=build.record.project_id)
+            if operation is None or operation["command_id"] != run_id:
+                raise TaskBoundaryError("runner_check_operation_mismatch")
             owner = read_reservation(uow, process.storage_owner_reservation_id)
             if owner["allocation_json"]["state"] not in {"active", "releasing"}:
                 raise TaskBoundaryError("engineering_backing_ownership_unconfirmed")
         deadline = datetime.now(UTC) + timedelta(hours=2 if candidate else 1)
         envelope = import_module("services.dev-runner.resource_development").ENVELOPE
         self.request = resources.reservation_request(
-            process, reservation, task, reservation, envelope, deadline, (f"node-check-{reservation}",),
+            process, reservation, operation, envelope, deadline, (f"node-check-{reservation}",),
         )
         self.first = NodeCheckJob(
             resources=self.request,
@@ -155,8 +156,8 @@ class NodeChecks:
             if job is self.first:
                 if len(NodeCheckPoll(job=job).model_dump_json().encode("utf-8")) > MAX_MESSAGE_BYTES:
                     raise TaskBoundaryError("runner_message_too_large")
-                actor = actor_for_command(uow, self.command_id)
-                reserve_in_uow(uow, actor, self.task_id, self.request, idempotency_key=step.reservation_id)
+                actor = actor_for_command(uow, step.run_id)
+                reserve_in_uow(uow, actor, self.request, idempotency_key=step.reservation_id)
             uow.connection.execute(insert(steps).values(
                 reservation_id=step.reservation_id, run_id=step.run_id,
                 step_key=step.key, job_json=job.model_dump(mode="json"),

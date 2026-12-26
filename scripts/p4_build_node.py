@@ -8,10 +8,13 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from modules.execution.docker_endpoint import use_socket
+from modules.platform_paths import observed_host_id
+from packages.contracts.p0.resource_contracts import ResourceVector
 from packages.contracts.p1.development_storage import DevelopmentStorageRef
-from packages.contracts.p1.resource_protocol import ReserveResourcesRequest
+from packages.contracts.p1.resource_protocol import STORAGE_BACKEND, ReserveResourcesRequest
 from packages.contracts.p1.runner_channel import RunnerBinding
 from scripts.p4_release_host import failure, registration, runner
 
@@ -23,7 +26,10 @@ HOST = runner("resource_host")
 MAINTENANCE = runner("development_storage_maintenance")
 
 
-def initialize(installation, prefix="p4-node"):
+def initialize(installation, prefix, expected_host, target_capacity):
+    if observed_host_id() != expected_host:
+        raise ValueError("target_build_host_mismatch")
+    capacity = ResourceVector.model_validate_json(target_capacity)
     STATE.mkdir(mode=0o700)
     os.chown(STATE, UID, UID)
     size = 9 * 1024**3
@@ -32,7 +38,8 @@ def initialize(installation, prefix="p4-node"):
     disk = MAINTENANCE.create_instance(size, managed_docker=True)
     reference = DevelopmentStorageRef.model_validate(disk["references"]["workspace"])
     try:
-        host, _ = registration(installation, reference, size, prefix=prefix, capacity_before=capacity_before)
+        host, _ = registration(installation, reference, size, prefix=prefix, capacity_before=capacity_before,
+                               archive_store_id="archive-" + uuid4().hex, target_capacity=capacity)
         HOST.initialize(host)
         body = host.model_dump_json()
         (ROOT / "host.json").write_text(body, encoding="utf-8")
@@ -100,7 +107,8 @@ def warm(runners, hub, *, site=False):
 
 
 def cleanup(runners, hub):
-    owner = runners["p4-node-storage"]
+    owner, = (entry for entry in runners.values() if entry.registration.backend == STORAGE_BACKEND)
+    owner_id = owner.registration.executor_instance_id
     storage_id = owner.registration.storage.storage_id
     archive = STATE / "development-storage" / storage_id / "data/archive"
     for result in (archive / "build-operations").glob("*/*.json"):
@@ -121,7 +129,8 @@ def cleanup(runners, hub):
             print("构建失败分类", "build-operation-" + result.parent.name, result.name, category)
     with owner.ledger.locked() as db:
         records = [receipt for _, receipt in owner.ledger.records(db)]
-    for receipt in sorted(records, key=lambda item: item.identity.executor_instance_id):
+    # 进程全部停止后才能回收工作盘，顺序与 Runner 的名字无关。
+    for receipt in sorted(records, key=lambda item: item.identity.executor_instance_id == owner_id):
         key = receipt.identity.reservation_id
         if receipt.state in {"closed_unstarted", "unknown"}:
             reasons = ("local_admission_rejected", "start_gate_closed", "start_unconfirmed",
@@ -137,8 +146,7 @@ def cleanup(runners, hub):
         assert allocation.state == "released", "resource_stop_unconfirmed"
         print("节点释放", key, allocation.state)
     if (STATE / "development-storage" / storage_id).exists():
-        assert not any(item.process_binding and item.identity.executor_instance_id == "p4-node-storage"
-                       for item in records)
+        assert not any(item.process_binding and item.identity.executor_instance_id == owner_id for item in records)
         MAINTENANCE.change_fixture(storage_id, "remove")
 
 

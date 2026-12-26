@@ -12,6 +12,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import MAX_REVISION, check_ordinary_progress, read_task, task_resource
 from modules.collaboration.tables import work_items
 from modules.collaboration.work_item_mutations import create_workspace_work_item, start_workspace_operation
+from modules.execution.operation_index import register_operation
 from modules.sync.events import append_event
 from modules.workspaces.operations import (
     OPERATION_SCHEMA, REQUEST_SCHEMAS, WorkspaceError, WorkspaceOperationIntent, current_engineering_input,
@@ -173,10 +174,17 @@ def _accept(context, request, workspace, item, runtime_scope_for, has_enqueue):
     )
     result = provisional.model_copy(update={"request_digest": operation_request_digest(value)})
     value = WorkspaceOperationIntent.model_validate({**value.model_dump(mode="python"), "result": result})
+    event_id = "workspace-intent-" + result.command_id
+    register_operation(
+        context.uow.connection, operation_id=operation_id, project_id=binding.project_id, kind="workspace",
+        owner_kind="task", owner_id=binding.task_id, task_id=binding.task_id, record_id=event_id,
+        command_id=result.command_id, request_digest=result.request_digest, authorization_action=context.envelope.action,
+        input_version=str(result.input_validity_revision), control_revision=result.control_revision,
+    )
     append_event(context.uow.connection, command_id=context.envelope.command_id, project_id=binding.project_id,
                  aggregate_kind="workspace", aggregate_id=binding.workspace_id,
                  aggregate_version=binding.workspace_revision, event_type="workspace.operation_accepted",
-                 schema_version=OPERATION_SCHEMA, event_id="workspace-intent-" + result.command_id, payload=value)
+                 schema_version=OPERATION_SCHEMA, event_id=event_id, payload=value)
     return result, 202
 
 

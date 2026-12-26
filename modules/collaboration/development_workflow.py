@@ -17,7 +17,6 @@ from modules.collaboration.agent_start import AUTO_CONTINUE_REASONS, agent_start
 from modules.collaboration.agent_waits import has_open_agent_wait, resume_task_waits_in_uow
 from modules.collaboration.autopilot import admit_task, enqueue_autopilot, has_active_handoff, task_app, task_is_current
 from modules.collaboration.tables import tasks, work_items
-from modules.operations.investigation_tables import incident_investigations
 from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome, register_autopilot_handler
 from modules.workspaces.operations import read_workspace_operation
 from packages.contracts.p1.workspace_candidates import CandidateFreezeReceipt
@@ -239,7 +238,7 @@ def _continue_agent_run(
 
 
 def enqueue_after_agent_run_in_uow(uow, client, task, run, role, state, reason) -> None:
-    if task["state"] != "active" or task["is_internal"] or role not in {"developer", "coordinator"}:
+    if task["state"] != "active" or role not in {"developer", "coordinator"}:
         return
     # 用户可能在旧 Run 写入中断结果前点了恢复。此时恢复流程看见活跃 Run，需等它退出后再派发。
     resumed = state == "interrupted" and reason == "task_paused"
@@ -307,7 +306,7 @@ def enqueue_candidate_progress_in_uow(uow, client, operation_id: str, registrati
     task = uow.connection.execute(select(tasks).where(
         tasks.c.task_id == task_id, tasks.c.deleted_at.is_(None),
     )).mappings().one_or_none()
-    if (task is None or task["is_internal"] or task["state"] != "active"
+    if (task is None or task["state"] != "active"
             or task["ordinary_progress_closed"] or task["cancel_requested_at"] is not None
             or task["input_status"] != "valid"):
         return None
@@ -485,11 +484,6 @@ def handle_resume_progress(ctx: AutopilotContext) -> AutopilotOutcome:
         )).mappings().one_or_none()
         if not task_is_current(task, ctx):
             return AutopilotOutcome("completed", "task_not_current")
-        is_investigation = uow.connection.scalar(select(incident_investigations.c.incident_id).where(
-            incident_investigations.c.task_id == ctx.subject_id,
-        ).limit(1)) is not None
-        if is_investigation:
-            return AutopilotOutcome("failed", "task_not_autopilot_eligible")
         if has_active_handoff(uow.connection, ctx.subject_id):
             return AutopilotOutcome("waiting_user", "workspace_handoff_active")
         if ctx.recovering:

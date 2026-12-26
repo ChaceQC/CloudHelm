@@ -49,11 +49,12 @@ def _operations(connection):
 def _agents(connection, workflows):
     session, run, task = agent_sessions.c, agent_runs.c, tasks.c
     sessions = _rows(connection, select(
-        session.session_id, session.task_id, session.state, session.version, task.state.label("task_state"),
+        session.session_id, session.task_id, session.work_item_id, session.analysis_id, session.incident_id,
+        session.state, session.version, task.state.label("task_state"),
         task.control_revision, task.input_validity_revision, run.run_id, run.state.label("run_state"),
-        run.workflow_id, run.request_count, (task.ordinary_progress_closed | task.deleted_at.is_not(None)
+        run.workflow_id, run.request_count, (task.ordinary_progress_closed.is_(True) | task.deleted_at.is_not(None)
             | session.deleted_at.is_not(None) | run.cancel_requested_at.is_not(None)).label("closed"),
-    ).select_from(agent_sessions.join(tasks).outerjoin(agent_runs, (run.session_id == session.session_id)
+    ).select_from(agent_sessions.outerjoin(tasks).outerjoin(agent_runs, (run.session_id == session.session_id)
         & run.state.in_(("queued", "running")))).where(
         session.deleted_at.is_(None) | run.run_id.is_not(None),
     ).order_by(session.session_id))
@@ -63,7 +64,8 @@ def _agents(connection, workflows):
     for row in sessions:
         if row["run_id"] is None and row["state"] not in {"queued", "running"}:
             continue
-        if (row["state"] != "queued" or row["run_state"] != "queued" or row["task_state"] != "active"
+        if (row["state"] != "queued" or row["run_state"] != "queued"
+                or (row["task_id"] and row["task_state"] != "active")
                 or row["closed"] or row["request_count"] or queued.get(row["workflow_id"]) != row["run_id"]):
             unresolved.append(row["session_id"])
     wait, condition = agent_operation_waits.c, task_wait_conditions.c

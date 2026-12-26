@@ -28,6 +28,20 @@ def canonical_digest(value: dict) -> str:
     return "sha256:" + hashlib.sha256(rfc8785.dumps(value)).hexdigest()
 
 
+def engineering_group_id(operation_id: str) -> str:
+    return "engineering-group-" + canonical_digest({"operation_id": operation_id})[7:47]
+
+
+def engineering_reservation_id(operation_id: str, storage: DevelopmentStorageRef) -> str:
+    return "engineering-resource-" + canonical_digest({
+        "key": operation_id, "storage": storage.model_dump(mode="json"),
+    })[7:47]
+
+
+def storage_operation_id(reservation_id: str) -> str:
+    return "storage-operation-" + canonical_digest({"reservation_id": reservation_id})[7:47]
+
+
 def resource_request_digest(request: ResourceRequest) -> str:
     return canonical_digest(request.model_dump(mode="json", exclude={"request_digest"}))
 
@@ -48,9 +62,12 @@ class RunnerRegistration(Contract):
     recipe_digest: Digest
     storage: DevelopmentStorageRef | None = None
     storage_owner_reservation_id: Identifier | None = None
+    archive_store_id: Identifier | None = None
 
     @model_validator(mode="after")
     def storage_binding(self) -> Self:
+        if self.archive_store_id is not None and self.backend != DEVELOPMENT_BACKEND:
+            raise ValueError("archive_store_requires_development_runner")
         if self.backend != BACKEND:
             if self.protocol_revision != LIFECYCLE_PROTOCOL or self.storage is None or self.storage.purpose != "workspace":
                 raise ValueError("resource_development_requires_r2_storage_binding")
@@ -76,9 +93,7 @@ class PoolRegistration(Contract):
 
 class ReserveResourcesRequest(Contract):
     protocol_revision: Literal[PROTOCOL, LIFECYCLE_PROTOCOL] = PROTOCOL
-    expected_version: Revision
-    expected_control_revision: Revision
-    expected_input_validity_revision: Revision
+    operation_request_digest: Digest
     expires_at_utc: AwareDatetime
     resources: ResourceRequest
     backend: Backend = BACKEND
@@ -102,7 +117,7 @@ class ReserveResourcesRequest(Contract):
 
 class ReservationResult(Contract):
     command_id: Identifier
-    task_id: Identifier
+    operation_id: Identifier
     allocation: ResourceAllocation
 
 

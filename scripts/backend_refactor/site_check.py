@@ -19,7 +19,7 @@ from modules.delivery.preauthorization import environment_authorization
 from modules.projects.delivery_progress import delivery_progress
 from packages.contracts.p1.preauthorization import SetEnvironmentAuthorization
 from packages.contracts.p1.remote_delivery import RemoteObservationRequest, RemotePoll
-from scripts.backend_refactor.authorization_check import _plans, _project, _worker
+from scripts.backend_refactor.authorization_check import SITE_QUOTA, _plans, _project, _worker
 from scripts.backend_refactor.task_fixture import PROJECT
 from scripts.p1 import check_phase3_universal as phase3
 from scripts.p4_sessions_fixture import isolated_hub, services
@@ -75,6 +75,11 @@ def _run_node(root, remote, staging, images, tags):
         assert result == "succeeded", [(r["step_id"], r["status"], r["reason_code"]) for r in results]
         health = results[-1]
         assert health["step_id"] == "health_verify" and health["health_samples"] >= 2
+        assert deployment.plan.configuration.resources == SITE_QUOTA
+        limits = docker.inspect(deployment.plan.binding.namespace + "-site")["HostConfig"]
+        assert 0 < limits["Memory"] <= SITE_QUOTA.memory_mib * 1024**2
+        assert 0 < limits["NanoCpus"] <= SITE_QUOTA.cpu_millicores * 1_000_000
+        assert 0 < limits["PidsLimit"] <= SITE_QUOTA.pids
         port, = backend.loopback.active_ports(staging[0])
         with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as client:
             client.request("GET", "/")
@@ -99,6 +104,10 @@ def main():
                     _run_node(Path(path), remote, staging, images, tags)
                     view = delivery_progress(hub.api.control, hub.actor, PROJECT, delivery_id)
                     deployed, pending = view.deployments
+                    target = next(item for item in app.list_targets(hub.actor, PROJECT).items
+                                  if item.installation_id == staging[1].installation_id)
+                    assert target.allocated_capacity == SITE_QUOTA and target.available_capacity == SITE_QUOTA
+                    print("站点占用 500 毫核、256 MiB、1 GiB 磁盘配额和 64 个进程名额，安装还剩一半额度。")
                     assert deployed.state == "succeeded" and deployed.operation_id == approved.operation_id
                     assert pending.state == "approval_pending" and pending.operation_id is None
                     _, target, token = production

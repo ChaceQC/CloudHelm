@@ -254,10 +254,6 @@ def _start_hub(cfg: StackConfig, paths: dict[str, Path], db_action: str, db_stat
         common_runtime_env["CLOUDHELM_REMOTE_PORT"] = str(cfg.remote_port)
         common_runtime_env.setdefault("CLOUDHELM_TARGET_BUILD_REQUIRED", "1")
         common_runtime_env.setdefault("CLOUDHELM_BUILD_ARTIFACT_DESTINATION", "node")
-        # 只读取当前实例登记的目标机，不能继承外层 shell 或其他项目的 Runner。
-        binding_file = cfg.instance_dir / "target-build.json"
-        binding = json.loads(binding_file.read_text(encoding="utf-8")) if binding_file.exists() else {}
-        common_runtime_env["CLOUDHELM_INDEPENDENT_BUILD_RUNNER_ID"] = binding.get("runner_id", "")
 
     # 3. L3 Remote HTTPS channel (start before Hub Worker so automatic readiness checks see the port immediately)
     l3_remote_channel: dict[str, Any] | None = None
@@ -299,7 +295,7 @@ def _start_hub(cfg: StackConfig, paths: dict[str, Path], db_action: str, db_stat
             "ca_cert": tls_info["ca_cert"],
             "san": tls_info["san"],
             "artifact_root": str(cfg.artifact_dir),
-            "target_build": binding or "尚未接入目标机 Runner，新构建将暂停。",
+            "target_build": "构建前按项目、目标安装和平台查询 Hub 中登记的 Runner。",
             "log": str(remote_log),
         }
 

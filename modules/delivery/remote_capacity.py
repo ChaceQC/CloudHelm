@@ -1,14 +1,16 @@
-"""目标机多环境容量统计与原子预留（包含未结束替换的新旧配置最大值与已保留磁盘）。"""
+"""同一宿主上的部署和 Runner 共用整机容量，每个安装还要遵守自己的配额。"""
 
-import hashlib
-
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_store import read_object
-from modules.delivery.deployment_tables import deployment_closeouts, environment_bindings, environment_revisions
-from packages.contracts.p0.resource_contracts import ResourceVector, vector_max, vector_sum
+from modules.delivery.deployment_tables import (
+    delivery_targets, deployment_closeouts, environment_bindings, environment_revisions, target_observations,
+)
+from modules.execution.tables import live_in_pool, resource_pools, resource_reservations
+from packages.contracts.p0.resource_contracts import ResourceVector, vector_max, vector_sum, verified_host_capacity
 from packages.contracts.p1.delivery_records import TargetRegistration
+from packages.contracts.p1.resource_protocol import PoolRegistration
 
 
 def _binding_occupied_resources(connection, row) -> ResourceVector:
@@ -26,47 +28,48 @@ def _binding_occupied_resources(connection, row) -> ResourceVector:
     for operation in retained:
         closeout = read_object(connection, row["project_id"], "closeout", operation).value
         previous = vector_max(previous, closeout.retained_resources)
-    # 存在未结束的替换操作时，保守按旧版本与新版本的逐项最大值计费。
+    # 同一环境在原资源组内替换。部分更新后恢复时，各服务可能仍沿用不同的旧配置。
     if row["active_operation_id"]:
         active_plan_id = connection.scalar(select(environment_revisions.c.plan_id).where(
             environment_revisions.c.operation_id == row["active_operation_id"],
         ))
-        if active_plan_id is not None:
-            active_plan = read_object(connection, row["project_id"], "plan", active_plan_id).value
-            previous = vector_max(previous, active_plan.configuration.resources)
-            if active_plan.expected_state.config_revision_id:
-                old = read_object(
-                    connection,
-                    row["project_id"],
-                    "configuration",
-                    active_plan.expected_state.config_revision_id,
-                ).value.resources
-                previous = vector_max(previous, old)
+        if active_plan_id is None:
+            raise TaskBoundaryError("resource_environment_or_unknown_occupancy_unverified")
+        active_plan = read_object(connection, row["project_id"], "plan", active_plan_id).value
+        previous = vector_max(previous, active_plan.configuration.resources)
+        state = active_plan.expected_state
+        old_configs = {state.config_revision_id, *(service.config_revision_id for service in state.services.values())}
+        for revision in old_configs - {None, row["config_revision_id"]}:
+            old = read_object(connection, row["project_id"], "configuration", revision).value.resources
+            previous = vector_max(previous, old)
     return previous
 
 
-def _installation_bindings(connection, installation_id: str):
-    rows = connection.execute(select(environment_bindings).where(
-        environment_bindings.c.value_json["installation_id"].astext == installation_id,
-    ).limit(65)).mappings().all()
-    if len(rows) > 64:
-        raise TaskBoundaryError("remote_target_capacity_scope_exceeded")
-    return rows
-
-
-def occupied_target_capacity(
-    connection,
-    *,
-    target: TargetRegistration,
-    exclude_binding_id: str | None = None,
-) -> ResourceVector:
-    """只读统计同一 installation_id 下除 exclude_binding_id 外所有活跃或保留环境的已占资源总和。"""
-    occupied = [
-        _binding_occupied_resources(connection, row)
-        for row in _installation_bindings(connection, target.installation_id)
-        if exclude_binding_id is None or row["binding_id"] != exclude_binding_id
-    ]
-    return vector_sum(tuple(occupied)) if occupied else ResourceVector()
+def deployed_on_host(connection, physical_host_id, *, exclude_binding_id=None, plan=None) -> dict[str, ResourceVector]:
+    """一个安装可供多个项目使用。按环境逐个相加，每个安装只统计一次。"""
+    targets = delivery_targets.c
+    installations = select(targets.installation_id).where(targets.physical_host_id == physical_host_id)
+    observed = target_observations.c
+    unknown = select(observed.value_json["state"]["unregistered_resources"]).where(
+        observed.binding_id == environment_bindings.c.binding_id,
+    ).order_by(observed.observed_at.desc(), observed.observation_id.desc()).limit(1).scalar_subquery()
+    rows = connection.execute(select(environment_bindings, unknown.label("unknown")).where(
+        environment_bindings.c.value_json["installation_id"].astext.in_(installations),
+    )).mappings()
+    occupied = {}
+    for row in rows:
+        if any(item.startswith("unregistered-") for item in row["unknown"] or ()):
+            raise TaskBoundaryError("resource_environment_or_unknown_occupancy_unverified")
+        if row["binding_id"] == exclude_binding_id:
+            continue
+        groups = occupied.setdefault(row["value_json"]["installation_id"], [])
+        if len(groups) >= 64:
+            raise TaskBoundaryError("remote_target_capacity_scope_exceeded")
+        previous = _binding_occupied_resources(connection, row)
+        if plan is not None and row["binding_id"] == plan.binding.binding_id:
+            previous = vector_max(previous, plan.configuration.resources)
+        groups.append(previous)
+    return {key: vector_sum(tuple(groups)) for key, groups in occupied.items()}
 
 
 def remaining_target_capacity(
@@ -75,32 +78,41 @@ def remaining_target_capacity(
     target: TargetRegistration,
     exclude_binding_id: str | None = None,
 ) -> ResourceVector:
-    """只读查询目标节点扣除其他活跃/保留环境占用后的剩余可用容量。"""
-    occupied = occupied_target_capacity(
-        connection,
-        target=target,
-        exclude_binding_id=exclude_binding_id,
-    )
-    return ResourceVector(**{
-        name: max(0, getattr(target.capacity, name) - getattr(occupied, name))
-        for name in ResourceVector.model_fields
-    })
+    """编辑当前环境时可复用本组的额度，其他环境和 Runner 的占用仍需扣除。"""
+    return target_capacity(connection, target, exclude_binding_id=exclude_binding_id)[1]
 
 
 def reserve_target_capacity(connection, plan, target):
-    key = int.from_bytes(
-        hashlib.sha256(("cloudhelm:delivery-capacity:" + target.installation_id).encode("utf-8")).digest()[:8],
-        "big",
-        signed=True,
+    """取得与 Runner 相同的行锁，调用方在本事务内用 begin_deployment 登记占用。"""
+    target_capacity(connection, target, plan=plan)
+
+
+def target_capacity(connection, target, *, exclude_binding_id=None, plan=None) -> tuple[ResourceVector, ResourceVector]:
+    """返回本安装已占资源和可分配余量。申请步骤许可时把本次计划计入占用。"""
+    query = select(resource_pools.c.registration_json).where(
+        resource_pools.c.physical_host_id == target.physical_host_id,
     )
-    connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
-    rows = _installation_bindings(connection, target.installation_id)
-    occupied = []
-    for row in rows:
-        previous = _binding_occupied_resources(connection, row)
-        if row["binding_id"] == plan.binding.binding_id:
-            previous = vector_max(previous, plan.configuration.resources)
-        occupied.append(previous)
-    total = vector_sum(tuple(occupied)) if occupied else ResourceVector()
-    if any(getattr(total, name) > getattr(target.capacity, name) for name in ResourceVector.model_fields):
+    registration = connection.scalar(query.with_for_update() if plan is not None else query)
+    if registration is None:
+        raise TaskBoundaryError("resource_pool_not_registered")
+    pool = PoolRegistration.model_validate(registration).pool
+    try:
+        capacity = verified_host_capacity(pool)
+    except ValueError as error:
+        raise TaskBoundaryError(str(error)) from None
+
+    occupied = deployed_on_host(connection, pool.physical_host_id, exclude_binding_id=exclude_binding_id, plan=plan)
+    local = occupied.get(target.installation_id, ResourceVector())
+    runners = connection.scalars(select(resource_reservations.c.allocation_json["accounted_vector"]).where(
+        live_in_pool(pool.host_resource_pool_id),
+    ))
+    total = vector_sum((*occupied.values(), pool.unknown_occupancy_upper_bound,
+                        *(ResourceVector.model_validate(value) for value in runners)))
+    remaining = {
+        name: min(getattr(target.capacity, name) - getattr(local, name),
+                  getattr(capacity, name) - getattr(total, name))
+        for name in ResourceVector.model_fields
+    }
+    if plan is not None and any(value < 0 for value in remaining.values()):
         raise TaskBoundaryError("remote_target_capacity_unavailable")
+    return local, ResourceVector(**{name: max(0, value) for name, value in remaining.items()})

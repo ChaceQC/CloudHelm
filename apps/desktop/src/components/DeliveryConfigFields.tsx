@@ -1,17 +1,16 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { codeOf } from "../api";
 import { formatBytes, formatRelativeTime, shortenId } from "../lib/format";
 import { useHubTime } from "../lib/hubTime";
 import type {
   DeliverySummaryItem, EnvironmentConfigFileRef, EnvironmentConfigFileView,
-  EnvironmentSecretView, EnvironmentView, Json, ReleaseListItem, ResourceVector,
+  EnvironmentSecretView, EnvironmentView, ReleaseListItem, ResourceVector,
   TargetListItemView, Task,
 } from "../types";
 import type { Hub } from "../useHub";
+import { DeploymentResourceFields } from "./DeploymentResourceFields";
 import { bytesToBase64 } from "./EnvironmentSecretsPanel";
 import { Callout, ErrorNotice, StatusBadge } from "./Primitives";
-
-const BYTES_PER_GIB = 1024 * 1024 * 1024;
 
 export type ParamSlotSpec = {
   services: string[];
@@ -49,11 +48,6 @@ function slotHint(slot: ParamSlotSpec): string {
   if (slot.allowed_schemes?.length) parts.push(slot.allowed_schemes.join("/"));
   if (slot.default != null) parts.push(`默认 ${slot.default}`);
   return parts.join(" · ");
-}
-
-function formatNum(value: number, digits = 2): string {
-  if (!Number.isFinite(value)) return "";
-  return value.toFixed(digits).replace(/\.?0+$/, "");
 }
 
 function formatReleaseOption(
@@ -105,7 +99,6 @@ export function DeliveryConfigFields({
   setConfigFileValues,
   resources,
   setResources,
-  capacity,
   current,
   refresh,
   onInputsCreated,
@@ -125,7 +118,7 @@ export function DeliveryConfigFields({
   setExpectedCfgRev?: (v: string) => void;
   configRevId?: string;
   setConfigRevId?: (v: string) => void;
-  envDetail: Json | null;
+  envDetail: EnvironmentView | null;
   paramContract: Record<string, ParamSlotSpec>;
   secretContract: Record<string, SecretSlotSpec>;
   configFileContract: Record<string, ConfigFileSlotSpec>;
@@ -138,8 +131,7 @@ export function DeliveryConfigFields({
   configFileValues: Record<string, EnvironmentConfigFileRef>;
   setConfigFileValues: React.Dispatch<React.SetStateAction<Record<string, EnvironmentConfigFileRef>>>;
   resources: ResourceVector | null;
-  setResources: React.Dispatch<React.SetStateAction<ResourceVector | null>>;
-  capacity?: ResourceVector;
+  setResources: (value: ResourceVector | null) => void;
   current: boolean;
   refresh: () => void;
   onInputsCreated: () => void;
@@ -155,13 +147,6 @@ export function DeliveryConfigFields({
   const [quickError, setQuickError] = useState("");
   const [quickFileWarning, setQuickFileWarning] = useState("");
 
-  // 资源配额文本草稿（单位：核 / GiB / GiB / PIDs），避免键入小数时跳变。
-  const [cpuText, setCpuText] = useState("");
-  const [memGibText, setMemGibText] = useState("");
-  const [diskGibText, setDiskGibText] = useState("");
-  const [pidsText, setPidsText] = useState("");
-  const [quotaSyncKey, setQuotaSyncKey] = useState("");
-
   const nowMs = useHubTime(60_000);
   const envDetailMap = useMemo(
     () => new Map(envDetails.map(item => [item.object_id, item])),
@@ -175,29 +160,6 @@ export function DeliveryConfigFields({
     () => new Map<string, string>((hub.tasks ?? []).map((t: Task) => [t.task_id, t.declaration.title])),
     [hub.tasks],
   );
-
-  const syncDraftsFrom = (vec: ResourceVector) => {
-    setCpuText(formatNum(vec.cpu_millicores / 1000, 2));
-    setMemGibText(formatNum(vec.memory_mib / 1024, 2));
-    setDiskGibText(formatNum(vec.disk_bytes / BYTES_PER_GIB, 2));
-    setPidsText(String(vec.pids));
-  };
-
-  useEffect(() => {
-    if (!resources) {
-      setCpuText("");
-      setMemGibText("");
-      setDiskGibText("");
-      setPidsText("");
-      setQuotaSyncKey("");
-      return;
-    }
-    const nextKey = `${bindingId}:${capacity?.cpu_millicores ?? ""}:${capacity?.memory_mib ?? ""}:${capacity?.disk_bytes ?? ""}`;
-    if (nextKey !== quotaSyncKey) {
-      syncDraftsFrom(resources);
-      setQuotaSyncKey(nextKey);
-    }
-  }, [resources, bindingId, capacity, quotaSyncKey]);
 
   const activeSecrets = hubSecrets.filter(item => !item.revoked_at);
   const basePath = bindingId
@@ -252,15 +214,6 @@ export function DeliveryConfigFields({
     }
   };
 
-  const applyPresetResources = (next: ResourceVector) => {
-    setResources(next);
-    syncDraftsFrom(next);
-  };
-
-  const capCores = capacity ? formatNum(capacity.cpu_millicores / 1000, 2) : null;
-  const capMemGib = capacity ? formatNum(capacity.memory_mib / 1024, 2) : null;
-  const capDiskGib = capacity ? formatNum(capacity.disk_bytes / BYTES_PER_GIB, 2) : null;
-
   return (
     <>
       <div className="ch-form-row">
@@ -311,157 +264,16 @@ export function DeliveryConfigFields({
         </div>
       )}
 
-      <div className="ch-card-subtle">
-        <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
-          <strong>环境资源配额</strong>
-          <div className="ch-btn-group">
-            {capacity && (
-              <>
-                <button
-                  className="ch-btn ch-btn-sm"
-                  type="button"
-                  onClick={() => applyPresetResources({
-                    memory_mib: Math.max(1, Math.floor(capacity.memory_mib / 2)),
-                    cpu_millicores: Math.max(50, Math.floor(capacity.cpu_millicores / 2)),
-                    disk_bytes: Math.max(1024 * 1024, Math.floor(capacity.disk_bytes / 2)),
-                    pids: Math.max(1, Math.floor(capacity.pids / 2)),
-                    heavy_slots: 0,
-                    preview_slots: 0,
-                  })}
-                >
-                  50% 配额
-                </button>
-                <button
-                  className="ch-btn ch-btn-sm"
-                  type="button"
-                  onClick={() => applyPresetResources({ ...capacity, heavy_slots: 0, preview_slots: 0 })}
-                >
-                  按整机上限
-                </button>
-              </>
-            )}
-            <button className="ch-btn ch-btn-sm" type="button" onClick={refresh}>刷新节点状态</button>
-          </div>
-        </div>
-        {capacity && (
-          <span className="ch-muted" style={{ fontSize: 12 }}>
-            目标节点总容量：{capCores} 核 CPU · {capMemGib} GiB 内存 · {capDiskGib} GiB 磁盘 · {capacity.pids} 进程
-            {selectedTarget?.available_capacity && (
-              <>
-                {" · "}剩余可用：{formatNum(selectedTarget.available_capacity.cpu_millicores / 1000, 2)} 核 / {formatNum(selectedTarget.available_capacity.memory_mib / 1024, 2)} GiB 内存 / {formatNum(selectedTarget.available_capacity.disk_bytes / BYTES_PER_GIB, 2)} GiB 磁盘
-              </>
-            )}
-          </span>
-        )}
-        {resources && (
-          <>
-            <div className="ch-form-row">
-              <label className="ch-field">
-                <span className="ch-field-label">CPU 配额（核）</span>
-                <input
-                  className="ch-input ch-input-mono"
-                  type="number"
-                  min={0.05}
-                  step={0.25}
-                  max={capacity ? capacity.cpu_millicores / 1000 : undefined}
-                  value={cpuText}
-                  onChange={e => {
-                    const raw = e.target.value;
-                    setCpuText(raw);
-                    const cores = Number(raw);
-                    if (Number.isFinite(cores) && cores >= 0) {
-                      const rawMcore = Math.round(cores * 1000);
-                      const nextMcore = capacity ? Math.min(rawMcore, capacity.cpu_millicores) : rawMcore;
-                      setResources(prev => prev ? { ...prev, cpu_millicores: nextMcore } : prev);
-                    }
-                  }}
-                  required
-                />
-                <span className="ch-field-hint">
-                  换算：{resources.cpu_millicores} mCore{capCores ? `（上限 ${capCores} 核）` : ""}
-                </span>
-              </label>
-              <label className="ch-field">
-                <span className="ch-field-label">内存配额（GiB）</span>
-                <input
-                  className="ch-input ch-input-mono"
-                  type="number"
-                  min={0.01}
-                  step={0.25}
-                  max={capacity ? capacity.memory_mib / 1024 : undefined}
-                  value={memGibText}
-                  onChange={e => {
-                    const raw = e.target.value;
-                    setMemGibText(raw);
-                    const gib = Number(raw);
-                    if (Number.isFinite(gib) && gib >= 0) {
-                      const rawMib = Math.round(gib * 1024);
-                      const nextMib = capacity ? Math.min(rawMib, capacity.memory_mib) : rawMib;
-                      setResources(prev => prev ? { ...prev, memory_mib: nextMib } : prev);
-                    }
-                  }}
-                  required
-                />
-                <span className="ch-field-hint">
-                  换算：{resources.memory_mib} MiB{capMemGib ? `（上限 ${capMemGib} GiB）` : ""}
-                </span>
-              </label>
-            </div>
-            <div className="ch-form-row">
-              <label className="ch-field">
-                <span className="ch-field-label">磁盘配额（GiB）</span>
-                <input
-                  className="ch-input ch-input-mono"
-                  type="number"
-                  min={0.1}
-                  step={0.5}
-                  max={capacity ? capacity.disk_bytes / BYTES_PER_GIB : undefined}
-                  value={diskGibText}
-                  onChange={e => {
-                    const raw = e.target.value;
-                    setDiskGibText(raw);
-                    const gib = Number(raw);
-                    if (Number.isFinite(gib) && gib >= 0) {
-                      const rawBytes = Math.round(gib * BYTES_PER_GIB);
-                      const nextBytes = capacity ? Math.min(rawBytes, capacity.disk_bytes) : rawBytes;
-                      setResources(prev => prev ? { ...prev, disk_bytes: nextBytes } : prev);
-                    }
-                  }}
-                  required
-                />
-                <span className="ch-field-hint">
-                  当前：{formatBytes(resources.disk_bytes)}{capDiskGib ? `（上限 ${capDiskGib} GiB）` : ""}
-                </span>
-              </label>
-              <label className="ch-field">
-                <span className="ch-field-label">进程数上限（PIDs）</span>
-                <input
-                  className="ch-input ch-input-mono"
-                  type="number"
-                  min={1}
-                  max={capacity?.pids}
-                  value={pidsText}
-                  onChange={e => {
-                    const raw = e.target.value;
-                    setPidsText(raw);
-                    const val = Math.trunc(Number(raw));
-                    if (Number.isFinite(val) && val >= 0) {
-                      const nextPids = capacity ? Math.min(val, capacity.pids) : val;
-                      setResources(prev => prev ? { ...prev, pids: nextPids } : prev);
-                    }
-                  }}
-                  required
-                />
-                {capacity && <span className="ch-field-hint">节点上限 {capacity.pids} 个进程</span>}
-              </label>
-            </div>
-          </>
-        )}
+      <DeploymentResourceFields
+        value={resources}
+        onChange={setResources}
+        availableCapacity={envDetail?.available_capacity ?? null}
+      />
+      <div className="ch-section-head">
         <span className="ch-field-hint">
-          {current
-            ? "同一节点可运行多个环境，所有环境的资源配额之和不能超过节点总容量。"
-            : "正在等待目标节点上报最新状态，请确认节点在线后点「刷新节点状态」。"}
+          {current ? "同一节点上的多个环境共享可用资源。" : "请确认节点在线后刷新节点状态。"}
         </span>
+        <button className="ch-btn ch-btn-sm" type="button" onClick={refresh}>刷新节点状态</button>
       </div>
 
       {Object.keys(paramContract).length > 0 && (

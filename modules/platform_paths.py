@@ -8,6 +8,7 @@ via environment variables (`CLOUDHELM_STATE_ROOT`, `CLOUDHELM_RUNTIME_UID`,
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 
@@ -19,6 +20,14 @@ except ImportError:  # pragma: no cover - Windows static analysis/imports
 DEFAULT_RESOURCE_CONTROL_SOCKET = "/run/cloudhelm-resource-control.sock"
 _MIN_SERVICE_ID = 1000
 _MAX_SERVICE_ID = 65534
+
+
+def observed_host_id() -> str:
+    """Runner 和 Remote Agent 共用 Linux 主机标识。虚拟机的物理预算另由维护人员核对。"""
+    value = Path("/etc/machine-id").read_text(encoding="utf-8").strip()
+    if len(value) != 32 or any(c not in "0123456789abcdef" for c in value):
+        raise ValueError("resource_host_identity_unavailable")
+    return "linux-host-" + hashlib.sha256(value.encode("ascii")).hexdigest()
 
 
 def _parse_service_id(raw: str | None, *, label: str) -> int | None:

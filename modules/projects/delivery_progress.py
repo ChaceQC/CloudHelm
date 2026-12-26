@@ -56,7 +56,7 @@ def _delivery(connection, project_id, delivery_id):
         .outerjoin(event_log, event_log.c.event_id == m.record_json["attempt_id"].astext)
         .outerjoin(releases, r.release_id == release)
         .where(d.project_id == project_id, d.delivery_id == delivery_id, t.project_id == project_id,
-               t.deleted_at.is_(None), t.is_internal.is_(False))).one_or_none()
+               t.deleted_at.is_(None))).one_or_none()
     if row is None:
         raise TaskBoundaryError("delivery_not_found", status_code=404)
     return row
@@ -64,7 +64,7 @@ def _delivery(connection, project_id, delivery_id):
 
 def _checks(connection, row):
     e = event_log.c
-    release = e.payload["request"]["report_id"].astext.is_not(None)
+    release = e.payload["request"]["build_operation_id"].astext.is_not(None)
     current = release
     if row.build_id:
         current = and_(release, e.payload["build_operation_id"].astext == row.build_id)
@@ -75,7 +75,8 @@ def _checks(connection, row):
     configuration = None
     build_id = row.build_id
     for check in connection.execute(select(
-        release.label("is_release"), e.command_id, e.payload["state"].astext.label("state"),
+        release.label("is_release"), e.payload["operation_id"].astext.label("operation_id"),
+        e.payload["state"].astext.label("state"),
         e.payload["stage"].astext.label("stage"), e.payload["reason_code"].astext.label("code"),
         e.payload["build_operation_id"].astext.label("build_id"),
         e.payload["configuration"].label("configuration"),
@@ -84,7 +85,7 @@ def _checks(connection, row):
         .distinct(release).order_by(release, e.created_at.desc(), e.aggregate_version.desc())):
         kind = "release_check" if check.is_release else "final_check"
         resume = {"failed": "项目管理员检查失败原因后重试", "unknown": "执行器确认原验证结果"}
-        checks[kind] = DeliveryStep(kind=kind, object_id=check.command_id, state=check.state,
+        checks[kind] = DeliveryStep(kind=kind, object_id=check.operation_id, state=check.state,
                                     action=check.stage, reason_code=check.code, resume_by=resume.get(check.state))
         build_id = build_id or check.build_id
         # 目标分支前进后会重新准备合入，界面只展示当前提交对应的构建声明。

@@ -38,11 +38,12 @@ _INLINE = ("oci-layout", "index.json")
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _AUTH_PARAM_RE = re.compile(r'([A-Za-z0-9_-]+)\s*=\s*(?:"([^"]*)"|([^,\s]+))')
 _PLATFORM_ARCH = {"linux/amd64": "amd64", "linux/arm64": "arm64"}
-REGISTRY_REJECTIONS = {
-    "remote_registry_access_denied",
-    "remote_archive_content_mismatch",
-    "remote_loaded_image_identity_mismatch",
-}
+
+
+def known_rejection(plan, code):
+    return code == "remote_archive_store_mismatch" or (
+        bool(getattr(plan, "registry_sources", ())) and code in deadline.REGISTRY_REJECTIONS
+    )
 
 
 def _member(archive, name, size, stream):
@@ -636,7 +637,6 @@ def _prepare_archive(
     previous_fd,
     *,
     node_root,
-    node_only,
     registry_source,
     registry_credential,
     check_resources,
@@ -668,8 +668,6 @@ def _prepare_archive(
             raise RemoteError("remote_archive_space_insufficient")
         source = _node_archive(node_root, artifact)
         return _copy_archive(source, directory_fd, artifact, budget, work_deadline), True
-    if node_only:
-        raise RemoteError("remote_artifact_store_unavailable")
     return _download_with_resume(
         channel, operation, artifact, directory_fd,
         check_resources=check_resources, work_deadline=work_deadline, budget=budget,
@@ -686,10 +684,19 @@ def prepare(
     work_deadline,
     previous_completion=None,
     node_root=None,
+    archive_store_id=None,
     registry_credentials: dict[str, dict] | None = None,
 ):
     artifacts = list(deployment.manifest.artifacts)
     sources_by_role = {src.role: src for src in getattr(deployment.plan, "registry_sources", ())}
+    store_id = getattr(deployment.manifest, "archive_store_id", None)
+    if store_id is None:
+        node_root = None
+    elif any(item.role not in sources_by_role for item in artifacts):
+        if not node_root:
+            raise RemoteError("remote_artifact_store_unavailable")
+        if archive_store_id != store_id:
+            raise RemoteError("remote_archive_store_mismatch")
     if sources_by_role:
         # 先拉取并校验所有外部 Registry 源，避免鉴权失败前修改本机标签。
         artifacts = sorted(artifacts, key=lambda item: item.role not in sources_by_role)
@@ -703,7 +710,7 @@ def prepare(
 
     with archive_receipts.operation_directory(operation, directory) as directory_fd, ExitStack() as stack:
         previous_fd = None
-        if previous_completion is not None:
+        if previous_completion is not None and previous_completion.get("archive_store_id") == store_id:
             previous_operation = previous_completion["operation_id"]
             try:
                 previous_fd = stack.enter_context(archive_receipts.operation_directory(
@@ -722,7 +729,7 @@ def prepare(
             )
             (descriptors, layers, sizes), existing = _prepare_archive(
                 channel, operation, artifact, directory_fd, previous_fd if matches_previous else None,
-                node_root=node_root, node_only=getattr(deployment.manifest, "node_runner_id", None) is not None,
+                node_root=node_root,
                 registry_source=source, registry_credential=cred,
                 check_resources=check_resources, work_deadline=work_deadline,
                 budget=budget - sum(unpacked),

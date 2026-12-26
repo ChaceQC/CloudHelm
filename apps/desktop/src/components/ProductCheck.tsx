@@ -17,7 +17,7 @@ export type ReleaseDraft = {
 };
 
 type Check = {
-  command_id: string; task_id: string; subject_id: string; stage: string;
+  operation_id: string; task_id: string; subject_id: string; stage: string;
   state: "queued" | "running" | "failed" | "unknown" | "succeeded";
   reason_code: string | null; build_operation_id: string | null; report_id: string | null;
   passed_count: number | null; failed_count: number | null; release_request: ReleaseDraft | null;
@@ -48,7 +48,10 @@ const STAGES: Record<string, string> = {
   recording_evidence: "登记运行证据",
 };
 
-export function useProductCheck(hub: Hub, taskId: string, subject: string) {
+export function useProductCheck(hub: Hub, taskId: string, subject: string, kind: "final" | "release") {
+  const projectId = hub.snapshot?.project.project_id ?? "";
+  const base = kind === "release" ? `/api/projects/${encodeURIComponent(projectId)}` : taskPath(taskId);
+  const queryPath = kind === "release" ? "release-validations" : "checks";
   const [latest, setLatest] = useState<Check | null>(null);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
@@ -60,13 +63,13 @@ export function useProductCheck(hub: Hub, taskId: string, subject: string) {
   const allowed = hub.snapshot?.available_actions.includes("operation.query") && hub.connection !== "offline";
   useEffect(() => {
     setError("");
-    if (!subject || !taskId || !allowed) return;
+    if (!subject || !taskId || !projectId || !allowed) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
         const { run } = await current.current.query<{ run: Check | null }>(
-          `${taskPath(taskId)}/checks/${encodeURIComponent(subject)}`, () => !disposed,
+          `${base}/${queryPath}/${encodeURIComponent(subject)}`, () => !disposed,
         );
         if (disposed) return;
         setLatest(run);
@@ -77,11 +80,11 @@ export function useProductCheck(hub: Hub, taskId: string, subject: string) {
     }
     void poll();
     return () => { disposed = true; clearTimeout(timer); };
-  }, [hub.generation, taskId, subject, allowed, revision]);
+  }, [hub.generation, taskId, projectId, base, queryPath, subject, allowed, revision]);
 
-  async function start(action: string, body: Record<string, unknown>) {
+  async function start(body: Record<string, unknown>) {
     setError("");
-    const result = await hub.command(`${taskPath(taskId)}/${action}`, body);
+    const result = await hub.command(`${base}/${kind === "release" ? "release-validations" : "final-verifications"}`, body);
     if (result.ok) {
       setLatest(result.receipt!.result as Check);
       refresh();
@@ -96,7 +99,7 @@ export function CheckProgress({ check }: { check: ReturnType<typeof useProductCh
     {run && <div className="ch-btn-group">
       <StatusBadge value={run.state} />
       <span>{STAGES[run.stage] ?? run.stage}</span>
-      <IdChip value={run.command_id} label="验证操作" />
+      <IdChip value={run.operation_id} label="验证操作" />
       {run.passed_count !== null && <span>通过 {run.passed_count} 项，失败 {run.failed_count} 项</span>}
     </div>}
     {(run?.reason_code || error) && <ErrorNotice code={error || run!.reason_code!}

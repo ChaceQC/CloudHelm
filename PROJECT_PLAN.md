@@ -1,6 +1,6 @@
 # CloudHelm 项目执行计划
 
-> 计划修订：171
+> 计划修订：172
 > 建立日期：2026-10-13（Asia/Shanghai）
 > 修订日期：2026-12-26（Asia/Shanghai）
 > 当前阶段为 [P5 持续运维](docs/implementation/p5-operations-plan.md)（P5-01～15 已完成阶段开发与受托验收，待项目所有者确认后转入 P6）。P4 已完成。设计依据为总体设计 v4.13 和[详细设计索引](docs/design/README.md#2-版本规则)。
@@ -10,7 +10,7 @@
 
 ### 后端模块重构与全自动交付
 
-阶段 0 和阶段 1 已完成。见[启动和双环境部署检查](docs/acceptance/backend-refactor/phase-0.md)与[开发、返工和合入检查](docs/acceptance/backend-refactor/phase-1.md)。下一步从[阶段 2 的 RUN-01](docs/implementation/backend-refactor/02-execution.md)开始，按工程操作登记执行和核对结果。部署分析和故障调查仍会创建内部工作项，留到 RUN-03 处理。
+阶段 0～2 已完成。见[启动与预授权](docs/acceptance/backend-refactor/phase-0.md)、[开发与合入](docs/acceptance/backend-refactor/phase-1.md)和[工程操作与宿主资源](docs/acceptance/backend-refactor/phase-2.md)的验证记录。下一步从[阶段 3 的 REL-01](docs/implementation/backend-refactor/03-release.md)开始，分开登记仓库、源码版本和开发候选。
 
 从[重构总计划](docs/implementation/backend-refactor/README.md)进入，先读[一次提交需求到持续运维](docs/implementation/backend-refactor/00-automation.md)。用户先选交付目标和自动操作范围，提交一次需求后即可关闭 Desktop。Hub 在授权范围内自动开发、验证、合入、发布、部署和监测，遇到可自动修复的故障再完成一次交付。独立构建、部署与维护入口共用这套业务能力。
 
@@ -1891,3 +1891,4 @@ D06 §16 为专项清单权威来源。执行时按具体入口和变更选择�
 |169|2026-12-25|启动阶段 0，确定环境预授权和验收规则，保存样本和改前实测。|
 |170|2026-12-25|完成阶段 0，统一启动入口，加入交付进度和环境预授权。|
 |171|2026-12-26|完成阶段 1 的 DEV-01～05 和 AUTO-02。任务能在指定分支开发、返工和合入，按项目设置申请发布。下一项为 RUN-01。|
+|172|2026-12-26|完成阶段 2 的 RUN-01～05。工程操作按归属申请资源，部署分析和故障调查独立计费，构建与部署共用宿主容量。下一项为 REL-01。|

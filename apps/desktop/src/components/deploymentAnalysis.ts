@@ -1,4 +1,4 @@
-import type { AgentRunDetail } from "../agent-contract.generated";
+import type { ReadonlyAgentRunDetail } from "../agent-contract.generated";
 import type { EngineeringRef } from "../types";
 import type { DeploymentBudget } from "./DeploymentFields";
 
@@ -30,8 +30,9 @@ export type DeploymentAdoption = {
 
 export type AnalysisStarted = {
   analysis_id: string;
-  task_id: string;
   run_id: string;
+  binding_id?: string | null;
+  result_id?: string | null;
 };
 
 interface AnalysisSummary extends AnalysisStarted {
@@ -39,7 +40,8 @@ interface AnalysisSummary extends AnalysisStarted {
   app_directory: string;
   reason: string;
   created_at: string;
-  state: AgentRunDetail["state"];
+  state: ReadonlyAgentRunDetail["state"];
+  cancel_requested_at: string | null;
 }
 
 export interface AnalysisList {
@@ -48,12 +50,7 @@ export interface AnalysisList {
 }
 
 export interface AnalysisDetail extends AnalysisSummary {
-  run: AgentRunDetail;
-  task_state: string;
-  version: number;
-  control_revision: number;
-  input_validity_revision: number;
-  completion_report_id: string | null;
+  run: ReadonlyAgentRunDetail;
   handoff: VerifiedDeploymentHandoff | null;
   adoption: DeploymentAdoption | null;
   budget: DeploymentBudget;

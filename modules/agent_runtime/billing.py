@@ -9,6 +9,10 @@ from database.uow import UnitOfWork
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.tables import tasks
+from modules.identity.actors import AuthoritativeResource
+from modules.identity.authorization import authorize_current
+from modules.operations.investigation_tables import incident_investigations
+from modules.projects.deployment_tables import deployment_analyses
 from packages.contracts.p2.model_configs import (
     CustomModelPricing, CustomModelSpec, normalize_pricing_service_tier,
 )
@@ -277,6 +281,39 @@ def _calculate_custom(
     return details, total
 
 
+def _lock_billing_owner(uow, source, actor, scope):
+    """结算和请求预留锁同一行。迟到的用量只记在原请求上，人工补录另查当前权限。"""
+    if scope is not None and any(source[key] != getattr(scope, key) for key in (
+        "task_id", "analysis_id", "incident_id", "session_id", "run_id",
+    )):
+        raise TaskBoundaryError("model_reconciliation_scope_mismatch")
+    if source["task_id"]:
+        if scope is None:
+            return uow.connection.execute(select(tasks.c.project_id).where(
+                tasks.c.task_id == source["task_id"]).with_for_update()).scalar_one()
+        task, authorization = lock_task_access(uow, actor, scope.task_id, "task.command")
+        if (scope.control_revision != task["control_revision"]
+                or scope.input_validity_revision != task["input_validity_revision"]):
+            raise TaskBoundaryError("model_reconciliation_scope_stale")
+        project_id = task["project_id"]
+    else:
+        if source["analysis_id"]:
+            owner = deployment_analyses.c
+            match, action = owner.analysis_id == source["analysis_id"], "project.manage"
+        else:
+            owner = incident_investigations.c
+            match, action = owner.incident_id == source["incident_id"], "incident.respond"
+        project_id = source["start_json"]["context"]["project_id"]
+        if scope is not None:
+            resource = AuthoritativeResource(project_id, "project", project_id)
+            authorization = authorize_current(uow, actor, resource, action)
+        uow.connection.execute(select(owner.project_id).where(
+            match, owner.project_id == project_id).with_for_update()).scalar_one()
+    if scope is not None and scope.permission_revision != authorization.envelope.permission_revision:
+        raise TaskBoundaryError("model_reconciliation_scope_stale")
+    return project_id
+
+
 class RuntimeBilling:
     def __init__(self, engine):
         self.engine = engine
@@ -296,25 +333,14 @@ class RuntimeBilling:
         with UnitOfWork(self.engine) as uow:
             connection = uow.connection
             source = connection.execute(select(
-                agent_sessions.c.task_id, tasks.c.project_id, agent_sessions.c.session_id, agent_runs.c.run_id,
-                agent_runs.c.start_json, agent_model_requests.c.body_bytes,
+                agent_sessions.c.task_id, agent_sessions.c.analysis_id, agent_sessions.c.incident_id,
+                agent_sessions.c.session_id, agent_runs.c.run_id, agent_runs.c.start_json,
                 agent_model_requests.c.reserved_cost,
-            ).select_from(agent_model_requests.join(agent_runs).join(agent_sessions).join(tasks)).where(
+            ).select_from(agent_model_requests.join(agent_runs).join(agent_sessions)).where(
                 agent_model_requests.c.request_record_id == request_record_id)).mappings().one_or_none()
             if source is None:
                 raise TaskBoundaryError("model_request_not_found")
-            if scope is None:
-                connection.execute(select(tasks.c.task_id).where(
-                    tasks.c.task_id == source["task_id"]).with_for_update()).scalar_one()
-            else:
-                if (scope.task_id != source["task_id"] or scope.session_id != source["session_id"]
-                        or scope.run_id != source["run_id"]):
-                    raise TaskBoundaryError("model_reconciliation_scope_mismatch")
-                task, authorization = lock_task_access(uow, actor, scope.task_id, "task.command")
-                if (scope.control_revision != task["control_revision"]
-                        or scope.input_validity_revision != task["input_validity_revision"]
-                        or scope.permission_revision != authorization.envelope.permission_revision):
-                    raise TaskBoundaryError("model_reconciliation_scope_stale")
+            project_id = _lock_billing_owner(uow, source, actor, scope)
             previous = connection.execute(select(agent_model_request_results).where(
                 agent_model_request_results.c.request_record_id == request_record_id,
             ).order_by(agent_model_request_results.c.revision.desc()).limit(1)).mappings().one_or_none()
@@ -331,7 +357,7 @@ class RuntimeBilling:
                 return
 
             binding = load_binding_for_policy(
-                connection, source["start_json"]["policy"], project_id=source["project_id"],
+                connection, source["start_json"]["policy"], project_id=project_id,
             )
             if previous_revision not in (None, binding.price_revision):
                 raise TaskBoundaryError("model_price_revision_mismatch")

@@ -19,7 +19,8 @@ from modules.delivery.queries import build_view, read_build_intent
 from modules.delivery.release_recipe import build_runtime
 from modules.delivery.target_build import resolve_build_runner
 from modules.execution.node_checks import recover_node_check
-from modules.identity.actors import actor_for_command
+from modules.identity.actors import AuthoritativeResource, actor_for_command
+from modules.identity.authorization import authorize_current
 from modules.integration.merge_builds import read_snapshot_bytes
 from modules.integration.product_checks import final_inputs, last_check, record_check
 from modules.integration.verification import VerificationApplication
@@ -87,10 +88,12 @@ def _recover(runtime, run, actor, progress):
             if request:
                 lock_task_access(uow, actor, run.task_id, "operation.query")
         else:
-            lock_task_access(uow, actor, run.task_id, "operation.query")
+            project = AuthoritativeResource(run.project_id, "project", run.project_id)
+            authorize_current(uow, actor, project, "resource.read")
+            authorize_current(uow, actor, project, "project.manage")
             result = uow.connection.scalar(select(event_log.c.payload).where(
                 event_log.c.project_id == run.project_id, event_log.c.event_type == "release.runtime_verified",
-                event_log.c.event_id == "artifact-runtime-" + run.command_id))
+                event_log.c.aggregate_id == run.operation_id))
             if result:
                 return dict(state="succeeded", release_request=CreateReleaseRequest.model_validate(result["release_request"]))
     if request:
@@ -106,11 +109,15 @@ def _recover(runtime, run, actor, progress):
         if run.stage != "cleanup":
             progress("cleanup")
         if not recover_node_check(runtime.resources, run, progress):
-            prefix = import_module("services.dev-runner.candidate_verification").CandidateVerification.operation_prefix
-            finish_verification_group(runtime.resources, dict(key=prefix + run.command_id, task_id=run.task_id,
-                command_id=run.command_id, storage=None, deadline=None), run.reservation_id)
+            finish_verification_group(runtime.resources, dict(
+                operation_id=run.operation_id, storage=None, deadline=None), run.reservation_id)
         return dict(state="failed", reason_code="verification_round_interrupted")
-    recover_node_check(runtime.resources, run, progress)
+    if not recover_node_check(runtime.resources, run, progress):
+        from modules.delivery.release_validation import stop_validation_group
+
+        group = runtime.resources.binding(operation_id=run.operation_id, storage=None, deadline=None, start=False)
+        if group is not None:
+            stop_validation_group(group)
     return dict(state="unknown", reason_code="validation_interrupted")
 
 
@@ -139,10 +146,8 @@ def execute_check(runtime, command_id):
         if run.state not in {"queued", "running"} and not cleaning:
             return run.state
         actor = actor_for_command(uow, command_id)
-        if run.stage in {"queued", "building"}:
+        if final and run.stage in {"queued", "building"}:
             project_actor = actor_for_command(uow, command_id + "-project")
-            if not final:
-                resource_actor = actor_for_command(uow, command_id + "-resources")
 
     def progress(stage, *, report_request=None, **changes):
         nonlocal run
@@ -158,7 +163,6 @@ def execute_check(runtime, command_id):
                     final and next_run.state == "unknown" and next_run.stage == "cleanup"):
                 task_row = uow.connection.execute(select(tasks_table).where(
                     tasks_table.c.task_id == run.task_id, tasks_table.c.deleted_at.is_(None),
-                    tasks_table.c.is_internal.is_(False),
                 ).with_for_update()).mappings().one_or_none()
                 if final and task_row is not None:
                     from modules.collaboration.autopilot_completion import enqueue_after_cleanup_in_uow
@@ -173,7 +177,7 @@ def execute_check(runtime, command_id):
                         and task_row["state"] == "completed" and task_row["cancel_requested_at"] is None):
                     enqueue_autopilot(
                         uow, runtime.client, "task.after_release_check",
-                        run.task_id, command_id + "-project", f"auto-after-release-check-{command_id}",
+                        run.task_id, command_id, f"auto-after-release-check-{command_id}",
                     )
         run = next_run
 
@@ -208,13 +212,13 @@ def execute_check(runtime, command_id):
                 else:
                     view = run_final_verification(BusinessPools(runtime.engine, runtime.control_engine), actor,
                         run.task_id, run.build_operation_id, run.request.entry_id, command_id,
-                        project_actor=project_actor, engineering=runtime, progress=progress)
+                        operation_id=run.operation_id, project_actor=project_actor, engineering=runtime, progress=progress)
                     result = _report_result(view)
         else:
             from modules.delivery.release_validation import validate_release
 
-            release = validate_release(runtime, actor=actor, project_actor=project_actor, resource_actor=resource_actor,
-                operation_id=command_id, build_operation_id=run.build_operation_id, report_id=run.report_id,
+            release = validate_release(runtime, actor=actor,
+                operation_id=run.operation_id, build_operation_id=run.build_operation_id, report_id=run.report_id,
                 progress=progress)
             result = dict(state="succeeded", release_request=release)
     except Exception as error:

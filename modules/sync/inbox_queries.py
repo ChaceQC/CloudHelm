@@ -9,7 +9,6 @@ from sqlalchemy import func, select
 
 from modules.agent_runtime.source_context import safe_context_text, secret_context_path
 from modules.agent_runtime.tables import agent_runs, agent_sessions
-from modules.collaboration.guards import read_task, task_resource
 from modules.collaboration.tables import task_declarations, tasks, work_items
 from modules.delivery.deployment_prepare import (
     analyze_config_compatibility, latest_binding_config, latest_plan_readiness,
@@ -20,8 +19,6 @@ from modules.delivery.deployment_tables import (
     deployment_approvals, deployment_plans, environment_bindings, releases,
 )
 from modules.delivery.target_facts import latest_observation
-from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
 from modules.identity.policy import OWNER_ACTIONS, validate_role_actions
 from modules.identity.tables import role_bindings
 from modules.integration.human_test_tables import human_test_sessions
@@ -364,9 +361,12 @@ def _collect_delivery_sections(
             missing_params = analysis.missing_parameters
             missing_secrets = analysis.missing_secret_slots
             missing_configs = analysis.missing_config_files
-            if not missing_params and not missing_secrets and not missing_configs:
+            missing_resources = prev_config is None and project.automation.delivery_policy.default_resources is None
+            if analysis.compatible and not missing_resources:
                 continue
             parts: list[str] = []
+            if missing_resources:
+                parts.append("资源配额")
             if missing_params:
                 parts.append(f"{len(missing_params)} 个必填参数")
             if missing_secrets:
@@ -384,6 +384,7 @@ def _collect_delivery_sections(
                 release_id=latest_release_id,
                 task_id=manifest.task_id,
                 task_title=task_title,
+                missing_resources=missing_resources,
                 missing_parameters=missing_params,
                 missing_secret_slots=missing_secrets,
                 missing_config_files=missing_configs,
@@ -434,15 +435,20 @@ def _incident_services(
     return tuple(ordered_services)[:16], tuple(dict.fromkeys(affected))[:16]
 
 
-def _collect_incident_actions(uow, actor, project_id: str, actions: set[str]) -> list[InboxIncidentAction]:
-    connection = uow.connection
+def _collect_incident_actions(connection, project_id: str, actions: set[str]) -> list[InboxIncidentAction]:
+    investigation = incident_investigations.c
+    query = select(incidents.c.value_json, investigation.report_json).outerjoin(
+        incident_investigations, investigation.incident_id == incidents.c.incident_id,
+    )
+    if "incident.respond" in actions:
+        runs = agent_runs.c
+        query = query.add_columns(runs.state, runs.result_json).outerjoin(
+            agent_sessions, (agent_sessions.c.incident_id == investigation.incident_id)
+                            & (agent_sessions.c.source_command_id == investigation.command_id),
+        ).outerjoin(agent_runs, (runs.session_id == agent_sessions.c.session_id)
+                    & (runs.source_command_id == investigation.command_id))
     rows = connection.execute(
-        select(
-            incidents.c.value_json,
-            incident_investigations.c.task_id,
-            incident_investigations.c.report_json,
-        )
-        .outerjoin(incident_investigations, incident_investigations.c.incident_id == incidents.c.incident_id)
+        query
         .where(
             incidents.c.project_id == project_id,
             incidents.c.status.in_(("investigating", "observing", "resolved")),
@@ -480,42 +486,13 @@ def _collect_incident_actions(uow, actor, project_id: str, actions: set[str]) ->
              else item.impact),
             512,
         )
-        inv_state = None
+        inv_state = row.get("state")
         agent_summary = None
         agent_req = None
-        if row["task_id"]:
-            inv_task = read_task(connection, row["task_id"], include_deleted=True)
-            allowed = True
-            try:
-                authorize_current(uow, actor, task_resource(inv_task), "operation.query")
-            except IdentityError as error:
-                if error.code != "permission_denied":
-                    raise
-                allowed = False
-            if allowed:
-                runs = agent_runs.c
-                run = connection.execute(
-                    select(runs.state, runs.result_json)
-                    .join(agent_sessions, agent_sessions.c.session_id == runs.session_id)
-                    .where(
-                        agent_sessions.c.task_id == row["task_id"],
-                        agent_sessions.c.deleted_at.is_(None),
-                        runs.start_json["policy"]["role"].astext == "operator",
-                    )
-                    .order_by(runs.created_at.desc())
-                    .limit(1)
-                ).first()
-                if run is not None:
-                    inv_state = run.state
-                    if run.state == "succeeded" and isinstance(run.result_json, dict):
-                        turn = run.result_json.get("turn") or {}
-                        if turn.get("reason_code") == "agent_diagnosis_ready":
-                            handoff = run.result_json.get("handoff") or {}
-                            agent_summary = _trim(
-                                f"{handoff.get('summary', '')}\n建议：{handoff.get('next_action', '')}",
-                                1200,
-                            )
-                            agent_req = handoff.get("requested_action")
+        if inv_state == "succeeded" and row["result_json"]["turn"]["reason_code"] == "agent_diagnosis_ready":
+            handoff = row["result_json"]["handoff"]
+            agent_summary = _trim(f"{handoff['summary']}\n建议　{handoff['next_action']}", 1200)
+            agent_req = handoff.get("requested_action")
 
         if item.status == "resolved":
             suggested = "close"
@@ -559,7 +536,7 @@ def build_project_inbox(uow, actor, project) -> ProjectInbox:
     actions = _user_actions(connection, actor, project)
     pipelines, attentions, human_tests = _collect_task_sections(uow, actor, project.project_id, actions)
     pending_approvals, config_needed = _collect_delivery_sections(connection, project, actions, now)
-    incident_actions = _collect_incident_actions(uow, actor, project.project_id, actions)
+    incident_actions = _collect_incident_actions(connection, project.project_id, actions)
     action_required_count = (
         len(pending_approvals)
         + len(config_needed)

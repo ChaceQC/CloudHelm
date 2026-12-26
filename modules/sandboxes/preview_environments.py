@@ -18,12 +18,13 @@ from database.uow import UnitOfWork
 from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import check_task_revisions, require_ordinary_progress, task_resource
+from modules.collaboration.guards import check_task_revisions, read_task, require_ordinary_progress, task_resource
 from modules.delivery.queries import read_build_content, read_build_intent
 from modules.delivery.release_recipe import build_runtime
+from modules.execution.operation_index import register_operation
 from modules.execution.tables import resource_reservations
 from modules.integration.candidates import _read, _ref
-from modules.integration.human_test_records import now_utc
+from modules.integration.human_test_records import now_utc, read_session
 from modules.sync.events import append_event
 from modules.workspaces.operations import read_workspace_row
 from modules.sandboxes.preview_access import (
@@ -50,11 +51,15 @@ from packages.contracts.p2.previews import (
     _origin, is_local_dev_host, normalize_preview_origin,
 )
 
-_PREPARE_DIGEST_KEYS = (
+_INTENT_DIGEST_KEYS = (
     "environment_id", "purpose", "candidate_id", "session_id",
     "prepare_operation_id", "control_revision", "input_validity_revision",
-    "parameters", "memory_mib",
+    "parameters", "memory_mib", "preview_entries",
 )
+
+
+def preview_request_digest(payload):
+    return canonical_digest({key: payload[key] for key in _INTENT_DIGEST_KEYS if key in payload})
 
 
 class PreviewInstallation(Contract):
@@ -229,6 +234,13 @@ def _resolve_development_preview_entries(connection, dev_intent, row) -> tuple[P
     raise TaskBoundaryError("preview_not_applicable")
 
 
+def preview_candidate(connection, task, candidate_id, session=None):
+    # 无自动验收的项目以集成构建为准，人工测试会话已绑定构建和制品。
+    if session is not None and session.build_operation_id:
+        return session
+    return _read(connection, task, candidate_id)
+
+
 def _resolve_candidate_preview_entries(connection, candidate) -> tuple[ProjectPreviewEntry, ...]:
     _, build = read_build_intent(connection, candidate.build_operation_id)
     return build.fixed_inputs.definition.preview.all_entries()
@@ -280,10 +292,9 @@ def _build_entry_endpoints(
                 continue
     elif record.candidate_id is not None:
         try:
-            from modules.collaboration.guards import read_task
-
             task = read_task(connection, record.task_id)
-            candidate = _read(connection, task, record.candidate_id)
+            session = read_session(connection, record.human_test_session_id) if record.human_test_session_id else None
+            candidate = preview_candidate(connection, task, record.candidate_id, session)
             declared.extend(_resolve_candidate_preview_entries(connection, candidate))
         except Exception:
             pass
@@ -376,7 +387,7 @@ def _resolve_human_test_source_id(connection, task, session, record) -> str:
     if merged_row is None:
         raise TaskBoundaryError("human_test_verification_required")
     merged_entry = MergeQueueEntry.model_validate(merged_row)
-    candidate = _read(connection, task, record.candidate_id)
+    candidate = preview_candidate(connection, task, record.candidate_id, session)
     merged_build_id = merged_entry.build_operation_id or session.build_operation_id
     if merged_build_id is not None and merged_build_id != candidate.build_operation_id:
         raise TaskBoundaryError("human_test_candidate_not_current")
@@ -483,12 +494,16 @@ class PreviewEnvironmentApplication:
             command_id=command_id, action=action, request_json=payload, reason="preview_queued"))
         if self.enqueue is None:
             raise TaskBoundaryError("preview_worker_not_configured")
-        digest_source = (
-            {key: payload[key] for key in _PREPARE_DIGEST_KEYS if key in payload}
-            if action == "prepare" else payload
-        )
-        self.enqueue(uow, operation_id, command_id, record.environment_id, record.revision,
-                      "sha256:" + hashlib.sha256(json.dumps(digest_source, sort_keys=True).encode("utf-8")).hexdigest())
+        digest = preview_request_digest(payload)
+        session_id = record.human_test_session_id
+        register_operation(uow.connection, operation_id=operation_id, project_id=record.project_id,
+            kind="preview" if action == "prepare" else "preview_stop",
+            owner_kind="human_test" if session_id else "task", owner_id=session_id or record.task_id,
+            task_id=record.task_id, command_id=command_id, request_digest=digest,
+            record_id=record.environment_id, input_version=str(payload["input_validity_revision"]),
+            control_revision=None if session_id else payload["control_revision"],
+            authorization_action="operation.request" if action == "prepare" else "operation.stop")
+        self.enqueue(uow, operation_id, command_id, record.environment_id, record.revision, digest)
 
     def _create(self, uow, context, *, candidate=None, session=None, development=None,
                 preview_profile: PreviewProfile | None = None,
@@ -548,7 +563,8 @@ class PreviewEnvironmentApplication:
             preview_mode=preview_mode, entry_service=entry_service, health_path=health_path, docs_path=docs_path,
             workspace_id=development["workspace_id"] if development else None,
             candidate_id=candidate.candidate_id if candidate else None,
-            candidate_ref=_ref("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate) if candidate else None,
+            candidate_ref=(session.candidate_ref if session else
+                _ref("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate) if candidate else None),
             input_set_ref=candidate.source_input_set_ref if candidate else None,
             artifact_ref=next((r for r in candidate.input_set.references
                                if r.kind == "artifact" and r.authority == "artifacts"), None) if candidate else None,
@@ -571,7 +587,7 @@ class PreviewEnvironmentApplication:
         return record
 
     def prepare_human(self, uow, context, session):
-        candidate = _read(uow.connection, context.task, session.candidate_id)
+        candidate = preview_candidate(uow.connection, context.task, session.candidate_id, session)
         profile = resolve_preview_profile(uow.connection, candidate)
         return self._create(uow, context, candidate=candidate, session=session, preview_profile=profile)
 
@@ -747,7 +763,6 @@ class PreviewEnvironmentApplication:
             return failed
         if not observation.get("ready"):
             return record
-        from modules.collaboration.guards import read_task
         from modules.collaboration.records import reference_key
         from modules.integration.candidates import _current_input
 
@@ -866,7 +881,10 @@ class PreviewEnvironmentApplication:
         self._schedule_invalidation(uow.connection, record.environment_id)
         record = record.model_copy(update={"state": "stopping", "revision": record.revision + 1})
         save_environment(uow.connection, record)
-        self._enqueue(uow, record, command_id, "stop", {},
+        task = read_task(uow.connection, record.task_id)
+        payload = {"environment_id": record.environment_id, "control_revision": task["control_revision"],
+                   "input_validity_revision": task["input_validity_revision"]}
+        self._enqueue(uow, record, command_id, "stop", payload,
                       operation_id="preview-stop-" + hashlib.sha256(record.environment_id.encode()).hexdigest()[:32])
         append_event(uow.connection, command_id=command_id, project_id=record.project_id,
             aggregate_kind="preview", aggregate_id=record.environment_id, aggregate_version=record.revision,

@@ -9,6 +9,7 @@ from sqlalchemy import insert, select, update
 from database.commands import lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
+from modules.execution.operation_index import register_operation
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
@@ -75,6 +76,11 @@ def _persist_source_intent(
     digest, revision = external_git_import_digest(spec), project["revision"] + 1
     operation_id = "source-import-" + envelope.command_id
     project_id = project["project_id"]
+    register_operation(
+        uow.connection, operation_id=operation_id, project_id=project_id, kind="source",
+        owner_kind="project", owner_id=project_id, record_id=operation_id, command_id=envelope.command_id,
+        request_digest=digest, authorization_action=envelope.action, input_version=str(revision),
+    )
     uow.connection.execute(insert(project_source_imports).values(
         operation_id=operation_id, project_id=project_id, source_id=spec.source.source_id,
         command_id=envelope.command_id, authorization_decision_id=authorization.envelope.decision_id,

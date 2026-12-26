@@ -1,6 +1,6 @@
 """Issue one named-step grant after current authorization and preceding physical facts."""
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.closeout_application import require_open_operation
@@ -12,6 +12,7 @@ from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.remote_store import approved_operation, save_projection, step_results
 from modules.delivery.remote_capacity import reserve_target_capacity
 from modules.delivery.remote_tables import remote_grants, remote_samples
+from modules.delivery.target_build import check_target_archive
 from modules.delivery.target_facts import fresh_target, lock_target_execution, target_reconciliation_pending
 from modules.integration.validity import require_release_verification
 from packages.contracts.p0.permit_contracts import (
@@ -49,7 +50,6 @@ def issue_permit(uow, credential, request, clock):
     lock_target_execution(uow.connection, installation_id)
     if target_reconciliation_pending(uow.connection, installation_id):
         raise TaskBoundaryError("remote_execution_gate_closed")
-    current = verify_mapping(uow.connection, credential, request, clock)
     if request.plan_digest != plan.digest:
         raise TaskBoundaryError("remote_plan_digest_mismatch")
     steps = plan.value.steps
@@ -73,6 +73,8 @@ def issue_permit(uow, credential, request, clock):
         raise TaskBoundaryError("remote_execution_gate_closed")
     release = read_object(uow.connection, context.project_id, "release", plan.value.release_id)
     try:
+        if step.kind == "artifact_prepare" and len(plan.value.registry_sources) < len(release.value.artifacts):
+            check_target_archive(release.value, connection=uow.connection, installation_id=installation_id)
         validate_binding_references(
             uow.connection,
             context.project_id,
@@ -93,6 +95,8 @@ def issue_permit(uow, credential, request, clock):
             or request.predecessor_results_digest != delivery_digest(predecessors)):
         raise TaskBoundaryError("remote_intermediate_state_drift")
     reserve_target_capacity(uow.connection, plan.value, target)
+    # 等宿主池行锁可能耗时，按取得锁后的时钟核对本步骤许可。
+    current = verify_mapping(uow.connection, credential, request, clock)
     previous = uow.connection.execute(select(remote_grants).where(
         remote_grants.c.operation_id == request.operation_id, remote_grants.c.step_id == step.step_id)).mappings().all()
     if len(previous) > 64:
@@ -107,6 +111,7 @@ def issue_permit(uow, credential, request, clock):
     revision = begin_deployment(context, plan.object_id, plan.digest)
     if row["active_operation_id"] not in (plan.value.recovery_of, request.operation_id):
         raise TaskBoundaryError("remote_environment_execution_conflict")
+    now = uow.connection.scalar(select(func.clock_timestamp()))
     remaining = int((min(plan.value.start_before, approval.expires_at) - now).total_seconds() * 1_000_000)
     lifetime = min(GRANT_LIFETIME_US, remaining)
     if lifetime <= 0:

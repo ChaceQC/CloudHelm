@@ -12,6 +12,7 @@ from dbos import DBOS
 from sqlalchemy import insert, select
 
 from database.uow import UnitOfWork
+from modules.execution.operation_index import register_operation
 from modules.integration.check_execution import maintain_verification_cleanup
 from modules.integration.product_checks import record_check
 from modules.projects.deployment_adoption import create_project_task
@@ -113,12 +114,18 @@ def check(hub):
     environment_id, proxies = stop_preview(hub, task)
     stop = "preview-stop-" + sha256(environment_id.encode()).hexdigest()[:32]
     run = ProductCheck(
+        operation_id="candidate-verification-" + task.command_id,
         command_id=task.command_id, project_id=PROJECT, task_id=task.task_id, subject_id="attempt",
         request=FinalCheckRequest(expected_version=task.version, entry_id="entry", attempt_id="attempt"),
         build_operation_id="build-operation-test", reservation_id="engineering-resource-test",
         stage="cleaning", state="running",
     )
     with UnitOfWork(hub.worker.normal) as uow:
+        register_operation(uow.connection, operation_id=run.operation_id, project_id=PROJECT,
+            kind="final_check", owner_kind="task", owner_id=task.task_id, task_id=task.task_id,
+            command_id=run.command_id, record_id=run.command_id, request_digest="sha256:" + "1" * 64,
+            authorization_action="operation.request", input_version=str(task.input_validity_revision),
+            control_revision=task.control_revision)
         record_check(uow, run)
 
     operation = "candidate-verification-" + run.command_id
@@ -191,7 +198,7 @@ def interrupted_cleanup(hub, run, operation):
         os.close(descriptor)
     assert not (folder / "data").exists() and (folder / "binding.json").is_file()
     assert maintain_verification_cleanup(runtime) == 0
-    assert all(call.kwargs["key"] == operation and not call.kwargs["start"] for call in resources.binding.call_args_list)
+    assert all(call.kwargs["operation_id"] == operation and not call.kwargs["start"] for call in resources.binding.call_args_list)
     group.stop.assert_not_called()
     group.dispatcher.reconcile.assert_called_once_with(run.reservation_id, receipt=receipt)
 

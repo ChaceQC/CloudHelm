@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from modules.delivery.permit_clock import ExecutorClock
 from modules.delivery.release_recipe import delivery_digest
+from modules.platform_paths import observed_host_id
 from packages.contracts.p1.delivery_records import TargetRegistration
 from .backend import Backend
 from .channel import CHANNEL_ERROR_ACTIONS, Channel, RemoteChannelError, read_private
@@ -33,6 +34,8 @@ def main():
     try:
         config = json.loads(read_private(arguments.config))
         registration = TargetRegistration.model_validate(config["registration"])
+        if registration.physical_host_id != observed_host_id():
+            raise RemoteError("target_physical_host_mismatch")
         if arguments.closeout_operation:
             ledger = Ledger(config["state_directory"], registration.installation_id, maintenance=True)
             receipt = closeout(ledger, registration, arguments.closeout_operation, config)
@@ -57,6 +60,7 @@ def main():
         agent = Agent(ledger, channel, ExecutorClock(), backend, registration)
         print(json.dumps({"kind": "remote_executor_started", "status": "waiting_enrollment",
             "target_id": registration.target_id, "installation_id": registration.installation_id,
+            "physical_host_id": registration.physical_host_id,
             "executor_instance": registration.executor_instance, "generation": registration.generation}), flush=True)
         if arguments.reconcile_operation:
             try:

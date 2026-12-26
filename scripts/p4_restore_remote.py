@@ -17,6 +17,7 @@ from modules.delivery.target_facts import collect_target_registration, register_
 from modules.workflow.recovery_compare import TargetRequest
 from packages.contracts.p1.remote_delivery import RemotePoll
 from scripts import p4_recovery, p4_restore_compare
+from scripts.p1.target_fixture import register_target_pool
 from scripts.p4_permits_fixture import TARGET
 from scripts.p4_restore_compare_check import Ledger, cli
 from scripts.p4_sessions_fixture import PROJECT
@@ -42,6 +43,7 @@ class RestoreRemote:
             pass
         with UnitOfWork(engine) as uow:
             proof = collect_target_registration(SimpleNamespace(read_registration=lambda: TARGET))
+            register_target_pool(uow, TARGET)
             register_target(uow, PROJECT, proof)
             self.old_token = _enroll(uow, "remote-before-restore")
         assert not RemoteApplication(engine).bindings(self.old_token, self.original).bindings

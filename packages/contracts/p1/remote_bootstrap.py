@@ -27,6 +27,7 @@ TargetHeartbeatStatus = Literal["online", "stale", "never_observed"]
 class TargetListItemView(Contract):
     target_id: Identifier
     installation_id: Identifier
+    physical_host_id: Identifier
     executor_instance: Identifier
     generation: Revision
     platform: BuildPlatform

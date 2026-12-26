@@ -77,10 +77,10 @@ export function CreateDeliveryModal({
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
   const [secretValues, setSecretValues] = useState<Record<string, string>>({});
   const [configFileValues, setConfigFileValues] = useState<Record<string, EnvironmentConfigFileRef>>({});
-  const [resources, setResources] = useState<ResourceVector | null>(null);
+  const [resourceDraft, setResourceDraft] = useState<ResourceVector | null>(null);
   const [reload, setReload] = useState(0);
 
-  const [envDetail, setEnvDetail] = useState<Json | null>(null);
+  const [envDetail, setEnvDetail] = useState<EnvironmentView | null>(null);
   const [relDetail, setRelDetail] = useState<Json | null>(null);
   const [hubSecrets, setHubSecrets] = useState<EnvironmentSecretView[]>([]);
   const [hubConfigFiles, setHubConfigFiles] = useState<EnvironmentConfigFileView[]>([]);
@@ -125,7 +125,7 @@ export function CreateDeliveryModal({
     }
     let active = true;
     const base = `/api/projects/${encodeURIComponent(project.project_id)}/environments/${encodeURIComponent(bindingId)}`;
-    void hub.query<Json>(base).then(data => {
+    void hub.query<EnvironmentView>(base).then(data => {
       if (!active) return;
       setEnvDetail(data);
       if (data.config_revision != null) setExpectedCfgRev(Number(data.config_revision));
@@ -164,12 +164,13 @@ export function CreateDeliveryModal({
   const secretContract = (relRuntime.secret_reference_contract as Record<string, SecretSlotSpec> | undefined) ?? {};
   const configFileContract = (relRuntime.config_file_contract as Record<string, ConfigFileSlotSpec> | undefined) ?? {};
 
-  const binding = envDetail?.value as Json | undefined;
-  const observation = envDetail?.observation as Json | undefined;
+  const environment = envDetail?.object_id === bindingId ? envDetail : null;
+  const binding = environment?.value;
+  const observation = environment?.observation;
   const configTarget = registeredTargets.find(t => t.target_id === binding?.target_id && t.installation_id === binding?.installation_id);
   const current = !!configTarget && observation?.executor_instance === configTarget.executor_instance
-    && observation?.generation === configTarget.generation && envDetail?.observation_status === "current";
-  const capacity = configTarget?.capacity;
+    && observation?.generation === configTarget.generation && environment?.observation_status === "current";
+  const resources = resourceDraft ?? environment?.resources ?? null;
 
   const pickedBindTarget = useMemo(
     () => registeredTargets.find(t => t.target_id === targetId && (!installId || t.installation_id === installId))
@@ -177,22 +178,6 @@ export function CreateDeliveryModal({
       ?? null,
     [registeredTargets, targetId, installId],
   );
-
-  useEffect(() => {
-    setResources(null);
-  }, [bindingId]);
-
-  useEffect(() => {
-    if (!capacity) return;
-    setResources(prev => prev ?? {
-      memory_mib: capacity.memory_mib,
-      cpu_millicores: capacity.cpu_millicores,
-      disk_bytes: capacity.disk_bytes,
-      pids: capacity.pids,
-      heavy_slots: 0,
-      preview_slots: 0,
-    });
-  }, [capacity]);
 
   useEffect(() => {
     const active = hubSecrets.filter(item => !item.revoked_at);
@@ -244,17 +229,7 @@ export function CreateDeliveryModal({
         };
       } else {
         if (!bindingId || !releaseId) throw new Error("请先选择目标环境与版本");
-        if (!capacity || !current || !resources) throw new Error("请刷新节点状态后重试");
-        if (
-          resources.memory_mib <= 0 || resources.cpu_millicores <= 0
-          || resources.disk_bytes <= 0 || resources.pids <= 0
-          || resources.memory_mib > capacity.memory_mib
-          || resources.cpu_millicores > capacity.cpu_millicores
-          || resources.disk_bytes > capacity.disk_bytes
-          || resources.pids > capacity.pids
-        ) {
-          throw new Error("deployment_resources_out_of_bounds");
-        }
+        if (!current) throw new Error("请刷新节点状态后重试");
         route = `/api/projects/${encodeURIComponent(project.project_id)}/environments/${encodeURIComponent(bindingId)}/configurations`;
         body = {
           release_id: releaseId,
@@ -443,10 +418,10 @@ export function CreateDeliveryModal({
           releaseItems={releaseItems}
           selectedTarget={configTarget ?? null}
           bindingId={bindingId}
-          setBindingId={v => { setBindingId(v); setConfigTouched(true); }}
+          setBindingId={v => { setBindingId(v); setResourceDraft(null); setConfigTouched(true); }}
           releaseId={releaseId}
           setReleaseId={v => { setReleaseId(v); setConfigTouched(true); }}
-          envDetail={envDetail}
+          envDetail={environment}
           paramContract={paramContract}
           secretContract={secretContract}
           configFileContract={configFileContract}
@@ -459,8 +434,7 @@ export function CreateDeliveryModal({
           configFileValues={configFileValues}
           setConfigFileValues={next => { setConfigFileValues(next); setConfigTouched(true); }}
           resources={resources}
-          setResources={next => { setResources(next); setConfigTouched(true); }}
-          capacity={capacity}
+          setResources={next => { setResourceDraft(next); setConfigTouched(true); }}
           current={current}
           refresh={() => setReload(n => n + 1)}
           onInputsCreated={() => { setReload(n => n + 1); setConfigTouched(true); }}

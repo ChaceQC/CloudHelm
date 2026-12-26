@@ -513,11 +513,7 @@ class Backend:
             result = dispatch[step.step_id](deployment, step)
         except RemoteError as error:
             code = str(error)
-            if (
-                step.kind == "artifact_prepare"
-                and getattr(deployment.plan, "registry_sources", ())
-                and code in archives.REGISTRY_REJECTIONS
-            ):
+            if step.kind == "artifact_prepare" and archives.known_rejection(deployment.plan, code):
                 result = {"status": "failed_known", "reason_code": code}
             elif step.kind == "database_migrate" and code == "remote_migration_command_failed":
                 result = {"status": "failed_known", "reason_code": code}

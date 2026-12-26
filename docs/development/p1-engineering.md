@@ -32,7 +32,7 @@
 | 导入免认证 HTTPS Git 仓库 | `POST /api/projects/{project_id}/git-source-imports` |
 | 检查部署要求 | `POST /api/projects/{project_id}/source-imports/{operation_id}/deployment-requirements` |
 | 发起分析、查询分析列表及可选源码 | `POST /api/projects/{project_id}/deployment-analyses`、`GET /api/projects/{project_id}/deployment-analyses` |
-| 查看建议、采纳或取消 | `GET /api/projects/{project_id}/deployment-analyses/{analysis_id}`、在该路径下 `POST /adoptions`、`POST /api/tasks/{task_id}/cancel` |
+| 查看建议、采纳或取消 | `GET /api/projects/{project_id}/deployment-analyses/{analysis_id}`，在该路径下 `POST /adoptions` 或 `POST /cancel` |
 | 为外部 Git 创建开发任务 | `POST /api/projects/{project_id}/project-tasks` |
 | 创建、查看独立工作区 | `POST /api/tasks/{task_id}/workspaces`；`GET /api/workspaces/{workspace_id}` |
 | 检出工作区、改文件、提交候选 | `POST /api/workspaces/{workspace_id}/materialize`、`/files`、`/candidates` |
@@ -74,11 +74,12 @@ HTTP 200 返回本次提交、文件清单摘要、候选应用、依赖与部�
 
 ### 分析部署要求与采纳文件建议
 
-使用 [当前请求类型](../../packages/contracts/p2/deployment_analysis.py)。项目负责人需要 `project.manage`、`resource.read` 和 `operation.query`。发起分析另查 `task.command` 和登记输入所需的 `fact.archive`。写命令带 `Idempotency-Key`，重试时保持请求内容和键不变。
+分析需要 `project.manage` 和 `resource.read`。采纳建议并创建开发任务时还需要 `task.command` 和 `workspace.write`。按[请求类型](../../packages/contracts/p2/deployment_analysis.py)提交，写命令带 `Idempotency-Key`。
 
 1. 调用分析列表，选用 `sources` 中完整的 `source_ref`。列表按登记时间倒序返回最近 128 个源码引用和 50 条分析。这里的源码来自项目托管仓库，远端 Git 分支移动不会自动更新本机登记。
-2. 发起分析时填写 `app_directory`（默认 `.`）、`reason` 和 `budget`。可指定 `model_config_id`、`model_name` 和 `max_output_tokens`（默认 4096）。核对目标时传 `binding_id`，诊断问题时用 `result_id` 指定本项目的构建操作、正式验收报告、部署计划或部署操作。分析结果中的 `handoff.observed_refs` 列出实际读取的观测和记录。Hub 同事务登记输入、任务和运行并入队。收到 202 后按 `analysis_id` 查询，`run.requests` 列出请求预留、计算费用和账单金额。取消按详情中的 `task_id`、`version`、`control_revision` 提交，随后查询任务状态。
-3. 只有 `task_state=completed` 且已有 `handoff` 的分析可以采纳。填写原 `expected_source_ref`，选择 `record_source` 只记录来源。选择 `create_work_item` 则把建议中的文件路径放入 `selected_paths`，并在 `development` 中填写下述开发输入。两种决定都要核对当前托管分支的提交，每份分析只能采纳一次。提交变化返回 `deployment_source_changed`，请用当前提交重新分析。
+2. 填写 `app_directory`（默认 `.`）、`reason` 和 `budget`。可指定 `model_config_id`、`model_name` 和 `max_output_tokens`（默认 4096）。用 `binding_id` 选择环境，用 `result_id` 选择构建、验收报告、部署计划或部署操作。
+3. 收到 `202` 后按 `analysis_id` 查进度和费用。`run.requests` 列出逐笔费用，`handoff.observed_refs` 列出实际读过的记录。要中止分析，在同一路径下提交 `POST /cancel`，再查本轮状态。
+4. 当 `state=succeeded` 且已返回 `handoff` 时，用原 `expected_source_ref` 采纳一次。选 `record_source` 保存来源。需要改代码时选 `create_work_item`，用 `selected_paths` 选择建议中的文件，再填写 `development`。若分支已更新，接口返回 `deployment_source_changed`，请用最新提交重新分析。
 
 ### 为外部项目登记开发输入
 

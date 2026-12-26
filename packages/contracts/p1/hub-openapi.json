@@ -3,7 +3,7 @@
   "info": {
     "title": "CloudHelm Hub API",
     "description": "Identity, Task control, bounded engineering and shared resource intents and queries.",
-    "version": "0.17.0"
+    "version": "0.18.0"
   },
   "paths": {
     "/api/auth/me": {
@@ -11323,6 +11323,167 @@
         }
       }
     },
+    "/api/projects/{project_id}/deployment-analyses/{analysis_id}/cancel": {
+      "post": {
+        "tags": [
+          "engineering"
+        ],
+        "summary": "Cancel Deployment Analysis",
+        "operationId": "cancel_deployment_analysis_api_projects__project_id__deployment_analyses__analysis_id__cancel_post",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "analysis_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Analysis Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/api/projects/{project_id}/deployment-analyses/{analysis_id}/adoptions": {
       "post": {
         "tags": [
@@ -14360,13 +14521,13 @@
         }
       }
     },
-    "/api/tasks/{task_id}/release-validations": {
+    "/api/projects/{project_id}/release-validations": {
       "post": {
         "tags": [
           "engineering"
         ],
         "summary": "Release Check",
-        "operationId": "release_check_api_tasks__task_id__release_validations_post",
+        "operationId": "release_check_api_projects__project_id__release_validations_post",
         "security": [
           {
             "CloudHelmSession": []
@@ -14374,14 +14535,14 @@
         ],
         "parameters": [
           {
-            "name": "task_id",
+            "name": "project_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
               "minLength": 1,
               "maxLength": 160,
-              "title": "Task Id"
+              "title": "Project Id"
             }
           },
           {
@@ -14413,6 +14574,156 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProductCheck"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/release-validations/{subject_id}": {
+      "get": {
+        "tags": [
+          "engineering"
+        ],
+        "summary": "Release Check Status",
+        "operationId": "release_check_status_api_projects__project_id__release_validations__subject_id__get",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "subject_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Subject Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckStatus"
                 }
               }
             }
@@ -17074,13 +17385,13 @@
         }
       }
     },
-    "/api/tasks/{task_id}/resource-reservations": {
+    "/api/operations/{operation_id}/resource-reservations": {
       "post": {
         "tags": [
           "resources"
         ],
         "summary": "Resources.Reserve",
-        "operationId": "resources_reserve_api_tasks__task_id__resource_reservations_post",
+        "operationId": "resources_reserve_api_operations__operation_id__resource_reservations_post",
         "security": [
           {
             "CloudHelmSession": []
@@ -17088,14 +17399,14 @@
         ],
         "parameters": [
           {
-            "name": "task_id",
+            "name": "operation_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
               "minLength": 1,
               "maxLength": 160,
-              "title": "Task Id"
+              "title": "Operation Id"
             }
           },
           {
@@ -17237,8 +17548,8 @@
         "tags": [
           "resources"
         ],
-        "summary": "Resources.List",
-        "operationId": "resources_list_api_tasks__task_id__resource_reservations_get",
+        "summary": "Resources.Query",
+        "operationId": "resources_query_api_operations__operation_id__resource_reservations_get",
         "security": [
           {
             "CloudHelmSession": []
@@ -17246,14 +17557,14 @@
         ],
         "parameters": [
           {
-            "name": "task_id",
+            "name": "operation_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
               "minLength": 1,
               "maxLength": 160,
-              "title": "Task Id"
+              "title": "Operation Id"
             }
           }
         ],
@@ -17263,11 +17574,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ResourceReservationView"
-                  },
-                  "title": "Response Resources List Api Tasks  Task Id  Resource Reservations Get"
+                  "$ref": "#/components/schemas/ResourceAllocation"
                 }
               }
             }
@@ -17375,13 +17682,13 @@
         }
       }
     },
-    "/api/resource-reservations/{reservation_id}": {
+    "/api/tasks/{task_id}/resource-reservations": {
       "get": {
         "tags": [
           "resources"
         ],
-        "summary": "Resources.Query",
-        "operationId": "resources_query_api_resource_reservations__reservation_id__get",
+        "summary": "Resources.List",
+        "operationId": "resources_list_api_tasks__task_id__resource_reservations_get",
         "security": [
           {
             "CloudHelmSession": []
@@ -17389,14 +17696,14 @@
         ],
         "parameters": [
           {
-            "name": "reservation_id",
+            "name": "task_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
               "minLength": 1,
               "maxLength": 160,
-              "title": "Reservation Id"
+              "title": "Task Id"
             }
           }
         ],
@@ -17406,7 +17713,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ResourceAllocation"
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ResourceReservationView"
+                  },
+                  "title": "Response Resources List Api Tasks  Task Id  Resource Reservations Get"
                 }
               }
             }
@@ -25374,7 +25685,14 @@
                     "github_actions",
                     "restart",
                     "backup",
-                    "restore"
+                    "restore",
+                    "final_check",
+                    "release_check",
+                    "merge",
+                    "preview",
+                    "preview_stop",
+                    "storage",
+                    "runner_warmup"
                   ],
                   "type": "string"
                 },
@@ -26271,7 +26589,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TaskAgentCommandResult"
+                  "$ref": "#/components/schemas/InvestigationStarted"
                 }
               }
             }
@@ -38624,12 +38942,6 @@
             "minLength": 1,
             "title": "Analysis Id"
           },
-          "task_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Task Id"
-          },
           "run_id": {
             "type": "string",
             "maxLength": 160,
@@ -38682,43 +38994,20 @@
             "type": "string",
             "title": "State"
           },
-          "run": {
-            "$ref": "#/components/schemas/TaskAgentRunDetail"
-          },
-          "task_state": {
-            "type": "string",
-            "title": "Task State"
-          },
-          "version": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Version"
-          },
-          "control_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Control Revision"
-          },
-          "input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Input Validity Revision"
-          },
-          "completion_report_id": {
+          "cancel_requested_at": {
             "anyOf": [
               {
                 "type": "string",
-                "maxLength": 160,
-                "minLength": 1
+                "format": "date-time"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Completion Report Id"
+            "title": "Cancel Requested At"
+          },
+          "run": {
+            "$ref": "#/components/schemas/ReadonlyAgentRunDetail"
           },
           "handoff": {
             "anyOf": [
@@ -38748,19 +39037,14 @@
         "type": "object",
         "required": [
           "analysis_id",
-          "task_id",
           "run_id",
           "source_ref",
           "app_directory",
           "reason",
           "created_at",
           "state",
+          "cancel_requested_at",
           "run",
-          "task_state",
-          "version",
-          "control_revision",
-          "input_validity_revision",
-          "completion_report_id",
           "handoff",
           "adoption",
           "budget"
@@ -38800,12 +39084,6 @@
             "minLength": 1,
             "title": "Analysis Id"
           },
-          "task_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Task Id"
-          },
           "run_id": {
             "type": "string",
             "maxLength": 160,
@@ -38843,7 +39121,6 @@
         "type": "object",
         "required": [
           "analysis_id",
-          "task_id",
           "run_id"
         ],
         "title": "AnalysisStarted"
@@ -38855,12 +39132,6 @@
             "maxLength": 160,
             "minLength": 1,
             "title": "Analysis Id"
-          },
-          "task_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Task Id"
           },
           "run_id": {
             "type": "string",
@@ -38913,19 +39184,31 @@
           "state": {
             "type": "string",
             "title": "State"
+          },
+          "cancel_requested_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancel Requested At"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "analysis_id",
-          "task_id",
           "run_id",
           "source_ref",
           "app_directory",
           "reason",
           "created_at",
-          "state"
+          "state",
+          "cancel_requested_at"
         ],
         "title": "AnalysisSummary"
       },
@@ -39783,6 +40066,19 @@
             "type": "string",
             "pattern": "^sha256:[0-9a-f]{64}$",
             "title": "Build Input Digest"
+          },
+          "archive_store_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Store Id"
           },
           "artifacts": {
             "items": {
@@ -44313,6 +44609,16 @@
             ],
             "title": "Target Branch"
           },
+          "default_resources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceVector"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "acceptance": {
             "type": "string",
             "enum": [
@@ -46215,6 +46521,19 @@
               }
             ],
             "title": "Node Runner Id"
+          },
+          "archive_store_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Store Id"
           },
           "observed_state": {
             "anyOf": [
@@ -48192,6 +48511,26 @@
           "value": {
             "$ref": "#/components/schemas/EnvironmentBinding"
           },
+          "resources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceVector"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "available_capacity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceVector"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "environment_revision": {
             "type": "integer",
             "maximum": 9007199254740991.0,
@@ -48263,6 +48602,8 @@
           "object_id",
           "digest",
           "value",
+          "resources",
+          "available_capacity",
           "environment_revision",
           "config_revision",
           "active_operation_id",
@@ -50474,6 +50815,11 @@
             "minLength": 1,
             "title": "Task Title"
           },
+          "missing_resources": {
+            "type": "boolean",
+            "title": "Missing Resources",
+            "default": false
+          },
           "missing_parameters": {
             "items": {
               "$ref": "#/components/schemas/MissingParameterSlot"
@@ -52081,6 +52427,19 @@
               }
             ],
             "title": "Model Name"
+          },
+          "max_output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1000000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Output Tokens"
           }
         },
         "additionalProperties": false,
@@ -52090,6 +52449,29 @@
         ],
         "title": "InvestigationRequest"
       },
+      "InvestigationStarted": {
+        "properties": {
+          "incident_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Incident Id"
+          },
+          "run_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Run Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "incident_id",
+          "run_id"
+        ],
+        "title": "InvestigationStarted"
+      },
       "InvestigationView": {
         "properties": {
           "incident_id": {
@@ -52098,18 +52480,12 @@
             "minLength": 1,
             "title": "Incident Id"
           },
-          "task_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 160,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Task Id"
+          "report": {
+            "$ref": "#/components/schemas/DiagnosisReport"
+          },
+          "can_start": {
+            "type": "boolean",
+            "title": "Can Start"
           },
           "budget": {
             "anyOf": [
@@ -52121,8 +52497,15 @@
               }
             ]
           },
-          "report": {
-            "$ref": "#/components/schemas/DiagnosisReport"
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReadonlyAgentRunDetail"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "run_id": {
             "anyOf": [
@@ -52193,24 +52576,13 @@
               }
             ],
             "title": "Agent Requested Action"
-          },
-          "can_start": {
-            "type": "boolean",
-            "title": "Can Start"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "incident_id",
-          "task_id",
-          "budget",
           "report",
-          "run_id",
-          "run_state",
-          "reason_code",
-          "agent_summary",
-          "agent_requested_action",
           "can_start"
         ],
         "title": "InvestigationView"
@@ -55002,6 +55374,31 @@
               }
             ]
           },
+          "resources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceVector"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "available_capacity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceVector"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "missing_resources": {
+            "type": "boolean",
+            "title": "Missing Resources",
+            "default": false
+          },
           "missing_parameters": {
             "items": {
               "$ref": "#/components/schemas/MissingParameterSlot"
@@ -56674,6 +57071,12 @@
             "minLength": 1,
             "title": "Command Id"
           },
+          "operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Operation Id"
+          },
           "project_id": {
             "type": "string",
             "maxLength": 160,
@@ -56826,25 +57229,13 @@
                 "type": "null"
               }
             ]
-          },
-          "resource_task_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 160,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Resource Task Id"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "command_id",
+          "operation_id",
           "project_id",
           "task_id",
           "subject_id",
@@ -57577,7 +57968,14 @@
               "github_actions",
               "restart",
               "backup",
-              "restore"
+              "restore",
+              "final_check",
+              "release_check",
+              "merge",
+              "preview",
+              "preview_stop",
+              "storage",
+              "runner_warmup"
             ],
             "title": "Kind"
           },
@@ -57585,8 +57983,7 @@
             "type": "string",
             "enum": [
               "task",
-              "workspace",
-              "development_environment",
+              "human_test",
               "environment",
               "incident",
               "project"
@@ -57598,6 +57995,43 @@
             "maxLength": 160,
             "minLength": 1,
             "title": "Owner Id"
+          },
+          "command_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Command Id"
+          },
+          "record_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Record Id"
+          },
+          "authorization_action": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Authorization Action"
+          },
+          "input_version": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Input Version"
+          },
+          "control_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Control Revision"
           },
           "owner_name": {
             "anyOf": [
@@ -57715,6 +58149,11 @@
           "kind",
           "owner_kind",
           "owner_id",
+          "command_id",
+          "record_id",
+          "authorization_action",
+          "input_version",
+          "control_revision",
           "state",
           "created_at"
         ],
@@ -58441,6 +58880,219 @@
         "type": "object",
         "title": "QuickRepairRequest"
       },
+      "ReadonlyAgentRunDetail": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "interrupted"
+            ],
+            "title": "State"
+          },
+          "request_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Request Count"
+          },
+          "reserved_cost": {
+            "type": "string",
+            "maxLength": 29,
+            "pattern": "^(0|[1-9][0-9]{0,15})(\\.[0-9]{1,12})?$",
+            "title": "Reserved Cost"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "deadline_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline At"
+          },
+          "tool_protocol_revision": {
+            "type": "string",
+            "enum": [
+              "named-r5",
+              "named-review-r1",
+              "named-verify-r1",
+              "named-coordinator-r2",
+              "p5-operations-tools-r2",
+              "deployment-tools-r2"
+            ],
+            "title": "Tool Protocol Revision"
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Code"
+          },
+          "handoff_summary": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 280
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handoff Summary"
+          },
+          "session_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Session Id"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "tool_requests",
+                  "waiting_condition",
+                  "submitted",
+                  "continue_required"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "tool_timeline": {
+            "items": {
+              "$ref": "#/components/schemas/TaskAgentToolEvent"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Tool Timeline"
+          },
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/TaskAgentRequestSummary"
+            },
+            "type": "array",
+            "maxItems": 128,
+            "title": "Requests"
+          },
+          "evidence_refs": {
+            "items": {
+              "$ref": "#/components/schemas/EngineeringRef"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Evidence Refs",
+            "description": "Registered delivery references from the Run's turn result."
+          },
+          "handoff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskAgentHandoffSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          },
+          "analysis_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Id"
+          },
+          "incident_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Incident Id"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/TaskAgentBudgetSummary"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "state",
+          "request_count",
+          "reserved_cost",
+          "created_at",
+          "started_at",
+          "deadline_at",
+          "tool_protocol_revision",
+          "reason_code",
+          "session_id",
+          "outcome",
+          "tool_timeline",
+          "requests",
+          "evidence_refs",
+          "truncated",
+          "analysis_id",
+          "incident_id",
+          "budget"
+        ],
+        "title": "ReadonlyAgentRunDetail",
+        "description": "请求明细属于当前 Run，预算包括同一故障此前所有调查的费用。"
+      },
       "ReceiveReworkRequest": {
         "properties": {
           "expected_version": {
@@ -58965,19 +59617,13 @@
       },
       "ReleaseCheckRequest": {
         "properties": {
-          "expected_version": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Version"
-          },
-          "report_id": {
+          "build_operation_id": {
             "type": "string",
             "maxLength": 160,
             "minLength": 1,
-            "title": "Report Id"
+            "title": "Build Operation Id"
           },
-          "resource_task_id": {
+          "report_id": {
             "anyOf": [
               {
                 "type": "string",
@@ -58988,7 +59634,7 @@
                 "type": "null"
               }
             ],
-            "title": "Resource Task Id"
+            "title": "Report Id"
           },
           "expected_project_revision": {
             "type": "integer",
@@ -59000,9 +59646,8 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "expected_version",
+          "build_operation_id",
           "report_id",
-          "resource_task_id",
           "expected_project_revision"
         ],
         "title": "ReleaseCheckRequest"
@@ -59103,6 +59748,19 @@
               }
             ],
             "title": "Node Runner Id"
+          },
+          "archive_store_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Store Id"
           },
           "artifacts": {
             "items": {
@@ -60223,11 +60881,11 @@
             "minLength": 1,
             "title": "Command Id"
           },
-          "task_id": {
+          "operation_id": {
             "type": "string",
             "maxLength": 160,
             "minLength": 1,
-            "title": "Task Id"
+            "title": "Operation Id"
           },
           "allocation": {
             "$ref": "#/components/schemas/ResourceAllocation"
@@ -60237,7 +60895,7 @@
         "type": "object",
         "required": [
           "command_id",
-          "task_id",
+          "operation_id",
           "allocation"
         ],
         "title": "ReservationResult"
@@ -60253,23 +60911,10 @@
             "title": "Protocol Revision",
             "default": "p1-resources-r1"
           },
-          "expected_version": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Version"
-          },
-          "expected_control_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Control Revision"
-          },
-          "expected_input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Input Validity Revision"
+          "operation_request_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Operation Request Digest"
           },
           "expires_at_utc": {
             "type": "string",
@@ -60293,9 +60938,7 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "expected_version",
-          "expected_control_revision",
-          "expected_input_validity_revision",
+          "operation_request_digest",
           "expires_at_utc",
           "resources"
         ],
@@ -64640,6 +65283,12 @@
             "minLength": 1,
             "title": "Installation Id"
           },
+          "physical_host_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Physical Host Id"
+          },
           "executor_instance": {
             "type": "string",
             "maxLength": 160,
@@ -64762,6 +65411,7 @@
         "required": [
           "target_id",
           "installation_id",
+          "physical_host_id",
           "executor_instance",
           "generation",
           "platform",
@@ -64890,6 +65540,12 @@
             "minLength": 1,
             "title": "Installation Id"
           },
+          "physical_host_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Physical Host Id"
+          },
           "executor_instance": {
             "type": "string",
             "maxLength": 160,
@@ -64942,6 +65598,7 @@
         "required": [
           "target_id",
           "installation_id",
+          "physical_host_id",
           "executor_instance",
           "generation",
           "docker_identity_kind",
@@ -65011,7 +65668,7 @@
             "maxLength": 29,
             "pattern": "^(0|[1-9][0-9]{0,15})(\\.[0-9]{1,12})?$",
             "title": "Remaining Budget",
-            "description": "Available now, capped by the Task balance."
+            "description": "可用余额。工作项还受所属任务余额限制。"
           },
           "unknown_request_count": {
             "type": "integer",
@@ -65038,7 +65695,7 @@
           "unknown_reserved_cost"
         ],
         "title": "TaskAgentBudgetSummary",
-        "description": "All requests in this scope, including reservations and deleted sessions."
+        "description": "按工作项、任务、部署分析或故障统计费用，保留已删除会话的请求。"
       },
       "TaskAgentCommandResult": {
         "properties": {
@@ -65733,18 +66390,6 @@
             "minLength": 1,
             "title": "Run Id"
           },
-          "work_item_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Work Item Id"
-          },
-          "work_item_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Work Item Revision"
-          },
           "state": {
             "type": "string",
             "enum": [
@@ -65833,30 +66478,23 @@
             ],
             "title": "Handoff Summary"
           },
-          "task_id": {
+          "work_item_id": {
             "type": "string",
             "maxLength": 160,
             "minLength": 1,
-            "title": "Task Id"
+            "title": "Work Item Id"
+          },
+          "work_item_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Work Item Revision"
           },
           "session_id": {
             "type": "string",
             "maxLength": 160,
             "minLength": 1,
             "title": "Session Id"
-          },
-          "workspace_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 160,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Workspace Id"
           },
           "outcome": {
             "anyOf": [
@@ -65875,9 +66513,6 @@
             ],
             "title": "Outcome"
           },
-          "input_set_ref": {
-            "$ref": "#/components/schemas/EngineeringRef"
-          },
           "tool_timeline": {
             "items": {
               "$ref": "#/components/schemas/TaskAgentToolEvent"
@@ -65893,6 +66528,51 @@
             "type": "array",
             "maxItems": 128,
             "title": "Requests"
+          },
+          "evidence_refs": {
+            "items": {
+              "$ref": "#/components/schemas/EngineeringRef"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Evidence Refs",
+            "description": "Registered delivery references from the Run's turn result."
+          },
+          "handoff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskAgentHandoffSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          },
+          "task_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Task Id"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Id"
+          },
+          "input_set_ref": {
+            "$ref": "#/components/schemas/EngineeringRef"
           },
           "waits": {
             "items": {
@@ -65912,15 +66592,6 @@
             "maxItems": 128,
             "title": "Operation Ids"
           },
-          "evidence_refs": {
-            "items": {
-              "$ref": "#/components/schemas/EngineeringRef"
-            },
-            "type": "array",
-            "maxItems": 64,
-            "title": "Evidence Refs",
-            "description": "Registered delivery references from the Run's turn result."
-          },
           "verification_report_id": {
             "anyOf": [
               {
@@ -65933,28 +66604,12 @@
               }
             ],
             "title": "Verification Report Id"
-          },
-          "handoff": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TaskAgentHandoffSummary"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "truncated": {
-            "type": "boolean",
-            "title": "Truncated"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "run_id",
-          "work_item_id",
-          "work_item_revision",
           "state",
           "request_count",
           "reserved_cost",
@@ -65963,21 +66618,22 @@
           "deadline_at",
           "tool_protocol_revision",
           "reason_code",
-          "task_id",
+          "work_item_id",
+          "work_item_revision",
           "session_id",
-          "workspace_id",
           "outcome",
-          "input_set_ref",
           "tool_timeline",
           "requests",
+          "evidence_refs",
+          "truncated",
+          "task_id",
+          "workspace_id",
+          "input_set_ref",
           "waits",
           "operation_ids",
-          "evidence_refs",
-          "verification_report_id",
-          "truncated"
+          "verification_report_id"
         ],
-        "title": "TaskAgentRunDetail",
-        "description": "One Run's registered references and bounded display timeline."
+        "title": "TaskAgentRunDetail"
       },
       "TaskAgentRunSummary": {
         "properties": {
@@ -65986,18 +66642,6 @@
             "maxLength": 160,
             "minLength": 1,
             "title": "Run Id"
-          },
-          "work_item_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Work Item Id"
-          },
-          "work_item_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Work Item Revision"
           },
           "state": {
             "type": "string",
@@ -66086,14 +66730,24 @@
               }
             ],
             "title": "Handoff Summary"
+          },
+          "work_item_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Work Item Id"
+          },
+          "work_item_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Work Item Revision"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "run_id",
-          "work_item_id",
-          "work_item_revision",
           "state",
           "request_count",
           "reserved_cost",
@@ -66101,7 +66755,9 @@
           "started_at",
           "deadline_at",
           "tool_protocol_revision",
-          "reason_code"
+          "reason_code",
+          "work_item_id",
+          "work_item_revision"
         ],
         "title": "TaskAgentRunSummary"
       },
@@ -67404,11 +68060,6 @@
           "ordinary_progress_closed": {
             "type": "boolean",
             "title": "Ordinary Progress Closed"
-          },
-          "is_internal": {
-            "type": "boolean",
-            "title": "Is Internal",
-            "default": false
           },
           "collaboration_mode": {
             "type": "string",
@@ -70881,5 +71532,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "p1-hub-api-r30"
+  "x-cloudhelm-schema-revision": "p1-hub-api-r31"
 }

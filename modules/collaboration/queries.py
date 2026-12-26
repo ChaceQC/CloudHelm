@@ -80,7 +80,7 @@ def task_view(context, delivery_id: str | None) -> TaskView:
         latest_composition=composition,
         cancellation=head.cancellation, completion_report_id=task["completion_report_id"],
         input_status=task["input_status"], ordinary_progress_closed=task["ordinary_progress_closed"],
-        is_internal=bool(task["is_internal"]), collaboration_mode=task["collaboration_mode"],
+        collaboration_mode=task["collaboration_mode"],
         stage=stage, attention=attention,
         work_items=tuple(items), blockers=visible,
     )

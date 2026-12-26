@@ -8,23 +8,25 @@ from database.commands import lock_and_get, save_result
 from database.uow import UnitOfWork
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import check_ordinary_progress, task_resource
+from modules.collaboration.guards import read_task, task_resource
+from modules.delivery.queries import read_build_intent
+from modules.execution.operation_index import register_operation
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
 from modules.integration.merge_builds import verify_integration_snapshot
 from modules.integration.merge_records import queue_head, read_attempt, read_entry
 from modules.integration.merge_validity import (
-    require_merged_build, require_merged_report, task_acceptance_mode, verified_final_build,
+    require_merged_build, require_merged_report, task_acceptance_mode,
 )
 from modules.integration.validity import require_verified_report
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p2.product_checks import CheckStatus, FinalCheckRequest, ProductCheck
+from packages.contracts.p2.product_checks import CheckStatus, FinalCheckRequest, ProductCheck, ReleaseCheckRequest
 
-SCHEMA = "product-check-r1"
+SCHEMA = "product-check-r2"
 
 
 def record_check(uow, run):
@@ -50,7 +52,8 @@ def _latest(connection, task, subject_id):
 def query_checks(runtime, actor, task_id, subject_id):
     with UnitOfWork(runtime.pools.control) as uow:
         task, _ = lock_task_access(uow, actor, task_id, "operation.query")
-        return CheckStatus(run=_latest(uow.connection, task, subject_id))
+        run = _latest(uow.connection, task, subject_id)
+        return CheckStatus(run=run if run and isinstance(run.request, FinalCheckRequest) else None)
 
 
 def final_inputs(connection, task, request):
@@ -69,115 +72,107 @@ def final_inputs(connection, task, request):
 
 
 def _command(grant, request, command_id, key):
+    revision = request.expected_version if isinstance(request, FinalCheckRequest) else request.expected_project_revision
     intent = CommandIntent(request_schema_revision=SCHEMA, caller=grant.caller, scope=grant.scope,
-        target=grant.target, action=grant.action, expected_resource_revision=request.expected_version)
+        target=grant.target, action=grant.action, expected_resource_revision=revision)
     return CommandEnvelope(**intent.model_dump(), command_id=command_id, idempotency_key=key,
                            request_digest=request_digest(intent, request))
 
 
-def _resource_draft(uow, actor, task, run, *, commit: str, build_operation_id: str, source_input_set_ref):
-    from modules.collaboration.facts import read_declaration
-    from modules.collaboration.input_commands import bind_initial_input_in_uow
-    from modules.collaboration.lifecycle_commands import create_task
-    from packages.contracts.p1.task_internal import BindInitialTaskInputRequest
-    from packages.contracts.p1.task_requests import CreateTaskRequest, TaskBudget
-
-    declaration = read_declaration(uow.connection, task)
-    draft = declaration.model_copy(update={
-        "title": "发布验证 · " + commit[:12],
-        "goal": f"为构建 {build_operation_id} 预留隔离实例，核对制品、服务和健康状态。",
-        "budget": TaskBudget(amount="0", currency=declaration.budget.currency),
-    })
-    created = create_task(uow, actor, run.project_id, CreateTaskRequest(
-        expected_project_revision=run.request.expected_project_revision, declaration=draft,
-    ), "release-draft-" + run.command_id, is_internal=True)
-    if created.status_code != 201:
-        raise TaskBoundaryError(created.body.code)
-    bound = bind_initial_input_in_uow(uow, actor, created.body.task_id, BindInitialTaskInputRequest(
-        expected_version=created.body.version, expected_control_revision=created.body.control_revision,
-        expected_input_validity_revision=created.body.input_validity_revision, input_set_ref=source_input_set_ref,
-    ), idempotency_key="release-input-" + run.command_id)
-    if bound.status_code != 200:
-        raise TaskBoundaryError(bound.body.code)
-    return created.body.task_id
-
-
-def _authorize_execution(uow, actor, task, run, *, project_actor=None):
-    proj_actor = project_actor or actor
-    if proj_actor.principal != actor.principal:
-        raise IdentityError("authorization_binding_mismatch")
-    project = AuthoritativeResource(run.project_id, "project", run.project_id)
-    manage = authorize_current(uow, proj_actor, project, "project.manage")
-    authorize_current(uow, proj_actor, project, "fact.archive")
-    grants = [("project", manage.envelope)]
-    request = run.request
-    if isinstance(request, FinalCheckRequest):
-        authorize_current(uow, actor, task_resource(task), "candidate.submit")
-        final_inputs(uow.connection, task, request)
-    else:
-        if request.report_id.startswith("build-operation-") and task_acceptance_mode(uow.connection, task) == "none":
-            entry = require_merged_build(uow.connection, task, request.report_id)
-            bview = verified_final_build(uow.connection, task, entry, request.report_id)
-            build_operation_id = bview.record.operation_id
-            commit = bview.record.fixed_inputs.candidate.candidate_commit
-            source_input_set_ref = bview.record.fixed_inputs.source_input_set_ref
-            resolved_report_id = None
-        else:
-            view = require_verified_report(uow.connection, task, request.report_id)
-            require_merged_report(uow.connection, task, view)
-            build_operation_id = view.report.build_operation_id
-            commit = view.report.source_ref.revision
-            source_input_set_ref = view.report.source_input_set_ref
-            resolved_report_id = request.report_id
-        if request.resource_task_id is None:
-            resource_id = _resource_draft(
-                uow, proj_actor, task, run,
-                commit=commit, build_operation_id=build_operation_id,
-                source_input_set_ref=source_input_set_ref,
-            )
-            resource_caller = proj_actor
-        else:
-            resource_id = request.resource_task_id
-            resource_caller = actor
-        resource, grant = lock_task_access(uow, resource_caller, resource_id, "operation.request")
-        if resource["project_id"] != run.project_id:
-            raise TaskBoundaryError("release_resource_project_mismatch")
-        check_ordinary_progress(resource, expected_version=resource["version"],
-            expected_control_revision=resource["control_revision"],
-            expected_input_validity_revision=resource["input_validity_revision"], allowed_states=("draft", "active"))
-        grants.append(("resources", grant.envelope))
-        run = run.model_copy(update={"build_operation_id": build_operation_id,
-                                     "report_id": resolved_report_id, "resource_task_id": resource_id})
-    # 每个后台身份只可用于原来批准的项目或任务，不扩大任一任务的权限。
-    for suffix, grant in grants:
-        key = run.command_id + "-" + suffix
-        command = _command(grant, request, key, key)
-        save_result(uow.connection, command, run, status_code=202, authorization=grant)
+def _accept(uow, client, task, command, grant, run):
+    final = isinstance(run.request, FinalCheckRequest)
+    kind = "final_check" if final else "release_check"
+    previous = _latest(uow.connection, task, run.subject_id)
+    if previous and previous.state in {"queued", "running", "unknown"}:
+        raise TaskBoundaryError("validation_operation_pending", object_ids=(previous.operation_id,))
+    save_result(uow.connection, command, run, status_code=202, authorization=grant)
+    register_operation(uow.connection, operation_id=run.operation_id, project_id=run.project_id,
+        kind=kind, owner_kind="task" if final else "project", owner_id=run.task_id if final else run.project_id,
+        command_id=run.command_id, request_digest=command.request_digest, record_id=run.command_id,
+        authorization_action=command.action, task_id=run.task_id,
+        input_version=str(task["input_validity_revision"]) if final else run.build_operation_id,
+        control_revision=task["control_revision"] if final else None)
+    record_check(uow, run)
+    enqueue = engineering_enqueuer(client, kind)
+    enqueue(uow, run.command_id, run.command_id, run.command_id, 1, command.request_digest)
     return run
 
 
-def start_check(runtime, actor, task_id, request, key, *, project_actor=None):
-    final = isinstance(request, FinalCheckRequest)
-    subject = request.attempt_id if final else request.report_id
+def start_check(runtime, actor, task_id, request: FinalCheckRequest, key, *, project_actor=None):
+    project_actor = project_actor or actor
+    if project_actor.principal != actor.principal:
+        raise IdentityError("authorization_binding_mismatch")
     with UnitOfWork(runtime.pools.normal) as uow:
-        task, grant = lock_task_access(uow, actor, task_id, "operation.request" if final else "operation.query")
-        authorize_current(uow, actor, task_resource(task), "operation.query" if final else "fact.archive")
-        if final:
-            authorize_current(uow, actor, task_resource(task), "fact.archive")
+        task, grant = lock_task_access(uow, actor, task_id, "operation.request")
+        for action in ("operation.query", "fact.archive", "candidate.submit"):
+            authorize_current(uow, actor, task_resource(task), action)
+        project = AuthoritativeResource(task["project_id"], "project", task["project_id"])
+        manage = authorize_current(uow, project_actor, project, "project.manage")
+        authorize_current(uow, project_actor, project, "fact.archive")
         command = _command(grant.envelope, request, uuid4().hex, key)
-        previous = lock_and_get(uow.connection, command)
-        if previous is not None:
+        if previous := lock_and_get(uow.connection, command):
             return ProductCheck.model_validate(previous.result)
         if task["version"] != request.expected_version:
             raise TaskBoundaryError("resource_revision_conflict")
-        previous = _latest(uow.connection, task, subject)
-        if previous is not None and previous.state in {"queued", "running", "unknown"}:
-            raise TaskBoundaryError("validation_operation_pending", object_ids=(previous.command_id,))
+        final_inputs(uow.connection, task, request)
         run = ProductCheck(command_id=command.command_id, project_id=task["project_id"], task_id=task_id,
-                           subject_id=subject, request=request)
-        run = _authorize_execution(uow, actor, task, run, project_actor=project_actor)
-        save_result(uow.connection, command, run, status_code=202, authorization=grant.envelope)
-        record_check(uow, run)
-        enqueue = engineering_enqueuer(runtime.client, "final_check" if final else "release_check")
-        enqueue(uow, run.command_id, run.command_id, run.command_id, 1, command.request_digest)
-        return run
+                           operation_id="candidate-verification-" + command.command_id,
+                           subject_id=request.attempt_id, request=request)
+        # 验收操作属于任务，登记证据另需项目权限。
+        project_key = run.command_id + "-project"
+        archive = _command(manage.envelope, request, project_key, project_key)
+        save_result(uow.connection, archive, run, status_code=202, authorization=manage.envelope)
+        return _accept(uow, runtime.client, task, command, grant.envelope, run)
+
+
+def require_release_inputs(db, task, request):
+    if request.report_id is not None:
+        view = require_verified_report(db, task, request.report_id, build_operation_id=request.build_operation_id)
+        require_merged_report(db, task, view)
+    elif task_acceptance_mode(db, task) == "none":
+        require_merged_build(db, task, request.build_operation_id)
+    else:
+        raise TaskBoundaryError("release_evidence_not_applicable")
+
+
+def require_release_check(db, operation):
+    run = last_check(db, event_log.c.command_id == operation["record_id"])
+    if (run is None or run.project_id != operation["project_id"] or run.state != "running"
+            or run.stage == "cleanup" or run.build_operation_id != operation["input_version"]
+            or run.operation_id != operation["operation_id"]):
+        raise TaskBoundaryError("release_check_not_current")
+    require_release_inputs(db, read_task(db, run.task_id, include_deleted=True), run.request)
+
+
+def start_release_check(runtime, actor, project_id, request: ReleaseCheckRequest, key):
+    with UnitOfWork(runtime.pools.normal) as uow:
+        db = uow.connection
+        project = AuthoritativeResource(project_id, "project", project_id)
+        grant = authorize_current(uow, actor, project, "project.manage").envelope
+        authorize_current(uow, actor, project, "resource.read")
+        authorize_current(uow, actor, project, "fact.archive")
+        command = _command(grant, request, uuid4().hex, key)
+        if previous := lock_and_get(db, command):
+            return ProductCheck.model_validate(previous.result)
+        if grant.resource_revision != request.expected_project_revision:
+            raise TaskBoundaryError("resource_revision_conflict")
+        _, build = read_build_intent(db, request.build_operation_id)
+        if build.project_id != project_id:
+            raise TaskBoundaryError("build_not_found", status_code=404)
+        task = read_task(db, build.task_id, include_deleted=True)
+        require_release_inputs(db, task, request)
+        run = ProductCheck(command_id=command.command_id, project_id=project_id, task_id=build.task_id,
+            operation_id="release-validation-" + command.command_id,
+            subject_id=request.report_id or build.operation_id, request=request,
+            build_operation_id=build.operation_id, report_id=request.report_id)
+        return _accept(uow, runtime.client, task, command, grant, run)
+
+
+def query_release_checks(runtime, actor, project_id, subject_id):
+    with UnitOfWork(runtime.pools.control) as uow:
+        project = AuthoritativeResource(project_id, "project", project_id)
+        authorize_current(uow, actor, project, "resource.read")
+        authorize_current(uow, actor, project, "operation.query")
+        return CheckStatus(run=last_check(uow.connection, event_log.c.project_id == project_id,
+            event_log.c.payload[("request", "build_operation_id")].astext.is_not(None),
+            event_log.c.payload["subject_id"].astext == subject_id))

@@ -643,6 +643,8 @@ export function EnvironmentDeployCard({
                   missingParameters={inboxConfig.missing_parameters ?? []}
                   missingSecretSlots={inboxConfig.missing_secret_slots ?? []}
                   missingConfigFiles={inboxConfig.missing_config_files ?? []}
+                  initialResources={envDetail?.resources ?? null}
+                  availableCapacity={envDetail?.available_capacity ?? null}
                   disabledReason={!inboxConfig.can_manage ? "需要项目管理权限" : hub.whyCannot("project.manage")}
                 />
               </div>

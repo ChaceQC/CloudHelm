@@ -214,8 +214,10 @@ export const AGGREGATE_LABELS: Record<string, string> = {
   github_actions: "GitHub Actions",
   delivery: "交付对象",
   deployment: "部署执行",
+  deployment_analysis: "部署分析",
   maintenance: "目标机维护",
   incident: "项目故障",
+  incident_investigation: "故障调查",
   incident_repair: "故障修复",
   incident_restart: "服务重启",
   emergency_priority: "紧急排序",
@@ -308,7 +310,7 @@ export const ACTION_META: Record<string, { label: string; group: string }> = {
   "incident.respond": { label: "认领和关闭故障、确认通知、参与模型调查", group: "发布交付" },
   "incident.request": { label: "申请重启、创建修复任务和申请应急预算", group: "发布交付" },
   "incident.approve": { label: "批准重启、紧急排序和应急预算", group: "发布交付" },
-  "project.manage": { label: "管理项目设置与角色", group: "项目管理" },
+  "project.manage": { label: "管理项目设置、角色和部署分析", group: "项目管理" },
   "fact.archive": { label: "归档延迟到达的记录", group: "项目管理" },
 };
 
@@ -318,6 +320,9 @@ export interface CodeExplanation {
 }
 
 const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
+  operation_not_found: { title: "当前项目中找不到这条操作", hint: "请核对所选项目和操作 ID。" },
+  operation_record_missing: { title: "找不到操作对应的执行记录", hint: "请保留操作 ID，联系管理员核对原记录。" },
+  operation_identity_conflict: { title: "该操作 ID 已用于另一条请求", hint: "请先查询原操作，确认提交的内容。" },
   actions_not_configured: { title: "该项目尚未配置 GitHub Actions", hint: "请管理员在 Hub 中登记获批的仓库、工作流和提交。" },
   actions_invalid_configuration: { title: "GitHub Actions 配置有误", hint: "请管理员核对 Hub 中的仓库、工作流 ID 和完整提交 SHA。" },
   actions_source_mismatch: { title: "缺少依据，无法核实批准的提交", hint: "请核对项目导入的源码和 Hub 配置的提交 SHA。" },
@@ -392,7 +397,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   deployment_target_capacity_exceeded: {
     title: "目标节点剩余资源不足，无法容纳当前环境配额",
-    hint: "同一目标机上所有环境的配额之和不能超过节点总容量，请调小配额或释放闲置环境。",
+    hint: "请检查同机的构建和各环境用量，调整配额或等待资源释放。",
   },
   deployment_registry_source_invalid: {
     title: "Registry 镜像源配置无效",
@@ -613,12 +618,14 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "请在「Agent 推进」查看可写文件，需要时先转交文件。",
   },
   model_budget_exhausted: {
-    title: "任务可用预算不足",
-    hint: "请核对预算上限、已用费用和待核对请求。修复任务可在故障详情的「排队与预算」申请应急预算。",
+    title: "可用预算不足",
+    hint: "请核对预算上限、已用费用和待核对请求。修复任务可在故障详情的「关联与预算」申请应急预算。",
   },
+  model_request_reconciliation_required: { title: "还有模型请求的费用待核对，暂时无法继续", hint: "请查看模型请求明细，待费用核对后再试。" },
   evidence_window_in_future: { title: "查询截止时间晚于 Hub 当前时间，请改选过去的时段" },
   investigation_release_missing: { title: "故障发生时没有关联上线版本，请通过日志与指标人工排查" },
-  investigation_budget_mismatch: { title: "调查任务已设置总预算，请刷新后沿用原预算" },
+  investigation_release_changed: { title: "线上版本已变更，无法继续调查原版本，请刷新并核对故障记录" },
+  investigation_budget_mismatch: { title: "该故障已有调查总预算，请刷新后沿用原预算" },
   incident_not_active: { title: "故障已恢复或已关闭，无法继续调查" },
   restart_incident_changed: { title: "故障状态已变化，请刷新后核对重启申请" },
   restart_environment_busy: { title: "环境暂不可重启，请核对正在处理的操作、维护状态和上线版本" },
@@ -627,12 +634,20 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   restart_approval_mismatch: { title: "申请已处理或计划摘要不匹配，请按原操作编号核对" },
   restart_not_found: { title: "找不到这次重启记录，请刷新故障详情" },
   target_observation_missing: { title: "尚未收到目标机上报，请检查节点连接" },
-  target_build_not_configured: { title: "尚未接入目标机 Runner，请先在 Hub 运行 connect-runner 并重启目标机部署服务" },
+  target_build_binding_missing: { title: "项目还没有匹配的构建节点", hint: "请为目标安装和平台登记 Runner。" },
+  target_build_binding_ambiguous: { title: "项目匹配到多个构建节点，请指定目标安装和平台" },
+  target_build_host_mismatch: { title: "构建节点和部署目标不在同一台物理机上" },
+  target_build_archive_store_missing: { title: "这个构建节点还没有绑定归档库" },
+  target_build_archive_store_mismatch: { title: "归档库与构建节点或部署目标不匹配" },
+  resource_pool_not_registered: { title: "尚未登记这台物理机的资源池" },
+  shared_host_capacity_exceeded: { title: "整机可分配资源不足，请检查同机的构建和线上服务" },
+  resource_environment_or_unknown_occupancy_unverified: { title: "整机占用尚未核清，请检查节点上的进程、容器和挂载" },
   target_build_destination_invalid: { title: "目标机构建需要把镜像保存在本机，请检查 Runner 配置" },
   target_build_node_archive_required: { title: "该版本只有 Hub 镜像，请在目标机重新构建后再部署" },
   target_build_runner_mismatch: { title: "这个版本在另一台 Runner 上构建，请选择当前目标机构建的版本" },
-  target_build_installation_mismatch: { title: "构建节点与部署目标不符，请核对环境绑定" },
-  target_build_project_mismatch: { title: "当前项目尚未绑定这台构建节点，请核对 Hub 的目标机配置" },
+  target_build_runner_unavailable: { title: "请核对 Runner 登记及构建平台" },
+  remote_kernel_limit_exceeds_reservation: { title: "节点的 cgroup 上限超过计划配额，请核对安装时设置的 CPU、内存和进程数" },
+  remote_disk_hard_limit_exceeds_reservation: { title: "节点的专用挂载盘大于计划磁盘配额，请核对安装配置" },
   target_observation_stale: { title: "目标机上报已过期，请等待节点重新上报再核对" },
   target_state_unknown: { title: "目标机尚未核清当前状态，请查看环境和节点记录" },
   repair_environment_busy: { title: "目标机仍在维护或有未完成的操作，请等待核对结果" },
@@ -669,8 +684,8 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   permission_revision_changed: { title: "发起人的权限已变更" },
   identity_not_current: { title: "发起人的账号已失效" },
   agent_budget_currency_unsupported: {
-    title: "当前所选模型计价币种与 Task 预算币种不匹配",
-    hint: "请选用同币种、免费或未定价模型配置，或在模型配置页调整该模型定价币种。",
+    title: "模型计价币种与预算币种不匹配",
+    hint: "请选择同币种的模型或免费模型。",
   },
   agent_model_configuration_not_configured: {
     title: "尚未配置任何已启用的模型配置",
@@ -701,8 +716,10 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "后台正在中断当前请求并保存已完成记录，稍后将自动释放占用。",
   },
   agent_run_already_finished: {
-    title: "该 Run 已结束，无需取消",
+    title: "本轮运行已结束，无需取消",
   },
+  agent_input_not_current: { title: "本轮运行的输入已变更，请刷新后核对" },
+  agent_result_requires_review: { title: "本轮运行已中断，请核对当前权限和输入" },
   agent_session_policy_change_requires_new_session: {
     title: "修改输出 Token 上限需要新建 Session",
     hint: "同一 Agent Session 内保持初始运行策略不变；如需调整请启动新 Session。",
@@ -748,8 +765,8 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     title: "Session 版本已变化，请刷新后再操作",
   },
   agent_session_has_active_run: {
-    title: "该 Session 还有排队或运行中的 Run，暂不能删除",
-    hint: "请先取消正在运行的 Run 或等它结束。",
+    title: "已有一轮执行在排队或运行中",
+    hint: "请等本轮结束后再操作。",
   },
   agent_session_has_pending_wait: {
     title: "该 Session 还有正在等待的后台操作，暂不能删除",
@@ -994,6 +1011,7 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     hint: "请刷新源码，选择当前提交重新分析。旧建议仍可查阅。",
   },
   deployment_analysis_already_adopted: { title: "这份分析已采纳，请刷新查看采纳记录" },
+  deployment_analysis_not_found: { title: "当前项目中找不到这条部署分析，请刷新记录" },
   deployment_analysis_not_completed: { title: "分析尚未完成，暂不能采纳" },
   deployment_analysis_read_only: { title: "部署分析只读，采纳文件建议后会另建开发工作项" },
   deployment_application_unavailable: { title: "所选目录没有可供分析的文件，请核对目录和提交" },

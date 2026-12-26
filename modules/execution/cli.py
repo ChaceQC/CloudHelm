@@ -45,7 +45,7 @@ def read_registration_file(path, model=LocalRunnerConfiguration):
 
 def main():
     parser = SafeArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("register", "initialize", "accept", "start", "query", "stop"))
+    parser.add_argument("action", choices=("register-pool", "register", "initialize", "accept", "start", "query", "stop"))
     parser.add_argument("--registration-file", required=True)
     parser.add_argument("--reservation-id")
     arguments = parser.parse_args()
@@ -53,18 +53,21 @@ def main():
     try:
         if os.name != "posix":
             raise ValueError("resource_linux_controller_required")
-        configuration = read_registration_file(arguments.registration_file)
+        pool_only = arguments.action == "register-pool"
+        configuration = read_registration_file(arguments.registration_file,
+            PoolRegistration if pool_only else LocalRunnerConfiguration)
         if arguments.action == "initialize":
             host = import_module("services.dev-runner.resource_host")
             host.initialize(host.HostConfiguration(registrations=(configuration,)))
             print(json.dumps({"status": "initialized"}))
             return 0
-        role = "migrator" if arguments.action == "register" else "worker"
+        role = "migrator" if pool_only or arguments.action == "register" else "worker"
         engine = create_engine_from_settings(load_database_settings(role), purpose="maintenance" if role == "migrator" else "control")
-        if arguments.action == "register":
+        if role == "migrator":
             with UnitOfWork(engine) as uow:
-                register_pool_in_uow(uow, configuration.pool)
-                register_runner_in_uow(uow, configuration.runner)
+                register_pool_in_uow(uow, configuration if pool_only else configuration.pool)
+                if not pool_only:
+                    register_runner_in_uow(uow, configuration.runner)
             result = {"status": "registered"}
         else:
             if not arguments.reservation_id:

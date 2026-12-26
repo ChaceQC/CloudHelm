@@ -8,12 +8,23 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import and_, select
+from sqlalchemy.engine import RowMapping
 
 from modules.agent_runtime.source_context import safe_context_text
 from modules.collaboration.tables import task_declarations, tasks
 from modules.delivery.deployment_tables import environment_bindings
 from modules.execution.tables import resource_reservations
 from modules.projects.tables import projects
+
+OperationRecords = dict[str, RowMapping]
+
+
+def operation_fields(operation: RowMapping) -> dict[str, Any]:
+    """列表和详情从同一条索引记录读取归属信息，来源任务不一定控制操作。"""
+    return {key: operation[key] for key in (
+        "operation_id", "kind", "owner_kind", "owner_id", "command_id", "record_id",
+        "authorization_action", "input_version", "control_revision", "task_id",
+    )}
 
 
 @dataclass(frozen=True, slots=True)

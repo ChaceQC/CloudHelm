@@ -11,6 +11,7 @@ from packages.contracts.p1.resource_protocol import (
     ReservationResult, ReserveResourcesRequest, ResourceReservationView,
 )
 from .auth import control_actor, get_runtime, normal_actor
+from .errors import ApiRequestError
 from .requests import strict_body
 
 router = APIRouter(tags=["resources"])
@@ -19,11 +20,13 @@ ControlActor = Annotated[AuthenticatedActor, Depends(control_actor)]
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=160)]
 
 
-@router.post("/api/tasks/{task_id}/resource-reservations", response_model=ReservationResult,
+@router.post("/api/operations/{operation_id}/resource-reservations", response_model=ReservationResult,
              status_code=202, name="resources.reserve")
-def reserve(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
+def reserve(request: Request, operation_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
             body: ReserveResourcesRequest = Depends(strict_body(ReserveResourcesRequest))):
-    return get_runtime(request).resources.reserve(actor, task_id, body, idempotency_key=idempotency_key)
+    if body.resources.identity.operation_id != operation_id:
+        raise ApiRequestError("resource_operation_id_mismatch")
+    return get_runtime(request).resources.reserve(actor, body, idempotency_key=idempotency_key)
 
 
 @router.get("/api/tasks/{task_id}/resource-reservations", response_model=tuple[ResourceReservationView, ...],
@@ -32,7 +35,7 @@ def list_reservations(request: Request, task_id: Identifier, actor: ControlActor
     return get_runtime(request).resources.list(actor, task_id)
 
 
-@router.get("/api/resource-reservations/{reservation_id}", response_model=ResourceAllocation,
+@router.get("/api/operations/{operation_id}/resource-reservations", response_model=ResourceAllocation,
             name="resources.query")
-def query(request: Request, reservation_id: Identifier, actor: ControlActor):
-    return get_runtime(request).resources.query(actor, reservation_id)
+def query(request: Request, operation_id: Identifier, actor: ControlActor):
+    return get_runtime(request).resources.query(actor, operation_id)

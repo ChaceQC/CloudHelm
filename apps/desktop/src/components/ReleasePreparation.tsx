@@ -29,7 +29,10 @@ export function ReleasePreparation({ hub, setDraft }: {
       ?? eligibleBuilds[0])
     : undefined;
   const subjectId = selectedReport?.report_id ?? selectedBuild?.build_operation_id ?? "";
-  const check = useProductCheck(hub, taskId, subjectId);
+  const buildOperationId = selectedReport
+    ? merged.find(entry => entry.verification_report_id === selectedReport.report_id)?.build_operation_id
+    : selectedBuild?.build_operation_id;
+  const check = useProductCheck(hub, taskId, subjectId, "release");
   const draft = check.run?.state === "succeeded" ? check.run.release_request : null;
   useEffect(() => { setDraft(draft); }, [draft, setDraft]);
   useEffect(() => {
@@ -42,10 +45,9 @@ export function ReleasePreparation({ hub, setDraft }: {
     return () => { current = false; };
   }, [taskId, task?.version, hub.generation]);
 
-  const reason = hub.whyCannot("project.manage") ?? hub.whyCannot("operation.request")
+  const reason = hub.whyCannot("project.manage") ?? hub.whyCannot("resource.read")
     ?? hub.whyCannot("fact.archive") ?? hub.whyCannot("operation.query")
-    ?? hub.whyCannot("task.command")
-    ?? (!selectedReport && !selectedBuild ? "需要已合入的正式验收报告或成功构建记录。" : check.active ? "请等待原验证结束。"
+    ?? (!buildOperationId ? "需要已合入的正式验收报告或成功构建记录。" : check.active ? "请等待原验证结束。"
       : check.run?.state === "unknown" ? "请核对原操作。" : undefined);
   return <>
     <label className="ch-field">
@@ -77,12 +79,9 @@ export function ReleasePreparation({ hub, setDraft }: {
       </label>
     ) : <Callout tone="info">请选择已完成构建验收并合入的任务。</Callout>}
     {!draft && <ActionButton type="button" variant="primary" disabled={!!reason} disabledReason={reason}
-      onClick={() => void check.start("release-validations", {
-        expected_version: task!.version,
-        ...(selectedReport
-          ? { report_id: selectedReport.report_id }
-          : { build_operation_id: selectedBuild!.build_operation_id }),
-        resource_task_id: null,
+      onClick={() => void check.start({
+        build_operation_id: buildOperationId,
+        report_id: selectedReport?.report_id ?? null,
         expected_project_revision: hub.snapshot!.project.revision,
       })}>{check.active ? "正在验证服务镜像…" : "验证并准备发布"}</ActionButton>}
     <CheckProgress check={check} />

@@ -617,7 +617,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
         http = TestClient(app)
         headers = {
             "Authorization": f"Bearer {owner_token}",
-            "X-CloudHelm-Api-Schema": "p1-hub-api-r30",
+            "X-CloudHelm-Api-Schema": "p1-hub-api-r31",
         }
 
         registry = TemporaryRegistry(hub.directory)
@@ -705,7 +705,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
 
         def _fast_run_final_verification(
             pools, actor, task_id, build_operation_id, entry_id, run_id, *,
-            project_actor, engineering, progress,
+            operation_id, project_actor, engineering, progress,
         ) -> VerificationView:
             try:
                 idx = check_calls_by_task.get(task_id, 0)

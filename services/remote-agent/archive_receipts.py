@@ -80,8 +80,11 @@ def completion_record(deployment):
     facts = {item.role: item.archive_digest for item in artifacts}
     if len(steps) != 1 or len(facts) != len(artifacts) or not facts:
         raise RemoteError("remote_archive_completion_binding_invalid")
-    return {"operation_id": deployment.operation_id, "plan_digest": deployment.plan_digest,
+    result = {"operation_id": deployment.operation_id, "plan_digest": deployment.plan_digest,
         "input_digest": steps[0].input_digest, "archives": facts}
+    if getattr(deployment.manifest, "archive_store_id", None) is not None:
+        result["archive_store_id"] = deployment.manifest.archive_store_id
+    return result
 
 
 def _encoded(value):

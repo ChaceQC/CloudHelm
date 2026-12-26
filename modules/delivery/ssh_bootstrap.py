@@ -228,9 +228,13 @@ write_0600(ca_file, cfg["hub_ca_pem"])
 token_file = etc_dir / "remote-token"
 write_0600(token_file, cfg["remote_token"])
 
+sys.path.insert(0, str(app_dir))
+from modules.platform_paths import observed_host_id
+physical_host_id = observed_host_id()
 registration_template = {{
     "target_id": cfg["target_id"],
     "installation_id": cfg["installation_id"],
+    "physical_host_id": physical_host_id,
     "executor_instance": "remote-bootstrap-placeholder",
     "generation": 1,
     "platform": cfg["platform"],
@@ -317,9 +321,10 @@ run_cmd(["systemctl", "enable", agent_unit])
 
 # 8. Capture actual physical executor_instance emitted by the running service
 executor_instance = None
+invocation = run_cmd(["systemctl", "show", "-p", "InvocationID", "--value", agent_unit]).stdout.strip()
 for _ in range(30):
     logs = subprocess.check_output(
-        ["journalctl", "-u", agent_unit, "-n", "30", "--no-pager", "-o", "cat"],
+        ["journalctl", f"_SYSTEMD_INVOCATION_ID={{invocation}}", "-n", "30", "--no-pager", "-o", "cat"],
         text=True, errors="replace",
     )
     for line in reversed(logs.splitlines()):
@@ -327,7 +332,9 @@ for _ in range(30):
         if line.startswith("{{") and "executor_instance" in line:
             try:
                 parsed = json.loads(line)
-                if parsed.get("executor_instance"):
+                if (parsed.get("kind") == "remote_executor_started" and parsed.get("executor_instance")
+                        and all(parsed.get(k) == registration_template[k]
+                                for k in ("physical_host_id", "target_id", "installation_id", "generation"))):
                     executor_instance = parsed["executor_instance"]
                     break
             except ValueError:
@@ -340,6 +347,7 @@ if not executor_instance:
 steps.append({{"step": "agent_service_running", "status": "ok", "detail": f"{{agent_unit}} ({{executor_instance}})"}})
 
 print(json.dumps({{
+    "physical_host_id": physical_host_id,
     "executor_instance": executor_instance,
     "docker_identity_kind": docker_identity_kind,
     "slice_unit": slice_unit,
@@ -523,6 +531,7 @@ class RemoteBootstrapApplication:
         registration = TargetRegistration(
             target_id=request.target_id,
             installation_id=installation_id,
+            physical_host_id=observed["physical_host_id"],
             executor_instance=observed["executor_instance"],
             generation=1,
             platform=detected_platform,

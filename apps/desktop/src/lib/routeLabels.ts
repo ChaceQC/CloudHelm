@@ -13,7 +13,8 @@ const ROUTE_RULES: RouteRule[] = [
   { test: r => r.endsWith("/git-source-fetches"), action: "同步远端代码" },
   { test: r => r.endsWith("/git-source-pushes"), action: "推送代码到远端" },
   { test: r => r.endsWith("/git-push-config"), action: "保存远端推送配置" },
-  { test: r => r.endsWith("/deployment-analyses") || r.includes("/deployment-analyses/"), action: "部署分析" },
+  { test: r => r.endsWith("/deployment-analyses"), action: "部署分析" },
+  { test: r => r.includes("/deployment-analyses/") && r.endsWith("/cancel"), action: "取消部署分析" },
   { test: r => r.endsWith("/adoptions"), action: "采纳部署配置建议" },
   { test: r => r.endsWith("/deployment-requirements"), action: "更新部署依赖清单" },
 
@@ -102,8 +103,9 @@ const ROUTE_RULES: RouteRule[] = [
   { test: r => r.includes("/incidents/") && r.endsWith("/acknowledge"), action: "认领故障" },
   { test: r => r.includes("/incidents/") && r.endsWith("/restarts"), action: "申请重启服务" },
   { test: r => r.includes("/restarts/") && r.endsWith("/approve"), action: "批准重启服务" },
-  { test: r => r.includes("/incidents/") && r.endsWith("/repair-tasks"), action: "创建故障修复任务" },
-  { test: r => r.includes("/incidents/") && r.endsWith("/investigations"), action: "启动故障诊断" },
+  { test: r => r.includes("/incidents/") && r.endsWith("/repair"), action: "创建故障修复任务" },
+  { test: r => r.includes("/incidents/") && r.endsWith("/repair/quick-start"), action: "创建并启动故障修复任务" },
+  { test: r => r.includes("/incidents/") && r.endsWith("/investigation"), action: "故障调查" },
   { test: r => r.includes("/incidents/") && r.endsWith("/close"), action: "关闭故障单" },
   { test: r => r.includes("/incidents/"), action: "处理故障" },
 

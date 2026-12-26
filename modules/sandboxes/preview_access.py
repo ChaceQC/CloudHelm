@@ -295,14 +295,17 @@ def require_current_preview_access(uow, actor, task, environment, *, record=None
         if (workspace["project_id"], workspace["task_id"]) != (environment.project_id, environment.task_id):
             raise WorkspaceError("preview_workspace_stale")
         return now
-    candidate = _read(connection, task, environment.candidate_id)
-    candidate_ref = _ref("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate)
-    if (candidate_ref != environment.candidate_ref or candidate.source_input_set_ref != environment.input_set_ref
-            or environment.artifact_ref not in candidate.input_set.references
-            or task["control_revision"] != candidate.control_revision and task["state"] != "completed"
-            or task["input_validity_revision"] != candidate.input_validity_revision
-            or _current_input(connection, task) != reference_key(task["project_id"], candidate.source_input_set_ref)):
+    if _current_input(connection, task) != reference_key(task["project_id"], environment.input_set_ref):
         raise WorkspaceError("preview_candidate_stale")
+    if environment.purpose == "candidate":
+        candidate = _read(connection, task, environment.candidate_id)
+        candidate_ref = _ref("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate)
+        if (candidate_ref != environment.candidate_ref or candidate.source_input_set_ref != environment.input_set_ref
+                or environment.artifact_ref not in candidate.input_set.references
+                or task["control_revision"] != candidate.control_revision
+                or task["input_validity_revision"] != candidate.input_validity_revision):
+            raise WorkspaceError("preview_candidate_stale")
+        return now
     if environment.purpose == "human_test":
         query = select(human_test_sessions).where(
             human_test_sessions.c.session_id == environment.human_test_session_id,
@@ -318,10 +321,12 @@ def require_current_preview_access(uow, actor, task, environment, *, record=None
         ).order_by(human_test_sessions.c.created_at.desc(), human_test_sessions.c.session_id.desc()).limit(1))
         if (latest != session.session_id or session.project_id != task["project_id"]
                 or session.task_id != task["task_id"] or session.state not in {"preparing", "awaiting_human", "testing"}
-                or session.tester != actor.principal or session.candidate_id != candidate.candidate_id
+                or session.tester != actor.principal or session.candidate_id != environment.candidate_id
+                or task["control_revision"] != session.control_revision and task["state"] != "completed"
+                or task["input_validity_revision"] != session.input_validity_revision
                 or session.candidate_ref != environment.candidate_ref or session.source_input_set_ref != environment.input_set_ref
                 or environment.artifact_ref not in session.artifact_refs or session.policy_ref != environment.policy_ref
-                or session.environment_id not in {None, environment.environment_id}
+                or session.environment_id != environment.environment_id
                 or session.expires_at is not None and now >= session.expires_at):
             raise WorkspaceError("preview_human_test_stale")
         session_resource = AuthoritativeResource(

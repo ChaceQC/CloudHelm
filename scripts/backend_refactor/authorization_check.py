@@ -39,7 +39,9 @@ from modules.delivery.target_facts import collect_target_registration, register_
 from modules.projects.commands import ProjectApplication
 from modules.projects.deployment_adoption import create_project_task
 from modules.projects.delivery_progress import _summary
+from modules.projects.queries import get_project
 from modules.projects.tables import project_deliveries
+from modules.sync.application import SyncApplication
 from modules.sync.tables import event_log
 from modules.workflow.tables import workflow_bindings
 from packages.contracts.p0.resource_contracts import ResourceVector
@@ -47,6 +49,7 @@ from packages.contracts.p1.delivery_records import EnvironmentState, ReleaseMani
 from packages.contracts.p1.delivery_progress import DeliveryProgress
 from packages.contracts.p1.delivery_requests import CheckDeploymentPlanRequest, CreateEnvironmentRequest
 from packages.contracts.p1.deployment_readiness import DeploymentCheck
+from packages.contracts.p1.deployment_prepare import PrepareDeploymentRequest
 from packages.contracts.p1.preauthorization import EnvironmentAuthorization, EnvironmentScope, SetEnvironmentAuthorization
 from packages.contracts.p1.project_descriptor import parse_project_descriptor_bytes
 from packages.contracts.p1.projects import DeliveryPolicy, ProjectAutomationSettings, UpdateProjectAutomationRequest
@@ -55,6 +58,8 @@ from scripts.backend_refactor.task_fixture import PROJECT, task_project
 from scripts.p1 import check_phase3_universal as phase3
 from scripts.p4_sessions_fixture import isolated_hub, services
 from scripts.p4_sessions_workspace import engineering
+
+SITE_QUOTA = ResourceVector(memory_mib=256, cpu_millicores=500, disk_bytes=1024**3, pids=64)
 
 
 @contextmanager
@@ -116,10 +121,12 @@ def _prepare(hub, delivery_id, tag, *, images=None):
 
 def _environment(hub, app, remote, name):
     target = TargetRegistration(
+        physical_host_id=f"host-{name}",
         target_id=f"target-{name}", installation_id=f"inst-{name}-{secrets.token_hex(8)}", executor_instance=f"exec-{name}",
         generation=1, docker_identity_kind="oci_config", supported_steps=SUPPORTED_STEPS,
         capacity=ResourceVector(memory_mib=512, cpu_millicores=1000, disk_bytes=2 * 1024**3, pids=128),
     )
+    hub.register_target_hosts(target)
     token = "chra1_" + secrets.token_urlsafe(32)
     with UnitOfWork(hub.api.normal) as uow:
         producer = SimpleNamespace(read_registration=lambda: target)
@@ -188,6 +195,7 @@ def _check(hub, app, remote, api, empty, delivery_id, scope, staging, production
     assert not original.binding_ids and not original.deployments and not original.policy.auto_deploy
     print("提交时未选部署目标，后续设置了两个默认环境和预授权也没有生成部署计划。")
 
+    check_first_quota(hub, app, delivery_id, staging, production)
     _, outcome = _prepare(hub, delivery_id, "other-branch")
     assert outcome == ("waiting_user", "deployment_manual_approval_required")
     pending = progress(delivery_id).deployments
@@ -263,7 +271,7 @@ def _check(hub, app, remote, api, empty, delivery_id, scope, staging, production
     print("同一 Release 仅预授权环境自动审批、入队并取得首步许可。撤销后拒绝下一步，另一环境始终等待审批。")
 
 
-def _project(hub):
+def _project(hub, *, default_resources=SITE_QUOTA):
     app = DeliveryApplication(hub.api.normal, hub.api.control, enqueue_deployment=None)
     remote = RemoteApplication(hub.worker.normal, client=hub.client)
     with task_project(hub) as body:
@@ -272,7 +280,7 @@ def _project(hub):
         bindings = (staging[0], production[0])
         settings = ProjectAutomationSettings(
             default_deployment_binding_ids=bindings,
-            delivery_policy=DeliveryPolicy(target_branch="main", auto_deploy=True),
+            delivery_policy=DeliveryPolicy(target_branch="main", auto_deploy=True, default_resources=default_resources),
         )
         update = UpdateProjectAutomationRequest(expected_project_revision=body.expected_project_revision,
                                                 automation=settings)
@@ -292,10 +300,38 @@ def _project(hub):
     return app, remote, empty.delivery_id, created.delivery_id, scope, staging, production
 
 
+def check_first_quota(hub, app, delivery_id, staging, production):
+    release, outcome = _prepare(hub, delivery_id, "first-quota")
+    assert outcome == ("waiting_user", "deployment_configuration_required"), outcome
+    assert not app.list_deployments(hub.actor, PROJECT).items
+    inbox = SyncApplication(hub.api.control, "quota").inbox(hub.actor, PROJECT)
+    assert len(inbox.config_needed) == 2 and all(item.missing_resources for item in inbox.config_needed)
+    binding, target, _ = staging
+    request = PrepareDeploymentRequest(release_id=release)
+    missing = app.prepare_deployment(hub.actor, PROJECT, binding, request, idempotency_key="missing-quota").body
+    assert missing.missing_resources and missing.resources is None and missing.available_capacity == target.capacity
+    chosen = SITE_QUOTA.model_copy(update={"memory_mib": 192})
+    planned = app.prepare_deployment(hub.actor, PROJECT, binding, request.model_copy(update={"resources": chosen}),
+                                     idempotency_key="choose-quota").body
+    assert planned.outcome == "planned" and planned.resources == chosen, planned.code
+    with UnitOfWork(hub.api.control) as uow:
+        project = get_project(uow, hub.actor, PROJECT)
+    settings = project.automation
+    policy = settings.delivery_policy.model_copy(update={"default_resources": SITE_QUOTA})
+    changed = ProjectApplication(hub.api.normal).update_automation(hub.actor, PROJECT,
+        UpdateProjectAutomationRequest(expected_project_revision=project.revision,
+            automation=settings.model_copy(update={"delivery_policy": policy})), idempotency_key="default-quota")
+    assert changed.status_code == 200
+    envs = {item.object_id: item for item in app.list_environments(hub.actor, PROJECT).items}
+    assert envs[binding].resources == chosen and envs[production[0]].resources == SITE_QUOTA
+    assert envs[binding].available_capacity == target.capacity
+    print("首次部署缺配额时两个环境均等待填写。一个环境手填 192 MiB，另一个采用项目默认的 256 MiB。")
+
+
 def main():
     with TemporaryDirectory(prefix="ch-auto01-") as root, patch.dict(os.environ, CLOUDHELM_STATE_ROOT=root):
         with isolated_hub() as source, services(*source) as hub:
-            app, remote, empty, delivery_id, scope, staging, production = _project(hub)
+            app, remote, empty, delivery_id, scope, staging, production = _project(hub, default_resources=None)
             server = import_module("services.hub-api.app").create_app()
             server.state.runtime = SimpleNamespace(delivery=app, preview_environments=SimpleNamespace(
                 installation=SimpleNamespace(management_origin="http://testserver", preview_domain="preview.invalid"),
@@ -303,7 +339,7 @@ def main():
             auth = import_module("services.hub-api.auth")
             server.dependency_overrides[auth.control_actor] = server.dependency_overrides[auth.normal_actor] = lambda: hub.actor
             with _worker(source[0], hub), ExitStack() as stack:
-                api = TestClient(server, headers={"X-CloudHelm-Api-Schema": "p1-hub-api-r30"})
+                api = TestClient(server, headers={"X-CloudHelm-Api-Schema": "p1-hub-api-r31"})
                 stack.callback(api.close)
                 _check(hub, app, remote, api, empty, delivery_id, scope, staging, production)
 

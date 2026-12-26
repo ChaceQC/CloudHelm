@@ -68,6 +68,9 @@ class PrepareDeploymentResult(Contract):
     plan_id: Identifier | None = None
     plan_digest: Digest | None = None
     readiness: DeploymentReadiness | None = None
+    resources: ResourceVector | None = None
+    available_capacity: ResourceVector | None = None
+    missing_resources: StrictBool = False
     missing_parameters: tuple[MissingParameterSlot, ...] = Field(default=(), max_length=64)
     missing_secret_slots: tuple[MissingSecretSlot, ...] = Field(default=(), max_length=64)
     missing_config_files: tuple[MissingConfigFileSlot, ...] = Field(default=(), max_length=64)

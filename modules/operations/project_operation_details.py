@@ -2,24 +2,21 @@
 
 from __future__ import annotations
 
-import re
-
 from sqlalchemy import select
 
 from modules.delivery.queries import build_view, read_build_intent
-from modules.delivery.tables import build_runs
-from modules.identity.actors import AuthoritativeResource
-from modules.identity.authorization import authorize_current
 from modules.integration.actions_tables import github_actions_operations
+from modules.integration.product_checks import last_check
+from modules.operations.project_operation_collectors import check_summary
 from modules.operations.project_operation_support import (
     clean_identifier,
     clean_text,
     fetch_project_name,
     fetch_task_titles,
     latest_utc,
+    operation_fields,
     to_utc,
 )
-from modules.projects.source_import_tables import project_source_imports
 from modules.projects.source_operations import import_view, read_import_intent
 from modules.projects.source_push import read_push_views
 from modules.projects.source_receipts import read_source_registration
@@ -37,28 +34,10 @@ from packages.contracts.p1.development_environment import WorkspaceDevelopmentEn
 from packages.contracts.p1.project_operations import ProjectOperationDetailView, ProjectOperationSummary
 from packages.contracts.p1.workspace_development_requests import WorkspaceDevelopmentOperationView
 
-_WORKSPACE_OP_RE = re.compile(r"^workspace-(materialize|mutate|candidate)-([0-9a-f]{32})$")
 
-
-def _authorize_operation_query(uow, actor, project_id: str, operation_id: str, task_id: str) -> None:
-    authorize_current(
-        uow,
-        actor,
-        AuthoritativeResource(project_id, "operation", operation_id, task_id=task_id),
-        "operation.query",
-    )
-
-
-def detail_build(uow, actor, project_id: str, operation_id: str) -> ProjectOperationDetailView | None:
-    db = uow.connection
-    row = db.execute(
-        select(build_runs.c.task_id)
-        .where(build_runs.c.project_id == project_id, build_runs.c.operation_id == operation_id)
-    ).mappings().one_or_none()
-    if row is None:
-        return None
-    _authorize_operation_query(uow, actor, project_id, operation_id, row["task_id"])
-    _, record = read_build_intent(db, operation_id)
+def detail_build(db, operation) -> ProjectOperationDetailView:
+    project_id = operation["project_id"]
+    _, record = read_build_intent(db, operation["operation_id"])
     view = build_view(db, record)
     titles = fetch_task_titles(db, project_id, (record.task_id,))
     obs = view.execution.observation if view.execution else None
@@ -66,9 +45,9 @@ def detail_build(uow, actor, project_id: str, operation_id: str) -> ProjectOpera
     updated = latest_utc(obs.observed_at if obs else None, view.content.observed_at if view.content else None)
     candidate_id = record.fixed_inputs.candidate.candidate_id
     summary = ProjectOperationSummary(
-        operation_id=record.operation_id, kind="build", owner_kind="task", owner_id=record.task_id,
+        **operation_fields(operation),
         owner_name=titles.get(record.task_id), object_id=record.build_run_id,
-        object_name=clean_text(candidate_id, 160), task_id=record.task_id, action="build",
+        object_name=clean_text(candidate_id, 160), action="build",
         state=view.state, code=code,
         summary=clean_text(f"候选 {candidate_id} 镜像构建（{record.fixed_inputs.definition.platform}）", 512),
         created_at=to_utc(record.accepted_at), updated_at=updated,
@@ -76,27 +55,12 @@ def detail_build(uow, actor, project_id: str, operation_id: str) -> ProjectOpera
     return ProjectOperationDetailView(summary=summary, detail=view.model_dump(mode="json"))
 
 
-def detail_workspace(uow, actor, project_id: str, operation_id: str) -> ProjectOperationDetailView | None:
-    match = _WORKSPACE_OP_RE.fullmatch(operation_id)
-    if match is None:
-        return None
-    db, command_id, ev = uow.connection, match.group(2), event_log.c
-    exists = db.scalar(
-        select(ev.event_id).where(
-            ev.event_id == f"workspace-intent-{command_id}",
-            ev.project_id == project_id,
-            ev.payload["result"]["operation_id"].astext == operation_id,
-        )
-    )
-    if exists is None:
-        return None
-    intent, accepted_at = read_workspace_operation(db, operation_id)
-    if intent.result.binding.project_id != project_id:
-        return None
-    _authorize_operation_query(uow, actor, project_id, operation_id, intent.result.task_id)
+def detail_workspace(db, operation) -> ProjectOperationDetailView:
+    project_id, command_id = operation["project_id"], operation["command_id"]
+    intent, accepted_at = read_workspace_operation(db, operation["operation_id"])
     registration = read_workspace_registration(db, intent)
     receipt_ts = (
-        db.scalar(select(ev.created_at).where(ev.event_id == f"workspace-receipt-{command_id}"))
+        db.scalar(select(event_log.c.created_at).where(event_log.c.event_id == f"workspace-receipt-{command_id}"))
         if registration is not None else None
     )
     view = WorkspaceOperationView(
@@ -122,25 +86,23 @@ def detail_workspace(uow, actor, project_id: str, operation_id: str) -> ProjectO
         summary_text = f"准备并检出工作区 {intent.result.workspace_id}"
         obj_id, obj_name = intent.result.workspace_id, clean_text(intent.result.workspace_id, 160)
     summary = ProjectOperationSummary(
-        operation_id=intent.result.operation_id, kind="workspace", owner_kind="workspace",
-        owner_id=intent.result.workspace_id, owner_name=titles.get(intent.result.task_id),
-        object_id=obj_id, object_name=obj_name, task_id=intent.result.task_id,
+        **operation_fields(operation), owner_name=titles.get(intent.result.task_id),
+        object_id=obj_id, object_name=obj_name,
         action=clean_text(ws_kind, 64), state=view.state, code=code,
         summary=clean_text(summary_text, 512), created_at=to_utc(accepted_at), updated_at=to_utc(receipt_ts),
     )
     return ProjectOperationDetailView(summary=summary, detail=view.model_dump(mode="json"))
 
 
-def detail_development(uow, actor, project_id: str, operation_id: str) -> ProjectOperationDetailView | None:
-    db = uow.connection
+def detail_development(db, operation) -> ProjectOperationDetailView | None:
+    project_id, operation_id = operation["project_id"], operation["record_id"]
     target = db.execute(
-        select(dev_ops.c.task_id, dev_envs.c.profile_revision)
+        select(dev_envs.c.profile_revision)
         .select_from(dev_ops.join(dev_envs, dev_envs.c.environment_id == dev_ops.c.environment_id))
         .where(dev_ops.c.project_id == project_id, dev_ops.c.operation_id == operation_id)
     ).mappings().one_or_none()
     if target is None:
         return None
-    _authorize_operation_query(uow, actor, project_id, operation_id, target["task_id"])
     intent, _, row, result, accepted_at = read_development_operation_record(db, operation_id)
     observation = (
         None if row["observation_json"] is None
@@ -153,10 +115,9 @@ def detail_development(uow, actor, project_id: str, operation_id: str) -> Projec
     )
     titles = fetch_task_titles(db, project_id, (row["task_id"],))
     summary = ProjectOperationSummary(
-        operation_id=row["operation_id"], kind="development", owner_kind="development_environment",
-        owner_id=row["environment_id"], owner_name=titles.get(row["task_id"]),
+        **operation_fields(operation), owner_name=titles.get(row["task_id"]),
         object_id=row["workspace_id"], object_name=clean_text(row["environment_id"], 160),
-        task_id=row["task_id"], action=clean_text(row["action"], 64), state=row["operation_state"],
+        action=clean_text(row["action"], 64), state=row["operation_state"],
         code=clean_text(observation.failure_code, 128) if observation else None,
         summary=clean_text(f"开发环境 {row['action']}（{target['profile_revision']}）", 512),
         created_at=to_utc(accepted_at), updated_at=to_utc(row["closed_at"]),
@@ -164,17 +125,9 @@ def detail_development(uow, actor, project_id: str, operation_id: str) -> Projec
     return ProjectOperationDetailView(summary=summary, detail=view.model_dump(mode="json"))
 
 
-def detail_source(uow, actor, project_id: str, operation_id: str) -> ProjectOperationDetailView | None:
-    db = uow.connection
-    exists = db.scalar(
-        select(project_source_imports.c.operation_id).where(
-            project_source_imports.c.project_id == project_id,
-            project_source_imports.c.operation_id == operation_id,
-        )
-    )
-    if exists is None:
-        return None
-    row, spec = read_import_intent(db, operation_id)
+def detail_source(db, operation) -> ProjectOperationDetailView:
+    project_id = operation["project_id"]
+    row, spec = read_import_intent(db, operation["record_id"])
     view = import_view(row, spec, read_source_registration(db, row))
     summary_text = (
         "初始化空代码仓库"
@@ -182,7 +135,7 @@ def detail_source(uow, actor, project_id: str, operation_id: str) -> ProjectOper
         else f"{view.source_kind}: {view.repository_url or ''} ({view.git_ref or ''})"
     )
     summary = ProjectOperationSummary(
-        operation_id=view.operation_id, kind="source", owner_kind="project", owner_id=project_id,
+        **operation_fields(operation),
         owner_name=fetch_project_name(db, project_id), object_id=view.source.source_id,
         object_name=clean_text(view.repository_url or view.source_kind, 160),
         action=clean_text(view.source_kind, 64), state=view.state, code=clean_text(view.code, 128),
@@ -192,15 +145,15 @@ def detail_source(uow, actor, project_id: str, operation_id: str) -> ProjectOper
     return ProjectOperationDetailView(summary=summary, detail=view.model_dump(mode="json"))
 
 
-def detail_source_push(uow, actor, project_id: str, operation_id: str) -> ProjectOperationDetailView | None:
-    db = uow.connection
-    views = read_push_views(db, project_id, operation_id=operation_id, limit=1)
+def detail_source_push(db, operation) -> ProjectOperationDetailView | None:
+    project_id = operation["project_id"]
+    views = read_push_views(db, project_id, operation_ids=(operation["record_id"],), limit=1)
     if not views:
         return None
     view = views[0]
     summary_text = f"推送 {view.source_branch} -> {view.remote_branch}" + (f"：{view.detail}" if view.detail else "")
     summary = ProjectOperationSummary(
-        operation_id=view.operation_id, kind="source_push", owner_kind="project", owner_id=project_id,
+        **operation_fields(operation),
         owner_name=fetch_project_name(db, project_id), object_id=view.source_id,
         object_name=clean_text(view.repository_url, 160), action=view.trigger, state=view.state,
         code=clean_text(view.code, 128), summary=clean_text(summary_text, 512),
@@ -209,8 +162,8 @@ def detail_source_push(uow, actor, project_id: str, operation_id: str) -> Projec
     return ProjectOperationDetailView(summary=summary, detail=view.model_dump(mode="json"))
 
 
-def detail_github_actions(uow, actor, project_id: str, operation_id: str) -> ProjectOperationDetailView | None:
-    db = uow.connection
+def detail_github_actions(db, operation) -> ProjectOperationDetailView | None:
+    project_id, operation_id = operation["project_id"], operation["record_id"]
     raw = db.scalar(
         select(github_actions_operations.c.record_json).where(
             github_actions_operations.c.project_id == project_id,
@@ -235,10 +188,25 @@ def detail_github_actions(uow, actor, project_id: str, operation_id: str) -> Pro
     if view.run_id is not None:
         summary_text += f" (run {view.run_id})"
     summary = ProjectOperationSummary(
-        operation_id=view.operation_id, kind="github_actions", owner_kind="project", owner_id=project_id,
+        **operation_fields(operation),
         owner_name=fetch_project_name(db, project_id),
         object_id=clean_identifier(str(view.run_id)) if view.run_id is not None else None,
         object_name=clean_text(view.target.repository, 160), action=view.action, state=state, code=code,
         summary=clean_text(summary_text, 512), created_at=to_utc(view.created_at), updated_at=to_utc(view.updated_at),
     )
     return ProjectOperationDetailView(summary=summary, detail=view.model_dump(mode="json"))
+
+
+def detail_check(db, operation) -> ProjectOperationDetailView | None:
+    run = last_check(db, event_log.c.project_id == operation["project_id"],
+                     event_log.c.command_id == operation["record_id"])
+    if run is None:
+        return None
+    if operation["owner_kind"] == "task":
+        owner_name = fetch_task_titles(db, run.project_id, (run.task_id,)).get(run.task_id)
+    else:
+        owner_name = fetch_project_name(db, run.project_id)
+    return ProjectOperationDetailView(
+        summary=check_summary(operation, run, owner_name),
+        detail=run.model_dump(mode="json", exclude={"configuration", "release_request"}),
+    )

@@ -65,7 +65,7 @@ def progress_blocker(
         return AutopilotOutcome("waiting_user", "task_waiting_input")
     if task["ordinary_progress_closed"]:
         return AutopilotOutcome("completed", "task_progress_closed")
-    if task["state"] != "active" or task["is_internal"]:
+    if task["state"] != "active":
         return AutopilotOutcome("failed", "task_not_active")
     if task["control_revision"] != control_revision:
         return AutopilotOutcome("completed", "control_revision_changed")

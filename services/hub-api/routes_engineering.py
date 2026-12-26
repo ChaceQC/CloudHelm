@@ -10,9 +10,9 @@ from modules.agent_runtime.task_files import read_returned_diff
 from modules.delivery.deployment_requirements import inspect_compose
 from modules.identity.actors import AuthenticatedActor
 from modules.integration.verification_readable import publish_verification
-from modules.integration.product_checks import query_checks, start_check
+from modules.integration.product_checks import query_checks, query_release_checks, start_check, start_release_check
 from modules.projects.deployment_requirements import read_deployment_requirements
-from modules.projects.deployment_analysis import analyses, analysis_detail, start_analysis
+from modules.projects.deployment_analysis import analyses, analysis_detail, cancel_analysis, start_analysis
 from modules.projects.deployment_adoption import adopt_analysis, create_project_task
 from packages.contracts.p2.deployment_analysis import (
     AdoptDeployment, AnalysisDetail, AnalysisList, AnalysisStarted, AnalyzeDeployment, CreateProjectTask, DeploymentAdoption,
@@ -165,6 +165,13 @@ def get_analysis(request: Request, project_id: Identifier, analysis_id: Identifi
     return analysis_detail(get_runtime(request).pools.control, actor, project_id, analysis_id)
 
 
+@router.post("/projects/{project_id}/deployment-analyses/{analysis_id}/cancel",
+             response_model=AnalysisStarted, status_code=202)
+def cancel_deployment_analysis(request: Request, project_id: Identifier, analysis_id: Identifier, actor: NormalActor,
+                               idempotency_key: IdempotencyKey):
+    return cancel_analysis(get_runtime(request).pools.control, actor, project_id, analysis_id, idempotency_key)
+
+
 @router.post("/projects/{project_id}/deployment-analyses/{analysis_id}/adoptions",
              response_model=DeploymentAdoption, status_code=201)
 def adopt_deployment(request: Request, project_id: Identifier, analysis_id: Identifier, actor: NormalActor,
@@ -298,10 +305,15 @@ def final_check(request: Request, task_id: Identifier, actor: NormalActor, idemp
     return start_check(get_runtime(request), actor, task_id, body, idempotency_key)
 
 
-@router.post("/tasks/{task_id}/release-validations", response_model=ProductCheck, status_code=202)
-def release_check(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
+@router.post("/projects/{project_id}/release-validations", response_model=ProductCheck, status_code=202)
+def release_check(request: Request, project_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
                   body: ReleaseCheckRequest = Depends(strict_body(ReleaseCheckRequest))):
-    return start_check(get_runtime(request), actor, task_id, body, idempotency_key)
+    return start_release_check(get_runtime(request), actor, project_id, body, idempotency_key)
+
+
+@router.get("/projects/{project_id}/release-validations/{subject_id}", response_model=CheckStatus)
+def release_check_status(request: Request, project_id: Identifier, subject_id: Identifier, actor: ControlActor):
+    return query_release_checks(get_runtime(request), actor, project_id, subject_id)
 
 
 @router.get("/tasks/{task_id}/checks/{subject_id}", response_model=CheckStatus)

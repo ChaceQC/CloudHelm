@@ -24,7 +24,7 @@ from modules.delivery.runner_dispatch import latest_inspection, read_dispatch
 from modules.integration.git_merge import MergeGitStore
 from modules.integration.merge_builds import read_snapshot_bytes
 from modules.integration.merge_queue import MergeQueueApplication
-from modules.integration.product_checks import query_checks, start_check
+from modules.integration.product_checks import query_checks, query_release_checks, start_check, start_release_check
 from modules.integration.verification import VerificationApplication
 from modules.projects.queries import get_project
 from modules.projects.reference_assets import load_reference_assets
@@ -43,7 +43,10 @@ from scripts.p4_release_versions import edits
 def wait(api, actor, tid, request):
     previous = None
     for _ in range(600):
-        status = query_checks(api, actor, tid, request.subject_id).run
+        if isinstance(request.request, ReleaseCheckRequest):
+            status = query_release_checks(api, actor, request.project_id, request.subject_id).run
+        else:
+            status = query_checks(api, actor, tid, request.subject_id).run
         assert status.command_id == request.command_id
         mark = (status.state, status.stage, status.reason_code, status.build_operation_id, status.report_id)
         if mark != previous:
@@ -112,21 +115,19 @@ def release(task, original, view):
     delivery = DeliveryApplication(pools.normal, pools.control, enqueue_deployment=None)
     with UnitOfWork(pools.control) as u:
         revision = get_project(u, actor, project_id).revision
-    request = ReleaseCheckRequest(expected_version=app.query(actor, tid).version, report_id=original.report_id,
-        resource_task_id=None, expected_project_revision=revision)
-    run = start_check(task, actor, tid, request, "p4-runtime")
-    print("发布验证", run.command_id, run.resource_task_id)
+        source_tasks = set(u.connection.scalars(select(tasks_table.c.task_id)))
+    request = ReleaseCheckRequest(build_operation_id=original.build_operation_id, report_id=original.report_id,
+                                  expected_project_revision=revision)
+    run = start_release_check(task, actor, project_id, request, "p4-runtime")
+    print("发布验证", run.command_id, run.operation_id)
     with UnitOfWork(pools.control) as u:
-        is_internal = u.connection.scalar(select(tasks_table.c.is_internal).where(
-            tasks_table.c.task_id == run.resource_task_id,
-        ))
-    assert is_internal is True
+        assert set(u.connection.scalars(select(tasks_table.c.task_id))) == source_tasks
     status = wait(task, actor, tid, run)
     assert status.state == "succeeded", status.reason_code
     with UnitOfWork(pools.control) as u:
         check_model_requests(u.connection)
         facts = ArtifactRuntimeObservation.model_validate(u.connection.scalar(select(event_log.c.payload).where(
-            event_log.c.event_id == "artifact-runtime-" + run.command_id, event_log.c.event_type == "release.runtime_verified")))
+            event_log.c.event_id == "artifact-runtime-" + run.operation_id, event_log.c.event_type == "release.runtime_verified")))
     print("归档运行验证", facts.health_started_at, facts.health_finished_at, facts.health_samples, facts.database_postchecks,
           facts.state.database_revision, facts.reservation_id, facts.stop_sequence, facts.runtime_verification_digest)
     assert facts.state.database_revision == task.version.database_revision and facts.report_id == original.report_id
@@ -154,9 +155,14 @@ def release(task, original, view):
 
 
 def warm_images(task, registry, conn):
-    tid, eng = task.task_id, task.eng
+    from scripts.stack_node import register_warmup
+
+    eng = task.eng
+    builder, _ = eng.resources._configuration()
+    with UnitOfWork(task.pools.normal) as uow:
+        operation = register_warmup(uow, task.actor, task.project_id, builder, "p4-warm-" + task.task_id)
     with registry.admit(0) as disk:
-        group = eng.resources.binding(key="p4-warm-" + tid, task_id=tid, command_id=task.start.command_id,
+        group = eng.resources.binding(operation_id=operation["operation_id"],
             deadline=datetime.now(UTC) + timedelta(hours=1), storage=disk, start=True)
         try:
             group.observe()

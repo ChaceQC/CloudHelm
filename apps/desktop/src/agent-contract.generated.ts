@@ -6,6 +6,29 @@ export type AgentRunDetail = TaskAgentRunDetail;
 
 export type ProjectActions = ActionsOverview;
 
+export type ReadonlyAgentRunDetail = {
+  "run_id": string;
+  "state": "queued" | "running" | "succeeded" | "failed" | "interrupted";
+  "request_count": number;
+  "reserved_cost": string;
+  "created_at": string;
+  "started_at": string | null;
+  "deadline_at": string | null;
+  "tool_protocol_revision": "named-r5" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r2" | "p5-operations-tools-r2" | "deployment-tools-r2";
+  "reason_code": string | null;
+  "handoff_summary"?: string | null;
+  "session_id": string;
+  "outcome": "tool_requests" | "waiting_condition" | "submitted" | "continue_required" | null;
+  "tool_timeline": Array<TaskAgentToolEvent>;
+  "requests": Array<TaskAgentRequestSummary>;
+  "evidence_refs": Array<EngineeringRef>;
+  "handoff"?: TaskAgentHandoffSummary | null;
+  "truncated": boolean;
+  "analysis_id": string | null;
+  "incident_id": string | null;
+  "budget": TaskAgentBudgetSummary;
+};
+
 type TaskAgentSummary = {
   "task_id": string;
   "project_id": string;
@@ -26,8 +49,6 @@ type TaskAgentSummary = {
 
 type TaskAgentRunDetail = {
   "run_id": string;
-  "work_item_id": string;
-  "work_item_revision": number;
   "state": "queued" | "running" | "succeeded" | "failed" | "interrupted";
   "request_count": number;
   "reserved_cost": string;
@@ -37,19 +58,21 @@ type TaskAgentRunDetail = {
   "tool_protocol_revision": "named-r5" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r2" | "p5-operations-tools-r2" | "deployment-tools-r2";
   "reason_code": string | null;
   "handoff_summary"?: string | null;
-  "task_id": string;
+  "work_item_id": string;
+  "work_item_revision": number;
   "session_id": string;
-  "workspace_id": string | null;
   "outcome": "tool_requests" | "waiting_condition" | "submitted" | "continue_required" | null;
-  "input_set_ref": EngineeringRef;
   "tool_timeline": Array<TaskAgentToolEvent>;
   "requests": Array<TaskAgentRequestSummary>;
-  "waits": Array<TaskAgentWait>;
-  "operation_ids": Array<string>;
   "evidence_refs": Array<EngineeringRef>;
-  "verification_report_id": string | null;
   "handoff"?: TaskAgentHandoffSummary | null;
   "truncated": boolean;
+  "task_id": string;
+  "workspace_id": string | null;
+  "input_set_ref": EngineeringRef;
+  "waits": Array<TaskAgentWait>;
+  "operation_ids": Array<string>;
+  "verification_report_id": string | null;
 };
 
 type ActionsOverview = {
@@ -70,6 +93,71 @@ export type ProjectInbox = {
   "incident_actions"?: Array<InboxIncidentAction>;
   "task_attentions"?: Array<InboxTaskAttention>;
   "human_tests"?: Array<InboxHumanTest>;
+};
+
+type TaskAgentToolEvent = {
+  "kind": "call" | "return" | "retry";
+  "tool_call_id": string;
+  "tool_name": string;
+  "call_run_id": string;
+  "operation_id": string | null;
+  "summary": string | null;
+  "arguments_summary"?: string | null;
+  "output_summary"?: string | null;
+  "duration_ms"?: number | null;
+  "ok"?: boolean | null;
+};
+
+type TaskAgentRequestSummary = {
+  "request_record_id": string;
+  "state": "observed" | "unknown";
+  "service_tier": string | null;
+  "reserved_cost": string;
+  "calculated_cost": string | null;
+  "billed_amount": string | null;
+  "billed_currency": string | null;
+  "observation_revision": number | null;
+  "reconciliation_evidence_ref": string | null;
+  "model_name"?: string | null;
+  "input_tokens"?: number | null;
+  "cached_input_tokens"?: number | null;
+  "output_tokens"?: number | null;
+  "latency_ms"?: number | null;
+  "created_at"?: string | null;
+};
+
+type EngineeringRef = {
+  "kind": "task" | "session" | "run" | "operation" | "operation_result" | "wait_condition" | "context" | "input_set" | "history" | "messages" | "deferred_results" | "tool_request" | "delivery" | "requirement" | "contract" | "source" | "build" | "artifact" | "environment" | "environment_config" | "parameter_set" | "resource_binding" | "secret_version" | "evidence" | "acceptance_assets" | "method" | "candidate" | "release" | "deployment_plan" | "deployment_spec" | "policy" | "descriptor" | "compose" | "runtime" | "config_schema" | "migration" | "approval" | "variant";
+  "object_id": string;
+  "revision": string;
+  "authority"?: string | null;
+  "digest"?: string | null;
+  "digest_algorithm"?: "sha256" | null;
+};
+
+type TaskAgentHandoffSummary = {
+  "reason": string;
+  "plan"?: WorkPlan | null;
+  "summary": string;
+  "next_action": string;
+  "candidate_operation_id"?: string | null;
+  "report_id"?: string | null;
+  "tool_calls"?: number | null;
+  "repeated_feedback_calls"?: number | null;
+  "max_no_progress_calls"?: number | null;
+  "findings"?: Array<TaskAgentHandoffFinding>;
+  "uncovered"?: Array<string>;
+};
+
+type TaskAgentBudgetSummary = {
+  "currency": "USD" | "CNY";
+  "budget_limit": string | null;
+  "known_calculated_cost": string | null;
+  "known_billed_cost": string | null;
+  "effective_budget_cost": string;
+  "remaining_budget": string;
+  "unknown_request_count": number;
+  "unknown_reserved_cost": string;
 };
 
 type TaskAgentWorkItemSummary = {
@@ -131,17 +219,6 @@ type MessageView = {
   "processed_at": string | null;
 };
 
-type TaskAgentBudgetSummary = {
-  "currency": "USD" | "CNY";
-  "budget_limit": string | null;
-  "known_calculated_cost": string | null;
-  "known_billed_cost": string | null;
-  "effective_budget_cost": string;
-  "remaining_budget": string;
-  "unknown_request_count": number;
-  "unknown_reserved_cost": string;
-};
-
 type TaskAgentFeeSummary = {
   "scope": "listed_runs";
   "currency": "USD" | "CNY";
@@ -150,60 +227,6 @@ type TaskAgentFeeSummary = {
   "unknown_request_count": number;
   "unknown_reserved_cost": string;
   "effective_budget_cost"?: string;
-};
-
-type EngineeringRef = {
-  "kind": "task" | "session" | "run" | "operation" | "operation_result" | "wait_condition" | "context" | "input_set" | "history" | "messages" | "deferred_results" | "tool_request" | "delivery" | "requirement" | "contract" | "source" | "build" | "artifact" | "environment" | "environment_config" | "parameter_set" | "resource_binding" | "secret_version" | "evidence" | "acceptance_assets" | "method" | "candidate" | "release" | "deployment_plan" | "deployment_spec" | "policy" | "descriptor" | "compose" | "runtime" | "config_schema" | "migration" | "approval" | "variant";
-  "object_id": string;
-  "revision": string;
-  "authority"?: string | null;
-  "digest"?: string | null;
-  "digest_algorithm"?: "sha256" | null;
-};
-
-type TaskAgentToolEvent = {
-  "kind": "call" | "return" | "retry";
-  "tool_call_id": string;
-  "tool_name": string;
-  "call_run_id": string;
-  "operation_id": string | null;
-  "summary": string | null;
-  "arguments_summary"?: string | null;
-  "output_summary"?: string | null;
-  "duration_ms"?: number | null;
-  "ok"?: boolean | null;
-};
-
-type TaskAgentRequestSummary = {
-  "request_record_id": string;
-  "state": "observed" | "unknown";
-  "service_tier": string | null;
-  "reserved_cost": string;
-  "calculated_cost": string | null;
-  "billed_amount": string | null;
-  "billed_currency": string | null;
-  "observation_revision": number | null;
-  "reconciliation_evidence_ref": string | null;
-  "model_name"?: string | null;
-  "input_tokens"?: number | null;
-  "cached_input_tokens"?: number | null;
-  "output_tokens"?: number | null;
-  "latency_ms"?: number | null;
-  "created_at"?: string | null;
-};
-
-type TaskAgentHandoffSummary = {
-  "reason": string;
-  "plan"?: WorkPlan | null;
-  "summary": string;
-  "next_action": string;
-  "candidate_operation_id"?: string | null;
-  "report_id"?: string | null;
-  "tool_calls"?: number | null;
-  "repeated_feedback_calls"?: number | null;
-  "max_no_progress_calls"?: number | null;
-  "findings"?: Array<TaskAgentHandoffFinding>;
-  "uncovered"?: Array<string>;
 };
 
 type ActionsTarget = {
@@ -280,6 +303,7 @@ type InboxConfigNeeded = {
   "release_id": string;
   "task_id": string;
   "task_title": string;
+  "missing_resources"?: boolean;
   "missing_parameters"?: Array<MissingParameterSlot>;
   "missing_secret_slots"?: Array<MissingSecretSlot>;
   "missing_config_files"?: Array<MissingConfigFileSlot>;
@@ -326,6 +350,21 @@ type InboxHumanTest = {
   "can_conclude": boolean;
 };
 
+type WorkPlan = {
+  "reply_timeout_minutes"?: number;
+  "rework_limit"?: number;
+  "contract": string;
+  "developers": Array<DeveloperAssignment>;
+};
+
+type TaskAgentHandoffFinding = {
+  "severity": "blocking" | "advisory";
+  "path": string;
+  "line": number;
+  "title": string;
+  "reason": string;
+};
+
 type WorkItemCapabilities = {
   "task_id": string;
   "work_item_id": string;
@@ -358,8 +397,6 @@ type TaskAgentPolicySummary = {
 
 type TaskAgentRunSummary = {
   "run_id": string;
-  "work_item_id": string;
-  "work_item_revision": number;
   "state": "queued" | "running" | "succeeded" | "failed" | "interrupted";
   "request_count": number;
   "reserved_cost": string;
@@ -369,21 +406,8 @@ type TaskAgentRunSummary = {
   "tool_protocol_revision": "named-r5" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r2" | "p5-operations-tools-r2" | "deployment-tools-r2";
   "reason_code": string | null;
   "handoff_summary"?: string | null;
-};
-
-type WorkPlan = {
-  "reply_timeout_minutes"?: number;
-  "rework_limit"?: number;
-  "contract": string;
-  "developers": Array<DeveloperAssignment>;
-};
-
-type TaskAgentHandoffFinding = {
-  "severity": "blocking" | "advisory";
-  "path": string;
-  "line": number;
-  "title": string;
-  "reason": string;
+  "work_item_id": string;
+  "work_item_revision": number;
 };
 
 type ActionsResult = {
@@ -441,6 +465,15 @@ type TaskAttention = {
   "next_action": string;
 };
 
+type DeveloperAssignment = {
+  "key": string;
+  "goal": string;
+  "deliverable": string;
+  "writable_globs": Array<string>;
+  "depends_on"?: Array<string>;
+  "budget_limit"?: string | null;
+};
+
 type WorkItemPrerequisite = {
   "kind": "contract" | "artifact" | "integration" | "environment";
   "subject_ref": EngineeringRef;
@@ -454,15 +487,6 @@ type WorkItemCapability = {
   "evidence_refs"?: Array<EngineeringRef>;
   "runner_evidence_ref"?: string | null;
   "policy_ref"?: EngineeringRef | null;
-};
-
-type DeveloperAssignment = {
-  "key": string;
-  "goal": string;
-  "deliverable": string;
-  "writable_globs": Array<string>;
-  "depends_on"?: Array<string>;
-  "budget_limit"?: string | null;
 };
 
 type DeploymentCheck = {

@@ -89,7 +89,8 @@ def observe_startup(unit, target_id, installation_id, generation):
                         == (target_id, installation_id, generation)
                         and re.fullmatch(r"remote-[0-9a-f]{32}", startup["executor_instance"])
                         and unit_state(unit) == state):
-                    return {key: startup[key] for key in ("target_id", "installation_id", "generation", "executor_instance")}
+                    return {key: startup[key] for key in (
+                        "target_id", "installation_id", "physical_host_id", "generation", "executor_instance")}
         time.sleep(0.25)
     raise SwitchBlocked("remote_agent_executor_instance_not_observed")
 

@@ -17,8 +17,6 @@ from modules.collaboration.tables import work_items
 from modules.collaboration.work_item_run import build_work_item_run_spec, read_work_item_run_inputs
 from modules.identity.actors import actor_for_command
 from modules.identity.authorization import authorize_current
-from modules.operations.investigation_tables import incident_investigations
-from modules.projects.deployment_tables import deployment_analyses
 from modules.sync.events import append_event
 from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION
@@ -26,7 +24,7 @@ from modules.workspaces.handoff_gates import active_handoff
 from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.workspace_git import WorkspaceBinding
-from packages.contracts.p2.runtime import RuntimeStartRequest
+from packages.contracts.p2.runtime import ReadonlyRuntimeInput, RuntimeStartRequest
 from packages.contracts.p2.task_agent import AgentRunEventPayload, TaskAgentCommandResult
 from .admission import check_new_run_budget
 from .compaction import epoch_family
@@ -46,15 +44,6 @@ def lock_run_work_item(connection, task_id, work_item_id, *, starting=False, rol
     ).with_for_update()).mappings().one_or_none()
     if item is None:
         raise TaskBoundaryError("agent_work_item_not_found", status_code=404)
-    if starting:
-        analysis = connection.scalar(select(deployment_analyses.c.work_item_id).where(
-            deployment_analyses.c.task_id == task_id))
-        if (role == "deployment_planner") != (analysis is not None) or (analysis and analysis != work_item_id):
-            raise TaskBoundaryError("deployment_analysis_role_mismatch", status_code=403)
-        investigation_id = connection.scalar(select(incident_investigations.c.incident_id).where(
-            incident_investigations.c.task_id == task_id))
-        if (role == "operator") != (investigation_id is not None):
-            raise TaskBoundaryError("investigation_role_mismatch", status_code=403)
     if role == "coordinator":
         assignment = item["run_requirements_json"].get("assignment")
         if assignment and assignment["key"] == "integration" and item["state"] == "blocked":
@@ -72,7 +61,7 @@ def lock_run_work_item(connection, task_id, work_item_id, *, starting=False, rol
 
 
 def active_work_item_run(connection, task_id, work_item_id, session_id=None):
-    same_item = agent_runs.c.start_json["context"]["work_item_id"].astext == work_item_id
+    same_item = agent_sessions.c.work_item_id == work_item_id
     scope = same_item if session_id is None else or_(same_item, agent_runs.c.session_id == session_id)
     return connection.scalar(select(agent_runs.c.session_id).join(agent_sessions).where(
         agent_sessions.c.task_id == task_id, scope,
@@ -104,11 +93,10 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
                      engineering_registration=None, preview_installation=None):
     """Join an authorized API/worker transaction; never acquire another connection."""
     incoming, policy = request.runtime_input, request.policy
+    if isinstance(incoming, ReadonlyRuntimeInput):
+        raise TaskBoundaryError("agent_owner_mismatch")
     actor = actor_for_command(uow, source_command_id)
     task, authorization = lock_task_access(uow, actor, incoming.task_id, "task.command")
-    if policy.role == "operator":
-        authorize_current(uow, actor, task_resource(task), "incident.respond")
-        authorize_current(uow, actor, task_resource(task), "operation.query")
     existing = uow.connection.execute(select(agent_runs).where(
         agent_runs.c.run_id == incoming.run_id)).mappings().one_or_none()
     if existing is not None:
@@ -134,7 +122,7 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
         authorize_current(uow, actor, task_resource(task), "operation.query")
     if request.context.work_item_spec != build_work_item_run_spec(uow.connection, item, inputs, workspace):
         raise TaskBoundaryError("agent_work_item_spec_not_current")
-    if policy.role not in {"coordinator", "operator", "deployment_planner"}:
+    if policy.role != "coordinator":
         require_formal_preview_in_uow(uow, inputs.requirements, engineering_registration=engineering_registration,
                                       preview_installation=preview_installation)
     check_new_run_budget(uow.connection, task, inputs.declaration.budget, policy,
@@ -149,7 +137,8 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
             raise TaskBoundaryError("initial_agent_history_not_empty")
     elif session.get("deleted_at") is not None:
         raise TaskBoundaryError("agent_session_not_found", status_code=404)
-    elif (session["task_id"] != incoming.task_id or session["version"] != incoming.expected_session_version
+    elif (session["task_id"] != incoming.task_id or session["work_item_id"] != request.context.work_item_id
+            or session["version"] != incoming.expected_session_version
             or session["history_key"] != incoming.committed_history.digest):
         raise TaskBoundaryError("agent_session_version_conflict")
     if session is not None:
@@ -181,11 +170,14 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
 
 
 def enqueue_prepared_run_in_uow(uow, client, source_command_id, request, *, new_session=False):
-    """Persist a Run after admission under the caller's Task lock."""
+    """在业务对象的锁内保存会话和 Run，并按原 Run ID 登记工作流。"""
     incoming = request.runtime_input
     if new_session:
+        owner = request.owner_ids
+        if not isinstance(incoming, ReadonlyRuntimeInput):
+            owner["work_item_id"] = request.context.work_item_id
         uow.connection.execute(insert(agent_sessions).values(session_id=incoming.session_id,
-            task_id=incoming.task_id, source_command_id=source_command_id, epoch_id=request.policy.epoch_id,
+            **owner, source_command_id=source_command_id, epoch_id=request.policy.epoch_id,
             version=0, history_key=incoming.committed_history.digest, state="idle"))
     digest = contract_digest(request)
     workflow_id = "agent-" + sha256(incoming.run_id.encode("utf-8")).hexdigest()

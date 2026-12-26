@@ -117,6 +117,7 @@ def build_artifact_record(role: str, content: ArtifactContent) -> BuildArtifactR
 class BuildContentRegistration(Contract):
     operation_id: Identifier
     build_input_digest: Digest
+    archive_store_id: Identifier | None = None
     artifacts: tuple[BuildArtifactRecord, ...] = Field(min_length=1, max_length=16)
     observed_at: UtcTimestamp
     applicable: StrictBool

@@ -9,7 +9,6 @@ from pathlib import Path
 
 from pydantic_ai.messages import ModelMessagesTypeAdapter
 from sqlalchemy import select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database.commands import get_by_id
 from database.uow import UnitOfWork
@@ -32,7 +31,7 @@ from modules.workspaces.tables import current_workspaces as workspaces
 from pydantic_ai.tools import DeferredToolResults
 from packages.contracts.p0.core_contracts import TurnResult
 from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p2.runtime import RuntimeStartRequest
+from packages.contracts.p2.runtime import ReadonlyRuntimeInput, RuntimeStartRequest
 from packages.contracts.p2.task_agent import AgentRunEventPayload
 from packages.contracts.p2.tool_protocol import (
     DEPLOYMENT_TOOL_PROTOCOL_REVISION,
@@ -66,10 +65,12 @@ from .operations import (
     register_wait_in_uow,
 )
 from .peer_diff import developer_collaboration, read_peer_diff
+from .readonly import prepare_readonly_turn
 from .registration import WORKSPACE_PREPARATION_CALL, start_run
+from .run_results import archive_history, finish_readonly
 from .sdk import RuntimeFailure, TurnOutput, run_turn, tool_call_frontier
 from .stream_store import AgentRunStreamWriter
-from .tables import agent_histories, agent_model_requests, agent_runs, agent_sessions
+from .tables import agent_histories, agent_runs, agent_sessions
 from .workspace_tools import WorkspaceCodeGateway
 from .workspace_edits import WorkspaceEditGateway
 from .workspace_environment import WorkspaceEnvironmentGateway
@@ -106,6 +107,8 @@ class AgentRuntimeApplication:
         self.web_tool_gateway = web_tool_gateway
 
     def start(self, source_command_id, request: RuntimeStartRequest):
+        if isinstance(request.runtime_input, ReadonlyRuntimeInput):
+            raise TaskBoundaryError("agent_owner_mismatch")
         self._require_named_tools(request.policy.tool_protocol_revision)
         with UnitOfWork(self.engine) as uow:
             task = read_task(uow.connection, request.runtime_input.task_id)
@@ -157,6 +160,10 @@ class AgentRuntimeApplication:
                 return "agent_run_cancelled"
             if run_row["state"] not in {"queued", "running"}:
                 return "agent_run_not_current"
+            if isinstance(incoming, ReadonlyRuntimeInput):
+                revision = uow.connection.scalar(select(project_policies.c.authorization_revision).where(
+                    project_policies.c.project_id == request.context.project_id))
+                return "agent_result_requires_review" if revision != request.context.permission_revision else None
             task_row = uow.connection.execute(
                 select(
                     tasks_table.c.state,
@@ -208,8 +215,14 @@ class AgentRuntimeApplication:
 
     async def _advance(self, run_id):
         admission = RuntimeAdmission(self.engine, run_id)
-        request, _, _ = admission.begin()
+        request, owner, binding = admission.begin()
         self._require_named_tools(request.policy.tool_protocol_revision)
+        if isinstance(request.runtime_input, ReadonlyRuntimeInput):
+            materials, prompt, instructions, routes = prepare_readonly_turn(
+                self.engine, request, owner, self.deployment_loader)
+            gateway = ToolGateway(routes, admission.tool, protocol_revision=request.policy.tool_protocol_revision)
+            return await self._run_turn(admission, request, binding, gateway, instructions, prompt, [],
+                                        materials=materials)
         operations = OperationGateway(self.engine, self.client)
         with UnitOfWork(self.engine) as uow:
             task, _, run, request, _ = current_run(uow, run_id)
@@ -247,12 +260,9 @@ class AgentRuntimeApplication:
                 if recovered:
                     deferred_results = recovered
                     resume_sdk_call = True
-        materials = None
-        if request.policy.role == "deployment_planner":
-            materials = self.deployment_loader(spec.source, request.context.baseline_commit, spec.app_directory)
         context, initial_prompt, instructions = assemble_context(
             spec, self.source_loader, self.handoff_loader, self.candidate_reader,
-            materials=materials, code_reader=self.code_reader,
+            code_reader=self.code_reader,
         )
         work_item = {key: context.get(key) for key in (
             "work_item", "work_item_goal", "assignment", "writable_globs", "dependency_candidates")}
@@ -402,41 +412,7 @@ class AgentRuntimeApplication:
                     return review.call(run_id, tool_call_id, route, arguments)
 
                 routes[name] = review_candidate
-        if request.policy.role == "operator":
-            from modules.operations.investigation_gateway import read_investigation_tool
-
-            routes = {}
-            for name in request.context.tool_names:
-                async def investigate(arguments, tool_call_id, route=name):
-                    with UnitOfWork(self.engine) as uow:
-                        task, _, _, _, now = current_run(uow, run_id)
-                        return safe_context_value(read_investigation_tool(uow.connection, task, route, arguments, now))
-
-                routes[name] = investigate
-        if materials is not None:
-            from .deployment_results import read_selected
-
-            routes = {}
-            for name in request.context.tool_names:
-                if name == "web.search":
-                    routes[name] = web_search
-                    continue
-                if name == "web.fetch":
-                    routes[name] = web_fetch
-                    continue
-
-                async def analyze(arguments, tool_call_id, route=name):
-                    if route in {"deployment.read_target", "deployment.read_result"}:
-                        with UnitOfWork(self.engine) as uow:
-                            task, _, _, _, _ = current_run(uow, run_id)
-                            return read_selected(uow.connection, task["project_id"], spec.deployment_selection,
-                                                 arguments, materials.observed_refs)
-                    return materials.query(route, arguments)
-
-                routes[name] = analyze
         developer = request.policy.role == "developer"
-        verifier = request.context.verification is not None
-        reviewer = request.context.review is not None
         loop = DevelopmentLoop(request.policy.max_no_progress_calls)
         if developer:
             for name, route in tuple(routes.items()):
@@ -448,6 +424,12 @@ class AgentRuntimeApplication:
                 routes[name] = observed_tool
         gateway = ToolGateway({name: routes[name] for name in request.context.tool_names if name in routes}, admission.tool,
                               protocol_revision=request.policy.tool_protocol_revision)
+        return await self._run_turn(admission, request, binding, gateway, instructions, prompt, history,
+                                    spec=spec, loop=loop, deferred_results=deferred_results)
+
+    async def _run_turn(self, admission, request, binding, gateway, instructions, prompt, history, *,
+                        spec=None, loop=None, deferred_results=None, materials=None):
+        run_id = request.runtime_input.run_id
         failure = None
         stream_writer = AgentRunStreamWriter(self.control_engine, run_id)
         eff_opts = effective_request_options(binding, request.policy)
@@ -458,7 +440,7 @@ class AgentRuntimeApplication:
         def combined_stop_reason() -> str | None:
             if cancel_reason_holder[0] is not None:
                 return cancel_reason_holder[0]
-            return loop.stop_reason() if developer else None
+            return loop.stop_reason() if request.policy.role == "developer" else None
 
         async def _watch_cancellation() -> None:
             while not cancel_event.is_set():
@@ -475,6 +457,8 @@ class AgentRuntimeApplication:
         async def admit_with_stream(body_digest: str, body_bytes: int) -> str:
             nonlocal request_seq
             record_id = await admission.model_request(body_digest, body_bytes, read_spec=spec)
+            if spec is None:
+                return record_id
             request_seq += 1
             await stream_writer.emit_request_started(
                 request_sequence=request_seq,
@@ -508,7 +492,7 @@ class AgentRuntimeApplication:
                 stop_reason=combined_stop_reason,
                 cancel_event=cancel_event,
                 deferred_results=DeferredToolResults(calls=deferred_results) if deferred_results else None,
-                on_stream_event=stream_writer.emit if materials is None else None,
+                on_stream_event=stream_writer.emit if spec is not None else None,
                 prompt_cache_key=request.runtime_input.session_id)
         except RuntimeFailure as error:
             failure = error.code
@@ -565,8 +549,8 @@ class AgentRuntimeApplication:
             elif not failure:
                 failure = output.stop_reason or "agent_coordinator_output_missing"
         else:
-            handoff = (review_handoff(output.review, output.stop_reason) if reviewer else
-                       verification_handoff(output.verification, output.stop_reason) if verifier else
+            handoff = (review_handoff(output.review, output.stop_reason) if request.context.review else
+                       verification_handoff(output.verification, output.stop_reason) if request.context.verification else
                        loop.handoff(output.handoff, output.stop_reason))
         deferred = output.deferred
         pending = tuple((call.tool_call_id, deferred.metadata[call.tool_call_id]["operation_id"])
@@ -580,6 +564,8 @@ class AgentRuntimeApplication:
             stored = uow.connection.execute(select(agent_runs).where(
                 agent_runs.c.run_id == run_id)).mappings().one()
             request = RuntimeStartRequest.model_validate(stored["start_json"])
+            if isinstance(request.runtime_input, ReadonlyRuntimeInput):
+                return finish_readonly(uow, stored, request, history, failure, handoff, checked, epoch_id)
             try:
                 actor = actor_for_command(uow, stored["source_command_id"])
                 task, authorization = lock_task_access(uow, actor, request.runtime_input.task_id, "task.command")
@@ -595,7 +581,6 @@ class AgentRuntimeApplication:
                 return run["result_json"]
             run_cancelled = (
                 run.get("cancel_requested_at") is not None
-                or (request.policy.role == "deployment_planner" and task["cancel_requested_at"] is not None)
                 or failure == "agent_run_cancelled"
                 or (handoff is not None and handoff.get("reason") == "agent_run_cancelled")
             )
@@ -627,19 +612,7 @@ class AgentRuntimeApplication:
             ):
                 interruption = "task_paused"
             current = interruption is None
-            key = request.runtime_input.committed_history.digest
-            if history is not None:
-                key = "sha256:" + hashlib.sha256(history).hexdigest()
-                uow.connection.execute(pg_insert(agent_histories).values(history_key=key,
-                    session_id=session["session_id"], value_json=json.loads(history)).on_conflict_do_nothing())
-            # Checkpoint only the latest request references; the ledger keeps every attempt.
-            ids = tuple(uow.connection.scalars(select(agent_model_requests.c.request_record_id)
-                .where(agent_model_requests.c.run_id == run_id)
-                .order_by(agent_model_requests.c.request_sequence.desc()).limit(12)))
-            reference = EngineeringRef(kind="history", object_id=session["session_id"], revision=str(session["version"] + 1),
-                digest=key, digest_algorithm="sha256")
-            if request.policy.role in {"operator", "deployment_planner"} and (not current or failure):
-                handoff = None
+            reference, ids = archive_history(uow.connection, request.runtime_input, history)
             if run_cancelled:
                 cancel_note = run.get("cancel_reason") or "Cancelled by authorized operator."
                 handoff = {
@@ -653,7 +626,7 @@ class AgentRuntimeApplication:
             elif not current and handoff is not None:
                 handoff = {**handoff, "reason": interruption}
             candidate_state_restored = False
-            if current and handoff is not None and request.policy.role not in {"coordinator", "operator", "deployment_planner"}:
+            if current and handoff is not None and request.policy.role != "coordinator":
                 try:
                     with uow.connection.begin_nested():
                         candidate_state_restored = bool(
@@ -702,12 +675,7 @@ class AgentRuntimeApplication:
                     ),
                 )
             delivery_refs = ()
-            if current and checked is not None:
-                from modules.collaboration.records import contract_digest
-
-                delivery_refs = (EngineeringRef(kind="delivery", object_id=run_id, revision="deployment-analysis-r1",
-                    authority="agent-runtime", digest=contract_digest(checked[0]), digest_algorithm="sha256"),)
-            elif current and handoff is not None and handoff["reason"] in {
+            if current and handoff is not None and handoff["reason"] in {
                     "agent_candidate_ready", "agent_verification_report_ready", "agent_review_feedback_ready"}:
                 from .operations import _digest
 
@@ -719,13 +687,13 @@ class AgentRuntimeApplication:
             paused = run_cancelled or failure is not None or handoff is not None and handoff["reason"] not in {
                 "agent_candidate_ready", "agent_verification_report_ready", "agent_verification_continue_required",
                 "agent_review_feedback_ready", "agent_review_continue_required",
-                "agent_plan_ready", "agent_rework_suggested", "agent_diagnosis_ready", "deployment_analysis_ready",
+                "agent_plan_ready", "agent_rework_suggested",
                 *AUTO_CONTINUE_REASONS}
             state = "interrupted" if interruption else ("failed" if failure else "succeeded")
             uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == run_id).values(
                 state=state))
             uow.connection.execute(update(agent_sessions).where(agent_sessions.c.session_id == session["session_id"]).values(
-                version=session["version"] + 1, state="idle" if current and not paused else "paused", history_key=key,
+                version=session["version"] + 1, state="idle" if current and not paused else "paused", history_key=reference.digest,
                 epoch_id=epoch_id or request.policy.epoch_id))
             waits = ()
             if current and pending:
@@ -747,7 +715,7 @@ class AgentRuntimeApplication:
                         agent_sessions.c.session_id == session["session_id"]).values(state="paused"))
             turn = TurnResult(run_id=run_id, outcome="waiting_condition" if waits else
                 "submitted" if delivery_refs else "continue_required",
-                history_delta=reference, request_records=ids[::-1], wait_condition_refs=waits, delivery_refs=delivery_refs,
+                history_delta=reference, request_records=ids, wait_condition_refs=waits, delivery_refs=delivery_refs,
                 reason_code=interruption or failure or (
                     "agent_workspace_preparing" if waits and preparation_uow is not None else
                     "agent_reply_waiting" if waits and pending[0][1].startswith("msg-") else
@@ -759,10 +727,6 @@ class AgentRuntimeApplication:
             if handoff is not None:
                 result["handoff"] = handoff
             uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == run_id).values(result_json=result))
-            if current and checked is not None:
-                from modules.collaboration.analysis_completion import complete_analysis
-
-                complete_analysis(uow, actor, task, request, *checked)
             append_event(uow.connection, command_id=stored["source_command_id"], project_id=task["project_id"],
                 aggregate_kind="agent_run", aggregate_id=run_id, aggregate_version=run["request_count"] + 2,
                 event_id="agent-run-finished-" + run_id, event_type="agent_run.finished",

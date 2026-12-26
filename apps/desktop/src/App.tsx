@@ -571,7 +571,6 @@ export default function App() {
       <DrawerHost
         drawer={activeDrawer}
         hub={hub}
-        selectedTaskId={selectedTask?.task_id ?? ""}
         nav={nav}
         onClose={() => openDrawer(null)}
       />

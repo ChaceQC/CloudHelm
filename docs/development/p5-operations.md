@@ -74,9 +74,9 @@
 
 ### 需要模型协助时
 
-故障在「排查中」或「观察中」且诊断关联了 Release 时，可在「故障诊断」选择已启用且标明价格或免费的模型，填写调查总预算，点「启动只读调查」。除了 `resource.read` 和 `incident.respond`，还需要开发者角色下的 `task.command` 和 `operation.query`。没有关联版本时，仍可人工对照日志和探测。
+故障在「排查中」或「观察中」且诊断关联的 Release 仍在线时，有 `resource.read` 和 `incident.respond` 权限的用户可以启动只读调查。在「故障诊断」选择模型，首次调查时填写总预算。
 
-首次启动时，Hub 会为这条故障单独创建调查任务。提交后看最近一轮的状态、调查结论或失败原因，HTTP `202` 仅表示已入队。上一轮结束后可在原预算内继续调查，付费模型须与预算同币种。费用记在调查任务上，详见[模型配置与费用核对](p2-runtime.md)。
+手动和自动调查共用同一故障的预算。自动调查先启动时，使用项目设置的调查预算。收到 `202` 后在故障页查看本轮状态、结论和费用。上一轮结束后可在剩余额度内继续调查，费用不明时先[核对账单](p2-runtime.md)。
 
 运维 Agent 只能读取这条故障、探测、版本和运行记录。每次取一个服务的 15 分钟记录，截止时间取当前时间和诊断生成后 5 分钟中较早者，最多返回最近 12 行日志、12 条事件和 30 条指标。需要看更长时段时用「日志与指标」。
 
@@ -118,7 +118,7 @@
 
 | 路径 | 用途 |
 | --- | --- |
-| `/investigation` | GET 查诊断、调查任务和最近一轮结果。有权查看的成功调查可返回 `agent_requested_action`，值为 `request_restart`、`request_repair` 或 `null`。POST 启动只读调查 |
+| `/investigation` | GET 查诊断、调查预算和最近一轮结果。成功调查可返回 `agent_requested_action`，值为 `request_restart`、`request_repair` 或 `null`。POST 启动只读调查 |
 | `/restarts`、`/restarts/{operation_id}` | GET 查列表或原操作，POST 到列表路径申请重启并带 `incident_revision` |
 | `/restarts/{operation_id}/approve` | POST 提交已核对的 `plan_digest` |
 | `/repair-source`、`/repair`、`/repair-progress` | GET 分别查当前线上版本、创建时的修复记录和最新进度。POST 到 `/repair` 时传 `observation_id` 和 `acceptance_criteria` |

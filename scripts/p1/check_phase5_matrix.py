@@ -64,7 +64,7 @@ import zlib
 from fastapi import FastAPI
 import httpx
 from pydantic import SecretStr
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.exc import ProgrammingError
 import uvicorn
 from websockets.asyncio.client import connect as ws_connect
@@ -263,7 +263,7 @@ PYTHON_IMAGE = "python:3.12.13-slim-bookworm"
 
 NPM_CACHE_DIR = Path("/tmp/cloudhelm-p5-npm-cache")
 NPM_REGISTRY = "https://registry.npmmirror.com"
-API_SCHEMA = "p1-hub-api-r30"
+API_SCHEMA = "p1-hub-api-r31"
 
 
 # ==============================================================================
@@ -1152,10 +1152,7 @@ def _materialize_workspace(
         wi_row = uow.connection.execute(
             select(work_items).where(work_items.c.work_item_id == work_item.work_item_id).with_for_update()
         ).mappings().one()
-        if wi_row["state"] not in {"ready", "running", "submitted"}:
-            uow.connection.execute(
-                update(work_items).where(work_items.c.work_item_id == work_item.work_item_id).values(state="ready")
-            )
+        assert wi_row["state"] in {"ready", "running", "submitted"}, wi_row["state"]
         created_ws, status_code = ws_create(ctx, create_req, reg, work_item=wi_row)
         save_result(
             uow.connection, ctx.envelope, created_ws, status_code=status_code,
@@ -1250,19 +1247,12 @@ def _edit_and_freeze_candidate(
     assert saved.applicable and saved.receipt.snapshot is not None
     snapshot = saved.receipt.snapshot
 
-    task_view = hub.tasks.query(hub.actor, task_id)
-    work_item = task_view.work_items[0]
-    with UnitOfWork(hub.api.normal) as uow:
-        wi_row = uow.connection.execute(
-            select(work_items).where(work_items.c.work_item_id == work_item.work_item_id)
-        ).mappings().one()
-        req_json = dict(wi_row["run_requirements_json"] or {})
-        req_json["submitted_candidate_id"] = snapshot.candidate_id
-        uow.connection.execute(
-            update(work_items)
-            .where(work_items.c.work_item_id == work_item.work_item_id)
-            .values(state="submitted", run_requirements_json=req_json)
-        )
+    with hub.api.control.connect() as db:
+        item = db.execute(select(work_items.c.state, work_items.c.run_requirements_json).where(
+            work_items.c.work_item_id == snapshot.binding.work_item_id,
+        )).one()
+        assert item.state == "submitted"
+        assert item.run_requirements_json["submitted_candidate_id"] == snapshot.candidate_id
     return snapshot
 
 
@@ -2521,6 +2511,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
             reg_spa = TargetRegistration(
                 target_id="target-spa",
                 installation_id=inst_id,
+                physical_host_id=f"host-spa-{run_id}",
                 executor_instance=f"exec-spa-{run_id}",
                 generation=1,
                 platform="linux/amd64",
@@ -2529,6 +2520,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
                 capacity=node_cap,
             )
             tok_spa = "chra1_" + ("A" * 43)
+            hub.register_target_hosts(reg_spa)
             with UnitOfWork(hub.api.normal) as uow:
                 register_target(
                     uow, project_id,
@@ -3827,6 +3819,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
             reg_go = TargetRegistration(
                 target_id="target-go",
                 installation_id=inst_id,
+                physical_host_id=f"host-go-{run_id}",
                 executor_instance=f"exec-go-{run_id}",
                 generation=1,
                 platform="linux/amd64",
@@ -3835,6 +3828,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
                 capacity=node_cap,
             )
             tok_go = "chra1_" + ("B" * 43)
+            hub.register_target_hosts(reg_go)
             with UnitOfWork(hub.api.normal) as uow:
                 register_target(
                     uow, project_id,
@@ -5724,6 +5718,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             reg_quad = TargetRegistration(
                 target_id="target-quad",
                 installation_id=inst_id,
+                physical_host_id=f"host-quad-{run_id}",
                 executor_instance=f"exec-quad-{run_id}",
                 generation=1,
                 platform="linux/amd64",
@@ -5732,6 +5727,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
                 capacity=node_cap,
             )
             tok_quad = "chra1_" + ("D" * 43)
+            hub.register_target_hosts(reg_quad)
             with UnitOfWork(hub.api.normal) as uow:
                 register_target(
                     uow, project_id,

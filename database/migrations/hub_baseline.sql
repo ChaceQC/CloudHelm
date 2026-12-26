@@ -129,7 +129,12 @@ CREATE TABLE cloudhelm.agent_runs (
 
 CREATE TABLE cloudhelm.agent_sessions (
     session_id character varying(160) NOT NULL,
-    task_id character varying(160) NOT NULL,
+    task_id character varying(160),
+    work_item_id character varying(160),
+    analysis_id character varying(160),
+    incident_id character varying(160),
+    CONSTRAINT ck_agent_sessions_owner CHECK (num_nonnulls(work_item_id, analysis_id, incident_id) = 1 AND (task_id IS NULL) = (work_item_id IS NULL)),
+    CONSTRAINT uq_agent_sessions_analysis_id UNIQUE (analysis_id),
     source_command_id character varying(160) NOT NULL,
     version bigint DEFAULT 0 NOT NULL,
     auto_continue_rounds integer DEFAULT 0 NOT NULL,
@@ -329,6 +334,7 @@ CREATE TABLE cloudhelm.delivery_targets (
     project_id character varying(160) NOT NULL,
     target_id character varying(160) NOT NULL,
     installation_id character varying(160) NOT NULL,
+    physical_host_id character varying(160) NOT NULL,
     registration_json jsonb NOT NULL,
     digest character varying(71) NOT NULL,
     executor_reconciliation jsonb,
@@ -720,6 +726,7 @@ CREATE TABLE cloudhelm.projects (
     max_auto_rework_attempts integer DEFAULT 3 NOT NULL,
     incident_investigation_budget_amount character varying(25) DEFAULT '2'::character varying NOT NULL,
     default_deployment_binding_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
+    default_deployment_resources jsonb,
     delivery_policy jsonb DEFAULT '{}'::jsonb NOT NULL,
     web_access_enabled boolean DEFAULT false NOT NULL,
     web_allowed_domains jsonb,
@@ -788,7 +795,6 @@ CREATE TABLE cloudhelm.resource_reservations (
     host_resource_pool_id character varying(160) NOT NULL,
     executor_instance_id character varying(160) NOT NULL,
     operation_id character varying(160) NOT NULL,
-    task_id character varying(160) NOT NULL,
     command_id character varying(160) NOT NULL,
     request_json jsonb NOT NULL,
     allocation_json jsonb NOT NULL,
@@ -1002,7 +1008,6 @@ CREATE TABLE cloudhelm.tasks (
     input_status character varying(16) DEFAULT 'needs_review'::character varying NOT NULL,
     operation_set_revision bigint DEFAULT '0'::bigint NOT NULL,
     ordinary_progress_closed boolean DEFAULT false NOT NULL,
-    is_internal boolean DEFAULT false NOT NULL,
     collaboration_mode character varying(16) DEFAULT 'single'::character varying NOT NULL,
     rework_base_commit character varying(64),
     cancel_command_id character varying(160),
@@ -2028,8 +2033,58 @@ ALTER TABLE ONLY cloudhelm.resource_reservations
 ALTER TABLE ONLY cloudhelm.resource_reservations
     ADD CONSTRAINT fk_resource_reservations_host_resource_pool_id_resource_pools FOREIGN KEY (host_resource_pool_id) REFERENCES cloudhelm.resource_pools(host_resource_pool_id);
 
+CREATE TABLE cloudhelm.engineering_operations (
+    operation_id VARCHAR(160) NOT NULL,
+    project_id VARCHAR(160) NOT NULL,
+    kind VARCHAR(64) NOT NULL,
+    owner_kind VARCHAR(64) NOT NULL,
+    owner_id VARCHAR(160) NOT NULL,
+    command_id VARCHAR(160) NOT NULL,
+    request_digest VARCHAR(71) NOT NULL,
+    record_id VARCHAR(160) NOT NULL,
+    authorization_action VARCHAR(64) NOT NULL,
+    input_version VARCHAR(160) NOT NULL,
+    task_id VARCHAR(160),
+    control_revision BIGINT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    CONSTRAINT pk_engineering_operations PRIMARY KEY (operation_id),
+    CONSTRAINT fk_engineering_operations_project_id_tasks FOREIGN KEY(project_id, task_id) REFERENCES cloudhelm.tasks (project_id, task_id),
+    CONSTRAINT ck_engineering_operations_request_digest CHECK (request_digest ~ '^sha256:[0-9a-f]{64}$'),
+    CONSTRAINT ck_engineering_operations_task_owner CHECK (owner_kind <> 'task' OR (task_id IS NOT NULL AND owner_id = task_id AND control_revision IS NOT NULL)),
+    CONSTRAINT fk_engineering_operations_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
+    CONSTRAINT fk_engineering_operations_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX ix_engineering_operations_task ON cloudhelm.engineering_operations (task_id, owner_kind);
+CREATE INDEX ix_engineering_operations_project ON cloudhelm.engineering_operations (project_id, created_at, operation_id);
+
 ALTER TABLE ONLY cloudhelm.resource_reservations
-    ADD CONSTRAINT fk_resource_reservations_task_id_tasks FOREIGN KEY (task_id) REFERENCES cloudhelm.tasks(task_id);
+    ADD CONSTRAINT fk_resource_reservations_operation_id_engineering_operations
+    FOREIGN KEY (operation_id) REFERENCES cloudhelm.engineering_operations(operation_id);
+
+CREATE INDEX ix_delivery_targets_physical_host_id ON cloudhelm.delivery_targets (physical_host_id);
+
+CREATE TABLE cloudhelm.delivery_archive_stores (
+    archive_store_id VARCHAR(160) NOT NULL,
+    physical_host_id VARCHAR(160) NOT NULL,
+    runner_id VARCHAR(160) NOT NULL,
+    CONSTRAINT pk_delivery_archive_stores PRIMARY KEY (archive_store_id),
+    CONSTRAINT fk_delivery_archive_stores_physical_host_id_resource_pools FOREIGN KEY(physical_host_id) REFERENCES cloudhelm.resource_pools (physical_host_id),
+    CONSTRAINT uq_delivery_archive_stores_runner_id UNIQUE (runner_id),
+    CONSTRAINT fk_delivery_archive_stores_runner_id_resource_runners FOREIGN KEY(runner_id) REFERENCES cloudhelm.resource_runners (executor_instance_id)
+);
+
+CREATE TABLE cloudhelm.project_build_bindings (
+    project_id VARCHAR(160) NOT NULL,
+    installation_id VARCHAR(160) NOT NULL,
+    platform VARCHAR(32) NOT NULL,
+    target_id VARCHAR(160) NOT NULL,
+    runner_id VARCHAR(160) NOT NULL,
+    archive_store_id VARCHAR(160),
+    CONSTRAINT pk_project_build_bindings PRIMARY KEY (project_id, installation_id, platform),
+    CONSTRAINT fk_project_build_bindings_project_id_delivery_targets FOREIGN KEY(project_id, target_id) REFERENCES cloudhelm.delivery_targets (project_id, target_id),
+    CONSTRAINT fk_project_build_bindings_runner_id_resource_runners FOREIGN KEY(runner_id) REFERENCES cloudhelm.resource_runners (executor_instance_id),
+    CONSTRAINT fk_project_build_bindings_archive_store_id_delivery_arc_79d7 FOREIGN KEY(archive_store_id) REFERENCES cloudhelm.delivery_archive_stores (archive_store_id)
+);
 
 ALTER TABLE ONLY cloudhelm.resource_runner_credentials
     ADD CONSTRAINT fk_resource_runner_credentials_host_resource_pool_id_resource_p FOREIGN KEY (host_resource_pool_id) REFERENCES cloudhelm.resource_pools(host_resource_pool_id);
@@ -2409,12 +2464,18 @@ CREATE TABLE cloudhelm.evidence_metrics (
 
 CREATE TABLE cloudhelm.incident_investigations (
     incident_id VARCHAR(160) NOT NULL,
-    task_id VARCHAR(160),
+    project_id VARCHAR(160) NOT NULL,
+    release_id VARCHAR(160),
+    command_id VARCHAR(160),
+    budget_amount VARCHAR(25),
+    budget_currency VARCHAR(3),
     report_json JSONB NOT NULL,
     CONSTRAINT pk_incident_investigations PRIMARY KEY (incident_id),
     CONSTRAINT fk_incident_investigations_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id),
-    CONSTRAINT uq_incident_investigations_task_id UNIQUE (task_id),
-    CONSTRAINT fk_incident_investigations_task_id_tasks FOREIGN KEY(task_id) REFERENCES cloudhelm.tasks (task_id)
+    CONSTRAINT fk_incident_investigations_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
+    CONSTRAINT fk_incident_investigations_release_id_releases FOREIGN KEY(release_id) REFERENCES cloudhelm.releases (release_id),
+    CONSTRAINT uq_incident_investigations_command_id UNIQUE (command_id),
+    CONSTRAINT fk_incident_investigations_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id)
 );
 
 CREATE TABLE cloudhelm.incident_repairs (
@@ -2608,23 +2669,30 @@ CREATE TABLE cloudhelm.deployment_analyses (
     source_ref_json JSONB NOT NULL,
     app_directory TEXT NOT NULL,
     reason TEXT NOT NULL,
-    task_id VARCHAR(160) NOT NULL,
-    work_item_id VARCHAR(160) NOT NULL,
-    run_id VARCHAR(160) NOT NULL,
+    binding_id VARCHAR(160),
+    result_id VARCHAR(160),
+    command_id VARCHAR(160) NOT NULL,
+    budget_amount VARCHAR(25) NOT NULL,
+    budget_currency VARCHAR(3) NOT NULL,
     created_by VARCHAR(160) NOT NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
     handoff_json JSONB,
     evidence_json JSONB,
     output_ref_json JSONB,
-    lock_revision INTEGER DEFAULT 0 NOT NULL,
+    lock_revision INTEGER DEFAULT '0' NOT NULL,
     CONSTRAINT pk_deployment_analyses PRIMARY KEY (analysis_id),
     CONSTRAINT fk_deployment_analyses_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
-    CONSTRAINT uq_deployment_analyses_task_id UNIQUE (task_id),
-    CONSTRAINT fk_deployment_analyses_task_id_tasks FOREIGN KEY(task_id) REFERENCES cloudhelm.tasks (task_id),
-    CONSTRAINT fk_deployment_analyses_work_item_id_work_items FOREIGN KEY(work_item_id) REFERENCES cloudhelm.work_items (work_item_id),
-    CONSTRAINT uq_deployment_analyses_run_id UNIQUE (run_id),
-    CONSTRAINT fk_deployment_analyses_run_id_agent_runs FOREIGN KEY(run_id) REFERENCES cloudhelm.agent_runs (run_id) DEFERRABLE INITIALLY DEFERRED
+    CONSTRAINT fk_deployment_analyses_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id),
+    CONSTRAINT uq_deployment_analyses_command_id UNIQUE (command_id),
+    CONSTRAINT fk_deployment_analyses_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id)
 );
+
+ALTER TABLE ONLY cloudhelm.agent_sessions
+    ADD CONSTRAINT fk_agent_sessions_task_id_work_items FOREIGN KEY (task_id, work_item_id) REFERENCES cloudhelm.work_items(task_id, work_item_id),
+    ADD CONSTRAINT fk_agent_sessions_analysis_id_deployment_analyses FOREIGN KEY (analysis_id) REFERENCES cloudhelm.deployment_analyses(analysis_id),
+    ADD CONSTRAINT fk_agent_sessions_incident_id_incident_investigations FOREIGN KEY (incident_id) REFERENCES cloudhelm.incident_investigations(incident_id);
+
+CREATE INDEX ix_agent_sessions_incident_id ON cloudhelm.agent_sessions (incident_id);
 
 CREATE TABLE cloudhelm.deployment_adoptions (
     adoption_id VARCHAR(160) NOT NULL,

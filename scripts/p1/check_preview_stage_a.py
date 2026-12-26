@@ -779,7 +779,7 @@ def _fast_build(engineering, operation_id: str) -> dict:
 
 
 def _fast_final_verification(
-    pools, actor, task_id, build_operation_id, entry_id, run_id, *, project_actor, engineering, progress=None,
+    pools, actor, task_id, build_operation_id, entry_id, run_id, *, operation_id, project_actor, engineering, progress=None,
 ):
     """按项目描述符中的通用验收配置执行候选锁定与正式验收归档（无需启动容器）。"""
     _ = engineering, progress

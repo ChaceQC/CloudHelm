@@ -113,7 +113,7 @@ remote_obs = import_module("services.remote-agent.observations")
 remote_release_val = import_module("services.remote-agent.release_validation")
 
 PROJECT = "p3-universal"
-API_SCHEMA = "p1-hub-api-r30"
+API_SCHEMA = "p1-hub-api-r31"
 CUSTOM_MIGRATION_VERSION = "20261224-go-001"
 CUSTOM_CSP = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'"
 
@@ -1593,21 +1593,25 @@ def _run_full_e2e_checks(
 
         reg_main = TargetRegistration(
             target_id="target-main", installation_id="inst-main", executor_instance="exec-main",
+            physical_host_id="host-main",
             generation=1, platform="linux/amd64", docker_identity_kind="oci_config",
             supported_steps=SUPPORTED_STEPS, capacity=node_cap,
         )
         reg_rec = TargetRegistration(
             target_id="target-rec", installation_id="inst-rec", executor_instance="exec-rec",
+            physical_host_id="host-rec",
             generation=1, platform="linux/amd64", docker_identity_kind="oci_config",
             supported_steps=SUPPORTED_STEPS, capacity=node_cap,
         )
         reg_zero = TargetRegistration(
             target_id="target-zero", installation_id="inst-zero", executor_instance="exec-zero",
+            physical_host_id="host-zero",
             generation=1, platform="linux/amd64", docker_identity_kind="oci_config",
             supported_steps=SUPPORTED_STEPS, capacity=node_cap,
         )
         reg_arm64 = TargetRegistration(
             target_id="target-arm64", installation_id="inst-arm64", executor_instance="exec-arm64",
+            physical_host_id="host-arm64",
             generation=1, platform="linux/arm64", docker_identity_kind="oci_config",
             supported_steps=SUPPORTED_STEPS, capacity=node_cap,
         )
@@ -1617,6 +1621,7 @@ def _run_full_e2e_checks(
         tok_zero = "chra1_" + ("W" * 43)
         tok_arm64 = "chra1_" + ("M" * 43)
 
+        hub.register_target_hosts(reg_main, reg_rec, reg_zero, reg_arm64)
         with UnitOfWork(hub.api.normal) as uow:
             for reg, cred_id, tok in (
                 (reg_main, "cred-main", tok_main),

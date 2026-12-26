@@ -5,7 +5,7 @@ import hashlib
 from importlib import import_module
 
 from database.uow import DatabaseFailure, UnitOfWork
-from modules.collaboration.command_support import lock_task_access
+from modules.collaboration.guards import read_task
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.records import (
@@ -22,7 +22,7 @@ from modules.execution.errors import ResourceError
 from modules.execution.node_checks import NodeChecks, node_runner
 from modules.identity.actors import AuthoritativeResource, RecordedCommandActor
 from modules.identity.authorization import authorize_current
-from modules.integration.candidates import _operation_access, _ref, archive_reference
+from modules.integration.candidates import _ref, archive_reference
 from modules.integration.merge_validity import (
     BuildEvidenceProjection, build_completion_projection, require_merged_build,
     require_merged_report, task_acceptance_mode, verified_final_build,
@@ -47,7 +47,6 @@ GENERIC_ACCEPTANCE_SCOPE = "generic_acceptance"
 class ArtifactRuntimeObservation(NodeRuntime):
     operation_id: Identifier
     report_id: Identifier | None = None
-    resource_task_id: Identifier
     reservation_id: Identifier
     reservation_digest: Digest
     stop_sequence: Revision
@@ -136,23 +135,23 @@ def build_validation_configuration(
     return configuration, secret_digests
 
 
-def _authorized_build(uow, actor, project_actor, build_id):
-    task, _ = lock_task_access(uow, actor, actor.source_scope.resource_id, "resource.read")
-    project_id = task["project_id"]
+def _authorized_build(uow, actor, build_id):
+    project_id = actor.source_scope.project_id
     project = AuthoritativeResource(project_id, "project", project_id)
-    manage = authorize_current(uow, project_actor, project, "project.manage")
-    archive = authorize_current(uow, project_actor, project, "fact.archive")
+    manage = authorize_current(uow, actor, project, "project.manage")
+    authorize_current(uow, actor, project, "resource.read")
+    archive = authorize_current(uow, actor, project, "fact.archive")
     row, record = read_build_intent(uow.connection, build_id)
-    if record.task_id != task["task_id"] or record.project_id != project_id:
+    if record.project_id != project_id:
         raise TaskBoundaryError("build_not_found", status_code=404)
-    _operation_access(uow, actor, task, build_id)
+    task = read_task(uow.connection, record.task_id, include_deleted=True)
     build = build_view(uow.connection, record)
     if build.state != "succeeded" or not build.content.applicable or not build.execution.applicable:
         raise TaskBoundaryError("release_build_not_verified")
     return task, row, build, manage, archive
 
 
-def _stop(group):
+def stop_validation_group(group):
     resource = group.request.resources
     try:
         group.stop()
@@ -177,15 +176,12 @@ def _stop(group):
     return receipt
 
 
-def _execute_local(runtime, resource_actor, operation_id, build, configuration, progress):
+def _execute_local(runtime, run_id, operation_id, build, configuration, progress):
     executor = import_module("services.remote-agent.release_validation")
     resources = runtime.resources
-    task_id = resource_actor.source_scope.resource_id
     with runtime.registry.admit(0) as storage:
         binding = dict(
-            key="release-validation:" + operation_id,
-            task_id=task_id,
-            command_id=resource_actor.command_id,
+            operation_id=operation_id,
             deadline=datetime.now(UTC) + timedelta(hours=1),
             storage=storage,
         )
@@ -194,12 +190,12 @@ def _execute_local(runtime, resource_actor, operation_id, build, configuration, 
         group = None
         try:
             group = resources.binding(**binding, start=True)
-            result = executor.run(resources, storage, group, operation_id, build, configuration, progress)
+            result = executor.run(resources, storage, group, run_id, build, configuration, progress)
         finally:
             # 启动或写进度中断时，也要按同一操作找到预留，确认执行器已停止。
             group = group or resources.binding(**binding, start=False)
             if group is not None:
-                receipt = _stop(group)
+                receipt = stop_validation_group(group)
     return result, receipt
 
 
@@ -315,23 +311,14 @@ def validate_release(
     runtime,
     *,
     actor: RecordedCommandActor,
-    project_actor: RecordedCommandActor,
-    resource_actor: RecordedCommandActor,
     operation_id: str,
     build_operation_id: str,
     report_id: str | None,
     progress,
 ) -> CreateReleaseRequest:
     progress("checking_inputs")
-    if (
-        actor.principal != project_actor.principal
-        or actor.principal != resource_actor.principal
-        or resource_actor.source_scope.project_id != actor.source_scope.project_id
-        or resource_actor.source_scope.resource_kind != "task"
-    ):
-        raise TaskBoundaryError("release_validation_resource_scope_invalid", status_code=403)
     with UnitOfWork(runtime.control_engine) as uow:
-        task, _, build, _, _ = _authorized_build(uow, actor, project_actor, build_operation_id)
+        task, _, build, _, _ = _authorized_build(uow, actor, build_operation_id)
         declaration = read_declaration(uow.connection, task)
         acceptance = read_registered_reference(
             uow.connection, task["project_id"], declaration.acceptance_assets_ref,
@@ -366,9 +353,7 @@ def validate_release(
         progress(stage)
         if stage in {"database_migrate", "service_update"}:
             with UnitOfWork(runtime.control_engine) as uow:
-                current, _ = lock_task_access(uow, actor, build.record.task_id, "operation.query")
-                project = AuthoritativeResource(current["project_id"], "project", current["project_id"])
-                authorize_current(uow, project_actor, project, "project.manage")
+                current, _, _, _, _ = _authorized_build(uow, actor, build_operation_id)
                 if report_id is not None:
                     require_verified_report(uow.connection, current, report_id, build_operation_id=build_operation_id)
                 else:
@@ -377,36 +362,34 @@ def validate_release(
     release_runtime = build_runtime(build.record.fixed_inputs.definition, build.content.artifacts)
     configuration, _ = build_validation_configuration(operation_id, release_runtime)
     progress("reserving_resources")
-    task_id = resource_actor.source_scope.resource_id
+    run_id = actor.command_id
     if process is None:
-        result, receipt = _execute_local(runtime, resource_actor, operation_id, build, configuration, start_step)
+        result, receipt = _execute_local(runtime, run_id, operation_id, build, configuration, start_step)
     else:
         checks = NodeChecks(
             runtime.resources,
             process,
             build,
-            operation_id,
-            task_id=task_id,
-            command_id=resource_actor.command_id,
+            run_id,
+            operation_id=operation_id,
             configuration=configuration,
         )
         progress("node_runtime")
         result = checks.send("runtime")
-        verify_node_runtime(runtime_recipe(operation_id, build, configuration, checks.request.resources), result)
+        verify_node_runtime(runtime_recipe(run_id, build, configuration, checks.request.resources), result)
         receipt = checks.receipt
     facts = dict(
         result,
-        resource_task_id=task_id,
         reservation_id=receipt.identity.reservation_id,
         reservation_digest=receipt.request_digest,
         stop_sequence=receipt.sequence,
     )
     progress("recording_evidence")
     with UnitOfWork(runtime.engine) as uow:
-        _, row, current, manage, archive = _authorized_build(uow, actor, project_actor, build_operation_id)
+        _, row, current, manage, archive = _authorized_build(uow, actor, build_operation_id)
         if current != build:
             raise TaskBoundaryError("release_evidence_not_applicable")
         return _archive(
-            uow, project_actor, operation_id, row, build, view, manage, archive, configuration, facts,
+            uow, actor, operation_id, row, build, view, manage, archive, configuration, facts,
             acceptance=acceptance,
         )

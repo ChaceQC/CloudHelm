@@ -17,6 +17,7 @@ from packages.contracts.p1.build_artifacts import ArtifactStorageId
 from packages.contracts.p1.build_records import BuildArtifactRecord, BuildExecutionObservation, BuildRunRecord
 from packages.contracts.p1.resource_protocol import (
     DEVELOPMENT_BACKEND, STORAGE_BACKEND, ExecutorReceipt, PoolRegistration, ReserveResourcesRequest, RunnerRegistration,
+    engineering_group_id, storage_operation_id,
 )
 from packages.contracts.p1.workspace_git import WorkspaceFile, WorkspaceManifest, content_digest, manifest_bytes
 
@@ -45,17 +46,22 @@ class RunnerBuildSubmission(Contract):
 
     protocol_revision: Literal[PROTOCOL] = PROTOCOL
     record: BuildRunRecord
-    # 缺少此字段的原交接已约定回传。新任务由 Worker 在首次派发时选择。
     artifact_destination: Literal["hub", "node"] = "hub"
+    archive_store_id: Identifier | None = None
     resources: ReserveResourcesRequest
     storage_owner: ReserveResourcesRequest
 
     @model_validator(mode="after")
     def check_binding(self) -> Self:
+        if (self.artifact_destination == "node") != (self.archive_store_id is not None):
+            raise ValueError("runner_archive_store_binding_mismatch")
         group, owner = self.resources.resources.identity, self.storage_owner.resources.identity
         if (self.resources.backend != DEVELOPMENT_BACKEND or self.storage_owner.backend != STORAGE_BACKEND
                 or group.operation_id != self.record.operation_id
-                or group.reservation_id != group.resource_group_id
+                or self.resources.operation_request_digest != self.record.request_digest
+                or group.resource_group_id != engineering_group_id(group.operation_id)
+                or owner.operation_id != storage_operation_id(owner.reservation_id)
+                or owner.resource_group_id != engineering_group_id(owner.operation_id)
                 or owner.reservation_id == group.reservation_id
                 or (owner.host_resource_pool_id, owner.hub_incarnation, owner.resource_generation)
                 != (group.host_resource_pool_id, group.hub_incarnation, group.resource_generation)):
@@ -118,6 +124,7 @@ class RunnerBuildInspection(RunnerBuildRef):
     observation: BuildExecutionObservation | None = None
     predecessor: BuildExecutionObservation | None = None
     resource_receipt: ExecutorReceipt | None = None
+    archive_store_id: Identifier | None = None
     node_artifacts: tuple[BuildArtifactRecord, ...] = Field(default=(), max_length=16)
 
     @model_validator(mode="after")
@@ -135,6 +142,8 @@ class RunnerBuildInspection(RunnerBuildRef):
             raise ValueError("runner_inspection_binding_mismatch")
         if self.predecessor is not None and self.observation is None:
             raise ValueError("runner_inspection_binding_mismatch")
+        if bool(self.node_artifacts) != (self.archive_store_id is not None):
+            raise ValueError("runner_archive_store_binding_mismatch")
         if self.node_artifacts and (
                 self.observation is None or not self.observation.matches_artifacts(self.node_artifacts)
                 or any(item.content_ref.revision != "p1-artifact-content-r1" for item in self.node_artifacts)):

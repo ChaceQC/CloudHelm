@@ -12,6 +12,7 @@ from modules.delivery.queries import build_view, read_build_execution, read_buil
 from modules.delivery.receipts import (
     register_verified_build_content, register_verified_build_observation, verify_build_content, verify_build_observation,
 )
+from modules.execution.operation_index import read_operation
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
@@ -32,6 +33,10 @@ def _record(runtime, operation_id, *, control_command_id=None, stop=False):
         actor = actor_for_command(uow, control_command_id or record.command_id)
         task, _ = lock_task_access(uow, actor, record.task_id, "resource.read")
         if control_command_id is not None:
+            operation = read_operation(uow.connection, operation_id, project_id=record.project_id)
+            if (operation is None or operation["kind"] != "build" or operation["owner_kind"] != "task"
+                    or operation["owner_id"] != record.task_id):
+                raise IdentityError("authorization_binding_mismatch")
             command = get_by_id(uow.connection, control_command_id)
             if task["cancel_requested_at"] is None or command.status_code != 202 or command.envelope.action != "task.cancel":
                 raise IdentityError("authorization_binding_mismatch")

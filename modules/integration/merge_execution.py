@@ -312,7 +312,7 @@ def _finish_prepare(application, original, attempt, command_id):
             else:
                 entry = save_entry(uow.connection, entry,
                     state="awaiting_evidence" if attempt.state == "prepared" else "conflict")
-        if (application.client is not None and not task["is_internal"]
+        if (application.client is not None
                 and task["state"] == "active" and task["cancel_requested_at"] is None
                 and not task["ordinary_progress_closed"]
                 and entry.state in {"awaiting_evidence", "conflict"}):
@@ -347,6 +347,7 @@ def _finish_apply(application, original, outcome, command_id, tip=None, backmerg
                     enqueue_auto_push_after_merge_in_uow(
                         uow, application.client,
                         project_id=entry.project_id,
+                        task_id=entry.task_id,
                         source=entry.source,
                         integrated_commit=integrated_commit,
                         attempt_id=original.attempt_id,
@@ -355,7 +356,7 @@ def _finish_apply(application, original, outcome, command_id, tip=None, backmerg
             if backmerge and not cancelled:
                 create_backmerge(uow, actor, authorization, task, entry, backmerge)
             if (outcome == "merged" and application.client is not None
-                    and not task["is_internal"] and task["state"] == "active"
+                    and task["state"] == "active"
                     and task["cancel_requested_at"] is None and not task["ordinary_progress_closed"]):
                 enqueue_autopilot(
                     uow, application.client, "task.after_merge_applied",

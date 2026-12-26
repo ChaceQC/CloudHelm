@@ -64,9 +64,9 @@ def _handle(runners, connection, stream):
             resources, receipt = runner._read(db, request.reservation_id)
             if receipt.state != "running":
                 raise ValueError("resource_network_requires_running_binding")
-            # 验收和发布前验证以预留 ID 作为操作 ID，普通构建使用独立的构建操作 ID。
+            # 只有节点验收和发布验证需要网络，Hub 再按原预留检查当前步骤的权限。
             if (runner.registration.backend != DEVELOPMENT_BACKEND or resources.hard_limits.preview_slots
-                    or resources.identity.operation_id != request.reservation_id):
+                    or resources.identity.conflict_keys != (f"node-check-{request.reservation_id}",)):
                 raise ValueError("resource_network_scope_mismatch")
             check_gate()
             authorize(runner.boundary, resources, request.network_id)

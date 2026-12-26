@@ -34,6 +34,7 @@ class _VerifiedBuildContent:
     artifacts: tuple[BuildArtifactRecord, ...]
     observed_at: datetime
     _proof: object = field(repr=False, compare=False)
+    archive_store_id: str | None = None
 
     def __post_init__(self):
         if self._proof is not _CONTENT_PROOF:
@@ -103,14 +104,15 @@ def verify_build_observation(
 
 def verify_node_content(record: BuildRunRecord, producer) -> _VerifiedBuildContent:
     """从原派发的认证通道读取节点复核的制品记录，不能把普通构建请求当作来源。"""
-    artifacts = producer.read_node_artifacts(record.operation_id)
+    archive_store_id, artifacts = producer.read_node_artifacts(record.operation_id)
     if not record.fixed_inputs.definition.matches_services(artifacts):
         raise BuildBoundaryError("build_artifact_roles_incomplete")
     expected_platform = record.fixed_inputs.definition.platform
     if any(item.platform != expected_platform for item in artifacts):
         raise BuildBoundaryError("build_artifact_platform_mismatch")
     return _VerifiedBuildContent(record.operation_id, record.build_input_digest,
-                                 tuple(sorted(artifacts, key=lambda item: item.role)), datetime.now(UTC), _CONTENT_PROOF)
+                                 tuple(sorted(artifacts, key=lambda item: item.role)), datetime.now(UTC), _CONTENT_PROOF,
+                                 archive_store_id=archive_store_id)
 
 
 def _archive_access(uow, operation_id, actor):
@@ -152,11 +154,12 @@ def register_verified_build_content(uow, operation_id: str, verified: _VerifiedB
         raise BuildBoundaryError("build_content_input_mismatch")
     existing = read_build_content(uow.connection, record)
     if existing is not None:
-        if existing.artifacts != verified.artifacts:
+        if existing.artifacts != verified.artifacts or existing.archive_store_id != verified.archive_store_id:
             raise BuildBoundaryError("build_content_identity_conflict")
         return existing
     registration = BuildContentRegistration(
         operation_id=operation_id, build_input_digest=record.build_input_digest,
+        archive_store_id=verified.archive_store_id,
         artifacts=verified.artifacts, observed_at=verified.observed_at, applicable=applicable,
     )
     _append(uow, record, event_id="build-content-" + record.command_id, event_type="build.content_verified",

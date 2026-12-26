@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { AgentSummary } from "../agent-contract.generated";
-import { taskPath } from "../api";
+import { objectPath, taskPath } from "../api";
 import type { AppNavigation } from "../lib/navigation";
-import type { InboxConfigNeeded, InboxPendingApproval, Task } from "../types";
+import { useScopedQuery } from "../lib/useScopedQuery";
+import type { EnvironmentView, InboxConfigNeeded, InboxPendingApproval, Task } from "../types";
 import type { Hub } from "../useHub";
 import { ApproveDeploymentModal } from "./ApproveDeploymentModal";
 import { IconAlert, IconArrowUpRight, IconCheckCircle, IconChevronDown, IconCode, IconRocket } from "./Icons";
@@ -333,6 +334,12 @@ export function ConfigNeededInboxCard({
   nav: AppNavigation;
 }) {
   const [formOpen, setFormOpen] = useState(false);
+  const environment = useScopedQuery<EnvironmentView>({
+    hub,
+    route: objectPath(projectId, "environments", item.binding_id),
+    enabled: formOpen,
+    deps: [hub.domainRevs.environments[item.binding_id]],
+  });
 
   const workerOffline = hub.stackHealth?.worker.online === false;
   const disabledReason = !item.can_manage
@@ -349,6 +356,7 @@ export function ConfigNeededInboxCard({
   ])];
 
   const missingCounts: string[] = [];
+  if (item.missing_resources) missingCounts.push("资源配额");
   if (missingParams.length > 0) missingCounts.push(`${missingParams.length} 项参数`);
   if (missingSecrets.length > 0) missingCounts.push(`${missingSecrets.length} 项密钥`);
   if (missingFiles.length > 0) missingCounts.push(`${missingFiles.length} 个配置文件`);
@@ -427,6 +435,8 @@ export function ConfigNeededInboxCard({
             missingParameters={missingParams}
             missingSecretSlots={missingSecrets}
             missingConfigFiles={missingFiles}
+            initialResources={environment.data?.resources ?? null}
+            availableCapacity={environment.data?.available_capacity ?? null}
             disabledReason={disabledReason}
           />
         </div>

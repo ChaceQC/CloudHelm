@@ -5,7 +5,6 @@ Physical facts arrive over the authenticated executor channel and are stored
 there unchanged. Only this Worker turns them into build facts.
 """
 
-import os
 import time
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
@@ -26,9 +25,7 @@ from modules.delivery.receipts import (
 from modules.delivery.runner_dispatch import (
     close_dispatch, dispatch_submission, latest_inspection, offer_dispatch, read_dispatch, request_dispatch_stop,
 )
-from modules.delivery.target_build import (
-    DESTINATION_ENV, RUNNER_ENV, required_build_runner, resolve_build_runner, target_build_required,
-)
+from modules.delivery.target_build import required_build_runner, resolve_build_runner
 from modules.delivery.workflows import build_recovery_dispatch
 from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.registry import read_runner
@@ -38,7 +35,7 @@ from modules.operations.priority import build_deadline
 from modules.workflow.engineering import engineering_binding_matches
 from modules.workspaces.safe_paths import WorkspaceFileError
 from modules.workspaces.workspace_views import observe
-from packages.contracts.p0.resource_contracts import ResourceAllocation, ResourceVector
+from packages.contracts.p0.resource_contracts import ResourceAllocation
 from packages.contracts.p1.build_records import BuildArtifactLocator
 from packages.contracts.p1.resource_protocol import (
     DEVELOPMENT_BACKEND, STORAGE_BACKEND, ReserveResourcesRequest, RunnerRegistration,
@@ -76,7 +73,7 @@ def handles(runtime, record) -> bool:
             connection=uow.connection,
             platform=record.fixed_inputs.definition.platform,
         )
-    if not target_build_required() and (resolved is None or resolved.runner_id == local_runner_id):
+    if resolved is None:
         return False
     with runtime.registry.pin() as storage:
         return not (storage.archive_root / "build-operations" / record.command_id / "intent.json").exists()
@@ -129,14 +126,11 @@ def _stage_source(runtime, record):
 
 
 def _reserve(runtime, record, process, backing, deadline):
-    """Admit the permanent backing owner, then the build group, on the Runner's own pool."""
-    owner_id = process.storage_owner_reservation_id
-    runtime.resources._reserve(backing, owner_id, record.task_id, record.command_id, owner_id,
-                               ResourceVector(disk_bytes=backing.maximum.disk_bytes), deadline, ())
+    """在构建节点所属资源池内一起申请工作盘和构建资源。"""
     envelope = import_module(runner_module + "resource_development").ENVELOPE
     runtime.resources._reserve(
-        process, _reservation_id(record.operation_id, process.storage), record.task_id, record.command_id,
-        record.operation_id, envelope, deadline, (_scoped_conflict_key("build-op", record.operation_id),))
+        process, backing, record.operation_id, envelope, deadline,
+        (_scoped_conflict_key("build-op", record.operation_id),), backing.maximum.disk_bytes)
 
 
 def _offer_stored(runtime, record, *, stop=None):
@@ -150,7 +144,8 @@ def _offer_stored(runtime, record, *, stop=None):
             resource_reservations.c.reservation_id == process.storage_owner_reservation_id))
         request = ReserveResourcesRequest.model_validate(group["request_json"])
         identity = request.resources.identity
-        if (owner is None or group["task_id"] != record.task_id or identity.operation_id != record.operation_id
+        if (owner is None or request.operation_request_digest != record.request_digest
+                or identity.operation_id != record.operation_id
                 or identity.reservation_id != _reservation_id(record.operation_id, process.storage)):
             raise ValueError("engineering_build_resource_binding_mismatch")
         if stop is not None and identity.resource_generation != stop.executor_generation:
@@ -158,12 +153,19 @@ def _offer_stored(runtime, record, *, stop=None):
             raise failure("engineering_build_resource_binding_mismatch")
         row = read_dispatch(uow.connection, record.operation_id)
         if row is not None:
-            destination = dispatch_submission(row).artifact_destination
+            original = dispatch_submission(row)
+            destination, store_id = original.artifact_destination, original.archive_store_id
         else:
-            destination = "node" if target_build_required() else os.environ.get(DESTINATION_ENV, "node")
+            target = resolve_build_runner(record.project_id, connection=uow.connection,
+                                          platform=record.fixed_inputs.definition.platform)
+            if target is not None and target.runner_id != process.executor_instance_id:
+                raise BuildBoundaryError("target_build_runner_mismatch")
+            # 无目标绑定的本机构建可由维护端指定干净的 Runner 恢复，归档回传 Hub。
+            destination = target.artifact_destination if target else "hub"
+            store_id = target.archive_store_id if target else None
         row = offer_dispatch(uow.connection, RunnerBuildSubmission(
             record=record, resources=request, storage_owner=ReserveResourcesRequest.model_validate(owner),
-            artifact_destination=destination))
+            artifact_destination=destination, archive_store_id=store_id))
         if stop is not None and row["state"] == "open":
             stop = request_dispatch_stop(uow.connection, stop)
         return request, process, stop
@@ -200,24 +202,11 @@ def execute_build(runtime, record, *, recovery_runner_id=None):
                     connection=uow.connection,
                     platform=platform,
                 )
-                resolved = (
-                    None
-                    if runner is not None or recovery_runner_id is not None
-                    else resolve_build_runner(
-                        record.project_id,
-                        connection=uow.connection,
-                        platform=platform,
-                    )
-                )
             if runner is not None and recovery_runner_id is not None and runner != recovery_runner_id:
                 raise BuildBoundaryError("target_build_runner_mismatch")
-            executor_id = (
-                recovery_runner_id
-                or runner
-                or (resolved.runner_id if resolved is not None else os.environ.get(RUNNER_ENV))
-            )
+            executor_id = recovery_runner_id or runner
             if not executor_id:
-                raise BuildBoundaryError("target_build_not_configured")
+                raise BuildBoundaryError("target_build_binding_missing")
         _gate(runtime, record)
         _stage_source(runtime, record)
         _gate(runtime, record)
@@ -253,7 +242,7 @@ class _ChannelProducer:
         if (self._destination != "node" or self._inspection.operation_id != operation_id
                 or not self._inspection.node_artifacts):
             raise BuildBoundaryError("runner_artifact_rejected")
-        return self._inspection.node_artifacts
+        return self._inspection.archive_store_id, self._inspection.node_artifacts
 
     def read_verified_build_observation(self, operation_id, *, predecessor=False):
         value = self._inspection.predecessor if predecessor else self._inspection.observation

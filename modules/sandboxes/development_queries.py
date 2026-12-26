@@ -11,6 +11,7 @@ from database.uow import UnitOfWork, require_transaction
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import require_ordinary_progress
+from modules.execution.operation_index import engineering_operations
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.sync.tables import event_log
@@ -261,10 +262,13 @@ def read_development_operation(uow: UnitOfWork, operation_id: str, *, reconcilia
 def pending_development_operations(connection: Connection, task_id: str):
     """Project unsettled, real development intents into the Task completion barrier."""
     require_transaction(connection)
-    rows = connection.execute(select(operation_table.c.operation_id).where(
-        operation_table.c.task_id == task_id,
+    op = engineering_operations.c
+    rows = connection.execute(select(op.operation_id).join(
+        operation_table, operation_table.c.operation_id == op.record_id,
+    ).where(
+        op.kind == "development", op.owner_kind == "task", op.owner_id == task_id,
         operation_table.c.operation_state.in_(("pending", "unknown")),
-    ).order_by(operation_table.c.operation_id).limit(129)).all()
+    ).order_by(op.operation_id).limit(129)).all()
     if len(rows) > 128:
         raise WorkspaceDevelopmentError("workspace_development_operation_scope_too_large")
     pending = []

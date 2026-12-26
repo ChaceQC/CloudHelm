@@ -1,4 +1,4 @@
-"""登记分析或开发任务的六项输入，在调用方的事务内创建并绑定任务。"""
+"""登记开发任务的六项输入，在调用方的事务内创建并绑定任务。"""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from modules.collaboration.records import (
     contract_digest, read_registered_reference, reference_key, register_fact_source, register_reference,
 )
 from modules.collaboration.tables import task_reference_records
-from modules.identity.actors import AuthoritativeResource
+from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.integration.verification import acceptance_bundle_digest
 from modules.projects.tables import projects
@@ -91,16 +91,6 @@ class ProjectChecks:
     acceptance_mode: AcceptanceMode = "none"
 
 
-ANALYSIS_CHECKS = ProjectChecks(
-    "deployment-analysis",
-    MethodMetadata(description=(
-        "Hub 按登记提交核对每条发现的文件与行号、缺少的部署声明、建议文件范围和原文件差异。仅检查分析输出。"
-    )),
-    ("deployment.structure", "deployment.sources", "deployment.missing", "deployment.changes"),
-    "none",
-)
-
-
 def project_checks(descriptor: ProjectDescriptor | ProjectAcceptanceConfig | None = None) -> ProjectChecks:
     """直接依据项目描述的 acceptance 配置生成任务验收元数据。"""
     if isinstance(descriptor, ProjectAcceptanceConfig):
@@ -159,7 +149,6 @@ def register_project_inputs(
             purpose="product", method_ref=method,
         )
         sources[domain] = register_fact_source(uow.connection, source, authorization=manage.envelope)
-    readonly = checks is ANALYSIS_CHECKS
     requirement = RequirementMetadata(statement=goal)
     assets = AcceptanceMetadata(
         required_check_ids=checks.check_ids,
@@ -169,13 +158,12 @@ def register_project_inputs(
     web_access_enabled = bool(uow.connection.scalar(select(projects.c.web_access_enabled).where(
         projects.c.project_id == project_id,
     )))
-    base_capabilities = ("resource.read", "operation.query") if readonly else REQUIRED_CAPABILITIES
-    capabilities = (*base_capabilities, WEB_READ_CAPABILITY) if web_access_enabled else base_capabilities
+    capabilities = (*REQUIRED_CAPABILITIES, WEB_READ_CAPABILITY) if web_access_enabled else REQUIRED_CAPABILITIES
     resources = ResourcePolicyMetadata(
-        resource_scope_ids=("deployment-read" if readonly else "project-development",),
+        resource_scope_ids=("project-development",),
         allowed_capabilities=capabilities,
-        task_mode="read_only" if readonly else "develop",
-        writable_globs=() if readonly else (tuple(paths) if paths else ("**/*",)),
+        task_mode="develop",
+        writable_globs=tuple(paths) if paths else ("**/*",),
         protected_globs=protected_globs,
     )
     human = HumanPolicyMetadata(is_completion_gate=human_test == "required", skip_allowed=skip_allowed)
@@ -215,13 +203,14 @@ def create_bound_task(
         uow, actor, project_id, CreateTaskRequest(
             expected_project_revision=project_revision,
             declaration=declaration, collaboration_mode=mode,
-        ), "project-task-" + command_id, is_internal=checks is ANALYSIS_CHECKS,
+        ), "project-task-" + command_id,
     )
     if result.status_code != 201:
         raise TaskBoundaryError(result.body.code, status_code=result.status_code)
     task = result.body
+    task_actor = actor_for_command(uow, task.command_id, created_task_id=task.task_id)
     bound = bind_initial_input_in_uow(
-        uow, actor, task.task_id, BindInitialTaskInputRequest(
+        uow, task_actor, task.task_id, BindInitialTaskInputRequest(
             expected_version=task.version,
             expected_input_validity_revision=task.input_validity_revision,
             expected_control_revision=task.control_revision,
@@ -233,7 +222,7 @@ def create_bound_task(
     task = bound.body
     if client is not None:
         started = start_task_in_uow(
-            uow, actor, task.task_id, StartTaskRequest(
+            uow, task_actor, task.task_id, StartTaskRequest(
                 expected_version=task.version,
                 expected_input_validity_revision=task.input_validity_revision,
                 expected_control_revision=task.control_revision,

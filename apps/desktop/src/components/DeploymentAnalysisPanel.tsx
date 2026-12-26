@@ -1,8 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
-import { codeOf, objectPath, sessionChanged, taskPath } from "../api";
+import { codeOf, objectPath, sessionChanged } from "../api";
 import { formatLocalTime, shortenId } from "../lib/format";
-import { apiProtocolLabel, serviceTierLabel } from "../lib/modelOptions";
-import { statusInfo } from "../lib/status";
+import { apiProtocolLabel } from "../lib/modelOptions";
 import { useCommandAction } from "../lib/useCommandAction";
 import type {
   EngineeringRef, EnvironmentListView, EnvironmentView, ModelConfigCatalogView, ModelConfigView,
@@ -13,6 +12,7 @@ import { BudgetFields, validAmount, type DeploymentBudget } from "./DeploymentFi
 import { DeploymentReview } from "./DeploymentReview";
 import { IconChevronDown, IconRefresh } from "./Icons";
 import { ActionButton, Callout, ErrorNotice, IdChip, StatusBadge } from "./Primitives";
+import { ReadonlyRunCosts } from "./ReadonlyRunCosts";
 
 export function DeploymentAnalysisPanel({ hub, projectId, sourceObjectId, commit, directories }: {
   hub: Hub;
@@ -225,9 +225,10 @@ function StartAnalysis({
     && selectedModel.pricing.currency !== budget.currency,
   );
 
-  const disabled = hub.whyCannot("task.command", startLockKey) ?? hub.whyCannot("operation.query") ?? hub.whyCannot("fact.archive")
+  const disabled = hub.whyCannot("project.manage", startLockKey) ?? hub.whyCannot("resource.read")
     ?? (catalogLoading ? "正在加载模型配置…" : undefined)
     ?? (!selectedConfig || !selectedModel ? "请先在「模型配置」中启用至少一个模型" : undefined)
+    ?? (selectedModel?.pricing.basis === "unpriced" ? "请先补全模型价格" : undefined)
     ?? (currencyMismatch ? "所选模型计价币种与分析预算币种不一致" : undefined)
     ?? (!Number.isInteger(+maxTokens) || +maxTokens < 1 || +maxTokens > maxOutputLimit ? "请填写有效的输出上限" : undefined)
     ?? (!directory.trim() || !reason.trim() || !validAmount(budget.amount) ? "请填写应用目录、分析原因和预算" : undefined);
@@ -266,7 +267,8 @@ function StartAnalysis({
       </label>
 
       <div className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        <strong style={{ fontSize: 12 }}>分析所用模型（默认跟随项目生效默认模型）</strong>
+        <strong style={{ fontSize: 12 }}>分析模型（优先使用项目默认模型）</strong>
+        <span className="ch-field-hint">分析只读取资料。采纳文件修改建议时，才会另建开发任务并设置开发预算。</span>
         {catalogLoading ? (
           <span className="ch-muted">正在加载项目与全局模型配置…</span>
         ) : catalogError ? (
@@ -406,7 +408,8 @@ function AnalysisRecord({ hub, route, open, revision, source, refresh }: {
 }) {
   const [detail, setDetail] = useState<AnalysisDetail>();
   const [error, setError] = useState("");
-  const [cancelling, setCancelling] = useState(false);
+  const [cancelSubmitted, setCancelSubmitted] = useState(false);
+  const cancelLockKey = `deployment-analysis:${route}:cancel`;
   const cancelAction = useCommandAction(hub);
   const submittingCancel = cancelAction.isRunning("cancel");
   const cancelPending = cancelAction.pendingConflict
@@ -421,7 +424,7 @@ function AnalysisRecord({ hub, route, open, revision, source, refresh }: {
     function query() {
       void hub.query<AnalysisDetail>(route, () => active).then(data => {
         setDetail(data);
-        if (data.state === "running" || data.state === "queued" || (cancelling && data.task_state === "active")) {
+        if (data.state === "running" || data.state === "queued") {
           timer = window.setTimeout(query, 3000);
         }
       }, reason => {
@@ -430,47 +433,46 @@ function AnalysisRecord({ hub, route, open, revision, source, refresh }: {
     }
     query();
     return () => { active = false; window.clearTimeout(timer); };
-  }, [open, route, revision, cancelling]);
+  }, [open, route, revision]);
 
-  async function cancel(record: AnalysisDetail) {
+  async function cancel() {
     if (submittingCancel) return;
-    const cancelLockKey = `task:${record.task_id}:cancel`;
     const result = await cancelAction.run(
-      taskPath(record.task_id) + "/cancel",
-      {
-        expected_version: record.version, expected_control_revision: record.control_revision,
-        cancel_reason: "用户取消部署分析",
-      },
+      route + "/cancel",
+      {},
       "POST",
       { actionKey: "cancel", lockKey: cancelLockKey },
     );
     if (result.ok) {
-      setCancelling(true);
+      setCancelSubmitted(true);
       refresh();
     }
   }
 
   if (!detail) return error ? <ErrorNotice code={error} prefix="读取分析详情失败" /> : <span>正在查询分析进度…</span>;
-  const { run, task_state, state } = detail;
-  const cancelLockKey = `task:${detail.task_id}:cancel`;
+  const { run, state } = detail;
+  const active = state === "queued" || state === "running";
+  const cancelled = state === "interrupted" && run.reason_code === "agent_run_cancelled";
+  const cancelling = cancelSubmitted || !!detail.cancel_requested_at;
+  const cancelDisabled = hub.whyCannot("project.manage", cancelLockKey) ?? hub.whyCannot("resource.read");
   return (
     <>
       <div className="ch-btn-group" aria-live="polite">
-        {task_state === "cancelled" ? <StatusBadge value="cancelled" label="分析已取消" /> : (
-          <>
-            <StatusBadge value={state} label={state === "succeeded" ? "分析成功" : undefined} />
-            <span>任务 · {statusInfo(task_state).label}</span>
-          </>
+        {cancelled ? <StatusBadge value="cancelled" label="分析已取消" /> : (
+          <StatusBadge domain="run" value={state} label={state === "succeeded" ? "分析成功" : undefined} />
         )}
+        <IdChip label="分析" value={detail.analysis_id} />
         <IdChip label="分析提交" value={detail.source_ref.revision} />
-        {task_state === "active" && (
+        {detail.binding_id && <IdChip label="环境绑定" value={detail.binding_id} />}
+        {detail.result_id && <IdChip label="核对记录" value={detail.result_id} />}
+        {active && (
           <ActionButton
             type="button"
             size="sm"
             variant="danger"
-            disabled={cancelling || submittingCancel || !hub.can("task.cancel", cancelLockKey)}
-            disabledReason={hub.whyCannot("task.cancel", cancelLockKey)}
-            onClick={() => void cancel(detail)}
+            disabled={cancelling || submittingCancel || !!cancelDisabled}
+            disabledReason={cancelDisabled}
+            onClick={() => void cancel()}
           >
             {submittingCancel ? "提交取消…" : cancelling ? "等待停止确认" : "取消分析"}
           </ActionButton>
@@ -489,7 +491,7 @@ function AnalysisRecord({ hub, route, open, revision, source, refresh }: {
                 void hub.retry(cancelPending).then(res => {
                   if (res.ok) {
                     cancelAction.clearError();
-                    setCancelling(true);
+                    setCancelSubmitted(true);
                     refresh();
                   } else if (res.error) {
                     cancelAction.setError(res.error);
@@ -503,45 +505,14 @@ function AnalysisRecord({ hub, route, open, revision, source, refresh }: {
         />
       )}
       {error && <ErrorNotice code={error} prefix="请刷新记录核对状态" />}
-      {run.reason_code && state !== "succeeded" && task_state !== "cancelled"
+      {run.reason_code && state !== "succeeded" && !cancelled
         && <ErrorNotice code={run.reason_code} prefix="运行说明" tone="warn" />}
       <div><code>{detail.app_directory}</code> · {detail.reason}</div>
-      <AnalysisCosts detail={detail} />
+      <ReadonlyRunCosts run={run} />
       {detail.handoff && (
         <DeploymentReview hub={hub} route={route + "/adoptions"} source={source} detail={detail}
           handoff={detail.handoff} refresh={refresh} />
       )}
     </>
-  );
-}
-
-function AnalysisCosts({ detail }: { detail: AnalysisDetail }) {
-  const { run, budget } = detail;
-  return (
-    <details className="ch-disclosure">
-      <summary>模型请求与费用 · {run.request_count} 次 · 预算 {budget.amount} {budget.currency}<IconChevronDown size={14} /></summary>
-      <div className="ch-disclosure-body ch-field">
-        <div className="ch-btn-group">
-          <IdChip label="分析" value={detail.analysis_id} />
-          <IdChip label="任务" value={detail.task_id} />
-          <IdChip label="运行" value={detail.run_id} />
-          {detail.completion_report_id && <IdChip label="完成报告" value={detail.completion_report_id} />}
-        </div>
-        {!run.requests.length && <span className="ch-muted">暂无模型请求记录</span>}
-        {run.requests.map(req => (
-          <div className="ch-card-subtle ch-field" key={req.request_record_id}>
-            <div className="ch-btn-group">
-              <IdChip label="请求" value={req.request_record_id} />
-              <StatusBadge value={req.state} />
-              {req.service_tier && <span className="ch-code-tag">{serviceTierLabel(req.service_tier)}</span>}
-            </div>
-            <div>预留 {req.reserved_cost} {budget.currency} · 计算费用 {req.calculated_cost === null ? "待核对" : req.calculated_cost + " " + budget.currency}</div>
-            <div>账单金额 {req.billed_amount === null ? "待核对" : req.billed_amount + " " + (req.billed_currency ?? "（币种待核对）")}</div>
-            {req.reconciliation_evidence_ref && <div><IdChip label="核对依据" value={req.reconciliation_evidence_ref} /></div>}
-          </div>
-        ))}
-        {run.truncated && <span className="ch-field-hint">这里只显示部分运行记录。</span>}
-      </div>
-    </details>
   );
 }

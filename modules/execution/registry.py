@@ -1,9 +1,11 @@
 """Maintenance-only immutable pool/Runner registration; never trusts client flags."""
 
-from sqlalchemy import insert, select, text
+from sqlalchemy import select, text
+from sqlalchemy.dialects.postgresql import insert
 
 from database.readiness import require_maintenance_role
 from database.uow import require_transaction
+from modules.delivery.deployment_tables import delivery_archive_stores
 from packages.contracts.p1.resource_protocol import PoolRegistration, RunnerRegistration
 from .tables import resource_pools, resource_runners
 
@@ -16,7 +18,7 @@ def register_pool_in_uow(uow, registration: PoolRegistration):
     row = uow.connection.execute(select(resource_pools).where(
         (resource_pools.c.host_resource_pool_id == pool.host_resource_pool_id)
         | (resource_pools.c.physical_host_id == pool.physical_host_id),
-    ).with_for_update()).mappings().one_or_none()
+    ).with_for_update()).mappings().first()
     payload = registration.model_dump(mode="json")
     if row is not None:
         if row["registration_json"] != payload:
@@ -51,6 +53,13 @@ def register_runner_in_uow(uow, registration: RunnerRegistration):
         executor_instance_id=registration.executor_instance_id,
         host_resource_pool_id=registration.host_resource_pool_id, registration_json=payload,
     ))
+    if registration.archive_store_id is not None:
+        store = uow.connection.scalar(insert(delivery_archive_stores).values(
+            archive_store_id=registration.archive_store_id, physical_host_id=registration.physical_host_id,
+            runner_id=registration.executor_instance_id,
+        ).on_conflict_do_nothing().returning(delivery_archive_stores.c.archive_store_id))
+        if store is None:
+            raise ValueError("archive_store_registration_conflict")
 
 
 def lock_pool(uow, pool_id):

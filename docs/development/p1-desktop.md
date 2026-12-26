@@ -2,7 +2,7 @@
 
 演示环境恢复与全自动交付走查见[桌面交付流程](demo-workflow.md)。持续运维的探测规则、权限与复跑步骤见[持续运维手册](p5-operations.md)。
 
-客户端源码位于 [apps/desktop](../../apps/desktop/README.md)，需配对 `p1-hub-api-r30` 版本的 Hub（连接时自动核对接口版本）。同步快照与事件流协议为 `p1-sync-r1`，待办聚合协议为 `p1-inbox-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。单 Worker 控制延迟实测见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，模型参数与权限详见 [Agent 运行时说明](p2-runtime.md)。
+客户端源码位于 [apps/desktop](../../apps/desktop/README.md)，需配对 `p1-hub-api-r31` 版本的 Hub（连接时自动核对接口版本）。同步快照与事件流协议为 `p1-sync-r1`，待办聚合协议为 `p1-inbox-r1`，Agent Run 实时流协议为 `p2-agent-stream-r1`。单 Worker 控制延迟实测见 [P1.5-02 记录](../acceptance/p1/p1-5-02.md)，模型参数与权限详见 [Agent 运行时说明](p2-runtime.md)。
 
 ## 启动与连接
 
@@ -109,7 +109,7 @@ Hub、PostgreSQL 与 Worker 运行在 WSL `Ubuntu-24.04`。先按 [Hub 开发与
 - 「自动推进上限」分别设置会话自动继续轮数和验收失败后的返工次数。设为 0 时，遇到相应情况就等你决定。
 - 自动部署需要两处设置。在「基本与自动化」打开自动部署并保存项目设置，再到下方「环境预授权」逐个环境设置[允许范围](p1-delivery.md#环境预授权)。授权修改或撤销后，原计划不能再领取新许可。
 - **先生成 Release 再绑定环境时，后台不会补建计划。** 等节点上报后，点「部署其他版本」，选择目标环境和 Release，核对提交短号与任务，再点「生成计划并预检」。需要补齐参数或密钥引用时，填好后点「补充并生成计划」。手动准备计划需要 `project.manage` 权限。
-- 准备计划时优先使用本次指定的资源。沿用上次配置时，内存、CPU、磁盘和进程数须与节点上限一致，重任务槽和预览槽可以更少。原配置不满足预检规则时，后台改用节点登记容量。
+- 「基本与自动化」可以设置首次部署的默认配额。已有环境优先沿用自己的配额。生成计划或补配置时，可按页面显示的余量填写 CPU、内存、磁盘和进程数。CPU 用毫核，内存和磁盘用 MiB。额度不足时，先检查同机的构建与其他环境。
 - 观星手册只应更新 `site`，计划依次准备归档、检查运行输入、更新服务、验证健康，无需填写数据库凭据。遇到端口冲突时，核对占用者并等节点重新上报后再检查。更换目标、配置修订或起始版本后，需重新生成计划并审批。
 - 需要人工审批时，在「待办总览」或环境卡片核对改动。预检通过后，具备 `deployment.approve` 权限的用户点「批准部署」，核对有效期后点「确认批准并开始部署」。
 - 部署失败、部分应用、等待首装清理、正在停止或已停止时，环境卡片会显示状态和各步骤进度。点击「查看失败计划并处理」可直接打开对应计划。当前操作优先显示，新版本成功部署后不再提示旧版本的失败。
@@ -149,7 +149,7 @@ Hub、PostgreSQL 与 Worker 运行在 WSL `Ubuntu-24.04`。先按 [Hub 开发与
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/projects/{project_id}/snapshot` | 在单个 `REPEATABLE READ` 事务内读取当前权限、项目与业务汇总、版本号和游标；自动过滤内部发布验证任务（`is_internal = true`），整包上限 2 MiB（超限报 `snapshot_scope_too_large`，不截断） |
+| `GET /api/projects/{project_id}/snapshot` | 在单个 `REPEATABLE READ` 事务内读取当前权限、项目与业务汇总、版本号和游标。整包上限 2 MiB，超限报 `snapshot_scope_too_large` |
 | `GET /api/projects/{project_id}/inbox` | 在单个 `REPEATABLE READ` 只读事务内汇总正在推进的流水线、待批准部署、缺配置环境、线上故障建议、停机任务和待人工测试项（协议 `p1-inbox-r1`） |
 | `GET /api/projects/{project_id}/events?stream_id=...&after=...&permission_revision=...` | Bearer 认证，约 25 秒重连一次，每 2 秒在控制连接池独立短事务复验权限并拉取最多 32 条事件；空闲不占数据库连接或执行槽 |
 | `GET /api/tasks/{task_id}/agent-runs/{run_id}/stream?after=...` | 经 `hub_subscribe_agent_run` 订阅，25 秒窗口每 250ms 读 `agent_run_stream_chunks`（上限 512 帧），只做实时展示不改业务状态 |

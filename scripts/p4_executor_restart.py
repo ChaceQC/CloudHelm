@@ -50,7 +50,7 @@ def restart(agent, delivery, actor, pending):
         intent, confirmed = begin_target_executor_reconciliation(uow.connection, *args)
         assert confirmed == stopped
     observed = ExecutorStartup(target_id=target.target_id, installation_id=target.installation_id,
-        generation=intent.next_generation, executor_instance="remote-" + uuid4().hex)
+        physical_host_id=target.physical_host_id, generation=intent.next_generation, executor_instance="remote-" + uuid4().hex)
     with UnitOfWork(delivery.engine) as uow:
         result = complete_target_executor_reconciliation(uow.connection, project, target.target_id, intent, observed)
         assert replay_target_executor_reconciliation(uow.connection, *args) == result

@@ -15,9 +15,8 @@ class FinalCheckRequest(Contract):
 
 
 class ReleaseCheckRequest(Contract):
-    expected_version: Revision
-    report_id: Identifier
-    resource_task_id: Identifier | None
+    build_operation_id: Identifier
+    report_id: Identifier | None
     expected_project_revision: Revision
 
 
@@ -29,6 +28,7 @@ class CandidateConfiguration(Contract):
 
 class ProductCheck(Contract):
     command_id: Identifier
+    operation_id: Identifier
     project_id: Identifier
     task_id: Identifier
     subject_id: Identifier
@@ -44,7 +44,6 @@ class ProductCheck(Contract):
     passed_count: Revision | None = None
     failed_count: Revision | None = None
     release_request: CreateReleaseRequest | None = None
-    resource_task_id: Identifier | None = None
 
 
 class CheckStatus(Contract):

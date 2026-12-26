@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from modules.delivery.permit_clock import ExecutorClock
 from modules.delivery.release_recipe import delivery_digest
+from modules.platform_paths import observed_host_id
 from packages.contracts.p1.delivery_records import EnvironmentBinding, TargetRegistration
 from packages.contracts.p1.migration_chain import NOTES_TITLE_HEAD, REFERENCE_HEAD
 from packages.contracts.p1.remote_delivery import RemotePlan
@@ -66,6 +67,8 @@ def serve(root, binding, docker):
     target = TargetRegistration.model_validate_json((root / "target.json").read_bytes())
     if (target.installation_id, target.target_id) != (binding.installation_id, binding.target_id):
         raise ledger.RemoteError("remote_installation_lineage_mismatch")
+    if target.physical_host_id != observed_host_id():
+        raise ledger.RemoteError("target_physical_host_mismatch")
     target = target.model_copy(update={"executor_instance": "remote-" + uuid4().hex})
     directory = root / "state"
     initialize = not directory.exists()
@@ -104,7 +107,7 @@ def serve(root, binding, docker):
         agent = runtime.Agent(book, remote, ExecutorClock(), backend, target)
         report("waiting_enrollment", kind="remote_executor_started", target_id=target.target_id,
             installation_id=target.installation_id, executor_instance=target.executor_instance,
-            generation=target.generation)
+            physical_host_id=target.physical_host_id, generation=target.generation)
         with closing(backend.loopback):
             while True:
                 try:

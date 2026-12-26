@@ -91,7 +91,7 @@ export function DeploymentReview({ hub, route, source, detail, handoff, refresh 
   const sameSource = source?.object_id === original.object_id && source.revision === original.revision
     && source.digest === original.digest && source.authority === original.authority
     && source.digest_algorithm === original.digest_algorithm && source.kind === original.kind;
-  const canChoose = !adoption && sameSource && detail.task_state === "completed";
+  const canChoose = !adoption && sameSource && detail.state === "succeeded";
   return (
     <>
       <Findings handoff={handoff} />
@@ -174,8 +174,8 @@ function AdoptDeployment({ hub, route, source, paths, onAdopted, onSubmittingCha
 
   const develop = paths.length > 0;
   const incomplete = !title.trim() || !goal.trim() || !validAmount(budget.amount) || !policies.human_test;
-  const disabled = hub.whyCannot("task.command", adoptLockKey) ?? hub.whyCannot("operation.query")
-    ?? (develop ? hub.whyCannot("workspace.write") ?? hub.whyCannot("fact.archive")
+  const disabled = hub.whyCannot("project.manage", adoptLockKey) ?? hub.whyCannot("resource.read")
+    ?? (develop ? hub.whyCannot("task.command") ?? hub.whyCannot("workspace.write") ?? hub.whyCannot("fact.archive")
       ?? (incomplete ? "请补全开发需求、人工测试要求和预算" : undefined) : undefined);
 
   async function submit() {

@@ -5,9 +5,10 @@ import { useHubTime } from "../lib/hubTime";
 import type {
   BuildPlatform, ComposeNetworkSpec, DeliverySummaryItem, EnvironmentListView, EnvironmentView,
   Json, PrepareDeploymentResult, RegistryCredentialListView, RegistryCredentialView,
-  RegistryImageSource, ReleaseListItem, ReleaseListView, Task,
+  RegistryImageSource, ReleaseListItem, ReleaseListView, ResourceVector, Task,
 } from "../types";
 import type { Hub } from "../useHub";
+import { DeploymentResourceFields } from "./DeploymentResourceFields";
 import { IconChevronDown, IconPlus, IconRocket } from "./Icons";
 import { MissingConfigForm } from "./MissingConfigForm";
 import { ModalShell } from "./ModalShell";
@@ -332,6 +333,7 @@ export function CreatePlanModal({
   const [registryCredentials, setRegistryCredentials] = useState<RegistryCredentialView[]>([]);
   const initialBinding = initialBindingId || environments[0]?.object_id || "";
   const [bindingId, setBindingId] = useState(initialBinding);
+  const [resourceDraft, setResourceDraft] = useState<ResourceVector | null>(null);
   const [releaseId, setReleaseId] = useState("");
   const [releaseTouched, setReleaseTouched] = useState(false);
   const [allowDatabaseRestart, setAllowDatabaseRestart] = useState(false);
@@ -382,6 +384,8 @@ export function CreatePlanModal({
     () => new Map(envDetails.map(item => [item.object_id, item])),
     [envDetails],
   );
+  const environment = envDetailMap.get(bindingId);
+  const resources = resourceDraft ?? missingResult?.resources ?? environment?.resources ?? null;
 
   const selectedReleaseItem = useMemo(
     () => serverReleases.find(rel => rel.object_id === releaseId) ?? null,
@@ -451,7 +455,7 @@ export function CreatePlanModal({
     setMissingResult(null);
     setSubmitting(true);
     const route = `/api/projects/${encodeURIComponent(project.project_id)}/environments/${encodeURIComponent(bindingId)}/prepare-deployment`;
-    const payload: Record<string, unknown> = { release_id: releaseId };
+    const payload: Record<string, unknown> = { release_id: releaseId, resources };
     if (validatedSources.length > 0) {
       payload.registry_sources = validatedSources;
     }
@@ -475,6 +479,7 @@ export function CreatePlanModal({
   };
 
   const isDirty = bindingId !== initialBinding
+    || !!resourceDraft
     || releaseTouched
     || allowDatabaseRestart
     || registryRows.length > 0
@@ -517,7 +522,13 @@ export function CreatePlanModal({
           <select
             className="ch-select"
             value={bindingId}
-            onChange={e => { setBindingId(e.target.value); setMissingResult(null); setError(""); }}
+            disabled={submitting}
+            onChange={e => {
+              setBindingId(e.target.value);
+              setResourceDraft(null);
+              setMissingResult(null);
+              setError("");
+            }}
             required
           >
             {environments.length === 0 && <option value="">当前项目尚未绑定环境</option>}
@@ -539,7 +550,7 @@ export function CreatePlanModal({
           <select
             className="ch-select"
             value={releaseId}
-            disabled={loadingReleases}
+            disabled={loadingReleases || submitting}
             onChange={e => {
               userSelectedRelease.current = true;
               setReleaseTouched(true);
@@ -568,6 +579,15 @@ export function CreatePlanModal({
         </label>
         {releasesError && <ErrorNotice code={releasesError} prefix="读取版本列表失败" />}
 
+        {!missingResult && (
+          <DeploymentResourceFields
+            value={resources}
+            onChange={setResourceDraft}
+            availableCapacity={environment?.available_capacity ?? null}
+            disabled={submitting}
+          />
+        )}
+
         <ReleaseNetworksSummary networks={releaseNetworks} />
 
         <label className="ch-check">
@@ -593,8 +613,8 @@ export function CreatePlanModal({
 
       {missingResult && (
         <div className="ch-card-subtle">
-          <Callout tone="warn" title="该版本新增了必需配置项">
-            请补充下方新增参数、密钥引用或配置文件，原有兼容配置会自动沿用。
+          <Callout tone="warn" title="请补充部署配置">
+            {missingResult.missing_resources ? "请填写环境资源配额，并补齐下方缺项。" : "请补齐下方缺项，原有兼容配置会自动沿用。"}
           </Callout>
           <MissingConfigForm
             hub={hub}
@@ -604,6 +624,9 @@ export function CreatePlanModal({
             missingParameters={missingResult.missing_parameters}
             missingSecretSlots={missingResult.missing_secret_slots}
             missingConfigFiles={missingResult.missing_config_files}
+            initialResources={resources}
+            onResourcesChange={setResourceDraft}
+            availableCapacity={missingResult.available_capacity}
             registrySources={validatedSources}
             allowDatabaseRestart={allowDatabaseRestart}
             disabledReason={hub.whyCannot("project.manage")}

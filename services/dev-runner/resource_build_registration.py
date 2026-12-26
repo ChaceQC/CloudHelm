@@ -15,6 +15,7 @@ from modules.execution.tables import resource_pools, resource_reservations, reso
 from packages.contracts.p0.resource_contracts import ResourceAllocation, ResourceVector, vector_sum
 from packages.contracts.p1.resource_protocol import (
     DEVELOPMENT_BACKEND, STORAGE_BACKEND, PoolRegistration, ReserveResourcesRequest, RunnerRegistration,
+    storage_operation_id,
 )
 
 from . import development_storage as storage, resource_ledger
@@ -175,9 +176,10 @@ def add_build_storage(engine, original, target):
         if hub_pool != old_pool or hub != before:
             raise ValueError("resource_build_hub_registration_mismatch")
         reservations = resource_reservations.c
-        if db.execute("SELECT 1 FROM allocations WHERE reservation_id=? OR operation_id=?", (owner, owner)).fetchone() or (
+        operation_id = storage_operation_id(owner)
+        if db.execute("SELECT 1 FROM allocations WHERE reservation_id=? OR operation_id=?", (owner, operation_id)).fetchone() or (
                 connection.scalar(select(select(1).where(
-                    (reservations.reservation_id == owner) | (reservations.operation_id == owner)).exists()))):
+                    (reservations.reservation_id == owner) | (reservations.operation_id == operation_id)).exists()))):
             raise ValueError("resource_build_storage_owner_already_exists")
         charged = _check_occupancy(connection, pool, db, local)
         total = vector_sum((charged, pool.unknown_occupancy_upper_bound, backing.maximum, ENVELOPE))

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { ReadonlyAgentRunDetail } from "../agent-contract.generated";
 import { amountPattern, type IncidentQueryResult, useIncidentQuery } from "../lib/incidents";
 import type { AppNavigation } from "../lib/navigation";
 import { useCommandAction } from "../lib/useCommandAction";
@@ -7,20 +8,23 @@ import type { BudgetCurrency, IncidentView, ModelConfigCatalogView, PendingComma
 import type { Hub } from "../useHub";
 import type { Progress } from "./IncidentRepair";
 import { MarkdownView } from "./MarkdownView";
-import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
+import { ActionButton, Callout, ErrorNotice, IdChip, StatusBadge, TimeText } from "./Primitives";
+import { ReadonlyRunCosts } from "./ReadonlyRunCosts";
 
 type RequestedAction = "request_restart" | "request_repair";
 
 const INVESTIGATION_BUDGET_PRESETS = ["0.5", "1", "2", "5"] as const;
 
 export interface Investigation {
+  incident_id: string;
   report: {
     release_id: string | null; generated_at: string;
     evidence: string[]; inferences: string[]; unknowns: string[]; suggestions: string[];
     recommendation: RequestedAction | "inspect" | "inspect_entry";
   };
-  task_id: string | null; budget: { amount: string; currency: BudgetCurrency } | null;
-  run_id: string | null; run_state: string | null; reason_code: string | null;
+  budget: { amount: string; currency: BudgetCurrency } | null;
+  run: ReadonlyAgentRunDetail | null;
+  run_id: string | null; run_state: ReadonlyAgentRunDetail["state"] | null; reason_code: string | null;
   agent_summary: string | null; agent_requested_action: RequestedAction | null; can_start: boolean;
 }
 
@@ -64,7 +68,7 @@ export function IncidentInvestigation(props: InvestigationProps) {
   }
   if (!data) return <p className="ch-muted">正在查询诊断报告…</p>;
 
-  const { report, task_id, run_state, reason_code, agent_summary, agent_requested_action, budget } = data;
+  const { report, run, reason_code, agent_summary, agent_requested_action, budget } = data;
   const { release_id, recommendation } = report;
 
   const diagSections: ReadonlyArray<{ label: string; lines: string[] }> = [
@@ -172,16 +176,14 @@ export function IncidentInvestigation(props: InvestigationProps) {
       </section>
 
       <section className="ch-card">
-        <h3 className="ch-section-title">运维 Agent 调查</h3>
-        <p className="ch-muted" style={{ margin: 0 }}>由运维 Agent 排查日志与指标并给出建议（单独计费）。</p>
-        {task_id && (
-          <KeyValueGrid items={[
-            { label: "调查任务", value: <IdChip value={task_id} onClick={() => nav.openTask(task_id, "agent")} /> },
-            { label: "调查总预算", value: budget && `${budget.amount} ${budget.currency}` },
-            { label: "最近一轮", value: <IdChip value={data.run_id} /> },
-            { label: "运行进度", value: run_state ? <StatusBadge value={run_state} domain="run" /> : "暂无记录" },
-          ]} />
-        )}
+        <div className="ch-events-toolbar" aria-live="polite">
+          <h3 className="ch-section-title">运维 Agent 调查</h3>
+          {run && <StatusBadge value={run.state} domain="run" />}
+        </div>
+        <p className="ch-muted" style={{ margin: 0 }}>
+          运维 Agent 只读取故障资料并提出建议。同一故障的手动和自动调查共用首次调查设置的总预算。
+        </p>
+        {run && <ReadonlyRunCosts run={run} />}
         {agent_summary && (
           <Callout title="调查结论">
             <MarkdownView content={agent_summary} />
@@ -346,8 +348,10 @@ function InvestigationForm({
   const pricing = selected?.model.pricing;
   const currency: BudgetCurrency = budget?.currency ?? pricing?.currency ?? projectDefaultCurrency;
   const currencySymbol = currency === "CNY" ? "¥" : "$";
-  const reason = hub.whyCannot(undefined, lockKey) ?? (!selected ? "请选择调查模型" : pricing?.basis === "unpriced"
-    ? "请先补全模型价格" : pricing?.basis !== "free" && pricing?.currency !== currency ? "请选择与调查预算同币种的模型" : undefined);
+  const reason = hub.whyCannot("incident.respond", lockKey) ?? hub.whyCannot("resource.read")
+    ?? (!selected ? "请选择调查模型" : undefined)
+    ?? (pricing?.basis === "unpriced" ? "请先补全模型价格" : undefined)
+    ?? (pricing?.basis !== "free" && pricing?.currency !== currency ? "请选择与调查预算同币种的模型" : undefined);
 
   const activePending: PendingCommand | null = startAction.pendingConflict
     ? hub.pending.find(p => p.idempotency_key === startAction.pendingConflict?.idempotency_key) ?? null
@@ -370,7 +374,7 @@ function InvestigationForm({
       className="ch-form-stack"
       onSubmit={event => {
         event.preventDefault();
-        if (!selected || starting) return;
+        if (!selected || reason || starting) return;
         void (async () => {
           const outcome = await startAction.run(
             route + "/investigation",

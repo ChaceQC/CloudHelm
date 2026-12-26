@@ -78,7 +78,7 @@ from uuid import uuid4
 
 import httpx
 from pydantic import SecretStr
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.exc import ProgrammingError
 import uvicorn
 
@@ -197,7 +197,7 @@ _ENG_DEF_MOD = import_module("services.dev-runner.engineering_definition")
 _DEV_STORAGE_MOD = import_module("services.dev-runner.development_storage")
 
 PROJECT = "p4-universal"
-API_SCHEMA = "p1-hub-api-r30"
+API_SCHEMA = "p1-hub-api-r31"
 MIGRATION_V1 = "20261224-v1"
 MIGRATION_V2 = "20261224-v2"
 PROBE_CUSTOM_HEADER_VALUE = "p4-probe-secret-header"
@@ -1472,10 +1472,7 @@ def _seed_nodb_real_build_and_release(
         wi_row = uow.connection.execute(
             select(work_items).where(work_items.c.work_item_id == work_item.work_item_id).with_for_update()
         ).mappings().one()
-        if wi_row["state"] not in {"ready", "running", "submitted"}:
-            uow.connection.execute(
-                update(work_items).where(work_items.c.work_item_id == work_item.work_item_id).values(state="ready")
-            )
+        assert wi_row["state"] in {"ready", "running", "submitted"}, wi_row["state"]
         created_ws, status_code = ws_create(ctx, create_ws_req, reg_ws, work_item=wi_row)
         save_result(
             uow.connection, ctx.envelope, created_ws, status_code=status_code,
@@ -2075,6 +2072,7 @@ def _run_phase4_e2e(
         reg_main = TargetRegistration(
             target_id="target-main",
             installation_id=inst_main,
+            physical_host_id=f"host-main-{run_id}",
             executor_instance=f"exec-main-{run_id}",
             generation=1,
             platform="linux/amd64",
@@ -2086,6 +2084,7 @@ def _run_phase4_e2e(
         reg_nodb = TargetRegistration(
             target_id="target-nodb",
             installation_id=inst_nodb,
+            physical_host_id=f"host-nodb-{run_id}",
             executor_instance=f"exec-nodb-{run_id}",
             generation=1,
             platform="linux/amd64",
@@ -2097,6 +2096,7 @@ def _run_phase4_e2e(
         tok_main = "chra1_" + ("M" * 43)
         tok_nodb = "chra1_" + ("N" * 43)
 
+        hub.register_target_hosts(reg_main, reg_nodb)
         with UnitOfWork(hub.api.normal) as uow:
             for reg, cred_id, tok in (
                 (reg_main, "cred-p4-main", tok_main),

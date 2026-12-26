@@ -33,7 +33,8 @@ def failure(error):
         print(Path(frame.filename).name, frame.lineno, frame.name)
 
 
-def registration(install, ref, backing, *, prefix="p4", capacity_before=None):
+def registration(install, ref, backing, *, prefix="p4", capacity_before=None, archive_store_id=None,
+                 target_capacity=None):
     from packages.contracts.p0.resource_contracts import HostResourcePool, ResourceVector, vector_sum
     from packages.contracts.p1.resource_protocol import (
         DEVELOPMENT_BACKEND, STORAGE_BACKEND, PoolRegistration, RunnerRegistration,
@@ -50,6 +51,9 @@ def registration(install, ref, backing, *, prefix="p4", capacity_before=None):
         cpu_millicores=len(os.sched_getaffinity(0)) * 1000, pids=threads,
         disk_bytes=remaining - 1024**3, heavy_slots=1)
     assert all(getattr(measured, key) >= getattr(budget, key) for key in ResourceVector.model_fields)
+    if target_capacity is not None:
+        # 目标安装与构建共享宿主。配置额度包含两者，实际申请仍受实测容量和各自上限约束。
+        budget = vector_sum((budget, target_capacity.model_copy(update={"heavy_slots": 0, "preview_slots": 0})))
     identity = dict(host_resource_pool_id=prefix + "-pool", physical_host_id=runner("resource_ledger").observed_host_id())
     binding = dict(hub_incarnation=install, resource_generation=1)
     evidence = prefix + "-measurement"
@@ -64,7 +68,7 @@ def registration(install, ref, backing, *, prefix="p4", capacity_before=None):
         maximum=ResourceVector(disk_bytes=backing), recipe_digest=runner("resource_storage").storage_recipe(ref))
     builder = RunnerRegistration(**common, executor_instance_id=runner_id, backend=DEVELOPMENT_BACKEND,
         maximum=dev.ENVELOPE, recipe_digest=dev.development_recipe(ref, owner),
-        storage_owner_reservation_id=owner)
+        storage_owner_reservation_id=owner, archive_store_id=archive_store_id)
     host = runner("resource_host").HostConfiguration(registrations=[
         dict(pool=pool, runner=storage), dict(pool=pool, runner=builder)])
     engineering = runner("engineering_registry").EngineeringRegistration(

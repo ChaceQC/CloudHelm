@@ -63,7 +63,7 @@ RemoteStepReason = Literal[
     "remote_connection_unavailable", "remote_archive_transfer_unknown", "remote_archive_deadline_exceeded",
     "remote_archive_supervisor_unresolved", "remote_archive_content_mismatch", "remote_archive_incomplete",
     "remote_archive_bound_exceeded", "remote_archive_space_insufficient", "remote_loaded_image_identity_mismatch",
-    "remote_registry_access_denied",
+    "remote_registry_access_denied", "remote_archive_store_mismatch",
     "remote_database_secret_scope_invalid", "remote_database_secret_rotation_requires_plan",
     "remote_database_secret_rotation_failed", "remote_migration_command_failed",
     "remote_database_readiness_unresolved", "remote_network_ownership_conflict", "remote_volume_ownership_conflict",

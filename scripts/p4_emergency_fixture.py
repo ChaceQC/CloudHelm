@@ -26,6 +26,7 @@ _BUILTIN_NOTES_COMPOSE = import_module("services.dev-runner.engineering_definiti
 
 def target():
     return TargetRegistration(target_id="drill-target", installation_id="p4-drill-installation",
+        physical_host_id="p4-drill-host",
         executor_instance="drill-executor", generation=1, docker_identity_kind="oci_config",
         supported_steps=SUPPORTED_STEPS,
         capacity=ResourceVector(memory_mib=2048, cpu_millicores=2000, disk_bytes=2**32, pids=1024))

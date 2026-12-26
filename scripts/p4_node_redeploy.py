@@ -44,7 +44,7 @@ def retry(args, root):
                 with patch.dict(os.environ, CLOUDHELM_REMOTE_PORT=address[0].rsplit(":", 1)[1],
                                 CLOUDHELM_REMOTE_CA_FILE=address[1]):
                     exercise(root / "node", address, actor, delivery, engine, versions,
-                             artifacts=args.artifacts, tools=tools_directory())
+                             artifacts=args.artifacts, tools=tools_directory(), replacement=True)
             assert requested == 0
             print("新环境三版部署完成，目标机归档下载请求为 0，Hub 制品目录未写入镜像。")
     finally:

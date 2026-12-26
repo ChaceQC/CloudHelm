@@ -2,6 +2,14 @@
 
 本文件记录实际开发、验证与交付状态。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；开发任务和负责人见[项目计划](PROJECT_PLAN.md)。
 
+## 2026-12-26 后端重构阶段 2 完成
+
+- **工程操作**　[操作索引](modules/execution/operation_index.py)记录每个操作由谁管理。发布验证按项目申请资源。人工预览使用测试会话，任务完成后打开预览不会启动新的 AgentRun。
+- **分析与调查**　[部署分析](modules/projects/deployment_analysis.py)和[故障调查](modules/operations/investigation.py)各自保存输入、授权和预算。桌面端可查每笔模型费用。删除内部任务标记，工作项统一由协作模块写入。
+- **宿主与配额**　按项目、安装和平台[绑定 Runner 和归档库](docs/development/p1-independent-runner.md)。[构建与部署](modules/delivery/remote_capacity.py)共用宿主资源池。首次部署没有项目默认值时提示填写，更新时沿用环境配额。
+- **验证**　[阶段 2 记录](docs/acceptance/backend-refactor/phase-2.md)列出命令和结果。空库安装、三份 OpenAPI、同机竞争、只读会话、Windows 构建和 8 项 Tauri 路由检查通过。WSL 静态站点部署后首页返回 200，安装剩余一半额度。
+- **进行中与阻塞**　无。Hub 接口为 `p1-hub-api-r31`，工作流应用为 `0.18.0`，使用同版组件和新空库。一次会话认证失败在新库复测通过。未测付费模型、跨机断网、独立磁盘硬限和原生窗口。下一步做 [REL-01](docs/implementation/backend-refactor/03-release.md)。
+
 ## 2026-12-26 后端重构阶段 1 完成
 
 - **开发和恢复**　[开发工作流](modules/collaboration/development_workflow.py)负责派发、暂停和恢复。上游换候选后，下游重新提交。工具结果已到但无法继续时，桌面端显示原因和处理入口。

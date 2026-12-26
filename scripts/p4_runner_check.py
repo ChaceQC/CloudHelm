@@ -70,8 +70,8 @@ def run(root, containers):
     with patch.object(first.boundary, "start", return_value={}) as launch:
         receipt = first.start("first", lambda: None)
         launch.assert_called_once()
-    submitted = ReserveResourcesRequest(expected_version=1, expected_control_revision=1,
-        expected_input_validity_revision=1, expires_at_utc=datetime(2030, 1, 1, tzinfo=UTC), resources=job)
+    submitted = ReserveResourcesRequest(operation_request_digest=job.request_digest,
+        expires_at_utc=datetime(2030, 1, 1, tzinfo=UTC), resources=job)
     with (patch.object(dispatch, "UnitOfWork") as unit, patch.object(dispatch, "assert_schema_ready"),
           patch.object(dispatch, "lock_pool", return_value=pool)):
         rows = unit.return_value.__enter__.return_value.connection.execute.return_value

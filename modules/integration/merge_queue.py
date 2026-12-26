@@ -12,6 +12,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import check_task_revisions, require_ordinary_progress, task_resource
 from modules.collaboration.records import read_registered_reference, reference_key
+from modules.execution.operation_index import register_operation
 from modules.integration.candidates import _current_input
 from modules.integration.composition import latest_composition
 from modules.integration.merge_options import (
@@ -152,6 +153,12 @@ class MergeQueueApplication:
                 source_input_set_ref=input_set, source=source, candidate=candidate,
                 state="queued", attempt_id="merge-attempt-" + command.command_id,
                 acceptance_mode=acceptance_mode, created_at=datetime.now(UTC),
+            )
+            register_operation(
+                uow.connection, operation_id=entry.entry_id, project_id=entry.project_id, kind="merge",
+                owner_kind="task", owner_id=task_id, task_id=task_id, record_id=entry.entry_id,
+                command_id=command.command_id, request_digest=command.request_digest, authorization_action=command.action,
+                input_version=str(entry.input_validity_revision), control_revision=entry.control_revision,
             )
             uow.connection.execute(insert(merge_queue).values(
                 entry_id=entry.entry_id, project_id=entry.project_id,

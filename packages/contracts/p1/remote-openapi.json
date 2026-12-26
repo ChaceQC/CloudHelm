@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "CloudHelm Remote Agent channel",
-    "version": "0.13.0"
+    "version": "0.14.0"
   },
   "paths": {
     "/remote/v1/sample": {
@@ -5473,6 +5473,19 @@
             ],
             "title": "Node Runner Id"
           },
+          "archive_store_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Store Id"
+          },
           "artifacts": {
             "items": {
               "$ref": "#/components/schemas/BuildArtifactRecord"
@@ -6702,6 +6715,7 @@
                   "remote_archive_space_insufficient",
                   "remote_loaded_image_identity_mismatch",
                   "remote_registry_access_denied",
+                  "remote_archive_store_mismatch",
                   "remote_database_secret_scope_invalid",
                   "remote_database_secret_rotation_requires_plan",
                   "remote_database_secret_rotation_failed",

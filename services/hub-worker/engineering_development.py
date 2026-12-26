@@ -248,8 +248,16 @@ class EngineeringDevelopmentRuntime:
         if operation_id is None:
             raise WorkspaceDevelopmentError("workspace_development_operation_not_found", status_code=404)
         runner = import_module("services.dev-runner.workspace_sandbox")
+        controller = self.controller_for(operation_id)
+        binding = controller.resource_binding
+        if binding is None or binding.stopped:
+            raise WorkspaceDevelopmentError("workspace_development_resource_binding_required")
+        reservation_id = binding.request.resources.identity.reservation_id
+        if binding.dispatcher.reconcile(reservation_id).state != "active":
+            raise WorkspaceDevelopmentError("workspace_development_resources_unsettled")
+        self.resources.application.check_start(reservation_id)
         try:
-            return runner.run_workspace_sandbox_tool(self.controller_for(operation_id), spec, name, query)
+            return runner.run_workspace_sandbox_tool(controller, spec, name, query)
         except self._runner_failure as error:
             raise WorkspaceFileError(error.category) from None
 

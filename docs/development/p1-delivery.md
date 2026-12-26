@@ -14,6 +14,10 @@
 
 ## 2. Release 的前提
 
+先向 `POST /api/projects/{project_id}/release-validations` 提交 `build_operation_id`、`report_id` 和 `expected_project_revision`。项目采用无独立验收模式时，`report_id` 填 `null`。发布验证由项目管理，需 `project.manage`、`resource.read` 和 `fact.archive`。它直接申请资源，来源任务只用于核对构建和合入记录。
+
+收到 `202` 后，用 `GET /api/projects/{project_id}/operations/{operation_id}` 查询状态。要取创建 Release 的输入，用 `GET /api/projects/{project_id}/release-validations/{subject_id}` 查 `run.release_request`。有报告时 `subject_id` 使用报告 ID，无报告时使用构建操作 ID。
+
 调用 `POST /api/projects/{project_id}/releases` 需 `project.manage` 权限和 `Idempotency-Key`，请求字段如下：
 
 | 字段 | 说明与校验规则 |
@@ -75,7 +79,18 @@ Hub 使用独立的 `CLOUDHELM_DELIVERY_SECRET_KEY_FILE` 加密环境密钥（`c
 
 成功后返回 `closed / deployment_closed_retained`，解除环境绑定锁、保留磁盘配额，原 `unknown` 步骤保持不变。升级中断时保留原 Release 与配置。同一 `Idempotency-Key` 重发返回上次结果，新键提交返回同一记录。已执行迁移或更新服务时，按[部署故障处理](p4-recovery.md)核对原操作。申请恢复时在创建计划的请求中传入 `recovery_of`，使用当前观测和可选的恢复版本，重新预检和审批。
 
-为**观星手册**绑定环境并收到节点上报后，向 `prepare-deployment` 提交 `{"release_id":"<站点 Release ID>"}` 即可。站点的 `parameters` 和 `secret_refs` 都为空对象，无需数据库凭据。检查返回的 `outcome`、`plan_id` 和 `readiness`，即使已生成计划也要确认每项检查通过。
+为**观星手册**绑定环境并收到节点上报后，可以向 `prepare-deployment` 提交以下请求。示例给站点分配半核 CPU、256 MiB 内存、1 GiB 磁盘和 64 个进程名额。
+
+```json
+{
+  "release_id": "<站点 Release ID>",
+  "resources": {"cpu_millicores": 500, "memory_mib": 256, "disk_bytes": 1073741824, "pids": 64}
+}
+```
+
+省略 `resources` 时，Hub 沿用环境的最新配置。首次部署可用项目设置中的 `delivery_policy.default_resources`。两处都没填时，接口返回 `outcome=config_needed` 和 `missing_resources=true`。按 `available_capacity` 选择额度，换一个命令键再提交。生成计划后检查 `readiness`。
+
+SSH 安装的执行器还会核对专用 cgroup 和挂载盘的实际硬上限。安装时按应用所需的规模划分资源，计划配额要能覆盖这组硬上限。同一物理机可以登记多个安装，所有安装与 Runner 共用一个[宿主资源池](p1-resources.md)。
 
 站点首装和升级依次执行 `artifact_prepare`、`runtime_input_check`、`service_update`、`health_verify`。只更新 `site`，数据库版本为 `null`。通过目标机回环入口连续检查首页、入口脚本 `/app.js`、版本脚本 `/edition.js` 和帮助页至少 30 秒。
 

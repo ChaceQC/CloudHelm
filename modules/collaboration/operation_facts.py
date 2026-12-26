@@ -165,9 +165,12 @@ def read_operation_facts(
     connection: Connection, task: Mapping[str, Any], input_set_ref: EngineeringRef | None,
     *, for_cancellation: bool = False,
 ) -> tuple[OperationClosureFact, ...]:
-    links = connection.execute(select(task_operation_links).where(
-        task_operation_links.c.task_id == task["task_id"],
-    ).order_by(task_operation_links.c.operation_id).limit(129)).mappings().all()
+    link = task_operation_links.c
+    statement = select(task_operation_links).where(link.task_id == task["task_id"])
+    if task["cancel_requested_at"] is not None:
+        # 取消请求即解除本任务的共享订阅。原关联和观察记录保留供审计，不再等待其他归属方。
+        statement = statement.where(link.owner_kind == "task", link.owner_id == task["task_id"])
+    links = connection.execute(statement.order_by(link.operation_id).limit(129)).mappings().all()
     if len(links) > 128:
         raise TaskBoundaryError("operation_projection_scope_too_large")
     facts = []

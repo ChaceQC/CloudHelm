@@ -16,6 +16,8 @@ from modules.delivery.remote_tables import remote_closeouts, remote_results
 from modules.operations.backup_tables import environment_backups, environment_restores
 from modules.operations.project_operation_support import (
     CollectorContext,
+    OperationRecords,
+    operation_fields,
     clean_text,
     latest_utc,
     pick_deployment_step_results,
@@ -88,14 +90,13 @@ def _deployment_status(row, op_id, env_info, step_ids, step_res, cancel_map, sto
     return status, cancel_ts
 
 
-def collect_deployment_operations(db, ctx: CollectorContext, limit: int) -> list[ProjectOperationSummary]:
+def collect_deployment_operations(db, ctx: CollectorContext, records: OperationRecords) -> list[ProjectOperationSummary]:
     dp, da = deployment_plans.c, deployment_approvals.c
     er, dc, rc = environment_revisions.c, deployment_closeouts.c, remote_closeouts.c
     approval_op = da.value_json["operation_id"].astext
     rows = db.execute(
         select(
             dp.plan_id,
-            dp.created_at.label("plan_created_at"),
             dp.value_json["release_id"].astext.label("release_id"),
             dp.value_json["binding"]["binding_id"].astext.label("binding_id"),
             dp.value_json["binding"]["environment_id"].astext.label("plan_env_id"),
@@ -117,9 +118,7 @@ def collect_deployment_operations(db, ctx: CollectorContext, limit: int) -> list
             .outerjoin(deployment_closeouts, and_(dc.operation_id == approval_op, dc.project_id == dp.project_id))
             .outerjoin(remote_closeouts, rc.id == approval_op)
         )
-        .where(dp.project_id == ctx.project_id)
-        .order_by(dp.created_at.desc(), dp.plan_id.desc())
-        .limit(limit)
+        .where(dp.project_id == ctx.project_id, dp.plan_id.in_(records.keys()))
     ).mappings().all()
     if not rows:
         return []
@@ -144,17 +143,16 @@ def collect_deployment_operations(db, ctx: CollectorContext, limit: int) -> list
             *(v["observed_at"] for v in step_res.values()),
         )
         items.append(ProjectOperationSummary(
-            operation_id=op_id or row["plan_id"], kind="deployment", owner_kind="environment",
-            owner_id=binding_id, owner_name=clean_text(env_id, 160), object_id=row["plan_id"],
+            **operation_fields(records[row["plan_id"]]), owner_name=clean_text(env_id, 160), object_id=row["plan_id"],
             object_name=clean_text(row["release_id"], 160), action=action, state=status,
             code=clean_text(reason_code, 128),
             summary=clean_text(f"{label} {row['release_id']} -> {env_id}", 512),
-            created_at=to_utc(row["plan_created_at"]), updated_at=updated,
+            created_at=to_utc(records[row["plan_id"]]["created_at"]), updated_at=updated,
         ))
     return items
 
 
-def collect_restart_operations(db, ctx: CollectorContext, limit: int) -> list[ProjectOperationSummary]:
+def collect_restart_operations(db, ctx: CollectorContext, records: OperationRecords) -> list[ProjectOperationSummary]:
     rs, inc = incident_restarts.c, incidents.c
     rows = db.execute(
         select(
@@ -166,9 +164,7 @@ def collect_restart_operations(db, ctx: CollectorContext, limit: int) -> list[Pr
             inc.value_json["environment_id"].astext.label("incident_env_id"),
         )
         .select_from(incident_restarts.join(incidents, inc.incident_id == rs.incident_id))
-        .where(inc.project_id == ctx.project_id)
-        .order_by(rs.created_at.desc(), rs.operation_id.desc())
-        .limit(limit)
+        .where(inc.project_id == ctx.project_id, rs.operation_id.in_(records.keys()))
     ).mappings().all()
     items: list[ProjectOperationSummary] = []
     for row in rows:
@@ -181,7 +177,7 @@ def collect_restart_operations(db, ctx: CollectorContext, limit: int) -> list[Pr
         services = row["services"] if isinstance(row["services"], list) else []
         summary = row["impact"] or f"重启服务 {', '.join(str(s) for s in services)}"
         items.append(ProjectOperationSummary(
-            operation_id=row["operation_id"], kind="restart", owner_kind="incident", owner_id=row["incident_id"],
+            **operation_fields(records[row["operation_id"]]),
             owner_name=clean_text(row["incident_reason"] or env_id, 160), object_id=row["binding_id"],
             object_name=clean_text(env_id, 160), action="restart", state=status, code=None,
             summary=clean_text(summary, 512),
@@ -190,7 +186,7 @@ def collect_restart_operations(db, ctx: CollectorContext, limit: int) -> list[Pr
     return items
 
 
-def collect_backup_operations(db, ctx: CollectorContext, limit: int) -> list[ProjectOperationSummary]:
+def collect_backup_operations(db, ctx: CollectorContext, records: OperationRecords) -> list[ProjectOperationSummary]:
     b = environment_backups.c
     rows = db.execute(
         select(
@@ -199,16 +195,14 @@ def collect_backup_operations(db, ctx: CollectorContext, limit: int) -> list[Pro
             b.manifest_json["reason_code"].astext.label("reason_code"),
             b.manifest_json["note"].astext.label("note"),
         )
-        .where(b.project_id == ctx.project_id)
-        .order_by(b.created_at.desc(), b.operation_id.desc())
-        .limit(limit)
+        .where(b.project_id == ctx.project_id, b.backup_id.in_(records.keys()))
     ).mappings().all()
     items: list[ProjectOperationSummary] = []
     for row in rows:
         env_info = ctx.env_bindings.get(row["binding_id"])
         env_id = env_info.environment_id if env_info else row["manifest_env_id"]
         items.append(ProjectOperationSummary(
-            operation_id=row["operation_id"], kind="backup", owner_kind="environment", owner_id=row["binding_id"],
+            **operation_fields(records[row["backup_id"]]),
             owner_name=clean_text(env_id, 160), object_id=row["backup_id"],
             object_name=clean_text(row["release_id"] or env_id, 160), action="backup", state=row["status"],
             code=clean_text(row["reason_code"], 128),
@@ -218,7 +212,7 @@ def collect_backup_operations(db, ctx: CollectorContext, limit: int) -> list[Pro
     return items
 
 
-def collect_restore_operations(db, ctx: CollectorContext, limit: int) -> list[ProjectOperationSummary]:
+def collect_restore_operations(db, ctx: CollectorContext, records: OperationRecords) -> list[ProjectOperationSummary]:
     r = environment_restores.c
     rows = db.execute(
         select(
@@ -228,16 +222,14 @@ def collect_restore_operations(db, ctx: CollectorContext, limit: int) -> list[Pr
             r.plan_json["reason_code"].astext.label("plan_reason"),
             r.result_json["reason_code"].astext.label("result_reason"),
         )
-        .where(r.project_id == ctx.project_id)
-        .order_by(r.created_at.desc(), r.operation_id.desc())
-        .limit(limit)
+        .where(r.project_id == ctx.project_id, r.restore_id.in_(records.keys()))
     ).mappings().all()
     items: list[ProjectOperationSummary] = []
     for row in rows:
         env_info = ctx.env_bindings.get(row["binding_id"])
         env_id = env_info.environment_id if env_info else row["plan_env_id"]
         items.append(ProjectOperationSummary(
-            operation_id=row["operation_id"], kind="restore", owner_kind="environment", owner_id=row["binding_id"],
+            **operation_fields(records[row["restore_id"]]),
             owner_name=clean_text(env_id, 160), object_id=row["restore_id"],
             object_name=clean_text(row["backup_id"], 160), action="restore", state=row["status"],
             code=clean_text(row["result_reason"] or row["plan_reason"], 128),

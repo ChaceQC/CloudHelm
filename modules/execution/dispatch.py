@@ -4,11 +4,11 @@ from sqlalchemy import select, update
 
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
-from modules.collaboration.tables import tasks
 from modules.sync.events import append_event
 from packages.contracts.p0.resource_contracts import ResourceAllocation
 from packages.contracts.p1.resource_protocol import ExecutorReceipt, ReserveResourcesRequest, allocation_from_receipt
 from .application import read_reservation
+from .operation_index import engineering_operations
 from .registry import lock_pool, read_runner
 from .tables import resource_reservations
 
@@ -117,7 +117,8 @@ class ResourceDispatcher:
             row = read_reservation(uow, reservation_id)
             lock_pool(uow, row["host_resource_pool_id"])
             current = ResourceAllocation.model_validate(read_reservation(uow, reservation_id)["allocation_json"])
-            if current.state == "released":
+            # 断连不会撤回停止请求，也不能抹去已经确认的进程停止记录。
+            if current.state in {state, "releasing", "released"}:
                 return current
             changed = ResourceAllocation.model_validate(current.model_dump() | {
                 "state": state, "allocation_revision": current.allocation_revision + 1,
@@ -130,7 +131,9 @@ class ResourceDispatcher:
 
 
 def _record_observation(uow, row, allocation):
-    project_id = uow.connection.scalar(select(tasks.c.project_id).where(tasks.c.task_id == row["task_id"]))
+    project_id = uow.connection.scalar(select(engineering_operations.c.project_id).where(
+        engineering_operations.c.operation_id == row["operation_id"],
+    ))
     append_event(uow.connection, command_id=row["command_id"], project_id=project_id,
                  aggregate_kind="resource_reservation", aggregate_id=row["reservation_id"],
                  aggregate_version=allocation.allocation_revision, event_type="resource.observed",

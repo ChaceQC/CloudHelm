@@ -32,6 +32,7 @@ def main():
             directory,
             check_resources=lambda: resources.verify(deployment.plan.configuration.resources),
             node_root=os.environ.get("CLOUDHELM_NODE_ARTIFACT_ROOT"),
+            archive_store_id=os.environ.get("CLOUDHELM_ARCHIVE_STORE_ID"),
             work_deadline=work_deadline,
             previous_completion=request["previous_completion"],
             registry_credentials=request.get("registry_credentials") or {},
@@ -43,7 +44,7 @@ def main():
     except RemoteChannelError as error:
         result = {"ok": False, "code": error.code}
     except RemoteError as error:
-        if not deployment.plan.registry_sources or str(error) not in archives.REGISTRY_REJECTIONS:
+        if not archives.known_rejection(deployment.plan, str(error)):
             raise
         result = {"ok": False, "code": str(error)}
     finally:

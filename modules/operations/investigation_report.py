@@ -200,5 +200,5 @@ def record_diagnosis(connection, incident):
         init_services=init_services, recent_restarts=restarts,
     ).model_dump(mode="json")
     connection.execute(insert(incident_investigations).values(
-        incident_id=incident.incident_id, report_json=report).on_conflict_do_update(
+        incident_id=incident.incident_id, project_id=incident.project_id, report_json=report).on_conflict_do_update(
             index_elements=[incident_investigations.c.incident_id], set_={"report_json": report}))

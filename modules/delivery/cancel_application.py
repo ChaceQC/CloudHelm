@@ -12,10 +12,12 @@ from modules.delivery.deployment_store import lock_binding
 from modules.delivery.deployment_tables import environment_bindings, environment_revisions
 from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.remote_tables import remote_grants
-from modules.identity.actors import AuthenticatedActor
+from modules.execution.operation_index import read_operation
+from modules.identity.actors import AuthenticatedActor, AuthoritativeResource
+from modules.identity.authorization import authorize_current
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, ResourceScope, request_digest
 from packages.contracts.p1.cancel_contracts import DeploymentCancellation, RemoteStopReceipt
 from packages.contracts.p1.delivery_requests import DeliveryCommandBody, DeliveryCommandResult
 
@@ -54,7 +56,16 @@ def cancel_deployment(engine, actor, project_id, operation_id, request, *, idemp
         raise TaskBoundaryError("deployment_cancel_requires_human", status_code=403)
     with UnitOfWork(engine) as uow:
         connection = uow.connection
-        decision = delivery_context(uow, actor, project_id, "deployment.approve").authorization.envelope
+        delivery_context(uow, actor, project_id, "resource.read")
+        operation = read_operation(connection, operation_id, project_id=project_id)
+        if (operation is None or operation["kind"] != "deployment" or operation["owner_kind"] != "environment"
+                or operation_id == operation["record_id"]):
+            raise TaskBoundaryError("deployment_operation_not_found", status_code=404)
+        resource = AuthoritativeResource(
+            project_id, "environment", operation["owner_id"],
+            target=ResourceScope(project_id=project_id, resource_kind="operation", resource_id=operation_id),
+        )
+        decision = authorize_current(uow, actor, resource, "deployment.approve").envelope
         intent = CommandIntent(request_schema_revision="p4-deployment-cancel-r1", caller=actor.principal,
             scope=decision.scope, target=decision.target, action=decision.action,
             expected_resource_revision=request.expected_control_revision)
@@ -67,6 +78,8 @@ def cancel_deployment(engine, actor, project_id, operation_id, request, *, idemp
             raise TaskBoundaryError(previous.result["code"], status_code=previous.status_code)
 
         _, plan, approval = original_deployment(connection, project_id, operation_id)
+        if approval.binding_id != operation["owner_id"] or approval.plan_id != operation["record_id"]:
+            raise TaskBoundaryError("deployment_approval_digest_mismatch")
         row, _ = lock_binding(connection, project_id, approval.binding_id)
         active = row["active_operation_id"] == operation_id
         if request.plan_digest != plan.digest:

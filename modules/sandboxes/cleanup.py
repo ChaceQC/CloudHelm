@@ -41,10 +41,8 @@ def pending_preview_operations(connection, task_id):
                   revoking.label("access_open")).select_from(
         preview_environments.outerjoin(preview_environment_intents, and_(
             stop.environment_id == env.environment_id, stop.action == "stop",
-        )).outerjoin(resource_reservations, and_(
-            resource.task_id == env.task_id, resource.reservation_id == reservation,
-        ))
-    ).where(env.task_id == task_id, or_(
+        )).outerjoin(resource_reservations, resource.reservation_id == reservation)
+    ).where(env.task_id == task_id, env.record_json["purpose"].astext != "human_test", or_(
         env.state.in_(("preparing", "ready", "stopping")), revoking, cleanup,
     )).order_by(env.environment_id)
     pending = []

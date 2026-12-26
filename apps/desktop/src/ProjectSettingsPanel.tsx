@@ -25,6 +25,7 @@ const DEFAULT_AUTOMATION: ProjectAutomationSettings = {
   default_deployment_binding_ids: [],
   delivery_policy: {
     target_branch: null,
+    default_resources: null,
     acceptance: "project",
     release: "after_acceptance",
     auto_deploy: false,

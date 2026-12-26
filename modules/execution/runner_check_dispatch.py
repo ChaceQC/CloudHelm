@@ -7,11 +7,7 @@ from modules.execution.runner_auth import RunnerChannelError
 from modules.execution.tables import resource_reservations, runner_check_steps as steps
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
-from modules.integration.merge_validity import (
-    require_merged_build, require_merged_report, task_acceptance_mode,
-)
 from modules.integration.product_checks import last_check
-from modules.integration.validity import require_verified_report
 from modules.sync.tables import event_log
 from packages.contracts.p1.runner_checks import NodeCheckJob, NodeCheckPoll, NodeCheckReport, NodeClosed, NodeFailure, NodeRuntime
 from packages.contracts.p2.product_checks import FinalCheckRequest
@@ -29,13 +25,11 @@ def poll_check(connection, binding):
     return NodeCheckPoll(job=job)
 
 
-def check_authority(uow, reference, *, required):
+def check_authority(uow, reference):
     from modules.integration.final_verification import _head_revisions
 
     data = uow.connection.scalar(select(steps.c.job_json).where(
         steps.c.reservation_id == reference.reservation_id, steps.c.step_key.in_(("open", "runtime"))))
-    if data is None and not required:
-        return
     if data is None:
         raise RunnerChannelError("runner_dispatch_not_found", status_code=404)
     job = NodeCheckJob.model_validate(data)
@@ -45,20 +39,15 @@ def check_authority(uow, reference, *, required):
             or run.build_operation_id != step.build_operation_id):
         raise RunnerChannelError("runner_gate_closed")
     project = AuthoritativeResource(run.project_id, "project", run.project_id)
-    project_actor = actor_for_command(uow, run.command_id + "-project")
-    authorize_current(uow, project_actor, project, "project.manage")
-    authorize_current(uow, project_actor, project, "fact.archive")
-    actor = actor_for_command(uow, run.command_id)
-    task, _ = lock_task_access(uow, actor, run.task_id, "operation.query")
+    # 随后的资源启动检查按原操作复核当前权限、输入和预留。
     if isinstance(run.request, FinalCheckRequest):
+        project_actor = actor_for_command(uow, run.command_id + "-project")
+        authorize_current(uow, project_actor, project, "project.manage")
+        lock_task_access(uow, actor_for_command(uow, run.command_id), run.task_id, "operation.query")
         _head_revisions(uow.connection, job.build.record, run.request.entry_id)
-    elif run.report_id is not None:
-        view = require_verified_report(uow.connection, task, run.report_id, build_operation_id=step.build_operation_id)
-        require_merged_report(uow.connection, task, view)
-    elif task_acceptance_mode(uow.connection, task) == "none":
-        require_merged_build(uow.connection, task, step.build_operation_id)
     else:
-        raise RunnerChannelError("runner_gate_closed")
+        project_actor = actor_for_command(uow, run.command_id)
+    authorize_current(uow, project_actor, project, "fact.archive")
 
 
 def record_report(connection, report):

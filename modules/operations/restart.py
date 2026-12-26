@@ -14,6 +14,7 @@ from modules.delivery.deployment_tables import environment_revisions
 from modules.delivery.environment_secrets import validate_binding_references
 from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
+from modules.execution.operation_index import register_operation
 from modules.identity.actors import AuthenticatedActor
 from modules.identity.tables import role_bindings
 from modules.operations.application import ensure_claimed_and_acknowledged_in_uow, read_incident
@@ -158,9 +159,15 @@ def current_plan(db, project_id, incident_id, revision, auth, *, services=None, 
     return plan, now
 
 
-def save_restart(db, record, *, finished_at=None, is_new=False):
+def save_restart(db, record, *, finished_at=None, creation_command: CommandEnvelope | None = None):
     values = dict(status=record.status, value_json=record.model_dump(mode="json"))
-    if is_new or record.status == "pending":
+    if creation_command is not None:
+        register_operation(
+            db, operation_id=record.operation_id, project_id=record.plan.binding.project_id, kind="restart",
+            owner_kind="incident", owner_id=record.incident_id, record_id=record.operation_id,
+            command_id=record.command_id, request_digest=creation_command.request_digest,
+            authorization_action=creation_command.action, input_version=record.plan_digest,
+        )
         db.execute(insert(incident_restarts).values(operation_id=record.operation_id, incident_id=record.incident_id,
             binding_id=record.plan.binding.binding_id, created_at=record.created_at, **values))
     else:
@@ -182,7 +189,7 @@ def _get(db, incident_id, operation_id, *, lock=False):
     return RestartOperation.model_validate(value)
 
 
-def _request(db, auth, project_id, incident_id, command_id, revision, services):
+def _request(db, auth, project_id, incident_id, envelope, revision, services):
     plan, now = current_plan(db, project_id, incident_id, revision, auth, services=services)
     rows = incident_restarts.c
     pending = select(rows.operation_id).where(rows.binding_id == plan.binding.binding_id,
@@ -191,8 +198,8 @@ def _request(db, auth, project_id, incident_id, command_id, revision, services):
     if db.scalar(select(pending.exists())):
         raise TaskBoundaryError("restart_environment_busy")
     return save_restart(db, RestartOperation(operation_id="restart-" + uuid4().hex, incident_id=incident_id,
-        command_id=command_id, requested_by=auth.caller.subject_id, created_at=now, status="pending",
-        plan=plan, plan_digest=delivery_digest(plan)))
+        command_id=envelope.command_id, requested_by=auth.caller.subject_id, created_at=now, status="pending",
+        plan=plan, plan_digest=delivery_digest(plan)), creation_command=envelope)
 
 
 def _approve(db, auth, project_id, incident_id, command_id, operation_id, digest):
@@ -223,7 +230,7 @@ def change_restart(engine, actor, project_id, incident_id, key, body, *, operati
         if operation_id:
             value = _approve(db, auth, project_id, incident_id, envelope.command_id, operation_id, body.plan_digest)
         else:
-            value = _request(db, auth, project_id, incident_id, envelope.command_id, body.incident_revision, body.services)
+            value = _request(db, auth, project_id, incident_id, envelope, body.incident_revision, body.services)
         save_result(db, envelope, value, status_code=200 if operation_id else 201, authorization=auth)
         return value
 
@@ -266,7 +273,7 @@ def quick_approve_restart(engine, actor, project_id, incident_id, key, body):
             command_id=envelope.command_id, requested_by=auth.caller.subject_id, created_at=now,
             approval_command_id=envelope.command_id, approved_by=auth.caller.subject_id, approved_at=now,
             status="approved", plan=plan, plan_digest=delivery_digest(plan),
-        ), is_new=True)
+        ), creation_command=envelope)
         save_result(db, envelope, value, status_code=201, authorization=auth)
         return value
 

@@ -17,6 +17,12 @@ class InvestigationRequest(Contract):
     budget: TaskBudget
     model_config_id: SafeIdentifier | None = None
     model_name: SafeIdentifier | None = None
+    max_output_tokens: int | None = Field(default=None, strict=True, ge=1, le=1_000_000)
+
+
+class InvestigationStarted(Contract):
+    incident_id: Identifier
+    run_id: Identifier
 
 
 class DiagnosisReport(Contract):
@@ -29,21 +35,8 @@ class DiagnosisReport(Contract):
     recommendation: Literal["inspect_entry", "request_restart", "request_repair", "inspect"]
 
 
-class InvestigationView(Contract):
-    incident_id: Identifier
-    task_id: Identifier | None
-    budget: TaskBudget | None
-    report: DiagnosisReport
-    run_id: Identifier | None
-    run_state: Literal["queued", "running", "succeeded", "failed", "interrupted"] | None
-    reason_code: Identifier | None
-    agent_summary: str | None
-    agent_requested_action: RequestedAction | None
-    can_start: bool
-
-
 class InvestigationRead(Contract):
-    """故障和环境由调查任务指定。"""
+    """调查只能读取已授权的故障和环境。"""
 
 
 class EvidenceRead(Contract):

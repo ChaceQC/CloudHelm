@@ -26,8 +26,9 @@ from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.deployment_tables import deployment_approvals
 from modules.delivery.remote_store import step_results
 from modules.delivery.target_facts import fresh_target
-from modules.identity.actors import AuthoritativeResource, validate_actor
+from modules.identity.actors import AuthoritativeResource, RecordedCommandActor
 from modules.identity.authorization import authorize_current
+from modules.identity.errors import IdentityError
 from modules.operations.repair_source import register_task_commit
 from modules.projects.deployment_adoption import _check_head
 from modules.projects.deployment_analysis import registered_source
@@ -38,6 +39,7 @@ from modules.sync.tables import event_log
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.p1.delivery_requests import (
     CreateDeploymentReworkRequest,
+    DeliveryCommandBody,
     DeploymentReworkResult,
 )
 from packages.contracts.p1.task_requests import TaskBudget
@@ -56,6 +58,7 @@ _AUTO_FIXABLE_READINESS_CODES = frozenset({
 # 部署执行阶段属于纯基础设施/配额/远端通道问题，不自动触发代码返工。
 _NON_CODE_STEP_FAILURE_CODES = frozenset({
     "remote_registry_access_denied",
+    "remote_archive_store_mismatch",
     "deployment_target_capacity_exceeded",
     "remote_artifact_not_in_plan",
     "remote_artifact_store_unavailable",
@@ -274,8 +277,7 @@ def _inherit_task_policy(
 
 
 def _authorize_rework_project(uow, actor, project_id: str):
-    """同时支持人工会话（AuthenticatedActor）和后台自动流程（RecordedCommandActor）核验项目权限。"""
-    validate_actor(actor)
+    """返工先核对项目权限，创建任务后再按新任务授权绑定输入和启动。"""
     resource = AuthoritativeResource(project_id, "project", project_id)
     decision = authorize_current(uow, actor, resource, "project.manage")
     authorize_current(uow, actor, resource, "resource.read")
@@ -296,22 +298,37 @@ def create_deployment_rework(
     idempotency_key: str,
     trigger: Literal["manual", "auto"] = "manual",
 ) -> DeploymentReworkResult:
-    """检查部署失败原因，从原交付分支的最新提交启动修复。"""
-    # 1. 先检查幂等与权限，按需收集无事务外部检查（HTTPS / 归档）。
+    """检查部署失败原因，从本次部署的源码提交启动修复。"""
+    # 1. 核对来源命令和本次请求，再查同一计划是否已有修复任务。
     with UnitOfWork(agents.control_engine) as uow:
-        _authorize_rework_project(uow, actor, project_id)
+        resource, _ = _authorize_rework_project(uow, actor, project_id)
+        approval_command = uow.connection.scalar(select(deployment_approvals.c.command_id).where(
+            deployment_approvals.c.project_id == project_id,
+            deployment_approvals.c.plan_id == plan_id,
+        ))
+        if trigger == "auto" and (not isinstance(actor, RecordedCommandActor) or actor.command_id != approval_command):
+            raise IdentityError("authorization_binding_mismatch")
+        intent = CommandIntent(
+            request_schema_revision=REWORK_EVENT_SCHEMA, caller=actor.principal,
+            scope=resource.scope, target=resource.target_scope, action="project.manage",
+            expected_resource_revision=0,
+        )
+        body = DeliveryCommandBody(target_id=plan_id, request={"trigger": trigger, **request.model_dump(mode="json")})
+        command = CommandEnvelope(
+            **intent.model_dump(), command_id=uuid4().hex, idempotency_key=idempotency_key,
+            request_digest=request_digest(intent, body),
+        )
+        previous = lock_and_get(uow.connection, command)
+        if previous is not None:
+            return DeploymentReworkResult.model_validate(previous.result)
         existing = existing_rework_for_plan(uow.connection, project_id, plan_id)
         if existing is not None:
             return existing
         plan_obj = read_object(uow.connection, project_id, "plan", plan_id)
         release_obj = read_object(uow.connection, project_id, "release", plan_obj.value.release_id)
-        approval_exists = uow.connection.scalar(select(deployment_approvals.c.plan_id).where(
-            deployment_approvals.c.project_id == project_id,
-            deployment_approvals.c.plan_id == plan_id,
-        )) is not None
 
     delivery_checks = ()
-    if not approval_exists and trigger == "manual" and os.environ.get("CLOUDHELM_REMOTE_PORT"):
+    if approval_command is None and trigger == "manual" and os.environ.get("CLOUDHELM_REMOTE_PORT"):
         with UnitOfWork(agents.control_engine) as uow:
             delivery_checks = inspect_delivery(
                 release_obj.value,
@@ -336,7 +353,6 @@ def create_deployment_rework(
             has_active_task = uow.connection.scalar(select(tasks.c.task_id).where(
                 tasks.c.project_id == project_id,
                 tasks.c.deleted_at.is_(None),
-                tasks.c.is_internal.is_(False),
                 tasks.c.state.in_(("draft", "active", "paused")),
             ).limit(1)) is not None
             if has_active_task:
@@ -365,23 +381,9 @@ def create_deployment_rework(
     checks = project_checks(descriptor)
     title, goal, summary = _build_rework_task_text(diag, request.reason)
 
-    # 4. 在单一事务内登记提交引用、创建并启动修复任务、保存命令与事件。
+    # 3. 在单一事务内登记提交引用、创建并启动修复任务、保存命令与事件。
     with UnitOfWork(agents.engine) as uow:
-        resource, decision = _authorize_rework_project(uow, actor, project_id)
-        intent = CommandIntent(
-            request_schema_revision=REWORK_EVENT_SCHEMA,
-            caller=actor.principal,
-            scope=resource.scope,
-            target=resource.target_scope,
-            action="project.manage",
-            expected_resource_revision=0,
-        )
-        command = CommandEnvelope(
-            **intent.model_dump(),
-            command_id="deploy-rework-" + uuid4().hex,
-            idempotency_key=idempotency_key,
-            request_digest=request_digest(intent, request),
-        )
+        _, decision = _authorize_rework_project(uow, actor, project_id)
         previous = lock_and_get(uow.connection, command)
         if previous is not None:
             return DeploymentReworkResult.model_validate(previous.result)

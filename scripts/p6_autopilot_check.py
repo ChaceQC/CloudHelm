@@ -154,7 +154,7 @@ class EndToEndRouter(FastDevRouter):
 
 def _configurable_final_verification(
     fail_budget_by_task: dict[str, int],
-    pools, actor, task_id, build_operation_id, entry_id, run_id, *, project_actor, engineering, progress=None,
+    pools, actor, task_id, build_operation_id, entry_id, run_id, *, operation_id, project_actor, engineering, progress=None,
 ):
     """Real candidate fixing + VerificationApplication.finalize with optional per-task injected failure."""
     _ = engineering, progress
@@ -260,7 +260,7 @@ def _configurable_final_verification(
 
 
 def _hdr(token: str, key: str | None = None) -> dict[str, str]:
-    out = {"Authorization": f"Bearer {token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r30"}
+    out = {"Authorization": f"Bearer {token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r31"}
     if key:
         out["Idempotency-Key"] = key
     return out
@@ -831,6 +831,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
                         ).json()).get("run_state") == "succeeded" else None),
                         label="s4_auto_operator_investigation",
                     )
+                    assert inv1["run"]["incident_id"] == inc1_id and "task_id" not in inv1
                     assert inv1["reason_code"] == "agent_diagnosis_ready"
                     assert inv1["agent_requested_action"] == "request_restart"
 

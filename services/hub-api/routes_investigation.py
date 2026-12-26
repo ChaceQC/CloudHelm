@@ -4,8 +4,8 @@ from fastapi import APIRouter, Depends, Request
 
 from modules.operations.investigation import investigation_view, start_investigation
 from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.investigation import InvestigationRequest, InvestigationView
-from packages.contracts.p2.task_agent import TaskAgentCommandResult
+from packages.contracts.p1.investigation import InvestigationRequest, InvestigationStarted
+from packages.contracts.p2.investigation import InvestigationView
 from .auth import get_runtime
 from .requests import strict_body
 from .routes_resources import ControlActor, IdempotencyKey, NormalActor
@@ -18,7 +18,7 @@ def investigation(request: Request, project_id: Identifier, incident_id: Identif
     return investigation_view(get_runtime(request).pools.control, actor, project_id, incident_id)
 
 
-@router.post("/investigation", response_model=TaskAgentCommandResult, name="operations.start_investigation",
+@router.post("/investigation", response_model=InvestigationStarted, name="operations.start_investigation",
              status_code=202)
 def start(request: Request, project_id: Identifier, incident_id: Identifier, actor: NormalActor,
           idempotency_key: IdempotencyKey, body: InvestigationRequest = Depends(strict_body(InvestigationRequest))):

@@ -271,10 +271,11 @@ def deployment_view(connection, project_id, plan_id, *, display_names: Mapping[s
             except TaskBoundaryError:
                 continue
             recoverable.append(release_id)
-    node_runner_id = connection.scalar(select(releases.c.value_json["node_runner_id"].astext).where(
-        releases.c.project_id == project_id, releases.c.release_id == plan.value.release_id))
+    node_runner_id, archive_store_id = connection.execute(select(
+        releases.c.value_json["node_runner_id"].astext, releases.c.value_json["archive_store_id"].astext,
+    ).where(releases.c.project_id == project_id, releases.c.release_id == plan.value.release_id)).one()
     return DeploymentView(plan=plan, approval=approval, operation_id=operation_id, status=status,
-        node_runner_id=node_runner_id,
+        node_runner_id=node_runner_id, archive_store_id=archive_store_id,
         observed_state=observation.state if observation else None, observed_at=observation.observed_at if observation else None,
         observed_state_digest=delivery_digest(observation.state) if observation else None,
         recovery_release_ids=tuple(recoverable),

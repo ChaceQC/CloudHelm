@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import stat
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -91,7 +91,7 @@ class EngineeringRegistry:
             raise EngineeringRegistryError("engineering_registration_required")
         self.registration = registration
         self._active = ContextVar("cloudhelm_engineering_storage", default=None)
-        self.endpoint_context = None
+        self.endpoint_context = nullcontext
 
     def admit(self, requested_bytes: int):
         return self._storage(requested_bytes, build_pin=False)

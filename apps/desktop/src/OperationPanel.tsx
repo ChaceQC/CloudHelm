@@ -1,31 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import { codeOf, sessionChanged } from "./api";
 import { IconRefresh, IconSearch } from "./components/Icons";
+import { KIND_LABELS, OperationSummary } from "./components/OperationSummary";
 import { PlanObservation } from "./components/PlanObservation";
 import { PlanStepperSection } from "./components/PlanReviewSections";
 import {
-  Callout, EmptyState, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText,
+  Callout, EmptyState, ErrorNotice, JsonDrawer, StatusBadge, TimeText,
 } from "./components/Primitives";
 import { shortenId } from "./lib/format";
 import type { AppNavigation, OperationJumpTarget } from "./lib/navigation";
 import { useScopedQuery } from "./lib/useScopedQuery";
 import type {
-  Deployment, ProjectOperationDetailView, ProjectOperationKind, ProjectOperationListView,
+  Deployment, ProjectOperationDetailView, ProjectOperationListView,
 } from "./types";
 import type { Hub } from "./useHub";
-
-const KIND_LABELS: Record<ProjectOperationKind, string> = {
-  build: "构建",
-  workspace: "工作区",
-  development: "开发环境",
-  source: "源码导入",
-  deployment: "部署",
-  source_push: "代码推送",
-  github_actions: "GitHub Actions",
-  restart: "服务重启",
-  backup: "数据备份",
-  restore: "数据还原",
-};
 
 export function OperationPanel({
   hub,
@@ -38,7 +26,7 @@ export function OperationPanel({
   nav: AppNavigation;
 }) {
   const projectId = hub.snapshot?.project.project_id ?? "";
-  const canQuery = Boolean(hub.snapshot?.available_actions.includes("operation.query"));
+  const canQuery = hub.can("resource.read") && hub.can("operation.query");
 
   const [operationId, setOperationId] = useState("");
   const [kindFilter, setKindFilter] = useState<string>("all");
@@ -61,7 +49,8 @@ export function OperationPanel({
 
   const executeLookup = (rawId: string) => {
     const cleanOp = rawId.trim();
-    if (!projectId || !cleanOp) return;
+    if (!canQuery || !projectId || !cleanOp) return;
+    setResult(null);
     setError("");
     setLoading(true);
     void hub.query<ProjectOperationDetailView>(
@@ -161,35 +150,13 @@ export function OperationPanel({
                 </Callout>
               )}
 
-              {result.summary.summary && (
-                <p className="ch-muted" style={{ margin: 0 }}>{result.summary.summary}</p>
-              )}
-
-              <KeyValueGrid
-                items={[
-                  { label: "操作 ID", value: <IdChip value={result.summary.operation_id} /> },
-                  ...(result.summary.object_id ? [{
-                    label: "关联对象",
-                    value: result.summary.object_name
-                      ? <span>{result.summary.object_name} <IdChip value={result.summary.object_id} /></span>
-                      : <IdChip value={result.summary.object_id} />,
-                  }] : []),
-                  ...(result.summary.task_id ? [{
-                    label: "关联任务",
-                    value: <IdChip value={result.summary.task_id} onClick={() => nav.openTask(result.summary.task_id!)} />,
-                  }] : []),
-                  ...(result.summary.action ? [{ label: "动作", value: <span className="ch-code-inline">{result.summary.action}</span> }] : []),
-                  ...(result.summary.code ? [{ label: "结果码", value: <span className="ch-code-inline">{result.summary.code}</span> }] : []),
-                  { label: "创建时间", value: <TimeText value={result.summary.created_at} /> },
-                  ...(result.summary.updated_at ? [{ label: "更新时间", value: <TimeText value={result.summary.updated_at} /> }] : []),
-                ]}
-              />
+              <OperationSummary item={result.summary} openTask={nav.openTask} />
 
               {result.summary.kind === "deployment" && Boolean(result.detail?.plan) && (
                 <>
                   <PlanObservation deployment={result.detail as Deployment} nav={nav} />
                   <PlanStepperSection deployment={result.detail as Deployment} />
-                  {result.summary.object_id?.startsWith("plan-") && (
+                  {result.summary.object_id && (
                     <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openPlan(result.summary.object_id!)}>
                       打开部署计划抽屉
                     </button>
@@ -214,15 +181,7 @@ export function OperationPanel({
             </button>
           </div>
           <div className="ch-filter-chips">
-            {([
-              ["all", "全部"],
-              ["build", "构建"],
-              ["deployment", "部署"],
-              ["workspace", "工作区"],
-              ["source", "源码"],
-              ["backup", "备份"],
-              ["restart", "重启"],
-            ] as const).map(([k, label]) => (
+            {Object.entries({ all: "全部", ...KIND_LABELS }).map(([k, label]) => (
               <button
                 key={k}
                 type="button"

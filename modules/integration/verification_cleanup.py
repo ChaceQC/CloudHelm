@@ -3,6 +3,7 @@
 from sqlalchemy import and_, or_, select
 
 from modules.collaboration.fact_reads import bounded_rows
+from modules.execution.operation_index import engineering_operations
 from modules.execution.tables import resource_reservations
 from modules.sandboxes.cleanup import SandboxOperation, release_pending
 from modules.sync.tables import event_log
@@ -19,12 +20,15 @@ def latest_final_checks(*filters):
 
 
 def pending_verification_operations(connection, task_id):
-    checks = latest_final_checks(event_log.c.payload["task_id"].astext == task_id)
+    op = engineering_operations.c
+    checks = latest_final_checks(event_log.c.command_id.in_(select(op.record_id).where(
+        op.kind == "final_check", op.owner_kind == "task", op.owner_id == task_id,
+    )))
     run = checks.c.payload
     resource = resource_reservations.c
-    rows = select(run).select_from(checks.outerjoin(resource_reservations, and_(
-        resource.task_id == task_id, resource.reservation_id == run["reservation_id"].astext,
-    ))).where(or_(
+    rows = select(run).select_from(checks.outerjoin(
+        resource_reservations, resource.reservation_id == run["reservation_id"].astext,
+    )).where(or_(
         run["state"].astext.in_(("queued", "running")),
         and_(run["state"].astext == "unknown", run["stage"].astext == "cleanup"),
         and_(resource.reservation_id.is_not(None), release_pending()),
@@ -34,7 +38,7 @@ def pending_verification_operations(connection, task_id):
         check = ProductCheck.model_validate(row["payload"])
         cleaning = check.stage in {"cleaning", "cleanup"} or check.state not in {"queued", "running"}
         pending.append(SandboxOperation(
-            operation_ref=EngineeringRef(kind="operation", object_id="candidate-verification-" + check.command_id,
+            operation_ref=EngineeringRef(kind="operation", object_id=check.operation_id,
                                          revision="p2-verification-r1", authority="integration"),
             owner_kind="task", owner_id=task_id, affects_completion=True,
             closure="stop_requested" if cleaning else "running",

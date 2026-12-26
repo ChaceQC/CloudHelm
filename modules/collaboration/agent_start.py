@@ -19,7 +19,6 @@ from modules.collaboration.lifecycle_commands import ready_initial_work_item
 from modules.collaboration.records import validate_declaration_references
 from modules.collaboration.tables import task_wait_conditions, work_items
 from modules.identity.actors import validate_actor
-from modules.operations.investigation_tables import incident_investigations
 from modules.projects.tables import projects
 from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
@@ -175,9 +174,6 @@ def start_work_item_run(
                 return AutopilotOutcome("waiting_user", "auto_continue_limit_reached")
         pending = False
         if initial:
-            if uow.connection.scalar(select(incident_investigations.c.incident_id).where(
-                    incident_investigations.c.task_id == ctx.subject_id).limit(1)) is not None:
-                return AutopilotOutcome("failed", "task_not_autopilot_eligible")
             if uow.connection.scalar(select(agent_sessions.c.session_id).where(
                     agent_sessions.c.task_id == ctx.subject_id, agent_sessions.c.deleted_at.is_(None),
             ).limit(1)) is not None:

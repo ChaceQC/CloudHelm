@@ -63,7 +63,7 @@ const DELIVERY_AGGREGATE_KINDS = new Set([
   "artifact_runtime", "maintenance", "environment_backup", "environment_restore", "probe-policy",
 ]);
 const INCIDENT_AGGREGATE_KINDS = new Set([
-  "incident", "incident_repair", "incident_restart",
+  "incident", "incident_investigation", "incident_repair", "incident_restart",
   "emergency_budget", "emergency_priority", "probe-policy",
 ]);
 const PROJECT_AGGREGATE_KINDS = new Set(["project", "project_source", "deployment_analysis"]);

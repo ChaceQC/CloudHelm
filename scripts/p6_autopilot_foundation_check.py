@@ -69,7 +69,7 @@ def _issue_actor(maintenance: IdentityMaintenance, control_engine, runtime_dir: 
 
 def _create_bound_task(
     hub, actor, *, project_revision: int, inputs, key: str,
-    collaboration_mode: str = "single", is_internal: bool = False,
+    collaboration_mode: str = "single",
 ):
     with UnitOfWork(hub.api.normal) as uow:
         created = create_task(
@@ -80,7 +80,6 @@ def _create_bound_task(
                 collaboration_mode=collaboration_mode,
             ),
             f"{key}-create",
-            is_internal=is_internal,
         )
         assert created.status_code == 201, created.body.code
         bound = bind_initial_input_in_uow(
@@ -124,11 +123,11 @@ def _check_project_automation(hub, owner_token: str, outsider_token: str):
     client = TestClient(app)
     owner_headers = {
         "Authorization": f"Bearer {owner_token}",
-        "X-CloudHelm-Api-Schema": "p1-hub-api-r30",
+        "X-CloudHelm-Api-Schema": "p1-hub-api-r31",
     }
     outsider_headers = {
         "Authorization": f"Bearer {outsider_token}",
-        "X-CloudHelm-Api-Schema": "p1-hub-api-r30",
+        "X-CloudHelm-Api-Schema": "p1-hub-api-r31",
     }
     try:
         resp = client.get(f"/api/projects/{PROJECT}/automation-settings", headers=owner_headers)
@@ -343,23 +342,16 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
                     budget=TaskBudget(amount="10", currency="USD"),
                 )
 
-            # 1. Task fields, internal filtering, and stage / attention derivation.
+            # 项目快照中应当只有实际创建的开发任务。
             multi_bound = _create_bound_task(
                 hub, hub.actor, project_revision=project_rev, inputs=inputs,
                 key="task-multi", collaboration_mode="multi",
             )
-            internal_bound = _create_bound_task(
-                hub, hub.actor, project_revision=project_rev, inputs=inputs,
-                key="task-internal", collaboration_mode="single", is_internal=True,
-            )
             sync = SyncApplication(hub.api.control, "p6-sync-epoch")
             snap = sync.snapshot(hub.actor, PROJECT)
             snap_ids = {item.task_id for item in snap.tasks}
-            assert multi_bound.task_id in snap_ids and internal_bound.task_id not in snap_ids, snap_ids
+            assert snap_ids == {multi_bound.task_id}, snap_ids
             assert snap.project.automation.default_budget_amount == "25.5"
-
-            internal_view = hub.tasks.query(hub.actor, internal_bound.task_id)
-            assert internal_view.is_internal is True and internal_view.stage == "starting"
 
             multi_draft_view = hub.tasks.query(hub.actor, multi_bound.task_id)
             assert multi_draft_view.collaboration_mode == "multi" and multi_draft_view.stage == "starting"
@@ -592,7 +584,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
             assert not blocked_calls, blocked_calls
             return {
                 "project_automation_crud": True,
-                "internal_task_filtered_in_snapshot": True,
+                "snapshot_matches_development_tasks": True,
                 "task_stage_and_attention": True,
                 "dbos_workflow_inventory_compatible": True,
                 "dbos_real_enqueue_and_single_execution": True,

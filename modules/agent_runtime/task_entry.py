@@ -1,4 +1,4 @@
-"""Task commands assemble current context and join the existing Run transaction."""
+"""开发、部署分析和调查命令在各自的事务内登记会话与 Run。"""
 
 from hashlib import sha256
 
@@ -26,16 +26,17 @@ from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.p0.core_contracts import RuntimeInput
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p1.workspace_requests import CreateWorkspaceRequest
-from packages.contracts.p2.runtime import ContextPackage, RunPolicy, RuntimeStartRequest
-from packages.contracts.p2.task_agent import TaskAgentCommandResult
+from packages.contracts.p2.runtime import ContextPackage, ReadonlyRuntimeInput, RunPolicy, RuntimeStartRequest
+from packages.contracts.p2.task_agent import AgentRunEventPayload, TaskAgentCommandResult
 from packages.contracts.p2.tool_protocol import (
     DEPLOYMENT_TOOL_PROTOCOL_REVISION,
     NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION,
-    NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOLS, OPERATOR_TOOL_PROTOCOL_REVISION,
+    NAMED_FULL_TOOL_PROTOCOL_REVISION, OPERATOR_TOOL_PROTOCOL_REVISION,
 )
-from .admission import check_new_run_budget
+from .admission import check_new_run_budget, check_readonly_budget
 from .model_config_store import load_binding_for_policy, resolve_effective_run_options, resolve_selection_in_uow
 from .registration import active_work_item_run, enqueue_prepared_run_in_uow, lock_run_work_item, read_agent_workspace
+from .readonly import readonly_owner
 from .source_context import safe_context_text
 from .tables import agent_runs, agent_sessions
 from .task_run_detail import query_agent_run_in_uow
@@ -59,7 +60,7 @@ class TaskAgentApplication:
             return start_agent_in_uow(access, request, idempotency_key, self, manual=True)
 
     def queue_run_in_uow(self, context, request):
-        """调查、开发和协调共用同一套运行检查、命令记录与工作流队列。"""
+        """开发和协调共用工作项的运行检查、命令记录与工作流队列。"""
         uow, envelope = context.uow, context.envelope
         runtime_request = _prepare_runtime(context, request,
             engineering_registration=self.engineering_registration, preview_installation=self.preview_installation)
@@ -74,6 +75,30 @@ class TaskAgentApplication:
             aggregate_kind="task", aggregate_id=incoming.task_id, aggregate_version=context.task["version"],
             event_type="task.agent_run_queued", schema_version="p2-task-agent-event-r1", payload=result)
         return result
+
+    def queue_readonly_run_in_uow(self, uow, command_id, body, *, analysis_id=None, incident_id=None):
+        """业务命令和分析或调查记录已写入，复用调用方的事务。"""
+        session_id, run_id = "agent-session-" + command_id, "agent-run-" + command_id
+        incoming = ReadonlyRuntimeInput(analysis_id=analysis_id, incident_id=incident_id,
+            session_id=session_id, run_id=run_id,
+            committed_history=EngineeringRef(kind="history", object_id=session_id, revision="0",
+                digest="sha256:" + sha256(b"[]").hexdigest(), digest_algorithm="sha256"))
+        _, context = readonly_owner(uow, command_id, incoming)
+        if incident_id and uow.connection.scalar(select(agent_runs.c.run_id).join(agent_sessions).where(
+            agent_sessions.c.incident_id == incident_id, agent_runs.c.state.in_(("queued", "running")),
+        ).limit(1)):
+            raise TaskBoundaryError("agent_session_has_active_run")
+        role = "deployment_planner" if analysis_id else "operator"
+        policy, binding = _new_policy(uow.connection, context.project_id, body, role)
+        request = RuntimeStartRequest(runtime_input=incoming, context=context, policy=policy)
+        check_readonly_budget(uow.connection, request, binding=binding, body_bytes=0)
+        enqueue_prepared_run_in_uow(uow, self.client, command_id, request, new_session=True)
+        append_event(uow.connection, command_id=command_id, project_id=context.project_id,
+            aggregate_kind="agent_run", aggregate_id=run_id, aggregate_version=0,
+            event_id="agent-run-queued-" + run_id, event_type="agent_run.queued",
+            schema_version="p2-agent-run-event-r1", payload=AgentRunEventPayload(
+                run_id=run_id, session_id=session_id, **request.owner_ids, state="queued"))
+        return run_id
 
     def cancel_run(self, actor, task_id, run_id, request, *, idempotency_key):
         from .specialist_entry import cancel_agent_run
@@ -208,9 +233,7 @@ def _prepare_runtime(context, request, *, engineering_registration, preview_inst
         raise TaskBoundaryError("agent_work_item_has_active_run")
     if has_open_agent_wait(uow.connection, task["task_id"], request.work_item_id):
         raise TaskBoundaryError("agent_operation_waiting")
-    # 调查入口已在检查幂等键前核对查询权限，重发同一请求也需要该权限。
-    if request.role != "operator":
-        authorize_current(uow, context.actor, task_resource(task), "operation.query")
+    authorize_current(uow, context.actor, task_resource(task), "operation.query")
     inputs = read_work_item_run_inputs(uow.connection, task, item, role=request.role)
     write_access = None
     if request.role == "developer":
@@ -223,8 +246,6 @@ def _prepare_runtime(context, request, *, engineering_registration, preview_inst
                          item=item, assignment=inputs.requirements.assignment, binding=binding)
     if write_access is None:
         permission_scopes = ("task.command", "resource.read", "operation.query")
-        if request.role == "operator":
-            permission_scopes += ("incident.respond",)
         workspace = None
         work_item_revision = item["revision"]
         update_task(context)
@@ -302,17 +323,19 @@ def _session_for_run(context, request, *, declaration):
         return session["session_id"], session["version"], session["history_key"], policy, tools, binding
     if request.expected_session_version != 0:
         raise TaskBoundaryError("agent_initial_policy_required", status_code=422)
+    policy, binding = _new_policy(uow.connection, task["project_id"], request, request.role)
+    tools = filter_protocol_tools_in_uow(uow.connection, task, policy.tool_protocol_revision, declaration=declaration)
+    return "agent-session-" + context.envelope.command_id, 0, "sha256:" + sha256(b"[]").hexdigest(), policy, tools, binding
+
+
+def _new_policy(connection, project_id, request, role):
     binding = resolve_selection_in_uow(
-        uow.connection,
-        task["project_id"],
+        connection,
+        project_id,
         model_config_id=request.model_config_id,
         model_name=request.model_name,
     )
-    resolved_max_output = (
-        binding.model.max_output_tokens
-        if request.max_output_tokens is None
-        else request.max_output_tokens
-    )
+    resolved_max_output = request.max_output_tokens or binding.model.max_output_tokens
     if resolved_max_output > binding.model.max_output_tokens:
         raise TaskBoundaryError("agent_model_output_limit_exceeded", status_code=422)
     secret_ref = (
@@ -327,14 +350,14 @@ def _session_for_run(context, request, *, declaration):
     )
     effective_effort, effective_tier = resolve_effective_run_options(
         binding,
-        reasoning_effort=request.reasoning_effort,
-        service_tier=request.service_tier,
+        reasoning_effort=getattr(request, "reasoning_effort", None),
+        service_tier=getattr(request, "service_tier", None),
     )
-    if request.role == "deployment_planner":
+    if role == "deployment_planner":
         epoch_id, protocol = "agent-deployment-r1", DEPLOYMENT_TOOL_PROTOCOL_REVISION
-    elif request.role == "coordinator":
+    elif role == "coordinator":
         epoch_id, protocol = "agent-coordinator-r2", NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION
-    elif request.role == "operator":
+    elif role == "operator":
         epoch_id, protocol = "agent-operator-r1", OPERATOR_TOOL_PROTOCOL_REVISION
     else:
         epoch_id, protocol = "agent-development-r2", NAMED_FULL_TOOL_PROTOCOL_REVISION
@@ -346,9 +369,8 @@ def _session_for_run(context, request, *, declaration):
         reasoning_effort=effective_effort,
         service_tier=effective_tier,
         epoch_id=epoch_id,
-        role=request.role,
+        role=role,
         tool_protocol_revision=protocol,
         max_output_tokens=resolved_max_output,
     )
-    tools = filter_protocol_tools_in_uow(uow.connection, task, protocol, declaration=declaration)
-    return "agent-session-" + context.envelope.command_id, 0, "sha256:" + sha256(b"[]").hexdigest(), policy, tools, binding
+    return policy, binding

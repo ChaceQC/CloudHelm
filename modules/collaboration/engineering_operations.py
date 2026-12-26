@@ -62,7 +62,7 @@ def enqueue_cancellation_if_ready(uow, client, task):
 
 
 def read_engineering_operation_blockers(connection, task_id):
-    """Accepted/unknown physical work blocks completion and cancellation alike."""
+    """调用方已锁住任务。工程操作按控制者查未结束的写入，来源任务不参与停止判断。"""
     # Domain readers import Task mechanics; resolve them after module import.
     from modules.delivery.queries import pending_build_operations
     from modules.sandboxes.development_queries import pending_development_operations
@@ -72,10 +72,9 @@ def read_engineering_operation_blockers(connection, task_id):
     from modules.integration.verification_cleanup import pending_verification_operations
 
     require_transaction(connection)
-    workspace = pending_workspace_operations(connection, task_id)
-    builds = pending_build_operations(connection, task_id)
-    development = pending_development_operations(connection, task_id)
     return merge_operation_facts(
-        workspace, builds, development, pending_handoffs(connection, task_id), pending_merges(connection, task_id),
+        pending_workspace_operations(connection, task_id), pending_build_operations(connection, task_id),
+        pending_development_operations(connection, task_id),
+        pending_handoffs(connection, task_id), pending_merges(connection, task_id),
         pending_preview_operations(connection, task_id), pending_verification_operations(connection, task_id),
     )

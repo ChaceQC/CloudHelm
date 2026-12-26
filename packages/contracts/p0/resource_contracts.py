@@ -189,16 +189,24 @@ class ReleaseProjection(Contract):
     transferred_retained_bytes: Quantity = 0
 
 
-def validate_admission(
-    pool: HostResourcePool, allocations: tuple[ResourceAllocation, ...],
-    request: ResourceRequest, retained: tuple[DiskRetentionTransfer, ...] = (),
-    pending_adjustments: tuple[PendingAdjustmentAccounting, ...] = (),
-) -> None:
-    """Validate supplied snapshots, not authorization, evidence authenticity or atomicity."""
+def verified_host_capacity(pool: HostResourcePool) -> ResourceVector:
     if (pool.measured_allocatable_capacity is None or pool.unknown_occupancy_upper_bound is None
             or not all((pool.host_identity_evidence_ref, pool.capacity_evidence_ref,
                         pool.group_limits_evidence_ref))):
         raise ValueError("resource_environment_or_unknown_occupancy_unverified")
+    return ResourceVector(**{k: min(getattr(pool.configured_budget, k),
+                                     getattr(pool.measured_allocatable_capacity, k))
+                             for k in ResourceVector.model_fields})
+
+
+def validate_admission(
+    pool: HostResourcePool, allocations: tuple[ResourceAllocation, ...],
+    request: ResourceRequest, retained: tuple[DiskRetentionTransfer, ...] = (),
+    pending_adjustments: tuple[PendingAdjustmentAccounting, ...] = (),
+    *, deployed: ResourceVector = ResourceVector(),
+) -> None:
+    """Validate supplied snapshots, not authorization, evidence authenticity or atomicity."""
+    capacity = verified_host_capacity(pool)
     identities = [request.identity, *(a.identity for a in allocations), *(r.identity for r in retained)]
     if any(i.host_resource_pool_id != pool.host_resource_pool_id
            or i.executor_instance_id not in pool.executor_instance_ids for i in identities):
@@ -230,12 +238,9 @@ def validate_admission(
             r.identity.reservation_id == allocation.identity.reservation_id for r in retained
         ):
             raise ValueError("full_disk_transfer_cannot_also_charge_source_allocation")
-    capacity = ResourceVector(**{k: min(getattr(pool.configured_budget, k),
-                                       getattr(pool.measured_allocatable_capacity, k))
-                                 for k in ResourceVector.model_fields})
     charged = vector_sum((*(a.accounted_vector for a in allocations),
                           ResourceVector(disk_bytes=sum(r.retained_bytes for r in retained)),
-                          pool.unknown_occupancy_upper_bound, request.accounted_vector))
+                          pool.unknown_occupancy_upper_bound, deployed, request.accounted_vector))
     if not _within(charged, capacity):
         raise ValueError("shared_host_capacity_exceeded")
 

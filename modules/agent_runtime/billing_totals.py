@@ -1,8 +1,45 @@
-"""任务、工作项、Run 和应急预算按每次请求的最新结算记录汇总。"""
+"""按任务、工作项、分析或故障追溯每次请求的最新费用。"""
+
+from decimal import Decimal
 
 from sqlalchemy import Select, Subquery, case, func, select, true
 
+from packages.contracts.p0.identity_contracts import canonical_decimal
+from packages.contracts.p2.task_agent import TaskAgentBudgetSummary
 from .billing_tables import agent_model_request_results
+from .tables import agent_model_requests, agent_runs, agent_sessions
+
+
+def readonly_totals(connection, analysis_id, incident_id, currency):
+    owner = (agent_sessions.c.analysis_id == analysis_id if analysis_id
+             else agent_sessions.c.incident_id == incident_id)
+    requests = select(
+        agent_model_requests.c.request_record_id, agent_model_requests.c.reserved_cost,
+    ).select_from(agent_model_requests.join(agent_runs).join(agent_sessions)).where(owner).subquery()
+    return connection.execute(fee_totals(requests, currency)).one()
+
+
+def amount(value: Decimal) -> str:
+    return canonical_decimal(format(value, "f"))
+
+
+def budget_summary(row, currency, limit, *, task_remaining=None):
+    used = row.effective_budget_cost if row else Decimal(0)
+    calculated = row.known_calculated_cost if row else None
+    billed = row.known_billed_cost if row else None
+    remaining = task_remaining
+    if limit is not None:
+        limit = Decimal(limit)
+        available = max(Decimal(0), limit - used)
+        remaining = min(available, task_remaining) if task_remaining is not None else available
+
+    return TaskAgentBudgetSummary(
+        currency=currency, budget_limit=amount(limit) if limit is not None else None, effective_budget_cost=amount(used),
+        known_calculated_cost=amount(calculated) if calculated is not None else None,
+        known_billed_cost=amount(billed) if billed is not None else None,
+        remaining_budget=amount(remaining), unknown_request_count=row.unknown_request_count if row else 0,
+        unknown_reserved_cost=amount(row.unknown_reserved_cost) if row else "0",
+    )
 
 
 def fee_totals(requests: Subquery, currency) -> Select:

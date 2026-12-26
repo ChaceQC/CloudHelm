@@ -11,6 +11,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.tables import tasks
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.tables import build_runs
+from modules.execution.operation_index import engineering_operations
 from modules.execution.tables import resource_reservations
 from modules.identity.tables import project_policies, role_bindings
 from modules.integration.merge_options import eligible_build_operation_ids, eligible_report_ids
@@ -114,10 +115,11 @@ def build_deadline(db, record):
 
 
 def _occupants(db, project_id, can_stop):
-    r = resource_reservations.c
-    rows = db.execute(select(r.host_resource_pool_id, r.task_id, r.operation_id, r.allocation_json, r.request_json,
-        tasks.c.project_id, tasks.c.cancel_requested_at, build_runs.c.build_run_id)
-        .join(tasks, tasks.c.task_id == r.task_id).outerjoin(build_runs, build_runs.c.operation_id == r.operation_id)
+    r, op = resource_reservations.c, engineering_operations.c
+    rows = db.execute(select(r.host_resource_pool_id, op.task_id, r.operation_id, r.allocation_json, r.request_json,
+        op.project_id, op.owner_kind, tasks.c.cancel_requested_at, build_runs.c.build_run_id)
+        .select_from(resource_reservations.join(engineering_operations))
+        .outerjoin(tasks, tasks.c.task_id == op.task_id).outerjoin(build_runs, build_runs.c.operation_id == r.operation_id)
         .where(r.allocation_json["state"].astext != "released",
                r.allocation_json["accounted_vector"]["heavy_slots"].as_integer() > 0))
     for row in rows:
@@ -126,7 +128,7 @@ def _occupants(db, project_id, can_stop):
         option = "wait"
         if state in ("releasing", "orphaned"):
             option = "reconcile"
-        elif local and can_stop and row.build_run_id and not row.cancel_requested_at:
+        elif local and can_stop and row.owner_kind == "task" and row.build_run_id and not row.cancel_requested_at:
             option = "request_stop"
         yield HeavyOccupant(pool_id=row.host_resource_pool_id, task_id=row.task_id if local else None,
             operation_id=row.operation_id if local else None, state=state, expires_at=row.request_json["expires_at_utc"],

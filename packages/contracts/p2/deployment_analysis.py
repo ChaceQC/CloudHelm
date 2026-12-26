@@ -12,7 +12,7 @@ from packages.contracts.p1.task_requests import PublicGoal, PublicTitle, TaskBud
 from packages.contracts.p1.workspace_git import workspace_path
 from packages.contracts.p2.deployment import Path, VerifiedDeploymentHandoff
 from packages.contracts.p2.model_usage import SafeIdentifier
-from packages.contracts.p2.task_agent import TaskAgentRunDetail
+from packages.contracts.p2.task_agent import ReadonlyAgentRunDetail
 
 Decision = Literal["record_source", "create_work_item"]
 
@@ -84,7 +84,6 @@ class DeploymentAdoption(Contract):
 
 class AnalysisStarted(Contract):
     analysis_id: Identifier
-    task_id: Identifier
     run_id: Identifier
     binding_id: Identifier | None = None
     result_id: Identifier | None = None
@@ -96,6 +95,7 @@ class AnalysisSummary(AnalysisStarted):
     reason: str
     created_at: UtcTimestamp
     state: str
+    cancel_requested_at: UtcTimestamp | None
 
 
 class AnalysisList(Contract):
@@ -104,12 +104,7 @@ class AnalysisList(Contract):
 
 
 class AnalysisDetail(AnalysisSummary):
-    run: TaskAgentRunDetail
-    task_state: str
-    version: Revision
-    control_revision: Revision
-    input_validity_revision: Revision
-    completion_report_id: Identifier | None
+    run: ReadonlyAgentRunDetail
     handoff: VerifiedDeploymentHandoff | None
     adoption: DeploymentAdoption | None
     budget: TaskBudget

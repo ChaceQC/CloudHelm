@@ -14,13 +14,12 @@ from modules.collaboration.tables import task_wait_conditions, work_items
 from modules.identity.actors import Actor
 from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.workspaces.tables import current_workspaces as workspaces
-from packages.contracts.p0.identity_contracts import canonical_decimal
 from packages.contracts.p1.task_requests import TaskBudget
 from packages.contracts.p2.task_agent import (
     TaskAgentBudgetSummary, TaskAgentFeeSummary, TaskAgentPolicySummary, TaskAgentRunSummary, TaskAgentSessionSummary,
     TaskAgentSummary, TaskAgentWait, TaskAgentWorkItemSummary,
 )
-from .billing_totals import fee_totals
+from .billing_totals import amount, budget_summary, fee_totals
 from .model_config_store import load_binding_for_policy
 from .operation_tables import agent_operation_waits
 from .source_context import safe_context_text
@@ -32,10 +31,6 @@ _SESSION_LIMIT = 8
 _RUN_LIMIT = 8
 _WORK_ITEM_LIMIT = 32
 _WAIT_LIMIT = 8
-
-
-def _amount(value: Decimal) -> str:
-    return canonical_decimal(format(value, "f"))
 
 
 def _read_sessions(
@@ -149,25 +144,10 @@ def _read_budgets(
         (func.grouping(item) == 1) | item.in_(list(limits)),
     )
     by_item = {row.work_item_id: row for row in connection.execute(totals)}
-    task_remaining = max(Decimal(0), Decimal(budget.amount) - by_item[None].effective_budget_cost)
-
-    def summary(item_id: str | None, limit: str | None) -> TaskAgentBudgetSummary:
-        row = by_item.get(item_id)
-        used = row.effective_budget_cost if row else Decimal(0)
-        calculated = row.known_calculated_cost if row else None
-        billed = row.known_billed_cost if row else None
-        remaining = task_remaining
-        if item_id is not None and limit is not None:
-            remaining = max(Decimal(0), min(remaining, Decimal(limit) - used))
-        return TaskAgentBudgetSummary(
-            currency=budget.currency, budget_limit=limit, effective_budget_cost=_amount(used),
-            known_calculated_cost=_amount(calculated) if calculated is not None else None,
-            known_billed_cost=_amount(billed) if billed is not None else None,
-            remaining_budget=_amount(remaining), unknown_request_count=row.unknown_request_count if row else 0,
-            unknown_reserved_cost=_amount(row.unknown_reserved_cost) if row else "0",
-        )
-
-    return summary(None, budget.amount), {key: summary(key, limit) for key, limit in limits.items()}
+    task = budget_summary(by_item[None], budget.currency, budget.amount)
+    remaining = Decimal(task.remaining_budget)
+    return task, {key: budget_summary(by_item.get(key), budget.currency, limit, task_remaining=remaining)
+                  for key, limit in limits.items()}
 
 
 def _read_fees(connection: Connection, currency: str, run_ids: list[str]) -> TaskAgentFeeSummary:
@@ -179,11 +159,11 @@ def _read_fees(connection: Connection, currency: str, run_ids: list[str]) -> Tas
     return TaskAgentFeeSummary(
         scope="listed_runs",
         currency=currency,
-        known_calculated_cost=_amount(known) if known is not None else None,
-        known_billed_cost=_amount(known_billed) if known_billed is not None else None,
+        known_calculated_cost=amount(known) if known is not None else None,
+        known_billed_cost=amount(known_billed) if known_billed is not None else None,
         unknown_request_count=row["unknown_request_count"],
-        unknown_reserved_cost=_amount(row["unknown_reserved_cost"]),
-        effective_budget_cost=_amount(row["effective_budget_cost"]),
+        unknown_reserved_cost=amount(row["unknown_reserved_cost"]),
+        effective_budget_cost=amount(row["effective_budget_cost"]),
     )
 
 

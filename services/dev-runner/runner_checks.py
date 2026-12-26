@@ -14,7 +14,7 @@ from modules.delivery.release_recipe import delivery_digest
 from modules.integration.reference_acceptance import collect_candidate_phase
 from modules.integration.verification import verification_phases, verification_spec
 from modules.workspaces.safe_paths import PrivateRoot, exists_at, read_regular
-from packages.contracts.p1.resource_protocol import canonical_digest, match_runner
+from packages.contracts.p1.resource_protocol import engineering_group_id, engineering_reservation_id, match_runner
 from packages.contracts.p1.runner_channel import MAX_MESSAGE_BYTES
 from packages.contracts.p1.runner_checks import (
     NodeCheckJob, NodeCheckReport, NodeClosed, NodeFailure, NodePhase, NodeReady, NodeRuntime, NodeSetup,
@@ -88,18 +88,17 @@ def _group(host, job):
         if (job.candidate is None or job.candidate.candidate_id != step.candidate_id
                 or job.candidate.build_operation_id != step.build_operation_id):
             raise ValueError("runner_check_candidate_mismatch")
-        key = CandidateVerification.operation_prefix + step.run_id
+        operation_id = CandidateVerification.operation_prefix + step.run_id
     else:
         if job.candidate is not None:
             raise ValueError("runner_check_inputs_invalid")
-        key = "release-validation:" + step.run_id
+        operation_id = "release-validation-" + step.run_id
     resource = request.resources
     match_runner(host.process, resource, request.backend)
-    expected = "engineering-resource-" + canonical_digest({
-        "key": key, "storage": host.process.storage.model_dump(mode="json")})[7:47]
+    expected = engineering_reservation_id(operation_id, host.process.storage)
     identity = resource.identity
     if (step.reservation_id != expected or identity.reservation_id != expected
-            or identity.operation_id != expected or identity.resource_group_id != expected
+            or identity.operation_id != operation_id or identity.resource_group_id != engineering_group_id(operation_id)
             or resource.request_vector != ENVELOPE or resource.accounted_vector != ENVELOPE
             or resource.hard_limits != ENVELOPE):
         raise ValueError("runner_check_resource_mismatch")
@@ -107,7 +106,8 @@ def _group(host, job):
     if (build.state != "succeeded" or not build.content_verified or not content or not content.applicable
             or not execution or not execution.applicable or record.operation_id != step.build_operation_id
             or record.build_input_digest != step.build_input_digest or content.operation_id != record.operation_id
-            or content.build_input_digest != record.build_input_digest):
+            or content.build_input_digest != record.build_input_digest
+            or content.archive_store_id is None or content.archive_store_id != host.process.archive_store_id):
         raise ValueError("runner_check_build_mismatch")
     observed = execution.observation
     if (observed.operation_id != record.operation_id or observed.request_digest != record.request_digest

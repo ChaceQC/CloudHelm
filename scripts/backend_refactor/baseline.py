@@ -115,9 +115,11 @@ def read_project(hub, worker):
 def create_environment(hub, name):
     target = TargetRegistration(
         target_id=f"target-{name}", installation_id=f"inst-{name}", executor_instance=f"exec-{name}",
+        physical_host_id=f"host-{name}",
         generation=1, docker_identity_kind="oci_config", supported_steps=SUPPORTED_STEPS,
         capacity=ResourceVector(memory_mib=512, cpu_millicores=1000, disk_bytes=2 * 1024**3, pids=128),
     )
+    hub.register_target_hosts(target)
     producer = SimpleNamespace(read_registration=lambda: target)
     with UnitOfWork(hub.api.normal) as uow:
         register_target(uow, PROJECT, collect_target_registration(producer), allow_api_bootstrap=True)

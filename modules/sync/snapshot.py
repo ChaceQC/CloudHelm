@@ -109,7 +109,6 @@ def task_views(uow, actor, project_id):
     ).where(
         tasks.c.project_id == project_id,
         tasks.c.deleted_at.is_(None),
-        tasks.c.is_internal.is_(False),
     ).order_by(tasks.c.task_id)
     for task in bounded(uow.connection, query):
         decision = authorize_current(uow, actor, task_resource(task), "resource.read")

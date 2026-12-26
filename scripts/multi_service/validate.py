@@ -17,7 +17,7 @@ from modules.delivery.release_validation import ArtifactRuntimeObservation
 from modules.delivery.remote_application import RemoteApplication
 from modules.delivery.remote_http import create_app
 from modules.delivery.remote_store import step_results
-from modules.integration.product_checks import start_check
+from modules.integration.product_checks import start_check, start_release_check
 from modules.integration.verification import VerificationApplication
 from modules.projects.deployment_adoption import create_project_task
 from modules.projects.queries import get_project
@@ -127,13 +127,13 @@ def publish(hub, delivery, version, case):
         raise AssertionError("merge_unconfirmed")
     with UnitOfWork(hub.api.control) as uow:
         revision = get_project(uow, actor, current.project_id).revision
-    request = ReleaseCheckRequest(expected_version=hub.tasks.query(actor, task).version, report_id=final.report_id,
-                                  resource_task_id=None, expected_project_revision=revision)
-    result = wait(hub, actor, task, start_check(hub, actor, task, request, "runtime-" + version))
+    request = ReleaseCheckRequest(build_operation_id=final.build_operation_id, report_id=final.report_id,
+                                  expected_project_revision=revision)
+    result = wait(hub, actor, task, start_release_check(hub, actor, current.project_id, request, "runtime-" + version))
     assert result.state == "succeeded", result.reason_code
     with hub.api.control.connect() as connection:
         facts = ArtifactRuntimeObservation.model_validate(connection.scalar(select(event_log.c.payload).where(
-            event_log.c.event_id == "artifact-runtime-" + result.command_id)))
+            event_log.c.event_id == "artifact-runtime-" + result.operation_id)))
     elapsed = (facts.health_finished_at - facts.health_started_at).total_seconds()
     assert elapsed >= 30 and facts.health_samples >= 2
     assert facts.archive_digests == {item.role: item.archive_digest for item in build.content.artifacts}

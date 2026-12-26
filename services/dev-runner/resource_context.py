@@ -57,27 +57,29 @@ class BoundGroup:
         """Read the original managed stop, with the backing still separately charged."""
         from database.uow import UnitOfWork
         from modules.execution.application import read_reservation
+        from modules.sandboxes.development_queries import read_development_environment
         from packages.contracts.p0.resource_contracts import ResourceAllocation
+        from packages.contracts.p1.development_environment import workspace_development_operation_id
         from packages.contracts.p1.resource_protocol import (
             DEVELOPMENT_BACKEND, ExecutorReceipt, ReserveResourcesRequest,
-            allocation_from_receipt, canonical_digest, match_runner,
+            allocation_from_receipt, engineering_group_id, engineering_reservation_id, match_runner,
         )
 
         resource, registration = self.request.resources, self.registration
         identity = resource.identity
-        key = "environment:" + spec.environment_id
-        reservation_id = "engineering-resource-" + canonical_digest({
-            "key": key, "storage": spec.storage_ref.model_dump(mode="json"),
-        })[7:47]
+        reservation_id = engineering_reservation_id(identity.operation_id, spec.storage_ref)
         if (not self.stopped or self.request.backend != DEVELOPMENT_BACKEND
                 or registration.storage != spec.storage_ref or self.dispatcher.runner.registration != registration
-                or identity.operation_id != reservation_id or identity.reservation_id != reservation_id
-                or identity.resource_group_id != reservation_id):
+                or identity.reservation_id != reservation_id
+                or identity.resource_group_id != engineering_group_id(identity.operation_id)):
             raise ValueError("resource_bound_environment_identity_mismatch")
         match_runner(registration, resource, self.request.backend)
         with UnitOfWork(self.dispatcher.application.control_engine) as uow:
             row = read_reservation(uow, reservation_id)
-            if (row["task_id"] != spec.binding.task_id or row["operation_id"] != identity.operation_id
+            environment = read_development_environment(uow.connection, spec.environment_id)
+            if (environment["task_id"] != spec.binding.task_id
+                    or identity.operation_id != workspace_development_operation_id("prepare", environment["created_by_command_id"])
+                    or row["operation_id"] != identity.operation_id
                     or ReserveResourcesRequest.model_validate(row["request_json"]) != self.request):
                 raise ValueError("resource_bound_environment_identity_mismatch")
             registered = ExecutorReceipt.model_validate(row["receipt_json"])

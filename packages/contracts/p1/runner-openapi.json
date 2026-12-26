@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "CloudHelm development Runner channel",
-    "version": "0.3.0"
+    "version": "0.4.0"
   },
   "paths": {
     "/runner/v1/hello": {
@@ -969,6 +969,19 @@
             "type": "string",
             "pattern": "^sha256:[0-9a-f]{64}$",
             "title": "Build Input Digest"
+          },
+          "archive_store_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Store Id"
           },
           "artifacts": {
             "items": {
@@ -3698,23 +3711,10 @@
             "title": "Protocol Revision",
             "default": "p1-resources-r1"
           },
-          "expected_version": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Version"
-          },
-          "expected_control_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Control Revision"
-          },
-          "expected_input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Input Validity Revision"
+          "operation_request_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Operation Request Digest"
           },
           "expires_at_utc": {
             "type": "string",
@@ -3738,9 +3738,7 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "expected_version",
-          "expected_control_revision",
-          "expected_input_validity_revision",
+          "operation_request_digest",
           "expires_at_utc",
           "resources"
         ],
@@ -4130,6 +4128,19 @@
               }
             ]
           },
+          "archive_store_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Store Id"
+          },
           "node_artifacts": {
             "items": {
               "$ref": "#/components/schemas/BuildArtifactRecord"
@@ -4238,6 +4249,19 @@
             ],
             "title": "Artifact Destination",
             "default": "hub"
+          },
+          "archive_store_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Store Id"
           },
           "resources": {
             "$ref": "#/components/schemas/ReserveResourcesRequest"
@@ -4516,6 +4540,19 @@
               }
             ],
             "title": "Storage Owner Reservation Id"
+          },
+          "archive_store_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Store Id"
           }
         },
         "additionalProperties": false,

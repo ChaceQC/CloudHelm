@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "p1-hub-api-r30";
+pub const API_SCHEMA: &str = "p1-hub-api-r31";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -201,6 +201,7 @@ fn project_operations_query_allowed(query: &str) -> bool {
             "kind" if !seen_kind => {
                 if !matches!(raw_value,
                     "build" | "workspace" | "development" | "source" | "deployment"
+                    | "final_check" | "release_check" | "merge" | "preview" | "preview_stop" | "storage" | "runner_warmup"
                     | "source_push" | "github_actions" | "restart" | "backup" | "restore")
                 {
                     return false;
@@ -383,7 +384,7 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("PATCH", ["", "api", "projects", _]) => true,
         ("GET", ["", "api", "projects", _, kind, _]) => matches!(*kind,
             "deployment-plans" | "deployment-operations" | "releases" | "environments" | "environment-configurations" | "source-imports"
-            | "incidents" | "deployment-analyses" | "operations" | "deliveries"),
+            | "incidents" | "deployment-analyses" | "operations" | "deliveries" | "release-validations"),
         ("GET" | "POST", ["", "api", "projects", _, "environments", _, "preauthorization"]) => true,
         ("GET", ["", "api", "projects", _, "deployment-plans", _, "readiness"]
             | ["", "api", "projects", _, "environments", _,
@@ -406,9 +407,9 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("POST", ["", "api", "projects", _, kind]) => matches!(*kind,
             "tasks" | "reference-tasks" | "project-tasks" | "deployment-analyses" | "automation-settings" | "releases" | "environments"
             | "model-configs" | "role-bindings" | "source-imports" | "git-source-imports" | "git-source-fetches"
-            | "git-source-pushes" | "git-push-config" | "verification-environments"),
+            | "git-source-pushes" | "git-push-config" | "verification-environments" | "release-validations"),
         ("POST", ["", "api", "projects", _, "role-bindings", "revoke"]) => true,
-        ("POST", ["", "api", "projects", _, "deployment-analyses", _, "adoptions"]) => true,
+        ("POST", ["", "api", "projects", _, "deployment-analyses", _, "adoptions" | "cancel"]) => true,
         ("POST", ["", "api", "projects", _, "source-imports", _, "deployment-requirements"]) => true,
         ("POST", ["", "api", "projects", _, "github-actions", "link" | "dispatch"]
             | ["", "api", "projects", _, "github-actions", _, "refresh"]) => true,
@@ -419,7 +420,7 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             | "work-plan" | "agent-runs" | "review-runs" | "verification-runs"
             | "human-tests" | "candidate-previews" | "development-previews"
             | "merge-queue" | "verification-selection"
-            | "candidates" | "builds" | "final-verifications" | "release-validations"),
+            | "candidates" | "builds" | "final-verifications"),
         ("POST", ["", "api", "tasks", _, "agent-runs", _, "cancel"]) => true,
         ("POST", ["", "api", "tasks", _, "agent-sessions", _, "delete"]) => true,
         ("POST", ["", "api", "tasks", _, "rework", "receive" | "resolve"]) => true,
@@ -483,7 +484,7 @@ mod tests {
         let detail = "/api/projects/p1/deployment-analyses/a1";
         let adopt = "/api/projects/p1/deployment-analyses/a1/adoptions";
         assert!(route_allowed("GET", analyses) && route_allowed("GET", detail));
-        for route in [analyses, adopt, "/api/projects/p1/project-tasks"] {
+        for route in [analyses, adopt, "/api/projects/p1/deployment-analyses/a1/cancel", "/api/projects/p1/project-tasks"] {
             assert!(route_allowed("POST", route) && !is_readonly_post("POST", route));
         }
         assert!(!route_allowed("POST", detail));
@@ -579,7 +580,8 @@ mod tests {
             ("GET", "/api/tasks/t1/resource-reservations"),
             ("GET", "/api/tasks/t1/checks/attempt1"),
             ("POST", "/api/tasks/t1/final-verifications"),
-            ("POST", "/api/tasks/t1/release-validations"),
+            ("POST", "/api/projects/p1/release-validations"),
+            ("GET", "/api/projects/p1/release-validations/b1"),
             ("GET", "/api/projects/p1/deployment-plans/pl1/readiness"),
             ("GET", "/api/projects/p1/deployment-operations/op1"),
             ("POST", "/api/projects/p1/deployment-operations/op1/cancel"),
@@ -695,6 +697,7 @@ mod tests {
         assert!(!route_allowed("POST", "/api/projects/p1/environments/b1/probes/results"));
         assert!(!route_allowed("POST", "/api/projects/p1/emergency-maintenance"));
         assert!(!route_allowed("POST", "/api/tasks/t1/resource-reservations"));
+        assert!(!route_allowed("POST", "/api/tasks/t1/release-validations"));
         assert!(!route_allowed("POST", "/api/projects/p1/emergency-maintenance/m1/recover"));
         assert!(!route_allowed("POST", "/api/projects/p1/emergency-maintenance/m1/unlock"));
         assert!(!route_allowed("POST", "/api/projects/p1/deployment-plans/pl1/cancel"));
@@ -894,6 +897,7 @@ mod tests {
 
         for kind in [
             "build", "workspace", "development", "source", "deployment",
+            "final_check", "release_check", "merge", "preview", "preview_stop", "storage", "runner_warmup",
             "source_push", "github_actions", "restart", "backup", "restore",
         ] {
             assert!(route_allowed("GET", &format!("{base}?kind={kind}")), "kind allowed: {kind}");

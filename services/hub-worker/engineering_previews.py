@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import hashlib
 import importlib
-import json
 import re
 from uuid import uuid4
 
@@ -14,11 +13,12 @@ from sqlalchemy import and_, func, or_, select, update
 
 from database.uow import UnitOfWork
 from modules.artifacts.content_store import ArtifactStore
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.guards import check_task_revisions, read_task, require_ordinary_progress
+from modules.collaboration.guards import check_ordinary_progress, read_task
 from modules.delivery.queries import build_view, read_build_intent
 from modules.delivery.release_recipe import build_runtime
 from modules.execution.node_checks import verification_stopped
+from modules.execution.operation_access import authorize_operation
+from modules.execution.operation_index import read_operation
 from modules.identity.actors import actor_for_command
 from modules.integration.candidates import _read, _ref
 from modules.integration.human_test_records import current_verification, read_session
@@ -26,7 +26,9 @@ from modules.sandboxes.development_queries import read_development_operation_rec
 from modules.sandboxes.preview_access import _environment, revoke_environment_in_uow
 from modules.sandboxes.preview_access_tables import preview_authorizations, preview_environments
 from modules.sandboxes.preview_environment_tables import preview_environment_intents as intents
-from modules.sandboxes.preview_environments import PreviewEnvironmentApplication, _intent, save_environment
+from modules.sandboxes.preview_environments import (
+    PreviewEnvironmentApplication, _intent, preview_candidate, preview_request_digest, save_environment,
+)
 from modules.sandboxes.preview_inputs import preview_runtime_inputs
 from modules.sandboxes.preview_profiles import resolve_preview_profile
 from modules.workflow.engineering_enqueuers import preview_environment_enqueuer
@@ -37,8 +39,6 @@ from packages.contracts.p1.project_descriptor import ProjectPreviewResourceLimit
 from packages.contracts.p1.resource_protocol import canonical_digest
 from packages.contracts.p2.previews import PreviewEnvironmentRecord, PreviewUpstream
 
-_OPTIONAL_PREPARE_KEYS = ("parameters", "memory_mib")
-
 
 def _load(runtime, operation_id):
     with UnitOfWork(runtime.control_engine) as uow:
@@ -47,16 +47,8 @@ def _load(runtime, operation_id):
         binding = uow.connection.execute(select(workflow_bindings).where(
             workflow_bindings.c.workflow_id == "engineering-" + operation_id)).mappings().one()
         payload = intent["request_json"]
-        if intent["action"] == "prepare":
-            keys = ("environment_id", "purpose", "candidate_id", "session_id", "prepare_operation_id",
-                    "control_revision", "input_validity_revision")
-            original = {key: payload[key] for key in keys}
-            for opt_key in _OPTIONAL_PREPARE_KEYS:
-                if opt_key in payload:
-                    original[opt_key] = payload[opt_key]
-        else:
-            original = {}
-        digest = "sha256:" + hashlib.sha256(json.dumps(original, sort_keys=True).encode("utf-8")).hexdigest()
+        operation = read_operation(uow.connection, operation_id, project_id=record.project_id)
+        digest = preview_request_digest(payload)
         expected_operation = (record.environment_id if intent["action"] == "prepare" else "preview-stop-" +
                               hashlib.sha256(record.environment_id.encode()).hexdigest()[:32])
         if (intent["action"] not in {"prepare", "stop"} or binding["command_id"] != intent["command_id"]
@@ -64,43 +56,59 @@ def _load(runtime, operation_id):
                 or binding["business_kind"] != "workspace" or binding["business_id"] != record.environment_id
                 or binding["workflow_name"] != "workspaces.preview.v1"
                 or binding["process_type"] != "workspaces.preview.v1" or binding["queue_name"] != "engineering"
-                or binding["request_digest"] != digest
+                or binding["request_digest"] != digest or payload["environment_id"] != record.environment_id
+                or operation is None or operation["request_digest"] != digest
+                or operation["command_id"] != intent["command_id"] or operation["record_id"] != record.environment_id
                 or (intent["action"] == "prepare" and (
-                    original["environment_id"] != record.environment_id or original["purpose"] != record.purpose
-                    or original["candidate_id"] != record.candidate_id
-                    or original["session_id"] != record.human_test_session_id))):
+                    payload["purpose"] != record.purpose or payload["candidate_id"] != record.candidate_id
+                    or payload["session_id"] != record.human_test_session_id))):
             raise ValueError("preview_handoff_identity_mismatch")
-        return dict(intent), record
+        return dict(intent, operation=operation), record
 
 
 def _candidate(runtime, record):
     with UnitOfWork(runtime.control_engine) as uow:
         task = read_task(uow.connection, record.task_id)
-        candidate = _read(uow.connection, task, record.candidate_id)
+        session = read_session(uow.connection, record.human_test_session_id) if record.human_test_session_id else None
+        candidate = preview_candidate(uow.connection, task, record.candidate_id, session)
         _, build = read_build_intent(uow.connection, candidate.build_operation_id)
         profile = resolve_preview_profile(uow.connection, candidate)
         return candidate, build_view(uow.connection, build), profile
 
 
 def _gate(runtime, intent, record, *, starting=True):
-    """每次产生新的容器或资源副作用前，重新校验当前任务状态与固定输入。"""
+    """按预览归属检查当前命令权限、开发输入或人工测试会话。"""
     with UnitOfWork(runtime.control_engine) as uow:
         actor = actor_for_command(uow, intent["command_id"])
-        task, _ = lock_task_access(uow, actor, record.task_id, "operation.request" if starting else "resource.read")
+        operation = intent["operation"]
+        owner, _ = authorize_operation(uow, actor, operation, "operation.request" if starting else "resource.read")
         current = _environment(uow.connection, record.environment_id, lock=True)
         payload = _intent(uow.connection, intent["operation_id"])["request_json"]
-        if task["state"] == "completed" and current.purpose == "human_test":
-            check_task_revisions(task, expected_version=task["version"],
-                expected_control_revision=payload["control_revision"],
-                expected_input_validity_revision=payload["input_validity_revision"])
-        else:
-            task = require_ordinary_progress(uow.connection, record.task_id, expected_version=task["version"],
-                expected_control_revision=payload["control_revision"],
-                expected_input_validity_revision=payload["input_validity_revision"])
         now = uow.connection.scalar(select(func.clock_timestamp()))
         if (current.state not in ({"preparing"} if starting else {"preparing", "ready"})
                 or current.revision != record.revision or now >= current.expires_at):
             raise ValueError("preview_preparation_no_longer_current")
+        deadline = payload.get("resource_deadline")
+        if deadline is not None and now >= datetime.fromisoformat(deadline) - timedelta(hours=6):
+            raise ValueError("preview_preparation_deadline_exceeded")
+        if current.purpose == "human_test":
+            task, session = owner
+            if (session.state != "preparing" or session.command_id != intent["command_id"]
+                    or session.environment_id != current.environment_id or session.session_id != current.human_test_session_id
+                    or session.round_id != session.session_id or current.test_round != 1
+                    or session.candidate_id != current.candidate_id or session.candidate_ref != current.candidate_ref
+                    or session.source_input_set_ref != current.input_set_ref):
+                raise ValueError("preview_human_round_not_current")
+            current_verification(uow.connection, task, session)
+            candidate = preview_candidate(uow.connection, task, current.candidate_id, session)
+            profile = resolve_preview_profile(uow.connection, candidate)
+            if (session.test_config_ref, session.dataset_ref) != (profile.test_config_ref, profile.dataset_ref):
+                raise ValueError("preview_human_round_not_current")
+            return
+        task = owner
+        check_ordinary_progress(task, expected_version=task["version"],
+            expected_control_revision=operation["control_revision"],
+            expected_input_validity_revision=int(operation["input_version"]))
         if current.purpose == "development":
             _, request, row, _, _ = read_development_operation_record(uow.connection, payload["prepare_operation_id"])
             if (row["task_id"] != current.task_id or row["workspace_id"] != current.workspace_id
@@ -108,25 +116,13 @@ def _gate(runtime, intent, record, *, starting=True):
                 raise ValueError("preview_development_binding_changed")
             current_engineering_input(uow.connection, task, request.input_set_ref)
             return
-        deadline = payload.get("resource_deadline")
-        if deadline is not None and now >= datetime.fromisoformat(deadline) - timedelta(hours=6):
-            raise ValueError("preview_preparation_deadline_exceeded")
         candidate = _read(uow.connection, task, current.candidate_id)
         if (_ref("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate)
                 != current.candidate_ref or candidate.source_input_set_ref != current.input_set_ref
-                or candidate.control_revision != task["control_revision"] and task["state"] != "completed"
+                or candidate.control_revision != task["control_revision"]
                 or candidate.input_validity_revision != task["input_validity_revision"]):
             raise ValueError("preview_candidate_not_current")
         current_engineering_input(uow.connection, task, candidate.source_input_set_ref)
-        profile = resolve_preview_profile(uow.connection, candidate)
-        if current.purpose == "human_test":
-            session = read_session(uow.connection, current.human_test_session_id)
-            if (session.state not in {"preparing", "awaiting_human", "testing"}
-                    or session.round_id != session.session_id or current.test_round != 1
-                    or session.candidate_id != candidate.candidate_id or session.candidate_ref != current.candidate_ref
-                    or (session.test_config_ref, session.dataset_ref) != (profile.test_config_ref, profile.dataset_ref)):
-                raise ValueError("preview_human_round_not_current")
-            current_verification(uow.connection, task, session)
 
 
 def _resolve_preview_inputs(runtime, record, intent, build, *, materialize_secrets: bool) -> dict:
@@ -318,9 +314,8 @@ def _candidate_operation(runtime, intent, record, *, stopping):
         directory = storage.admission.directory / (
             "candidate-preview-" + hashlib.sha256(operation_id.encode()).hexdigest()[:32])
         existing = directory.exists()
-        binding = runtime.resources.binding(key=operation_id, task_id=record.task_id,
-            command_id=intent["command_id"], deadline=record.expires_at, storage=storage,
-            start=False, preview=True)
+        binding = runtime.resources.binding(operation_id=operation_id, deadline=record.expires_at,
+                                            storage=storage, start=False, preview=True)
         if record.resource_reservation_id is not None and (
                 binding is None or binding.request.resources.identity.reservation_id != record.resource_reservation_id):
             raise ValueError("preview_resource_binding_unavailable")
@@ -357,8 +352,8 @@ def _candidate_operation(runtime, intent, record, *, stopping):
                     "entry_targets": {}, "upstreams": [],
                     "resource_deadline": deadline.isoformat()}, "preview_physical_unconfirmed")
             _gate(runtime, intent, record)
-            binding = runtime.resources.binding(key=operation_id, task_id=record.task_id,
-                command_id=intent["command_id"], deadline=deadline, storage=storage, start=True, preview=True)
+            binding = runtime.resources.binding(operation_id=operation_id, deadline=deadline,
+                                                storage=storage, start=True, preview=True)
         if binding is None:
             raise ValueError("preview_resource_binding_unavailable")
         reservation_id = binding.request.resources.identity.reservation_id

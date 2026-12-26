@@ -82,11 +82,20 @@ uv run --locked --offline --no-sync uvicorn modules.execution.runner_http:create
   --factory --host 127.0.0.1 --port 58120 --no-access-log
 ```
 
-单独启动 Worker 时，用 `CLOUDHELM_INDEPENDENT_BUILD_RUNNER_ID=<构建 Runner 的 executor_instance_id>` 指定构建节点，未设时在 Hub 本机构建。通过一键脚本启动的桌面 L3 则以[目标机登记](demo-workflow.md#让目标机自行构建)为准。API 和 Worker 都会核对项目和 Runner，预检和审批还要核对发布版本的构建来源与目标安装。缺少登记时请先接入节点。
+桌面 L3 按[目标机登记](demo-workflow.md#让目标机自行构建)接入。已有 Runner 的宿主由维护者查询登记，再为项目和目标安装选择同平台的 Runner。下面的参数换成实际登记值。
+
+```bash
+uv run --locked python -m modules.delivery.remote_cli list-targets --project-id handbook
+uv run --locked python -m modules.delivery.remote_cli bind-build \
+  --project-id handbook --target-id site --installation-id inst-site \
+  --runner-id builder-site --archive-store-id archive-site
+```
+
+目标安装、Runner 和归档库必须在同一物理宿主。一个项目在同一安装和平台上只能绑定一台构建 Runner。需要在节点构建时，缺少绑定或匹配多个节点都会停止派发。换机前先核对旧操作和归档位置，已有 Release 仍指向原归档库。
 
 L3 的 Runner 资源控制器与轮询进程分别由 `cloudhelm-l3-<编号>-host.service`、`cloudhelm-l3-<编号>-runner.service` 托管。轮询凭据有效期为 90 天。控制器重启时核对原盘，挂载丢失时按原登记尝试重新挂载。若旧操作尚未结束，先核对账本和进程。构建盘保留期间继续计入磁盘配额。
 
-独立构建默认采用 `CLOUDHELM_BUILD_ARTIFACT_DESTINATION=node`。只有仍需在 Hub 存放和读取归档的安装才设为 `hub`。已有交接按首次登记的去向恢复。节点模式下 Hub 拒绝镜像上传和部署下载。Release 的 `node_runner_id` 记录原构建执行器，目标机必须具备对应归档或经核对的副本，参见[同机交接方式](p1-remote-agent.md)。
+节点归档需要登记 `--archive-store-id`。Release 用 `node_runner_id` 和 `archive_store_id` 记录写入方与存放位置。Remote Agent 只读访问[交接目录](p1-remote-agent.md#23-在同一台机器上读取-runner-归档)。使用 Hub 保存归档时省略该参数，并确保未要求目标机归档。
 
 候选验收在原节点启动临时实例。观星手册只执行 `site`，[Node 双服务](../../examples/node-pair/README.md)执行 `node-pair`，便签依次执行 `baseline`、`seed`、`verify-persisted`、`not-ready`。Hub 按独立验收目录核对检查项和摘要。发布前验证另申请一组资源，依次核对归档、运行配置、服务镜像及健康观察窗口。便签在启动服务前还需执行数据库迁移和后置检查。两轮都要等到进程停止和临时盘回收确认。原构建盘保留，仍占用磁盘配额。
 

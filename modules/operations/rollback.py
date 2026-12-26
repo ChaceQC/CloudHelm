@@ -23,25 +23,23 @@ from modules.delivery.deployment_planning import (
 from modules.delivery.deployment_prepare import (
     _ensure_config_revision,
     analyze_config_compatibility,
+    deployment_resources,
     latest_binding_config,
 )
 from modules.delivery.deployment_store import lock_binding, read_object, write_object
 from modules.delivery.deployment_tables import environment_revisions
-from modules.delivery.environment_commands import check_resources
 from modules.delivery.environment_secrets import (
     active_binding_secrets,
     binding_config_files,
     validate_binding_references,
 )
 from modules.delivery.release_recipe import delivery_digest, parameter_contract_digest
-from modules.delivery.remote_capacity import remaining_target_capacity
 from modules.delivery.remote_store import step_results
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
 from modules.operations.backup_tables import environment_backups
 from modules.operations.restart_tables import restart_unconfirmed
 from modules.sync.events import append_event
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p0.resource_contracts import ResourceVector
 from packages.contracts.p1.backups import CreateRollbackPlanRequest, RollbackPlanResult
 from packages.contracts.p1.delivery_records import DeploymentPlan
 from packages.contracts.p1.delivery_requests import (
@@ -164,22 +162,7 @@ def _detect_migration_risk(
     return True, target_db_rev, summary
 
 
-def _pick_resources(db, target, binding_id: str, preferred_config, latest_cfg):
-    for candidate in (preferred_config, latest_cfg):
-        if candidate is None:
-            continue
-        try:
-            check_plan_resources(candidate.resources, target, connection=db, exclude_binding_id=binding_id)
-            return candidate.resources
-        except TaskBoundaryError:
-            continue
-    remaining = remaining_target_capacity(db, target=target, exclude_binding_id=binding_id)
-    if any(getattr(remaining, key) <= 0 for key in ("memory_mib", "cpu_millicores", "disk_bytes", "pids")):
-        raise TaskBoundaryError("deployment_target_capacity_exceeded")
-    return remaining
-
-
-def _resolve_rollback_config(context, row, binding_id: str, target, target_release, preferred_config, latest_cfg) -> str:
+def _resolve_rollback_config(context, row, binding_id: str, target_release, preferred_config, latest_cfg) -> str:
     db = context.uow.connection
     contract_digest = parameter_contract_digest(target_release.runtime)
     if (
@@ -199,7 +182,9 @@ def _resolve_rollback_config(context, row, binding_id: str, target, target_relea
     )
     if not analysis.compatible:
         raise TaskBoundaryError("deployment_configuration_mismatch", status_code=422)
-    resources = _pick_resources(db, target, binding_id, preferred_config, latest_cfg)
+    resources = deployment_resources(db, context.project_id, preferred_config or latest_cfg)
+    if resources is None:
+        raise TaskBoundaryError("deployment_configuration_required")
     return _ensure_config_revision(context, row, binding_id, target_release, latest_cfg, analysis, resources)
 
 
@@ -227,10 +212,7 @@ def _create_acknowledged_rollback_plan(
     if not now < start_before <= now + timedelta(hours=24):
         raise TaskBoundaryError("deployment_start_deadline_invalid", status_code=422)
     applied_migrations = check_baseline(db, context.project_id, row, observed)
-    check_resources(config.resources, target)
-    remaining = remaining_target_capacity(db, target=target, exclude_binding_id=binding.binding_id)
-    if any(getattr(config.resources, key) > getattr(remaining, key) for key in ResourceVector.model_fields):
-        raise TaskBoundaryError("deployment_target_capacity_exceeded")
+    check_plan_resources(config.resources, target, connection=db, exclude_binding_id=binding.binding_id)
     validate_binding_references(
         db, context.project_id, binding.binding_id, manifest.runtime, config.configuration,
         expected_secret_digests=config.secret_digests,
@@ -297,7 +279,7 @@ def _create_acknowledged_rollback_plan(
         policy_revision=context.authorization.envelope.policy_revision,
         authorization_revision=context.authorization.envelope.permission_revision,
     )
-    return write_object(context, "plan", plan.plan_id, plan)
+    return write_object(context, "plan", plan.plan_id, plan, task_id=manifest.task_id)
 
 
 def create_rollback_plan(
@@ -402,7 +384,7 @@ def create_rollback_plan(
                 else:
                     latest_cfg = latest_binding_config(db, project_id, binding_id, row["config_revision_id"])
                     effective_config_id = _resolve_rollback_config(
-                        context, row, binding_id, target, target_release, preferred_config, latest_cfg,
+                        context, row, binding_id, target_release, preferred_config, latest_cfg,
                     )
                     row, binding = lock_binding(db, project_id, binding_id)
                     start_before = request.start_before or (now + timedelta(hours=4)).astimezone(UTC)

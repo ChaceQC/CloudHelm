@@ -24,11 +24,13 @@ def capture(root, node, binding, versions, final, artifacts):
     code = subprocess.check_output(["git", "rev-parse", "HEAD"], encoding="utf-8").strip()
     remote = "/var/tmp/cloudhelm-p4-" + uuid4().hex
     latest = versions[-1]
-    assert all(r.project_id == binding.project_id and r.node_runner_id == "p4-node-builder" for r in versions)
+    assert all(r.project_id == binding.project_id and r.node_runner_id == "p4-node-builder"
+               and r.archive_store_id == latest.archive_store_id for r in versions)
     selected = sorted({item.storage_id for r in versions for item in r.artifacts})
     expected = dict(project_id=binding.project_id, release_id=latest.release_id, operation_id=final["operation_id"],
                     installation_id=binding.installation_id, database_revision=final["database_revision"])
-    record = dict(remote=remote, code_ref=code, node_runner_id=latest.node_runner_id, deployment=expected,
+    record = dict(remote=remote, code_ref=code, node_runner_id=latest.node_runner_id,
+                  archive_store_id=latest.archive_store_id, deployment=expected,
                   storage_ids=selected, notes_digest=final["notes_digest"])
     (root / "expected.json").write_text(json.dumps(record), encoding="utf-8")
     print("本轮备份私有目录（本地、远端）", root, remote, flush=True)
@@ -101,7 +103,7 @@ def recover(root, saved, remote, delivery, actor, engine, tools):
           patch.dict(os.environ, CLOUDHELM_REMOTE_PORT=address[0].rsplit(":", 1)[1],
                      CLOUDHELM_REMOTE_CA_FILE=address[1]),
           installation(root / "replacement", address, actor, delivery, engine, latest,
-                       tools=tools, restore=restore_images) as installed):
+                       tools=tools, restore=restore_images, replacement=True) as installed):
         node, binding, config, _ = installed
         assert binding.installation_id != notes["installation_id"]
         with tunnel(address[0], node.port):

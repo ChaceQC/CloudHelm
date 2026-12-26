@@ -1,7 +1,7 @@
-# 支持矩阵 r42
+# 支持矩阵 r43
 
 > 修订日期：2026-12-26（Asia/Shanghai）
-> Desktop 与 Hub 当前使用 `p1-hub-api-r30`。历史演练保留当时的版本和环境。
+> Desktop 与 Hub 当前使用 `p1-hub-api-r31`。历史演练保留当时的版本和环境。
 > 历史原始 JSON 已于 2026-10-24 移除，需要追溯可看提交 `b20a5e3`。
 
 相关记录：[P1.2 记录](p1/p1-2.md)、[P1.1 记录](p1/p1-1.md)、[示例项目规格](../implementation/reference-chain.md)、[A01](p0/A01.md)、[A02](p0/A02.md)、[P0 拓扑快照](p0/topology-s2413-r2.md)、[s2413 决定](../decisions/p0/s2413-development-envelope.md)、[示例适用决定](../decisions/p0/reference-applicability.md)和[P0 出口评审](p0/exit-review.md)。每条验证结论只对应当时测过的版本、输入和环境。
@@ -12,6 +12,7 @@
 
 | 能力 | 已验证范围与依据 | 还没覆盖的部分与限制 |
 |---|---|---|
+| 工程操作、只读分析与同机资源 | [阶段 2 验证](backend-refactor/phase-2.md)覆盖操作查询、断连核对、人工预览、独立计费、节点绑定和跨安装竞争。静态站点部署后仍剩一半额度 | WSL 实测容器 CPU、内存和进程数，模拟磁盘边界和模型响应。未做跨机断网和原生窗口操作 |
 | 自动开发、返工和合入 | [阶段 1 验证](backend-refactor/phase-1.md)覆盖暂停恢复、多人依赖、人工接管、两轮合入、推送核对和按策略申请发布。停止开发预览后原工作区仍可编辑 | 使用临时 PostgreSQL、DBOS、Git 裸仓库和本机 HTTP 服务。模拟模型、镜像构建和代理断开，未测公网推送和原生窗口 |
 | 任务启动、交付进度与环境预授权 | [阶段 0 验证](backend-refactor/phase-0.md)覆盖 Worker 重启、重复提交、取消后回报、授权范围与撤销。WSL 的两个隔离环境使用同一 Release，获授权的环境启动站点并通过健康检查，另一个等待审批 | 使用本机镜像和进程内通道，未测跨机传输、真实模型和原生窗口操作 |
 | 部署密钥、机密文件与外部配置（阶段 C/D） | [阶段 D 记录](../../PROJECT_PROGRESS.md#2026-12-23-接口同步全量核对与文档更新阶段-d)与[阶段 C 记录](../../PROJECT_PROGRESS.md#2026-12-23-部署密钥机密文件与外部配置阶段-c)在 WSL 通过 `check_database`（97 表、`cloudhelm_api` 禁读密文表）、`check_public_contracts`（Hub 168 路径 / 191 操作、Remote 16、Runner 13）、`check_secrets_stage_c`（含纯 API `/health` 探测、WSL 真实容器只读挂载与断网重启）及全套 P4/P5/P6/多服务回归；在 Windows 原生 Tauri 窗口完成环境变量密钥录入、`.pem` 证书和 `.json` 配置文件上传、计划生成与批准点击；在独立 Debian 13 节点 `10.8.0.88` 完成 SSH 引导、步级许可拉取落盘、`0400`/`0444` 只读挂载、完整 30 秒 `health_verify` 窗口（回环 `127.0.0.1:58480/health` 返回 4 项 SHA-256 一致）与断网重启恢复 | 未测整机重启与公网 TLS 通道 |

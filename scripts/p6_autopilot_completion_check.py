@@ -270,7 +270,7 @@ def _fast_build(engineering, operation_id: str) -> dict:
 
 
 def _fast_final_verification(
-    pools, actor, task_id, build_operation_id, entry_id, run_id, *, project_actor, engineering, progress=None,
+    pools, actor, task_id, build_operation_id, entry_id, run_id, *, operation_id, project_actor, engineering, progress=None,
 ):
     """Run real FixedCandidateApplication.fix and VerificationApplication.finalize with fast in-process phases."""
     _ = engineering, progress

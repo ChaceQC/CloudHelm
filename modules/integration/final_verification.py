@@ -179,11 +179,11 @@ def finish_verification_group(resources, binding, reservation_id, group=None):
         stack = import_module("services.dev-runner.candidate_stack")
         with resources.admitted() as storage:
             stack.reclaim_stopped_data(storage.admission, runner.CandidateVerification.operation_prefix,
-                                       binding["key"], group.binding)
+                                       binding["operation_id"], group.binding)
 
 
 @contextmanager
-def _instance(engineering, resources, build, entry, candidate, entry_id, run_id, progress, checks, spec: VerificationSpec):
+def _instance(engineering, resources, build, entry, candidate, entry_id, operation_id, progress, checks, spec: VerificationSpec):
     if checks is not None:
         progress("preparing", reservation_id=checks.first.step.reservation_id)
         ready = checks.send("open")
@@ -195,7 +195,6 @@ def _instance(engineering, resources, build, entry, candidate, entry_id, run_id,
         return
 
     runner = import_module("services.dev-runner.candidate_verification")
-    operation_id = runner.CandidateVerification.operation_prefix + run_id
     reservation_id = import_module("services.hub-worker.engineering_resources")._reservation_id(
         operation_id, resources.registry.registration.storage,
     )
@@ -207,7 +206,7 @@ def _instance(engineering, resources, build, entry, candidate, entry_id, run_id,
             if needs_source else None
         )
         binding = dict(
-            key=operation_id, task_id=candidate.task_id, command_id=run_id,
+            operation_id=operation_id,
             deadline=datetime.now(UTC) + timedelta(hours=2), storage=storage,
         )
         if resources.binding(**binding, start=False) is not None:
@@ -237,7 +236,7 @@ def _instance(engineering, resources, build, entry, candidate, entry_id, run_id,
 
 def run_final_verification(
     pools, actor, task_id, build_operation_id, entry_id, run_id, *,
-    project_actor, engineering, progress,
+    operation_id, project_actor, engineering, progress,
 ) -> VerificationView | None:
     """按项目验收配置执行通用验收；mode 为 none 时跳过容器验收并返回 None。"""
     build = BuildApplication(pools.normal, pools.control).query(actor, task_id, build_operation_id)
@@ -279,10 +278,10 @@ def run_final_verification(
     checks = None
     if node is not None:
         checks = NodeChecks(
-            resources, node, build, run_id, task_id=task_id, command_id=run_id,
+            resources, node, build, run_id, operation_id=operation_id,
             candidate=candidate, asset_digest=spec.bundle_digest,
         )
-    with _instance(engineering, resources, build, entry, candidate, entry_id, run_id, progress, checks, spec) as (
+    with _instance(engineering, resources, build, entry, candidate, entry_id, operation_id, progress, checks, spec) as (
         instance, origin,
     ):
         for phase in verification_phases(spec):

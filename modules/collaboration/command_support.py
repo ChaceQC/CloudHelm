@@ -164,73 +164,15 @@ def _read_operation_access(context: TaskAccessContext, operation_id: str) -> Non
         task_operation_links.c.operation_id == operation_id,
     )).mappings().one_or_none()
     if link is None:
-        from modules.execution.tables import resource_reservations
+        from modules.execution.operation_index import read_operation
 
-        reservation = context.uow.connection.scalar(select(resource_reservations.c.reservation_id).where(
-            resource_reservations.c.task_id == context.task["task_id"],
-            resource_reservations.c.operation_id == operation_id,
-        ))
-        if reservation is not None:
-            authorize_current(context.uow, context.actor, task_resource(context.task), "resource.read")
-            return
-        owner_task = _engineering_operation_owner(context, operation_id)
-    else:
-        owner_task = link["owner_id"] if link["owner_kind"] == "task" else None
+        link = read_operation(context.uow.connection, operation_id, project_id=context.task["project_id"])
+        if link is None or link["task_id"] != context.task["task_id"]:
+            raise IdentityError("permission_denied")
+    owner_task = link["owner_id"] if link["owner_kind"] == "task" else None
     resource = AuthoritativeResource(context.task["project_id"], "operation", operation_id,
                                      task_id=owner_task)
     authorize_current(context.uow, context.actor, resource, "operation.query")
-
-
-def _engineering_operation_owner(context: TaskAccessContext, operation_id: str) -> str:
-    """Resolve a validated domain intent before exposing its ID in Task blockers."""
-    from modules.delivery.queries import read_build_intent
-    from modules.workspaces.operations import read_workspace_operation
-
-    try:
-        if operation_id.startswith("workspace-dev-env-"):
-            from modules.sandboxes.development_queries import read_development_operation_record
-
-            _, _, row, _, _ = read_development_operation_record(context.uow.connection, operation_id)
-            project_id, task_id = row["project_id"], row["task_id"]
-        elif operation_id.startswith("workspace-"):
-            intent, _ = read_workspace_operation(context.uow.connection, operation_id)
-            project_id, task_id = intent.result.binding.project_id, intent.result.task_id
-        elif operation_id.startswith("build-operation-"):
-            _, intent = read_build_intent(context.uow.connection, operation_id)
-            project_id, task_id = intent.project_id, intent.task_id
-        elif operation_id.startswith("merge-entry-"):
-            from modules.integration.merge_records import read_entry
-
-            entry = read_entry(context.uow.connection, operation_id)
-            project_id, task_id = entry.project_id, entry.task_id
-        elif operation_id.startswith(("dev-preview-", "candidate-preview-", "preview-stop-")):
-            from modules.sandboxes.preview_access_tables import preview_environments
-            from modules.sandboxes.preview_environment_tables import preview_environment_intents as intents
-
-            env = preview_environments.c
-            owner = context.uow.connection.execute(select(env.project_id, env.task_id).join(
-                intents, intents.c.environment_id == env.environment_id,
-            ).where(intents.c.operation_id == operation_id)).one_or_none()
-            if owner is None:
-                raise IdentityError("permission_denied")
-            project_id, task_id = owner
-        elif operation_id.startswith("candidate-verification-"):
-            from modules.integration.product_checks import last_check
-            from modules.sync.tables import event_log
-            from packages.contracts.p2.product_checks import FinalCheckRequest
-
-            command_id = operation_id.removeprefix("candidate-verification-")
-            run = last_check(context.uow.connection, event_log.c.command_id == command_id)
-            if run is None or not isinstance(run.request, FinalCheckRequest):
-                raise IdentityError("permission_denied")
-            project_id, task_id = run.project_id, run.task_id
-        else:
-            raise IdentityError("permission_denied")
-    except TaskBoundaryError:
-        raise IdentityError("permission_denied") from None
-    if (project_id, task_id) != (context.task["project_id"], context.task["task_id"]):
-        raise IdentityError("permission_denied")
-    return task_id
 
 
 def assert_result_read_access(context: TaskAccessContext, result: TaskCommandResult) -> None:

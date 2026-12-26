@@ -147,12 +147,13 @@ ssh -N -o ExitOnForwardFailure=yes -R 127.0.0.1:58112:<WSL_ETH0_IP>:58111 <已�
 
 ### 2.3 在同一台机器上读取 Runner 归档
 
-Runner 和 Remote Agent 在同一台机器上时，节点管理员可以给 **Remote Agent 服务**设置 `CLOUDHELM_NODE_ARTIFACT_ROOT`，指向 Runner 存放 OCI 归档的绝对目录。它与 Hub 的 `CLOUDHELM_REMOTE_ARTIFACT_ROOT` 分开配置。部署计划只提供已获批的 `storage_id`，不能指定宿主路径。验收沙箱继续使用自己的制品库。
+先[登记构建节点和归档库](p1-independent-runner.md)。在 Remote Agent 服务中将 `CLOUDHELM_ARCHIVE_STORE_ID` 设为登记的库 ID，并用 `CLOUDHELM_NODE_ARTIFACT_ROOT` 指定对应的只读目录。Hub 按目标安装检查读取权限，节点在复制前核对库 ID。旧副本只有来自同一个库且通过内容检查才能复用。
 
 SSH 引导的常驻服务默认以 root 运行。用 `systemctl edit cloudhelm-remote-agent-<slug>.service` 为该服务添加以下配置，把示例目录换成实际目录。这里的 `ReadOnlyPaths` 只影响该服务看到的文件系统，Runner 仍可正常发布新归档。
 
 ```ini
 [Service]
+Environment=CLOUDHELM_ARCHIVE_STORE_ID=archive-site
 Environment=CLOUDHELM_NODE_ARTIFACT_ROOT=/srv/cloudhelm/runner/artifacts
 ReadOnlyPaths=/srv/cloudhelm/runner/artifacts
 ```
@@ -161,8 +162,8 @@ ReadOnlyPaths=/srv/cloudhelm/runner/artifacts
 
 取得 `artifact_prepare` 许可后，Remote Agent 先检查本次操作和同一环境绑定上次成功部署的归档。没有可复用的副本时，按以下方式取文件。
 
-- 已配置目录时，只读打开 `<目录>/oci-<64 位小写十六进制摘要>/archive.oci.tar`，复制到本次操作的私有目录。交接根目录、制品子目录和文件都必须对服务只读。路径中有符号链接、文件有多个硬链接、文件类型异常、归档缺失或内容损坏时都会停止，不会改走网络。先核对原操作并恢复原归档。
-- 未设置该变量时，只有在 Hub 存档的 Release 可使用经过认证的 HTTPS 下载。节点保留镜像的 Release 在 Hub 没有可下载的镜像，缺少同机归档时应先恢复原镜像。空字符串会被当作无效路径。
+- 节点归档从 `<目录>/oci-<64 位小写十六进制摘要>/archive.oci.tar` 复制到本次操作的私有目录。交接根目录、子目录和文件都必须对服务只读。归档缺失、损坏或库 ID 不符时，先恢复原归档。
+- Hub 归档通过认证的 HTTPS 通道下载，即使目标机上也有同名文件。
 
 两种方式都要在线领取步骤许可并向 Hub 报告结果。同机读取只改变归档来源。可在 Linux 普通账户下运行 `uv run --locked --offline --no-sync python -B -m scripts.p4_node_artifact_check`，用临时 OCI 文件检查交接过程，不连接真实 Docker 或远端节点。
 

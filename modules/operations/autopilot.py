@@ -39,8 +39,6 @@ def admit_incident(uow: UnitOfWork, job: Mapping[str, Any]) -> RecordedCommandAc
         return AutopilotOutcome("failed", "incident_not_found")
     if incident.status == "closed":
         return AutopilotOutcome("completed", "incident_closed")
-    resource = AuthoritativeResource(
-        incident.project_id, "incident", job["subject_id"], task_id=actor.source_scope.resource_id,
-    )
+    resource = AuthoritativeResource(incident.project_id, "incident", job["subject_id"])
     authorize_autopilot(uow, actor, resource, "incident.respond")
     return actor

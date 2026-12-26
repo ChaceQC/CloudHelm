@@ -14,7 +14,6 @@ from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.compose import ComposeParseError
 from modules.delivery.compose_fields import validate_parameter_value
-from modules.delivery.deployment_control import check_plan_resources
 from modules.delivery.deployment_planning import create_plan
 from modules.delivery.deployment_readiness import inspect_delivery, review_readiness
 from modules.delivery.deployment_store import lock_binding, read_object
@@ -26,9 +25,11 @@ from modules.delivery.environment_secrets import active_binding_secrets, binding
 from modules.delivery.release_recipe import delivery_digest, parameter_contract_digest
 from modules.delivery.remote_capacity import remaining_target_capacity
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
+from modules.projects.tables import projects
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.p0.resource_contracts import ResourceVector
 from packages.contracts.p1.compose_contracts import (
     ComposeEnvironmentConfig, ComposeParameterSlot, EnvironmentConfigFileRef,
 )
@@ -401,12 +402,13 @@ def _prepare_envelope(context, binding_id: str, request: PrepareDeploymentReques
     return None
 
 
-def _can_reuse_resources(connection, prev_resources, target, binding_id: str) -> bool:
-    try:
-        check_plan_resources(prev_resources, target, connection=connection, exclude_binding_id=binding_id)
-    except TaskBoundaryError:
-        return False
-    return True
+def deployment_resources(connection, project_id, prev_config) -> ResourceVector | None:
+    if prev_config is not None:
+        return prev_config.resources
+    default = connection.scalar(select(projects.c.delivery_policy["default_resources"]).where(
+        projects.c.project_id == project_id,
+    ))
+    return ResourceVector.model_validate(default) if default is not None else None
 
 
 def _ensure_config_revision(
@@ -516,7 +518,8 @@ def prepare_deployment(
                     requested_secret_refs=request.secret_refs,
                     requested_config_files=request.config_files,
                 )
-                if not analysis.compatible:
+                resources = request.resources or deployment_resources(uow.connection, project_id, prev_config)
+                if not analysis.compatible or resources is None:
                     result = PrepareDeploymentResult(
                         command_id=context.envelope.command_id,
                         project_id=project_id,
@@ -524,6 +527,11 @@ def prepare_deployment(
                         release_id=request.release_id,
                         outcome="config_needed",
                         code="deployment_configuration_required",
+                        resources=resources,
+                        missing_resources=resources is None,
+                        available_capacity=remaining_target_capacity(
+                            uow.connection, target=target, exclude_binding_id=binding_id,
+                        ),
                         missing_parameters=analysis.missing_parameters,
                         missing_secret_slots=analysis.missing_secret_slots,
                         missing_config_files=analysis.missing_config_files,
@@ -531,22 +539,6 @@ def prepare_deployment(
                     _append_config_needed_event(uow, project_id, binding_id, result)
                     status = 200
                 else:
-                    if request.resources is not None:
-                        resources = request.resources
-                    elif prev_config is not None and _can_reuse_resources(
-                        uow.connection, prev_config.resources, target, binding_id,
-                    ):
-                        resources = prev_config.resources
-                    else:
-                        remaining = remaining_target_capacity(
-                            uow.connection, target=target, exclude_binding_id=binding_id,
-                        )
-                        if any(
-                            getattr(remaining, key) <= 0
-                            for key in ("memory_mib", "cpu_millicores", "disk_bytes", "pids")
-                        ):
-                            raise TaskBoundaryError("deployment_target_capacity_exceeded")
-                        resources = remaining
                     config_revision_id = _ensure_config_revision(
                         context, row, binding_id, manifest, prev_config, analysis, resources,
                     )
@@ -607,6 +599,7 @@ def prepare_deployment(
                         release_id=request.release_id,
                         outcome="planned",
                         code="deployment_plan_prepared",
+                        resources=resources,
                         config_revision_id=config_revision_id,
                         plan_id=plan_obj.object_id,
                         plan_digest=plan_obj.digest,

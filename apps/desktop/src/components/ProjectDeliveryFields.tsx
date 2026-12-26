@@ -3,6 +3,7 @@ import { useScopedQuery } from "../lib/useScopedQuery";
 import type { ProjectAutomationSettings, ProjectDeliveryPolicy, SourceImportListView, SourceImportView } from "../types";
 import type { Hub } from "../useHub";
 import { ErrorNotice } from "./Primitives";
+import { DeploymentResourceFields } from "./DeploymentResourceFields";
 
 const INCIDENT_ACTIONS = [
   ["investigate", "调查故障"],
@@ -37,7 +38,7 @@ export function DeliveryDestination({ hub, settings }: { hub: Hub; settings: Pro
       <span>{policy.auto_deploy ? "仅符合环境预授权的计划可自动部署，其余需人工审批。" : "每份部署计划都需人工审批。"}</span>
       <span>监测设置 · {policy.monitoring === "environment" ? "采用环境策略，当前需手动启用" : "不随部署启用监测"}</span>
       <span>自动调查故障 · {investigate
-        ? `每次上限 ${settings.incident_investigation_budget_amount} ${settings.default_budget_currency}` : "关闭"}</span>
+        ? `每起故障总预算 ${settings.incident_investigation_budget_amount} ${settings.default_budget_currency}` : "关闭"}</span>
       {!!manualActions.length && <span>项目允许但仍需手动发起 · {manualActions.join("、")}</span>}
     </>
   );
@@ -147,6 +148,13 @@ export function ProjectDeliveryFields({ hub, settings, disabled, onChange }: {
           );
         })}
       </div>
+      <DeploymentResourceFields
+        title="首次部署的默认配额"
+        value={policy.default_resources}
+        onChange={default_resources => updatePolicy({ default_resources })}
+        optional disabled={disabled}
+      />
+      <span className="ch-field-hint">已有配置的环境沿用自己的配额。新环境没有默认配额时，生成计划前会提示填写。</span>
       <label className="ch-check">
         <input type="checkbox" disabled={disabled} checked={policy.auto_deploy}
           onChange={e => updatePolicy({ auto_deploy: e.target.checked })} />
@@ -177,7 +185,7 @@ export function ProjectDeliveryFields({ hub, settings, disabled, onChange }: {
             </label>
           ))}
         </div>
-        <span className="ch-field-hint">自动调查需要可用模型和大于 0 的调查预算。重启、回滚和修复只记录允许的范围，仍需手动发起。</span>
+        <span className="ch-field-hint">自动调查需要可用模型和大于 0 的预算。同一故障的后续手动调查沿用原预算。重启、回滚和修复仍需手动发起。</span>
       </div>
     </section>
   );

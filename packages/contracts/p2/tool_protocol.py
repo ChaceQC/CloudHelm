@@ -223,10 +223,6 @@ NAMED_TOOL_PROTOCOLS: dict[AgentToolProtocolRevision, tuple[NamedToolDeclaration
                              role="deployment_planner", read_only=True, description=DeploymentReadTarget.__doc__),
         NamedToolDeclaration("deployment.read_result", "deployment_read_result", DeploymentReadResult,
                              role="deployment_planner", read_only=True, description=DeploymentReadResult.__doc__),
-        NamedToolDeclaration("web.search", "web_search", WebSearchRequest, role="deployment_planner", read_only=True,
-                             description="Search public technical docs and web pages via the Hub's configured SearXNG service."),
-        NamedToolDeclaration("web.fetch", "web_fetch", WebFetchRequest, role="deployment_planner", read_only=True,
-                             description="Fetch one public HTTP/HTTPS page and extract readable text."),
     ),
     OPERATOR_TOOL_PROTOCOL_REVISION: (
         NamedToolDeclaration("incident.read", "incident_read", InvestigationRead, role="operator", read_only=True,

@@ -110,7 +110,7 @@ def confirm_handoff_input(
         append_event(connection, command_id=command.command_id, project_id=task["project_id"],
             aggregate_kind="task", aggregate_id=task["task_id"], aggregate_version=result.version,
             event_type="task.handoff_input_confirmed", schema_version=_SCHEMA, payload=result)
-        if client is not None and context.task["state"] == "active" and not context.task["is_internal"]:
+        if client is not None and context.task["state"] == "active":
             from modules.collaboration.autopilot import enqueue_autopilot
 
             enqueue_autopilot(

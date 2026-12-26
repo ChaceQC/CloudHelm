@@ -27,7 +27,13 @@ uv run --locked --offline --no-sync python -B -m services.dev-runner.resource_ho
 $UV run --locked python -m modules.execution.cli register --registration-file /private/runner.json
 ```
 
-申请资源调 `POST /api/tasks/{task_id}/resource-reservations`（需 `operation.request` 和 `Idempotency-Key`），锁定 Task 版本、截止时间、资源向量、池/执行器和冲突键。返回 HTTP `202` 表示 Hub 已记下预留；查占用调 `GET /api/resource-reservations/{reservation_id}`。同幂等键和请求体重试返回原结果；同池内 `reserved`、`active`、`releasing`、`orphaned` 预留加上未知上界都算已占容量。
+只部署应用的宿主也要登记资源池。维护者按 [PoolRegistration](../../packages/contracts/p1/resource_protocol.py) 准备文件，运行 `uv run --locked python -m modules.execution.cli register-pool --registration-file /private/pool.json`。同机的多个安装和 Runner 使用同一个 `physical_host_id`，共用一份实测容量和配置上限。使用 `connect-runner` 新装构建节点时，脚本会一并登记资源池。
+
+1. 在项目的「操作状态核对」查 `operation_id`，确认操作由任务、项目、测试会话还是环境管理。取消来源任务不会停止独立的发布验证。
+2. 发起操作的账号用 `POST /api/operations/{operation_id}/resource-reservations` 申请资源。带上 `Idempotency-Key`，填写原操作的 `operation_request_digest`、到期时间和整组需求。Hub 一次检查 CPU、内存、进程数、磁盘、槽位和互斥项。任何一项不够，整组申请失败。
+3. 收到 `202` 后用同一路径的 `GET` 查占用。按任务查看关联记录用 `GET /api/tasks/{task_id}/resource-reservations`。Runner 核对进程时使用返回的 `reservation_id`。
+
+每一项可分配额度都取配置上限和实测容量的较小值，再扣掉线上服务、保留磁盘、未释放的预留和未知占用的上限。若无法确定上限，先核查现场。共享工作盘只扣一次，关闭预览或结束开发任务不会归还工作盘。
 
 ## 2. 执行与状态核对
 
@@ -71,4 +77,4 @@ uv run --locked --offline --no-sync python -B -m services.dev-runner.resource_ho
 
 工程登记用 `p1-engineering-registration-r2`，附带 `resource_runner_id`、`storage_runner_id` 和 `storage_owner_reservation_id`。共用托管 `dockerd` 时，所有运行中或开着自动重启的容器必须归属当前 cgroup；已停止容器不占进程配额，但磁盘仍计入 backing owner。
 
-运行中调额调 `POST /api/resource-reservations/{reservation_id}/adjustments`（按 `adjustment_id` + `adjustment_digest` 去重）；当前版本只支持记录“配额不变”或拒绝原地修改，真要换配额需先停旧任务、核对后重申请。
+需要调整 Runner 配额时，先按原预留核对进程停止和磁盘回收情况，再申请新资源。停止进程只归还计算资源。磁盘未回收时，剩余字节继续计入用量。

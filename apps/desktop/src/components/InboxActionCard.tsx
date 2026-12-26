@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { taskPath } from "../api";
 import { shortenId } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
-import { TASK_ATTENTION_LABELS } from "../lib/status";
+import { statusInfo, TASK_ATTENTION_LABELS } from "../lib/status";
 import { useCommandAction } from "../lib/useCommandAction";
 import type { InboxHumanTest, InboxIncidentAction, InboxTaskAttention } from "../types";
 import type { Hub } from "../useHub";
@@ -226,13 +226,7 @@ export function IncidentInboxCard({
           <StatusBadge
             value={item.investigation_state}
             domain="run"
-            label={
-              item.investigation_state === "succeeded"
-                ? "运维 Agent 调查完成"
-                : item.investigation_state === "running" || item.investigation_state === "queued"
-                  ? "运维 Agent 调查中"
-                  : "调查已结束"
-            }
+            label={`运维 Agent 调查 · ${statusInfo(item.investigation_state, "run").label}`}
           />
         )}
       </div>

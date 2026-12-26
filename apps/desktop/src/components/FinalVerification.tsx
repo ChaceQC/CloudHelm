@@ -9,7 +9,7 @@ export function FinalVerification({ hub, view, task, nav, onMutated }: {
   hub: Hub; view: MergeQueueView; task: Task; nav: AppNavigation; onMutated: () => void;
 }) {
   const { entry } = view;
-  const check = useProductCheck(hub, task.task_id, entry.attempt_id);
+  const check = useProductCheck(hub, task.task_id, entry.attempt_id, "final");
   const { run, active } = check;
   const previous = useRef(false);
   useEffect(() => {
@@ -24,7 +24,7 @@ export function FinalVerification({ hub, view, task, nav, onMutated }: {
     <div className="ch-section-head">
       <h3 className="ch-section-title">最终构建与正式验收</h3>
       <ActionButton type="button" variant="primary" disabled={!!reason} disabledReason={reason}
-        onClick={() => void check.start("final-verifications", {
+        onClick={() => void check.start({
           entry_id: entry.entry_id, attempt_id: entry.attempt_id, expected_version: task.version,
         })}>{active ? "正在执行…" : "构建并验收"}</ActionButton>
     </div>

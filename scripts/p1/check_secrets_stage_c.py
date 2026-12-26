@@ -409,13 +409,16 @@ x-cloudhelm:
             target_cap = ResourceVector(memory_mib=512, cpu_millicores=1000, disk_bytes=2 * 1024**3, pids=128)
             reg_a = TargetRegistration(
                 target_id="target-a", installation_id="inst-a", executor_instance="exec-a",
+                physical_host_id="host-a",
                 generation=1, docker_identity_kind="oci_config", supported_steps=SUPPORTED_STEPS, capacity=target_cap,
             )
             reg_b = TargetRegistration(
                 target_id="target-b", installation_id="inst-b", executor_instance="exec-b",
+                physical_host_id="host-b",
                 generation=1, docker_identity_kind="oci_config", supported_steps=SUPPORTED_STEPS, capacity=target_cap,
             )
             remote_token = "chra1_" + ("Z" * 43)
+            hub.register_target_hosts(reg_a, reg_b)
             with UnitOfWork(hub.api.normal) as uow:
                 register_target(uow, PROJECT, collect_target_registration(SimpleNamespace(read_registration=lambda: reg_a)),
                                 allow_api_bootstrap=True)
@@ -453,8 +456,8 @@ x-cloudhelm:
                 ),
             )
             http = TestClient(app)
-            hdr = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r30"}
-            out_hdr = {"Authorization": f"Bearer {outsider_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r30"}
+            hdr = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r31"}
+            out_hdr = {"Authorization": f"Bearer {outsider_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r31"}
 
             # C3: 未配置 CLOUDHELM_DELIVERY_SECRET_KEY_FILE（即便配了 MODEL 密钥）必须报 delivery_secret_key_unconfigured
             r_unconf = http.post(

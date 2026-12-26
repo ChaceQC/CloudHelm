@@ -32,11 +32,14 @@ def node_executor(connection, build):
     """构建关闭以后也用原派发的制品去向，不能按当前 Worker 配置改选。"""
     row = read_dispatch(connection, build.record.operation_id)
     if row is None:
+        if build.content is not None and build.content.archive_store_id is not None:
+            raise BuildBoundaryError("runner_dispatch_not_found")
         return None
     submission = dispatch_submission(row)
     executor = submission.resources.resources.identity
     observation = build.execution.observation if build.execution else None
     if (submission.record != build.record or row["executor_instance_id"] != executor.executor_instance_id
+            or build.content is None or build.content.archive_store_id != submission.archive_store_id
             or observation is None or observation.executor_instance_id != executor.executor_instance_id
             or observation.executor_generation != executor.resource_generation):
         raise BuildBoundaryError("runner_dispatch_identity_conflict")
@@ -129,7 +132,8 @@ def append_inspection(connection, inspection: RunnerBuildInspection) -> bool:
     if has_artifacts and not submission.record.fixed_inputs.definition.matches_services(observation.artifacts):
         raise BuildBoundaryError("runner_artifact_rejected")
     needs_node_records = submission.artifact_destination == "node" and has_artifacts
-    if bool(inspection.node_artifacts) != needs_node_records:
+    if (bool(inspection.node_artifacts) != needs_node_records
+            or needs_node_records and inspection.archive_store_id != submission.archive_store_id):
         raise BuildBoundaryError("runner_artifact_rejected")
     if inspection.node_artifacts:
         acceptance = read_acceptance(row)

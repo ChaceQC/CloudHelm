@@ -40,7 +40,6 @@ tasks = Table(
     Column("input_status", String(16), nullable=False, server_default="needs_review"),
     Column("operation_set_revision", BigInteger, nullable=False, server_default="0"),
     Column("ordinary_progress_closed", Boolean, nullable=False, server_default="false"),
-    Column("is_internal", Boolean, nullable=False, server_default="false"),
     Column("collaboration_mode", String(16), nullable=False, server_default="single"),
     Column("rework_base_commit", String(64)),
     Column("cancel_command_id", String(160), ForeignKey(

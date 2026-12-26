@@ -1,7 +1,6 @@
 """One private, synchronous SQLite ledger and start lock per observed Linux host."""
 
 import fcntl
-import hashlib
 import os
 import sqlite3
 import stat
@@ -9,7 +8,7 @@ from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
-from modules.platform_paths import runtime_gid, runtime_uid, state_path
+from modules.platform_paths import observed_host_id, runtime_gid, runtime_uid, state_path
 from packages.contracts.p0.resource_contracts import ResourceRequest
 from packages.contracts.p1.resource_protocol import (
     STORAGE_BACKEND, ExecutorReceipt, PoolRegistration, RunnerRegistration, match_runner, resource_request_digest,
@@ -17,15 +16,6 @@ from packages.contracts.p1.resource_protocol import (
 from .resource_limits import process_binding
 
 ROOT = state_path("resources")
-
-
-def observed_host_id():
-    # Registration also requires infrastructure review: this identifies an OS
-    # host, and does not prove that two VMs have independent physical budgets.
-    value = Path("/etc/machine-id").read_text(encoding="utf-8").strip()
-    if len(value) != 32 or any(c not in "0123456789abcdef" for c in value):
-        raise ValueError("resource_host_identity_unavailable")
-    return "linux-host-" + hashlib.sha256(value.encode("ascii")).hexdigest()
 
 
 def _private_directory(path):

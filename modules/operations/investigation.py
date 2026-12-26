@@ -1,145 +1,137 @@
-"""把模型调查关联到独立任务。原开发任务只提供已登记的输入，不参与运行或计费。"""
+"""人工和自动调查都按故障登记授权，共用首次调查确定的预算。"""
 
-from typing import Literal
+from decimal import Decimal
 from uuid import uuid4
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import select, update
 
-from database.commands import lock_and_get
+from database.commands import lock_and_get, save_result
 from database.readiness import assert_runtime_ready
 from database.uow import UnitOfWork
 from modules.agent_runtime.tables import agent_runs, agent_sessions
-from modules.collaboration.command_support import (
-    TaskCommandContext, command_result, lock_task_access, record_event, update_task,
-)
+from modules.agent_runtime.task_run_detail import query_agent_run_in_uow
 from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import read_task, task_resource
-from modules.collaboration.lifecycle_commands import create_task
-from modules.collaboration.tables import work_items
-from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_store import read_object
+from modules.delivery.deployment_tables import environment_bindings
+from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
-from modules.identity.tables import role_bindings
-from modules.operations.application import read_incident
 from modules.operations.investigation_tables import incident_investigations
-from modules.operations.repair_source import bind_task_inputs
+from modules.operations.tables import incidents
+from modules.sync.events import append_event
 from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.investigation import InvestigationView
-from packages.contracts.p1.task_requests import CreateTaskRequest
-from packages.contracts.p2.task_agent import StartTaskAgentRequest, TaskAgentCommandResult
+from packages.contracts.p1.delivery_requests import DeliveryCommandBody
+from packages.contracts.p1.investigation import InvestigationStarted
+from packages.contracts.p1.task_requests import TaskBudget
+from packages.contracts.p2.investigation import InvestigationView
 
 
-class _OperatorRun(StartTaskAgentRequest):
-    role: Literal["operator"] = "operator"
+def _investigation(db, project_id, incident_id, *, lock):
+    link, item, env = incident_investigations.c, incidents.c, environment_bindings.c
+    query = select(
+        incident_investigations, item.status, item.value_json.label("incident_json"),
+        env.value_json.label("binding_json"), env.release_id.label("current_release_id"),
+    ).select_from(incident_investigations.join(incidents).join(environment_bindings)).where(
+        link.incident_id == incident_id, link.project_id == project_id,
+        item.project_id == project_id, env.project_id == project_id,
+    )
+    row = db.execute(query.with_for_update() if lock else query).mappings().one_or_none()
+    if row is None:
+        raise TaskBoundaryError("incident_not_found", status_code=404)
+    return row
+
+
+def authorize_investigation(uow, actor, incident_id):
+    """入队和运行前按调查命令检查操作者、故障状态和当前线上版本。"""
+    db, project_id = uow.connection, actor.source_scope.project_id
+    resource = AuthoritativeResource(project_id, "project", project_id)
+    decision = authorize_current(uow, actor, resource, "incident.respond")
+    authorize_current(uow, actor, resource, "resource.read")
+    row = _investigation(db, project_id, incident_id, lock=True)
+    if row["status"] not in {"investigating", "observing"}:
+        raise TaskBoundaryError("incident_not_active")
+    release_id = row["report_json"]["release_id"]
+    if not release_id:
+        raise TaskBoundaryError("investigation_release_missing")
+    if row["current_release_id"] != release_id:
+        raise TaskBoundaryError("investigation_release_changed")
+    if row["command_id"] != actor.command_id or row["release_id"] != release_id:
+        raise TaskBoundaryError("agent_input_not_current")
+    release = read_object(db, project_id, "release", release_id).value
+    return {**row, "release": release}, decision
 
 
 def investigation_view(engine, actor, project_id, incident_id):
     with UnitOfWork(engine) as uow:
         db = uow.connection
-        auth = delivery_context(uow, actor, project_id, "resource.read").authorization.envelope
-        item = read_incident(db, project_id, incident_id)
-        link = db.execute(select(incident_investigations).where(
-            incident_investigations.c.incident_id == incident_id)).one()
-        can_start = item.status in {"investigating", "observing"} and bool(link.report_json["release_id"])
-        if can_start and auth.role != "project_owner":
-            role = role_bindings.c
-            grants = {action for actions in db.scalars(select(role.actions).where(
-                role.project_id == project_id, role.user_id == actor.principal.subject_id, role.revoked_at.is_(None)))
-                for action in actions}
-            can_start = {"task.command", "operation.query", "incident.respond"} <= grants
-        budget = run = summary = requested_action = reason = None
-        if link.task_id:
-            task = read_task(db, link.task_id, include_deleted=True)
-            try:
-                authorize_current(uow, actor, task_resource(task), "operation.query")
-            except IdentityError as error:
-                if error.code != "permission_denied":
-                    raise
-                # 无权查询 Run 时，仍可查看故障建单时的预设诊断。
-                return InvestigationView(incident_id=incident_id, report=link.report_json, can_start=False,
-                    task_id=None, budget=None, run_id=None, run_state=None, agent_summary=None,
-                    agent_requested_action=None, reason_code=None)
-            budget = read_declaration(db, task).budget
-            runs = agent_runs.c
-            run = db.execute(select(runs.run_id, runs.state, runs.result_json).join(agent_sessions).where(
-                agent_sessions.c.task_id == link.task_id, agent_sessions.c.deleted_at.is_(None),
-                runs.start_json["policy"]["role"].astext == "operator",
-            ).order_by(runs.created_at.desc()).limit(1)).first()
-            can_start = (can_start and task["state"] == "active" and not task["ordinary_progress_closed"]
-                         and task["input_status"] == "valid" and not task["deleted_at"]
-                         and (not run or run.state not in {"queued", "running"}))
-            if run and run.result_json:
-                reason = run.result_json["turn"]["reason_code"]
-                if run.state == "succeeded" and reason == "agent_diagnosis_ready":
-                    handoff = run.result_json["handoff"]
-                    summary = handoff["summary"] + "\n建议　" + handoff["next_action"]
-                    requested_action = handoff.get("requested_action")
-        return InvestigationView(incident_id=incident_id, task_id=link.task_id, report=link.report_json,
-            budget=budget, run_id=run.run_id if run else None, run_state=run.state if run else None,
-            agent_summary=summary, agent_requested_action=requested_action, reason_code=reason, can_start=can_start)
-
-
-def _create_investigation(uow, actor, auth, item, link, budget):
-    db = uow.connection
-    release_id = link.report_json["release_id"]
-    if not release_id:
-        raise TaskBoundaryError("investigation_release_missing")
-    release = read_object(db, item.project_id, "release", release_id).value
-    original = read_task(db, release.task_id, include_deleted=True)
-    declaration = read_declaration(db, original).model_copy(update={
-        "title": f"调查故障 {item.incident_id}",
-        "goal": f"调查故障 {item.incident_id}。核对探测、上线版本和服务状态，说明原因和下一步建议。",
-        "budget": budget,
-    })
-    result = create_task(uow, actor, item.project_id, CreateTaskRequest(
-        expected_project_revision=auth.resource_revision, declaration=declaration), "investigation-" + uuid4().hex)
-    if result.status_code != 201:
-        raise TaskBoundaryError(result.body.code, status_code=result.status_code)
-    created = result.body
-    db.execute(update(incident_investigations).where(incident_investigations.c.incident_id == item.incident_id)
-        .values(task_id=created.task_id))
-    return created, release.task_id, declaration
+        resource = AuthoritativeResource(project_id, "project", project_id)
+        authorize_current(uow, actor, resource, "resource.read")
+        row = _investigation(db, project_id, incident_id, lock=False)
+        report = row["report_json"]
+        try:
+            authorize_current(uow, actor, resource, "incident.respond")
+        except IdentityError as error:
+            if error.code != "permission_denied":
+                raise
+            return InvestigationView(incident_id=incident_id, report=report, can_start=False)
+        can_start = (row["status"] in {"investigating", "observing"} and report["release_id"] is not None
+                     and row["current_release_id"] == report["release_id"])
+        if not row["command_id"]:
+            return InvestigationView(incident_id=incident_id, report=report, can_start=can_start)
+        r = agent_runs.c
+        run_id, result = db.execute(select(r.run_id, r.result_json).join(agent_sessions).where(
+            agent_sessions.c.incident_id == incident_id, r.source_command_id == row["command_id"],
+        )).one()
+        run = query_agent_run_in_uow(uow, None, run_id, incident_id=incident_id)
+        summary = requested_action = None
+        if run.state == "succeeded" and run.reason_code == "agent_diagnosis_ready":
+            handoff = result["handoff"]
+            summary = handoff["summary"] + "\n建议　" + handoff["next_action"]
+            requested_action = handoff.get("requested_action")
+        can_start = (can_start and run.state not in {"queued", "running"} and not run.budget.unknown_request_count
+                     and Decimal(run.budget.effective_budget_cost) <= Decimal(row["budget_amount"]))
+        return InvestigationView(
+            incident_id=incident_id, report=report, can_start=can_start,
+            budget=TaskBudget(amount=row["budget_amount"], currency=row["budget_currency"]),
+            run=run, run_id=run_id, run_state=run.state, reason_code=run.reason_code,
+            agent_summary=summary, agent_requested_action=requested_action,
+        )
 
 
 def start_investigation(agents, actor, project_id, incident_id, body, key):
     with UnitOfWork(agents.engine) as uow:
-        db = uow.connection
-        assert_runtime_ready(db, role=getattr(agents, "runtime_role", "api"))
-        auth = delivery_context(uow, actor, project_id, "incident.respond").authorization.envelope
-        item = read_incident(db, project_id, incident_id)
-        link = db.execute(select(incident_investigations).where(
-            incident_investigations.c.incident_id == incident_id).with_for_update()).one()
-        task_id = link.task_id
-        if not task_id:
-            created, original_id, declaration = _create_investigation(uow, actor, auth, item, link, body.budget)
-            task_id = created.task_id
-        task, decision = lock_task_access(uow, actor, task_id, "task.command")
-        authorize_current(uow, actor, task_resource(task), "operation.query")
-        intent = CommandIntent(request_schema_revision="p5-investigation-r1", caller=actor.principal,
-            scope=decision.envelope.scope, target=decision.envelope.target, action="task.command",
-            expected_resource_revision=0)
-        envelope = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex, idempotency_key=key,
-                                   request_digest=request_digest(intent, body))
-        if replay := lock_and_get(db, envelope):
-            return TaskAgentCommandResult.model_validate(replay.result)
-        if item.status not in {"investigating", "observing"}:
-            raise TaskBoundaryError("incident_not_active")
-        context = TaskCommandContext(uow, actor, task, decision, envelope)
-        item_id = "investigation-" + task_id
-        if not link.task_id:
-            bind_task_inputs(uow, actor, decision, envelope, original_id, created, declaration)
-            context.task = read_task(db, task_id)
-            update_task(context, state="active")
-            db.execute(insert(work_items).values(work_item_id=item_id, task_id=task_id,
-                declaration_id=context.task["declaration_id"], state="ready", goal=declaration.goal))
-            record_event(context, command_result(context, "started", "task_started"), "task.started")
-        elif read_declaration(db, task).budget != body.budget:
-            raise TaskBoundaryError("investigation_budget_mismatch")
-        task = context.task
-        request = _OperatorRun(work_item_id=item_id, expected_version=task["version"],
-            expected_control_revision=task["control_revision"],
-            expected_input_validity_revision=task["input_validity_revision"],
-            model_config_id=body.model_config_id, model_name=body.model_name)
-        return agents.queue_run_in_uow(context, request)
+        return queue_investigation(uow, agents, actor, project_id, incident_id, body, key)
+
+
+def queue_investigation(uow, agents, actor, project_id, incident_id, body, key, *, automatic=False):
+    db = uow.connection
+    assert_runtime_ready(db, role=agents.runtime_role)
+    resource = AuthoritativeResource(project_id, "project", project_id)
+    auth = authorize_current(uow, actor, resource, "incident.respond").envelope
+    authorize_current(uow, actor, resource, "resource.read")
+    row = _investigation(db, project_id, incident_id, lock=True)
+    if automatic and row["command_id"]:
+        return None
+    intent = CommandIntent(request_schema_revision="p5-investigation-r2", caller=actor.principal,
+        scope=auth.scope, target=auth.target, action=auth.action, expected_resource_revision=0)
+    request = DeliveryCommandBody(target_id=incident_id, request=body.model_dump(mode="json"))
+    command = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex, idempotency_key=key,
+                              request_digest=request_digest(intent, request))
+    if replay := lock_and_get(db, command):
+        return InvestigationStarted.model_validate(replay.result)
+    if row["command_id"] and (row["budget_amount"], row["budget_currency"]) != (
+        body.budget.amount, body.budget.currency,
+    ):
+        raise TaskBoundaryError("investigation_budget_mismatch")
+    result = InvestigationStarted(incident_id=incident_id, run_id="agent-run-" + command.command_id)
+    save_result(db, command, result, status_code=202, authorization=auth)
+    db.execute(update(incident_investigations).where(incident_investigations.c.incident_id == incident_id).values(
+        command_id=command.command_id, release_id=row["current_release_id"],
+        budget_amount=body.budget.amount, budget_currency=body.budget.currency,
+    ))
+    agents.queue_readonly_run_in_uow(uow, command.command_id, body, incident_id=incident_id)
+    append_event(db, command_id=command.command_id, project_id=project_id,
+        aggregate_kind="incident_investigation", aggregate_id=incident_id,
+        aggregate_version=row["incident_json"]["revision"], event_type="incident.investigation_requested",
+        schema_version="p5-investigation-r2", payload=result)
+    return result

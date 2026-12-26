@@ -9,6 +9,7 @@ from modules.collaboration.records import reference_key
 from modules.collaboration.tables import tasks
 from modules.delivery.errors import BuildBoundaryError
 from modules.delivery.tables import build_runs
+from modules.execution.operation_index import engineering_operations
 from modules.execution.tables import resource_reservations
 from modules.sync.tables import event_log
 from packages.contracts.p0.engineering_contracts import EngineeringRef
@@ -165,8 +166,7 @@ def build_view(connection, record: BuildRunRecord) -> BuildView:
             tasks.c.ordinary_progress_closed.is_(True),
             tasks.c.cancel_requested_at.is_not(None),
             tasks.c.cancel_control_revision > record.control_revision,
-            ~select(1).where(resource_reservations.c.task_id == record.task_id,
-                             resource_reservations.c.operation_id == record.operation_id).exists(),
+            ~select(1).where(resource_reservations.c.operation_id == record.operation_id).exists(),
         ).exists()
         if connection.scalar(select(closed_before_submit)):
             state = "failed"
@@ -186,8 +186,9 @@ def build_view(connection, record: BuildRunRecord) -> BuildView:
 def pending_build_operations(connection, task_id: str) -> tuple[OperationClosureFact, ...]:
     """Caller holds the Task row; raw content alone never closes an accepted intent."""
     require_transaction(connection)
-    operations = select(build_runs.c.operation_id).where(
-        build_runs.c.task_id == task_id,
+    op = engineering_operations.c
+    operations = select(op.operation_id).where(
+        op.kind == "build", op.owner_kind == "task", op.owner_id == task_id,
     ).execution_options(yield_per=128)
     pending = []
     # Only a verified terminal view frees an intent from the pending budget.

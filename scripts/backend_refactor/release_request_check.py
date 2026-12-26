@@ -11,7 +11,9 @@ from unittest.mock import patch
 from sqlalchemy import select
 
 from modules.collaboration.errors import TaskBoundaryError
+from modules.collaboration.tables import tasks
 from modules.delivery import release_validation
+from modules.execution.operation_index import read_operation
 from modules.integration.product_checks import last_check
 from modules.projects import source_push_git
 from modules.projects.commands import ProjectApplication
@@ -26,6 +28,7 @@ from packages.contracts.p1.source_requests import PushGitSourceRequest, UpdateGi
 from scripts.backend_refactor import task_fixture
 from scripts.backend_refactor.development_check import PAGE, _human_test, _start_site, _wait, _worker
 from scripts.backend_refactor.fixtures.__main__ import git
+from scripts.backend_refactor.release_preview_check import check_preview, validation_runner
 from scripts.backend_refactor.task_fixture import PROJECT, task_project
 from scripts.p4_sessions_fixture import isolated_hub, services
 from scripts.p4_sessions_workspace import TemporaryRegistry, engineering
@@ -86,14 +89,16 @@ def check(fixture, hub, case):
     def release_finished():
         with hub.api.control.connect() as db:
             run = last_check(db, event_log.c.payload["task_id"].astext == task_id,
-                             event_log.c.payload["request"]["report_id"].astext.is_not(None))
+                             event_log.c.payload["request"]["build_operation_id"].astext.is_not(None))
         return run if run and run.state == "failed" else None
 
-    # 真实登记并派发发布验证。测试在容器启动前注入失败，检查开发结果是否保持完成。
+    # after_acceptance 继续走到资源预留和启动检查，其他用例只检查发布顺序。
+    validation = validation_runner(fixture, hub) if case == "after_acceptance" else patch.object(
+        release_validation, "validate_release", side_effect=TaskBoundaryError("test_release_failed"))
     with (
         patch.object(TemporaryRegistry, "pin", lambda self: self.admit(0)),
         patch.object(source_push_git, "_run_controlled_git", local_git),
-        patch.object(release_validation, "validate_release", side_effect=TaskBoundaryError("test_release_failed")) as verify,
+        validation as verify,
         _worker(fixture, hub),
     ):
         if case == "push_first":
@@ -145,7 +150,14 @@ def check(fixture, hub, case):
         run = _wait_until(release_finished, timeout=15, label="release", on_timeout=jobs)
         assert run.reason_code == "test_release_failed", run.reason_code
         verify.assert_called_once()
-        assert verify.call_args.kwargs["operation_id"] == run.command_id
+        assert verify.call_args.kwargs["operation_id"] == run.operation_id
+        with hub.api.control.connect() as db:
+            op = read_operation(db, run.operation_id)
+            assert op["kind"] == "release_check" and op["owner_kind"] == "project" and op["owner_id"] == PROJECT
+            assert op["command_id"] == run.command_id and op["task_id"] == task_id
+            assert db.scalars(select(tasks.c.task_id)).all() == [task_id]
+        if case == "after_acceptance":
+            check_preview(hub, verify.call_args.args[0], run)
         job, = jobs()
         assert job.source_command_id == event.command_id
         assert hub.tasks.query(hub.actor, task_id).state == "completed"

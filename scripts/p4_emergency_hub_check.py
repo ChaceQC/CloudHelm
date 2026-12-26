@@ -37,6 +37,7 @@ from packages.contracts.p1.emergency_contracts import EmergencyReceipt, Emergenc
 from packages.contracts.p1.identity_requests import CreateProjectRequest, CreateUserRequest
 from packages.contracts.p1.remote_delivery import RemotePermitRequest, RemoteStepResult
 from scripts.p1.database_fixture import database_fixture
+from scripts.p1.target_fixture import register_target_pool
 from scripts.p4_emergency_fixture import deployment, state_of, target
 
 channel = import_module("services.remote-agent.channel")
@@ -60,7 +61,9 @@ def seed(engine, owner, remote, old, current):
             token_digest=_token_digest(owner), expires_at=expiry))
         enroll_remote(uow, credential_id="drill-agent", project_id=binding.project_id, token=remote, expires_at=expiry,
             target_id=binding.target_id, installation_id=binding.installation_id)
+        register_target_pool(uow, registration)
         db.execute(insert(delivery_targets).values(project_id=binding.project_id, target_id=binding.target_id,
+            physical_host_id=registration.physical_host_id,
             installation_id=binding.installation_id, registration_json=registration.model_dump(mode="json"),
             digest=delivery_digest(registration)))
         context = delivery_context(uow, authenticate_current(uow, owner), binding.project_id, "deployment.approve")

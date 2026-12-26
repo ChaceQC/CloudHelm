@@ -6,9 +6,10 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.tables import task_wait_conditions
 from modules.tool_gateway.url_safety import sanitize_url_for_display
 from packages.contracts.p2.task_agent import (
-    TaskAgentHandoffFinding, TaskAgentHandoffSummary, TaskAgentRunDetail,
+    ReadonlyAgentRunDetail, TaskAgentHandoffFinding, TaskAgentHandoffSummary, TaskAgentRunDetail,
 )
 from .billing_tables import agent_model_request_results
+from .billing_totals import budget_summary, readonly_totals
 from .operation_tables import agent_operation_waits
 from .source_context import safe_context_text
 from .sse_parser import safe_identifier
@@ -330,12 +331,14 @@ def _read_tool_timeline(connection, run, waits, continuation_wait):
     return events, operation_ids, incomplete
 
 
-def query_agent_run_in_uow(uow, task, run_id):
-    """The caller checks current Task and Operation read grants in this transaction."""
-    connection, task_id = uow.connection, task["task_id"]
+def query_agent_run_in_uow(uow, task, run_id, *, analysis_id=None, incident_id=None):
+    """调用方已在同一事务内检查业务对象的读取权限。"""
+    connection, task_id = uow.connection, task["task_id"] if task else None
     run = connection.execute(select(agent_runs).join(agent_sessions).where(
         agent_runs.c.run_id == run_id,
         agent_sessions.c.task_id == task_id,
+        agent_sessions.c.analysis_id == analysis_id,
+        agent_sessions.c.incident_id == incident_id,
         agent_sessions.c.deleted_at.is_(None),
     )).mappings().one_or_none()
     if run is None:
@@ -345,7 +348,7 @@ def query_agent_run_in_uow(uow, task, run_id):
     incoming, context = start["runtime_input"], start["context"]
     turn = result.get("turn", {})
     deferred_result = incoming.get("deferred_results")
-    waits = _read_waits(connection, task_id, run, deferred_result)
+    waits = _read_waits(connection, task_id, run, deferred_result) if task_id else ()
     continuation_wait = None
     if deferred_result is not None:
         continuation_wait = next((wait for wait in waits if wait["wait_condition_id"] == deferred_result["object_id"]
@@ -360,7 +363,21 @@ def query_agent_run_in_uow(uow, task, run_id):
     # Resolved handoff facts are written by the Runtime after checking domain ownership and applicability.
     handoff = result.get("handoff", {}) if evidence else {}
     projected_handoff = _project_handoff(result.get("handoff"))
-    handoff_preview = projected_handoff.summary[:240] if projected_handoff is not None else None
+    detail = dict(
+        session_id=run["session_id"], run_id=run_id, state=run["state"], request_count=run["request_count"],
+        reserved_cost=format(run["reserved_cost"], "f"), created_at=run["created_at"],
+        started_at=run["started_at"], deadline_at=run["deadline_at"],
+        tool_protocol_revision=start["policy"]["tool_protocol_revision"],
+        reason_code=turn.get("reason_code"), outcome=turn.get("outcome"),
+        handoff_summary=projected_handoff.summary[:240] if projected_handoff else None,
+        tool_timeline=events, requests=requests, evidence_refs=evidence[:_EVIDENCE_LIMIT], handoff=projected_handoff,
+    )
+    truncated = timeline_truncated or requests_truncated or len(evidence) > _EVIDENCE_LIMIT
+    if not task_id:
+        currency = context["budget_currency"]
+        totals = readonly_totals(connection, analysis_id, incident_id, currency)
+        return ReadonlyAgentRunDetail(**detail, analysis_id=analysis_id, incident_id=incident_id,
+            budget=budget_summary(totals, currency, context["budget_limit"]), truncated=truncated)
     candidate, review = handoff.get("candidate", {}), handoff.get("review") or {}
     workspace = (context.get("work_item_spec") or {}).get("workspace")
     operations = tuple(dict.fromkeys(operation_id for operation_id in (
@@ -368,18 +385,10 @@ def query_agent_run_in_uow(uow, task, run_id):
         candidate.get("freeze_operation_id"), review.get("build_operation_id"), *tool_operations,
     ) if operation_id is not None and not operation_id.startswith("msg-")))
     return TaskAgentRunDetail(
-        task_id=task_id, session_id=run["session_id"], run_id=run_id, work_item_id=context["work_item_id"],
+        **detail, task_id=task_id, work_item_id=context["work_item_id"],
         workspace_id=workspace["workspace_id"] if workspace else None,
-        work_item_revision=context["work_item_revision"], state=run["state"], request_count=run["request_count"],
-        reserved_cost=format(run["reserved_cost"], "f"), created_at=run["created_at"],
-        started_at=run["started_at"], deadline_at=run["deadline_at"],
-        tool_protocol_revision=run["start_json"]["policy"]["tool_protocol_revision"],
-        reason_code=turn.get("reason_code"), handoff_summary=handoff_preview, outcome=turn.get("outcome"),
-        input_set_ref=incoming["input_set"],
-        tool_timeline=events, requests=requests, waits=waits[:_WAIT_LIMIT], operation_ids=operations[:_OPERATION_LIMIT],
-        evidence_refs=evidence[:_EVIDENCE_LIMIT], verification_report_id=(
-            handoff.get("verification", {}).get("report_id") or review.get("verification_report_id")),
-        handoff=projected_handoff,
-        truncated=(timeline_truncated or requests_truncated or len(waits) > _WAIT_LIMIT
-                   or len(operations) > _OPERATION_LIMIT or len(evidence) > _EVIDENCE_LIMIT),
+        work_item_revision=context["work_item_revision"], input_set_ref=incoming["input_set"],
+        waits=waits[:_WAIT_LIMIT], operation_ids=operations[:_OPERATION_LIMIT],
+        verification_report_id=handoff.get("verification", {}).get("report_id") or review.get("verification_report_id"),
+        truncated=truncated or len(waits) > _WAIT_LIMIT or len(operations) > _OPERATION_LIMIT,
     )

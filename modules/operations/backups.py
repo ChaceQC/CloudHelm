@@ -16,6 +16,7 @@ from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.deployment_tables import environment_bindings
 from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.target_facts import latest_observation, read_target, target_reconciliation_pending
+from modules.execution.operation_index import register_operation
 from modules.identity.actors import AuthenticatedActor
 from modules.identity.tables import role_bindings
 from modules.operations.backup_tables import environment_backups, environment_restores
@@ -264,6 +265,12 @@ def create_backup(
             "generation": target.generation,
             "revision": 1,
         }
+        register_operation(
+            db, operation_id=operation_id, project_id=project_id, kind="backup",
+            owner_kind="environment", owner_id=binding_id, record_id=backup_id,
+            command_id=envelope.command_id, request_digest=envelope.request_digest,
+            authorization_action=envelope.action, input_version=str(row["environment_revision"]),
+        )
         db.execute(insert(environment_backups).values(
             backup_id=backup_id,
             project_id=project_id,
@@ -539,6 +546,12 @@ def create_restore(
             "reason_code": None,
             "revision": 1,
         }
+        register_operation(
+            db, operation_id=operation_id, project_id=project_id, kind="restore",
+            owner_kind="environment", owner_id=binding_id, record_id=restore_id,
+            command_id=envelope.command_id, request_digest=envelope.request_digest,
+            authorization_action=envelope.action, input_version=str(request.expected_environment_revision),
+        )
         db.execute(insert(environment_restores).values(
             restore_id=restore_id,
             backup_id=backup_id,

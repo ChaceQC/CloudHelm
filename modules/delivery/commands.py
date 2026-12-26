@@ -16,6 +16,7 @@ from modules.delivery.errors import BuildBoundaryError
 from modules.delivery.queries import build_operation_digest, build_view, read_build_intent
 from modules.delivery.tables import build_runs
 from modules.delivery.target_build import required_build_runner
+from modules.execution.operation_index import register_operation
 from modules.identity.actors import AuthoritativeResource, actor_for_command, validate_actor
 from modules.identity.authorization import authorize_current
 from modules.integration.merge_builds import (
@@ -109,6 +110,13 @@ def _accept(context, request):
     digest = build_digest(fixed)
     physical_digest = build_operation_digest(operation_id, build_run_id, digest)
     update_task(context)
+    register_operation(
+        connection, operation_id=operation_id, project_id=task["project_id"], kind="build",
+        owner_kind="task", owner_id=task["task_id"], task_id=task["task_id"], record_id=build_run_id,
+        command_id=context.envelope.command_id, request_digest=physical_digest,
+        authorization_action=context.envelope.action, input_version=str(task["input_validity_revision"]),
+        control_revision=task["control_revision"],
+    )
     connection.execute(insert(build_runs).values(
         build_run_id=build_run_id, operation_id=operation_id, command_id=context.envelope.command_id,
         project_id=task["project_id"], task_id=task["task_id"], candidate_id=request.candidate_id,

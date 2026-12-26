@@ -17,9 +17,7 @@ from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import deployment_approvals
 from modules.delivery.remote_capacity import remaining_target_capacity
 from modules.delivery.ssh_https import channel_available
-from modules.delivery.target_build import (
-    RUNNER_ENV, check_target_archive, check_target_installation, target_build_required,
-)
+from modules.delivery.target_build import check_target_archive, target_build_required
 from packages.contracts.p1.build_records import build_artifact_record
 from packages.contracts.p1.delivery_records import ReleaseManifest
 from packages.contracts.p1.deployment_readiness import DeploymentCheck, DeploymentReadiness
@@ -47,11 +45,15 @@ def pending_manifest(context, plan_id):
 
 
 _TARGET_BUILD_ERRORS = {
-    "target_build_not_configured": "请先在 Hub 运行 connect-runner 接入目标机，再重启服务。",
+    "target_build_binding_missing": "请先为项目、目标安装和构建平台登记 Runner。",
+    "target_build_binding_ambiguous": "当前项目匹配多个构建节点，请指定目标安装和平台。",
+    "target_build_host_mismatch": "构建节点和目标安装不在同一台宿主机，请核对宿主机 ID。",
+    "target_build_runner_unavailable": "构建节点尚未登记，或它的平台与目标安装不符。",
+    "target_build_archive_store_missing": "请先为当前构建节点和目标安装登记归档库。",
+    "target_build_archive_store_mismatch": "请核对发布清单中的归档库 ID 和目标安装的读取权限。",
     "target_build_destination_invalid": "请将构建产物的保存位置设为 node，让镜像留在目标机。",
     "target_build_node_archive_required": "该版本只有 Hub 归档，请在目标机重新构建后再部署。",
     "target_build_runner_mismatch": "该版本由另一台 Runner 构建，请选择当前目标机构建的版本。",
-    "target_build_installation_mismatch": "当前环境的安装 ID 与构建节点不符，请核对环境绑定。",
 }
 
 
@@ -79,7 +81,7 @@ def inspect_delivery(
     registry_by_role = {item.role: item for item in registry_sources}
     if len(registry_by_role) < len(manifest.artifacts):
         try:
-            if connection is not None or os.environ.get(RUNNER_ENV, "").strip():
+            if connection is not None:
                 check_target_archive(manifest, connection=connection, installation_id=installation_id)
             elif target_build_required() and manifest.node_runner_id is None:
                 raise TaskBoundaryError("target_build_node_archive_required")
@@ -117,7 +119,8 @@ def inspect_delivery(
                 passed=True,
                 code="deployment_node_archive_registered",
                 detail=(
-                    f"节点 Runner {manifest.node_runner_id} 已登记归档（{artifact.archive_bytes} 字节，{size}），"
+                    f"Runner {manifest.node_runner_id} 已将制品写入归档库 {manifest.archive_store_id}"
+                    f"（{artifact.archive_bytes} 字节，{size}），"
                     "发布时已通过正式验收。审批时不读取节点文件，获批后由目标节点在准备制品时复核。"
                 ),
             ))
@@ -203,11 +206,6 @@ def _current_checks(context, plan):
             exclude_binding_id=plan.binding.binding_id,
         )
     except TaskBoundaryError as error:
-        remaining = remaining_target_capacity(
-            context.uow.connection,
-            target=target,
-            exclude_binding_id=plan.binding.binding_id,
-        )
         labels = (
             ("memory_mib", "内存（MiB）"),
             ("cpu_millicores", "CPU（毫核）"),
@@ -217,13 +215,16 @@ def _current_checks(context, plan):
             ("preview_slots", "预览槽"),
         )
         if error.code == "deployment_target_capacity_exceeded":
+            remaining = remaining_target_capacity(
+                context.uow.connection, target=target, exclude_binding_id=plan.binding.binding_id,
+            )
             exceeded = [
                 f"{label} 申请 {getattr(resources, key)} / 节点剩余 {getattr(remaining, key)}（总上限 {getattr(target.capacity, key)}）"
                 for key, label in labels
                 if getattr(resources, key) > getattr(remaining, key)
             ]
-            detail = "目标节点剩余可用容量不足，请调低资源配额或先释放同节点其他环境。" + "，".join(exceeded)
-        else:
+            detail = "可用资源不足，请核对同机构建和各环境的用量。" + "，".join(exceeded)
+        elif error.code == "deployment_resources_out_of_bounds":
             invalid = [
                 f"{label} {getattr(resources, key)}/{getattr(target.capacity, key)}"
                 for key, label in labels
@@ -231,6 +232,10 @@ def _current_checks(context, plan):
                 or getattr(resources, key) > getattr(target.capacity, key)
             ]
             detail = "申请资源超出范围（须大于 0 且不超过节点上限），请调整配置后重新生成计划。" + "，".join(invalid)
+        elif error.code == "resource_pool_not_registered":
+            detail = "请先为这台物理机登记资源池。"
+        else:
+            detail = "暂时无法确认宿主机的可用资源，请核对节点上报和原操作。"
         yield DeploymentCheck(kind="resources", passed=False, code=error.code, detail=detail)
     else:
         yield DeploymentCheck(
@@ -280,12 +285,6 @@ def _current_checks(context, plan):
                 release_obj,
                 connection=context.uow.connection,
                 installation_id=plan.binding.installation_id,
-            )
-            check_target_installation(
-                plan.binding.installation_id,
-                project_id=context.project_id,
-                connection=context.uow.connection,
-                node_runner_id=release_obj.node_runner_id,
             )
         check_plan_inputs(context, plan, row, target, observed, now)
     except ComposeParseError:

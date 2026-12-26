@@ -92,7 +92,7 @@ def run(end, request):
             if message.get("ok") is False and isinstance(code, str):
                 if code in CHANNEL_ERROR_ACTIONS:
                     raise RemoteChannelError(code)
-                if code in REGISTRY_REJECTIONS:
+                if code in REGISTRY_REJECTIONS or code == "remote_archive_store_mismatch":
                     raise RemoteError(code)
         raise ValueError("invalid result")
     except (KeyError, UnicodeError, ValueError):

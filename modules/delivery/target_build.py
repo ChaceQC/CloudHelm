@@ -1,22 +1,24 @@
-"""按项目目标绑定解析独立构建 Runner，移除单项目环境变量锁。"""
-
-from __future__ import annotations
+"""按项目、目标安装和平台登记构建节点及归档库的读写双方。"""
 
 from dataclasses import dataclass
-import hashlib
 import os
 from typing import Literal
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 
-from modules.delivery.deployment_tables import delivery_targets, environment_bindings
+from database.readiness import require_maintenance_role
+from modules.delivery.deployment_tables import delivery_archive_stores, delivery_targets, project_build_bindings
 from modules.delivery.errors import BuildBoundaryError
-from modules.execution.tables import resource_runner_credentials, resource_runners
+from modules.delivery.target_facts import (
+    lock_target_execution, read_target, stopped_binding_operations, target_reconciliation_pending,
+)
+from modules.execution.registry import read_runner
+from modules.execution.tables import resource_runners
 from packages.contracts.p1.build_requests import BuildPlatform
-from packages.contracts.p1.delivery_records import EnvironmentBinding, ReleaseManifest, TargetRegistration
-from packages.contracts.p1.resource_protocol import DEVELOPMENT_BACKEND, RunnerRegistration
+from packages.contracts.p1.delivery_records import ReleaseManifest
+from packages.contracts.p1.resource_protocol import DEVELOPMENT_BACKEND
 
-RUNNER_ENV = "CLOUDHELM_INDEPENDENT_BUILD_RUNNER_ID"
 DESTINATION_ENV = "CLOUDHELM_BUILD_ARTIFACT_DESTINATION"
 ArtifactDestination = Literal["node", "hub"]
 
@@ -24,75 +26,44 @@ ArtifactDestination = Literal["node", "hub"]
 @dataclass(frozen=True)
 class ResolvedBuildTarget:
     runner_id: str
-    platform: BuildPlatform = "linux/amd64"
-    target_id: str | None = None
-    installation_id: str | None = None
-    artifact_destination: ArtifactDestination = "node"
+    platform: BuildPlatform
+    target_id: str
+    installation_id: str
+    artifact_destination: ArtifactDestination
+    archive_store_id: str | None
 
 
 def target_build_required() -> bool:
     return os.environ.get("CLOUDHELM_TARGET_BUILD_REQUIRED") == "1"
 
 
-def _configured_destination() -> ArtifactDestination:
-    raw = os.environ.get(DESTINATION_ENV, "node").strip() or "node"
-    if raw not in {"node", "hub"}:
-        raise BuildBoundaryError("target_build_destination_invalid")
-    return raw
-
-
-def _installation_tag(installation_id: str) -> str:
-    return "l3-" + hashlib.sha256(installation_id.encode("utf-8")).hexdigest()[:12]
-
-
-def _runner_matches_target(runner: RunnerRegistration, target: TargetRegistration) -> bool:
-    tag = _installation_tag(target.installation_id)
-    return (
-        runner.executor_instance_id == f"{tag}-builder"
-        or runner.executor_instance_id.startswith(tag + "-")
-        or runner.host_resource_pool_id.startswith(tag + "-")
-        or runner.physical_host_id == target.installation_id
-        or target.installation_id in runner.executor_instance_id
-        or target.installation_id in runner.host_resource_pool_id
-    )
-
-
-def _project_targets(
-    connection,
-    project_id: str,
-    *,
-    installation_id: str | None = None,
-) -> tuple[TargetRegistration, ...]:
-    query = select(delivery_targets.c.registration_json).where(delivery_targets.c.project_id == project_id)
-    if installation_id is not None:
-        query = query.where(delivery_targets.c.installation_id == installation_id)
-    targets = [TargetRegistration.model_validate(item) for item in connection.scalars(query).all()]
-    if not targets:
-        return ()
-    bound_rows = connection.scalars(
-        select(environment_bindings.c.value_json).where(environment_bindings.c.project_id == project_id)
-    ).all()
-    bound_installations = {EnvironmentBinding.model_validate(item).installation_id for item in bound_rows}
-    targets.sort(key=lambda item: (item.installation_id not in bound_installations, item.target_id, item.installation_id))
-    return tuple(targets)
-
-
-def _development_runners(connection) -> tuple[tuple[RunnerRegistration, bool], ...]:
-    enrolled_pools = set(
-        connection.scalars(
-            select(resource_runner_credentials.c.host_resource_pool_id).where(
-                resource_runner_credentials.c.revoked.is_(False),
-            )
-        ).all()
-    )
-    rows = connection.scalars(select(resource_runners.c.registration_json)).all()
-    runners: list[tuple[RunnerRegistration, bool]] = []
-    for raw in rows:
-        runner = RunnerRegistration.model_validate(raw)
-        if runner.backend == DEVELOPMENT_BACKEND:
-            runners.append((runner, runner.host_resource_pool_id in enrolled_pools))
-    runners.sort(key=lambda item: (not item[1], item[0].executor_instance_id))
-    return tuple(runners)
+def register_build_binding(uow, project_id, *, target_id, installation_id, runner_id, archive_store_id=None):
+    """维护端核对节点上报后登记。重复登记必须一致，换机时保留旧库和原操作。"""
+    db = uow.connection
+    require_maintenance_role(db)
+    lock_target_execution(db, installation_id)
+    target = read_target(db, project_id, target_id, installation_id)
+    if target_reconciliation_pending(db, installation_id):
+        raise BuildBoundaryError("target_executor_reconciliation_pending")
+    stopped_binding_operations(db, installation_id)
+    runner = read_runner(uow, runner_id)
+    if runner.backend != DEVELOPMENT_BACKEND or runner.platform != target.platform:
+        raise BuildBoundaryError("target_build_runner_unavailable")
+    if runner.physical_host_id != target.physical_host_id:
+        raise BuildBoundaryError("target_build_host_mismatch")
+    if archive_store_id is not None:
+        store = delivery_archive_stores.c
+        if not db.scalar(select(store.archive_store_id).where(
+            store.archive_store_id == archive_store_id, store.physical_host_id == target.physical_host_id,
+            store.runner_id == runner_id,
+        )):
+            raise BuildBoundaryError("target_build_archive_store_mismatch")
+    key = dict(project_id=project_id, installation_id=installation_id, platform=target.platform)
+    values = dict(**key, target_id=target_id, runner_id=runner_id, archive_store_id=archive_store_id)
+    db.execute(insert(project_build_bindings).values(**values).on_conflict_do_nothing())
+    current = db.execute(select(project_build_bindings).filter_by(**key)).mappings().one()
+    if current != values:
+        raise BuildBoundaryError("target_build_binding_conflict")
 
 
 def resolve_build_runner(
@@ -102,75 +73,57 @@ def resolve_build_runner(
     installation_id: str | None = None,
     platform: BuildPlatform | None = None,
 ) -> ResolvedBuildTarget | None:
-    destination = _configured_destination()
-    env_runner = os.environ.get(RUNNER_ENV, "").strip() or None
+    destination = os.environ.get(DESTINATION_ENV, "").strip()
+    required = target_build_required()
+    if destination not in ("", "node", "hub") or (required and destination == "hub"):
+        raise BuildBoundaryError("target_build_destination_invalid")
+    local = not required and not installation_id and destination != "node"
     if connection is None:
-        if env_runner is None:
+        if local:
             return None
-        return ResolvedBuildTarget(
-            runner_id=env_runner,
-            platform=platform or "linux/amd64",
-            installation_id=installation_id,
-            artifact_destination=destination,
-        )
+        raise BuildBoundaryError("target_build_binding_missing")
 
-    targets = _project_targets(connection, project_id, installation_id=installation_id)
-    runners = _development_runners(connection)
-
-    for target in targets:
-        if platform is not None and target.platform != platform:
-            continue
-        for runner, _ in runners:
-            if runner.platform != target.platform:
-                continue
-            if _runner_matches_target(runner, target):
-                return ResolvedBuildTarget(
-                    runner_id=runner.executor_instance_id,
-                    platform=runner.platform,
-                    target_id=target.target_id,
-                    installation_id=target.installation_id,
-                    artifact_destination=destination,
-                )
-
-    if env_runner is not None:
-        matched = next((runner for runner, _ in runners if runner.executor_instance_id == env_runner), None)
-        if matched is not None:
-            if platform is not None and matched.platform != platform:
-                return None
-            paired = next((item for item in targets if item.platform == matched.platform), None)
-            return ResolvedBuildTarget(
-                runner_id=matched.executor_instance_id,
-                platform=matched.platform,
-                target_id=paired.target_id if paired is not None else None,
-                installation_id=paired.installation_id if paired is not None else installation_id,
-                artifact_destination=destination,
-            )
-        paired = next((item for item in targets if platform is None or item.platform == platform), None)
-        return ResolvedBuildTarget(
-            runner_id=env_runner,
-            platform=platform or (paired.platform if paired is not None else "linux/amd64"),
-            target_id=paired.target_id if paired is not None else None,
-            installation_id=paired.installation_id if paired is not None else installation_id,
-            artifact_destination=destination,
-        )
-
-    enrolled = [runner for runner, is_enrolled in runners if is_enrolled]
+    binding = project_build_bindings.c
+    target, store = delivery_targets.c, delivery_archive_stores.c
+    runner = resource_runners.c.registration_json
+    query = (
+        select(project_build_bindings, target.physical_host_id, runner["physical_host_id"].astext.label("runner_host"),
+               runner["archive_store_id"].astext.label("writer_store"),
+               store.physical_host_id.label("store_host"), store.runner_id.label("writer"))
+        .select_from(project_build_bindings)
+        .join(delivery_targets)
+        .join(resource_runners, resource_runners.c.executor_instance_id == binding.runner_id)
+        .outerjoin(delivery_archive_stores, store.archive_store_id == binding.archive_store_id)
+        .where(binding.project_id == project_id, binding.installation_id == target.installation_id)
+    )
+    if installation_id is not None:
+        query = query.where(binding.installation_id == installation_id)
     if platform is not None:
-        enrolled = [runner for runner in enrolled if runner.platform == platform]
-    elif targets:
-        target_platforms = {target.platform for target in targets}
-        enrolled = [runner for runner in enrolled if runner.platform in target_platforms]
-    if len(enrolled) == 1:
-        runner = enrolled[0]
-        paired = next((item for item in targets if item.platform == runner.platform), None)
-        return ResolvedBuildTarget(
-            runner_id=runner.executor_instance_id,
-            platform=runner.platform,
-            target_id=paired.target_id if paired is not None else None,
-            installation_id=paired.installation_id if paired is not None else installation_id,
-            artifact_destination=destination,
-        )
-    return None
+        query = query.where(binding.platform == platform)
+    rows = connection.execute(query.limit(2)).mappings().all()
+    if not rows:
+        if local and not connection.scalar(select(binding.project_id).where(binding.project_id == project_id).limit(1)):
+            return None
+        raise BuildBoundaryError("target_build_binding_missing")
+    if len(rows) != 1:
+        raise BuildBoundaryError("target_build_binding_ambiguous")
+    row = rows[0]
+    if row["runner_host"] != row["physical_host_id"]:
+        raise BuildBoundaryError("target_build_host_mismatch")
+    archive = row["archive_store_id"]
+    if archive is None:
+        if required or destination == "node":
+            raise BuildBoundaryError("target_build_archive_store_missing")
+    else:
+        # 指定了节点归档库的项目不能因 Worker 的全局配置而把镜像传到 Hub。
+        if destination == "hub":
+            raise BuildBoundaryError("target_build_destination_invalid")
+        if (row["store_host"] != row["physical_host_id"] or row["writer"] != row["runner_id"]
+                or row["writer_store"] != archive):
+            raise BuildBoundaryError("target_build_archive_store_mismatch")
+    return ResolvedBuildTarget(runner_id=row["runner_id"], platform=row["platform"],
+        target_id=row["target_id"], installation_id=row["installation_id"],
+        artifact_destination="node" if archive is not None else "hub", archive_store_id=archive)
 
 
 def required_build_runner(
@@ -180,19 +133,8 @@ def required_build_runner(
     installation_id: str | None = None,
     platform: BuildPlatform | None = None,
 ) -> str | None:
-    if not target_build_required():
-        return None
-    if _configured_destination() != "node":
-        raise BuildBoundaryError("target_build_destination_invalid")
-    resolved = resolve_build_runner(
-        project_id,
-        connection=connection,
-        installation_id=installation_id,
-        platform=platform,
-    )
-    if resolved is None:
-        raise BuildBoundaryError("target_build_not_configured")
-    return resolved.runner_id
+    resolved = resolve_build_runner(project_id, connection=connection, installation_id=installation_id, platform=platform)
+    return resolved.runner_id if resolved else None
 
 
 def check_target_archive(
@@ -201,37 +143,13 @@ def check_target_archive(
     connection=None,
     installation_id: str | None = None,
 ) -> None:
-    runner = required_build_runner(
-        manifest.project_id,
-        connection=connection,
-        installation_id=installation_id,
-        platform=manifest.definition.platform,
-    )
-    if runner is None:
-        return
     if manifest.node_runner_id is None:
-        raise BuildBoundaryError("target_build_node_archive_required")
-    if manifest.node_runner_id != runner:
-        raise BuildBoundaryError("target_build_runner_mismatch")
-
-
-def check_target_installation(
-    installation_id: str,
-    *,
-    project_id: str | None = None,
-    connection=None,
-    node_runner_id: str | None = None,
-) -> None:
-    if not target_build_required() or connection is None or project_id is None:
+        if target_build_required():
+            raise BuildBoundaryError("target_build_node_archive_required")
         return
-    targets = _project_targets(connection, project_id, installation_id=installation_id)
-    if not targets:
-        raise BuildBoundaryError("target_build_installation_mismatch")
-    if node_runner_id is not None:
-        resolved = resolve_build_runner(
-            project_id,
-            connection=connection,
-            installation_id=installation_id,
-        )
-        if resolved is not None and resolved.runner_id != node_runner_id:
-            raise BuildBoundaryError("target_build_installation_mismatch")
+    resolved = resolve_build_runner(manifest.project_id, connection=connection, installation_id=installation_id,
+                                    platform=manifest.definition.platform)
+    if resolved is None or resolved.runner_id != manifest.node_runner_id:
+        raise BuildBoundaryError("target_build_runner_mismatch")
+    if resolved.archive_store_id is None or resolved.archive_store_id != manifest.archive_store_id:
+        raise BuildBoundaryError("target_build_archive_store_mismatch")

@@ -1,7 +1,7 @@
 """Fast single-DB real-PostgreSQL + DBOS verification for Stage 2 (2.1-2.3).
 
 Covers:
-1. Internal release validation draft is marked is_internal=True and hidden from SyncSnapshot.
+1. 发布验证前后，数据库和项目快照里都只有原来的开发任务。
 2. Completing a merged task automatically runs release_check -> creates immutable Release.
 3. 自动准备部署计划，使用本机 HTTPS 通道和三份合成 OCI 归档完成 L3 预检。
 4. Simplified deployment approval works without caller-supplied expires_at and bounds expiry safely.
@@ -104,6 +104,7 @@ from packages.contracts.p1.task_requests import PauseTaskRequest
 from packages.contracts.p2.human_tests import StartHumanTestRequest
 from packages.contracts.p2.model_configs import UpsertModelConfigRequest
 from pydantic import SecretStr
+from scripts.p1.target_fixture import register_target_pool
 from scripts.p4_sessions_fixture import PROJECT, ROOT, guard, isolated_hub, services
 from scripts.p4_sessions_workspace import TemporaryRegistry, runtime as eng_runtime_module
 from scripts.p6_autopilot_resume_check import _before_dispatch, _jobs
@@ -186,14 +187,14 @@ def _build_with_archives(engineering, directory, store: ArtifactStore, operation
 
 
 def _fast_validate_release(
-    runtime, *, actor, project_actor, resource_actor, operation_id: str,
+    runtime, *, actor, operation_id: str,
     build_operation_id: str, report_id: str, progress, nginx_workers: str = "1",
 ):
     """Run real authorization, report validation, and release._archive without Docker containers."""
     progress("checking_inputs")
     with UnitOfWork(runtime.control_engine) as uow:
         task, _, build, _, _ = release_validation_module._authorized_build(
-            uow, actor, project_actor, build_operation_id,
+            uow, actor, build_operation_id,
         )
         view = require_verified_report(uow.connection, task, report_id, build_operation_id=build_operation_id)
         require_merged_report(uow.connection, task, view)
@@ -228,7 +229,6 @@ def _fast_validate_release(
         health_started_at=now,
         health_finished_at=now + timedelta(seconds=1),
         health_samples=3,
-        resource_task_id=resource_actor.source_scope.resource_id,
         reservation_id="res-" + operation_id[:16],
         reservation_digest=_sha("res:" + operation_id),
         stop_sequence=2,
@@ -236,10 +236,10 @@ def _fast_validate_release(
     progress("recording_evidence")
     with UnitOfWork(runtime.engine) as uow:
         _, row, current, manage, archive = release_validation_module._authorized_build(
-            uow, actor, project_actor, build_operation_id,
+            uow, actor, build_operation_id,
         )
         return release_validation_module._archive(
-            uow, project_actor, operation_id, row, current, view, manage, archive, configuration, facts,
+            uow, actor, operation_id, row, current, view, manage, archive, configuration, facts,
         )
 
 
@@ -250,6 +250,7 @@ def _register_target_and_binding(
     reg = TargetRegistration(
         target_id=target_id,
         installation_id=installation_id,
+        physical_host_id=f"host-{target_id}",
         executor_instance=f"exec-{target_id}",
         generation=1,
         docker_identity_kind="oci_config",
@@ -257,6 +258,7 @@ def _register_target_and_binding(
         capacity=CAPACITY,
     )
     with UnitOfWork(admin_engine) as uow:
+        register_target_pool(uow, reg)
         register_target(uow, PROJECT, _VerifiedTargetFact(reg, _TARGET_PROOF))
     res = delivery_app.command(
         actor, PROJECT,
@@ -485,8 +487,8 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
             preview_environments=SimpleNamespace(installation=preview_installation),
         )
         http = TestClient(app)
-        headers = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r30"}
-        outsider_headers = {"Authorization": f"Bearer {outsider_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r30"}
+        headers = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r31"}
+        outsider_headers = {"Authorization": f"Bearer {outsider_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r31"}
 
         system_engine = create_engine_from_settings(fixture.settings("worker"), purpose="dbos")
         temp_reg = TemporaryRegistry(hub.directory)
@@ -627,16 +629,16 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
                 assert len(all_plans) == 1
                 assert all(item["plan"]["value"]["binding"]["binding_id"] != offline_binding_id for item in all_plans)
 
-                # Verify 2.1: internal release draft exists in DB with is_internal=True, and is hidden from /snapshot
+                # 发布验证直接使用项目授权。
                 with UnitOfWork(hub.api.control) as uow:
-                    internal_ids = uow.connection.scalars(select(tasks_table.c.task_id).where(
-                        tasks_table.c.project_id == PROJECT, tasks_table.c.is_internal.is_(True),
+                    task_ids = uow.connection.scalars(select(tasks_table.c.task_id).where(
+                        tasks_table.c.project_id == PROJECT,
                     )).all()
-                assert len(internal_ids) == 1, internal_ids
+                assert task_ids == [t1], task_ids
                 snap = http.get(f"/api/projects/{PROJECT}/snapshot", headers=headers)
                 assert snap.status_code == 200, snap.text
                 snap_task_ids = {t["task_id"] for t in snap.json()["tasks"]}
-                assert t1 in snap_task_ids and internal_ids[0] not in snap_task_ids
+                assert snap_task_ids == {t1}, snap_task_ids
 
                 # Verify 2.1: Release was automatically created for Task 1
                 rel_resp = http.get(f"/api/projects/{PROJECT}/releases", headers=headers)
@@ -894,7 +896,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
                 assert denied.status_code == 403, denied.text
 
                 return {
-                    "internal_release_draft_hidden": True,
+                    "release_check_preserved_task_count": True,
                     "auto_release_id": rel1_id,
                     "auto_plan_id": pa1["plan_id"],
                     "auto_readiness_ready": True,

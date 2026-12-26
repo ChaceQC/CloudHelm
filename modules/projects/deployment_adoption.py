@@ -10,8 +10,8 @@ from sqlalchemy import func, insert, select
 
 from database.commands import save_result
 from database.uow import UnitOfWork
+from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import read_task
 from modules.collaboration.project_inputs import create_bound_task, project_checks
 from modules.collaboration.tables import work_items
 from modules.collaboration.writable_paths import DEFAULT_PROTECTED_GLOBS, project_writable_globs
@@ -182,15 +182,17 @@ def _selection(uow, actor, project_id, scoped, key):
     )
     if previous:
         return auth, command, None, DeploymentAdoption.model_validate(previous.result)
-    a = deployment_analyses.c
-    row = db.execute(select(deployment_analyses).where(
-        a.project_id == project_id, a.analysis_id == scoped.analysis_id,
-    ).with_for_update()).one_or_none()
+    a, r = deployment_analyses.c, agent_runs.c
+    row = db.execute(select(a.source_ref_json, a.app_directory, a.handoff_json, a.output_ref_json, r.run_id, r.state)
+        .select_from(deployment_analyses.join(agent_sessions).join(agent_runs)).where(
+            a.project_id == project_id, a.analysis_id == scoped.analysis_id, r.source_command_id == a.command_id,
+        ).with_for_update(of=deployment_analyses)).one_or_none()
     if row is None:
         raise TaskBoundaryError("deployment_analysis_not_found", status_code=404)
     if row.source_ref_json != body.expected_source_ref.model_dump(mode="json"):
         raise TaskBoundaryError("deployment_source_changed")
-    if not row.handoff_json or read_task(db, row.task_id)["state"] != "completed":
+    if (row.state != "succeeded" or not row.handoff_json or not row.output_ref_json
+            or row.output_ref_json["object_id"] != row.run_id):
         raise TaskBoundaryError("deployment_analysis_not_completed")
     if not set(body.selected_paths).issubset(change["path"] for change in row.handoff_json["proposed_changes"]):
         raise TaskBoundaryError("deployment_selection_invalid", status_code=422)
@@ -217,6 +219,7 @@ def adopt_analysis(agents, actor, project_id, analysis_id, body, key):
         auth, command, row, previous = _selection(uow, actor, project_id, scoped, key)
         if previous:
             return previous
+        registered_source(db, project_id, body.expected_source_ref)
         task_id = work_item_id = None
         if body.development:
             result = _start_development(

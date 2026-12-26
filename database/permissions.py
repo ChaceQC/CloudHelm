@@ -9,7 +9,7 @@ IMMUTABLE_TABLES = (
     "commands", "event_log", "workflow_bindings", "audit_records", "task_declarations",
     "task_inputs", "task_completion_reports", "task_reference_records", "task_evidence_links",
     "task_operation_links", "task_operation_observations",
-    "build_runs", "project_deliveries",
+    "build_runs", "project_deliveries", "engineering_operations",
     "releases", "environment_configs", "deployment_plans", "deployment_approvals", "environment_revisions",
 )
 TASK_MUTABLE_TABLES = ("tasks", "work_items", "task_wait_conditions", "task_run_links")
@@ -70,6 +70,10 @@ def apply_runtime_permissions(connection: Connection) -> None:
         connection.exec_driver_sql(f"GRANT UPDATE (result_json) ON cloudhelm.probe_trials TO {name}")
         connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.priority_decisions TO {name}")
         connection.exec_driver_sql(
+            "GRANT UPDATE (command_id, release_id, budget_amount, budget_currency) "
+            f"ON cloudhelm.incident_investigations TO {name}"
+        )
+        connection.exec_driver_sql(
             f"GRANT UPDATE (status, finished_at, value_json) ON cloudhelm.incident_restarts TO {name}"
         )
         if role == "api":
@@ -100,7 +104,6 @@ def apply_runtime_permissions(connection: Connection) -> None:
             connection.exec_driver_sql(
                 f"GRANT UPDATE (acknowledged_at, acknowledged_by) ON cloudhelm.notification_outbox TO {name}"
             )
-            connection.exec_driver_sql(f"GRANT UPDATE (task_id) ON cloudhelm.incident_investigations TO {name}")
             connection.exec_driver_sql(
                 f"GRANT INSERT ON cloudhelm.incident_restarts, cloudhelm.incident_repairs, cloudhelm.priority_grants TO {name}"
             )
@@ -119,7 +122,7 @@ def apply_runtime_permissions(connection: Connection) -> None:
                 f"duration_ms, failures, gap) ON cloudhelm.evidence_metrics TO {name}"
             )
             connection.exec_driver_sql(
-                f"GRANT INSERT, UPDATE (report_json, task_id) ON cloudhelm.incident_investigations TO {name}"
+                f"GRANT INSERT, UPDATE (report_json) ON cloudhelm.incident_investigations TO {name}"
             )
             connection.exec_driver_sql(
                 f"GRANT UPDATE (status, attempts, next_attempt_at, delivered_at) ON cloudhelm.notification_outbox TO {name}"

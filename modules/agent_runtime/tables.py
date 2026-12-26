@@ -1,7 +1,7 @@
 """Persistent Agent sessions, bounded runs, request reservations and histories."""
 
 from sqlalchemy import (
-    BigInteger, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, Numeric,
+    BigInteger, CheckConstraint, Column, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, Numeric,
     String, Table, UniqueConstraint, func, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -12,7 +12,10 @@ from database.metadata import metadata
 agent_sessions = Table(
     "agent_sessions", metadata,
     Column("session_id", String(160), primary_key=True),
-    Column("task_id", String(160), ForeignKey("cloudhelm.tasks.task_id"), nullable=False),
+    Column("task_id", String(160), ForeignKey("cloudhelm.tasks.task_id")),
+    Column("work_item_id", String(160)),
+    Column("analysis_id", String(160), ForeignKey("cloudhelm.deployment_analyses.analysis_id"), unique=True),
+    Column("incident_id", String(160), ForeignKey("cloudhelm.incident_investigations.incident_id"), index=True),
     Column("source_command_id", String(160), ForeignKey(
         "cloudhelm.commands.command_id", deferrable=True, initially="DEFERRED",
     ), nullable=False),
@@ -23,6 +26,10 @@ agent_sessions = Table(
     Column("history_key", String(71)),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("deleted_at", DateTime(timezone=True)),
+    ForeignKeyConstraint(["task_id", "work_item_id"],
+                         ["cloudhelm.work_items.task_id", "cloudhelm.work_items.work_item_id"]),
+    CheckConstraint("num_nonnulls(work_item_id, analysis_id, incident_id) = 1 "
+                    "AND (task_id IS NULL) = (work_item_id IS NULL)", name="owner"),
     CheckConstraint("version BETWEEN 0 AND 9007199254740991", name="version"),
     CheckConstraint("state IN ('idle', 'queued', 'running', 'paused', 'failed', 'completed')", name="state"),
 )

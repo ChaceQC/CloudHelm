@@ -528,7 +528,7 @@ def enqueue_after_dev_env_disposed_in_uow(uow: UnitOfWork, client, operation_id:
     task = uow.connection.execute(select(tasks).where(
         tasks.c.task_id == row["task_id"], tasks.c.deleted_at.is_(None),
     )).mappings().one_or_none()
-    if (task is None or task["is_internal"] or task["state"] != "active"
+    if (task is None or task["state"] != "active"
             or task["ordinary_progress_closed"] or task["cancel_requested_at"] is not None
             or task["input_status"] != "valid"):
         return None

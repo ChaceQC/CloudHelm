@@ -6,9 +6,10 @@ import type {
   EnvironmentConfigFileListView, EnvironmentConfigFileRef, EnvironmentConfigFileView,
   EnvironmentSecretListView, EnvironmentSecretView,
   MissingConfigFileSlot, MissingParameterSlot, MissingSecretSlot,
-  PrepareDeploymentResult, RegistryImageSource,
+  PrepareDeploymentResult, RegistryImageSource, ResourceVector,
 } from "../types";
 import type { Hub } from "../useHub";
+import { DeploymentResourceFields } from "./DeploymentResourceFields";
 import { bytesToBase64 } from "./EnvironmentSecretsPanel";
 import { ActionButton, ErrorNotice } from "./Primitives";
 
@@ -137,6 +138,9 @@ export function MissingConfigForm({
   missingParameters,
   missingSecretSlots,
   missingConfigFiles = [],
+  initialResources,
+  onResourcesChange,
+  availableCapacity,
   registrySources,
   allowDatabaseRestart = false,
   disabledReason,
@@ -150,6 +154,9 @@ export function MissingConfigForm({
   missingParameters: MissingParameterSlot[];
   missingSecretSlots: MissingSecretSlot[] | undefined;
   missingConfigFiles?: MissingConfigFileSlot[];
+  initialResources: ResourceVector | null;
+  onResourcesChange?: (value: ResourceVector | null) => void;
+  availableCapacity: ResourceVector | null;
   registrySources?: RegistryImageSource[];
   allowDatabaseRestart?: boolean;
   disabledReason?: string;
@@ -167,6 +174,8 @@ export function MissingConfigForm({
     [],
   );
   const [formState, setFormState] = useState<MissingConfigFormState>(initialDraft.state);
+  const [resourceDraft, setResourceDraft] = useState<ResourceVector | null>(null);
+  const resources = resourceDraft ?? initialResources;
   const [restoredDraft, setRestoredDraft] = useState<boolean>(initialDraft.restored);
   const [hubSecrets, setHubSecrets] = useState<EnvironmentSecretView[]>([]);
   const [hubConfigFiles, setHubConfigFiles] = useState<EnvironmentConfigFileView[]>([]);
@@ -238,6 +247,7 @@ export function MissingConfigForm({
 
   const resetDraft = () => {
     clearDraft(draftKeyRef.current);
+    setResourceDraft(null);
     const defaults: MissingConfigFormState = {
       params: buildDefaultParams(missingParameters),
       secrets: {},
@@ -251,6 +261,7 @@ export function MissingConfigForm({
   useEffect(() => {
     if (prevDraftKeyRef.current === draftKey) return;
     prevDraftKeyRef.current = draftKey;
+    setResourceDraft(null);
     const loaded = loadMissingConfigDraft(draftKey, missingParameters, secretSlots, configSlots);
     formRef.current = loaded.state;
     setFormState(loaded.state);
@@ -369,6 +380,7 @@ export function MissingConfigForm({
     const route = `${basePath}/prepare-deployment`;
     const body: Record<string, unknown> = {
       release_id: releaseId,
+      resources,
       parameters: params,
       secret_refs: secrets,
       config_files: configFiles,
@@ -391,7 +403,8 @@ export function MissingConfigForm({
         void hub.refreshInbox();
         onPrepared?.(result);
       } else if (result.outcome === "config_needed") {
-        setError("仍有缺失的参数、密钥或配置文件，请检查后重试");
+        setError(result.missing_resources ? "请检查环境资源配额后重试" : "请检查缺失的参数、密钥或配置文件后重试");
+        if (!onPrepared) void hub.refreshInbox();
         onPrepared?.(result);
       } else {
         setError(result.code || "生成部署计划未通过");
@@ -411,6 +424,12 @@ export function MissingConfigForm({
           </button>
         </div>
       )}
+      <DeploymentResourceFields
+        value={resources}
+        onChange={onResourcesChange ?? setResourceDraft}
+        availableCapacity={availableCapacity}
+        disabled={submitting || !!disabledReason}
+      />
       <div className="ch-form-stack">
         {missingParameters.map(slot => (
           <label className="ch-field" key={slot.name}>

@@ -18,7 +18,7 @@ from modules.delivery.environment_secrets import validate_binding_references
 from modules.delivery.preauthorization import covers_plan, current_authorization
 from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.remote_capacity import remaining_target_capacity
-from modules.delivery.target_build import check_target_archive, check_target_installation
+from modules.delivery.target_build import check_target_archive
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
@@ -229,12 +229,6 @@ def approve_plan(context, plan_id, request):
             connection=context.uow.connection,
             installation_id=plan.value.binding.installation_id,
         )
-        check_target_installation(
-            plan.value.binding.installation_id,
-            project_id=context.project_id,
-            connection=context.uow.connection,
-            node_runner_id=manifest.node_runner_id,
-        )
     if not context.delivery_checks:
         raise TaskBoundaryError("deployment_readiness_required")
     for check in context.delivery_checks:
@@ -256,7 +250,7 @@ def approve_plan(context, plan_id, request):
         expires_at=expires_at,
         operation_id="deployment-" + plan.digest[7:],
     )
-    result = write_object(context, "approval", plan_id, value)
+    result = write_object(context, "approval", plan_id, value, task_id=manifest.task_id)
     context.enqueue_deployment(
         context.uow,
         operation_id=value.operation_id,

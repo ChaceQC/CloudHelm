@@ -177,14 +177,12 @@ class TaskApplication:
                     result, status = rejected_result(context, error)
                 http_result = persist_result(context, result, status)
                 if (isinstance(request, CompleteTaskRequest) and status == 200
-                        and result.outcome == "completed" and self.dbos_client is not None
-                        and not context.task["is_internal"]):
+                        and result.outcome == "completed" and self.dbos_client is not None):
                     from modules.delivery.release_requests import record_development_result
 
                     record_development_result(uow, self.dbos_client, context.task, context.envelope.command_id)
                 elif (isinstance(request, ResumeTaskRequest) and status == 200
-                        and result.outcome == "resumed" and self.dbos_client is not None
-                        and not context.task["is_internal"]):
+                        and result.outcome == "resumed" and self.dbos_client is not None):
                     enqueue_autopilot(
                         uow, self.dbos_client, "task.resume_progress",
                         context.task["task_id"], context.envelope.command_id,

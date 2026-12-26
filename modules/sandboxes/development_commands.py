@@ -6,6 +6,7 @@ from sqlalchemy import func, insert, update
 
 from database.commands import save_result
 from modules.collaboration.command_support import TaskCommandContext, update_task
+from modules.execution.operation_index import register_operation
 from modules.sync.events import append_event
 from modules.sandboxes.development_queries import (
     DEVELOPMENT_OPERATION_EVENT, DEVELOPMENT_OPERATION_EVENT_PREFIX, DEVELOPMENT_OPERATION_SCHEMA,
@@ -20,7 +21,7 @@ from packages.contracts.p1.development_environment import (
     DisposeWorkspaceDevelopmentEnvironment, PrepareWorkspaceDevelopmentEnvironment,
     ResetWorkspaceDevelopmentData, ResumeWorkspaceDevelopmentEnvironment,
     SuspendWorkspaceDevelopmentEnvironment, WorkspaceDevelopmentEnvironmentOperationIntent,
-    WorkspaceDevelopmentEnvironmentSpec, workspace_development_operation_digest,
+    WorkspaceDevelopmentEnvironmentSpec, workspace_development_operation_digest, workspace_development_operation_id,
 )
 from packages.contracts.p1.workspace_development_requests import (
     DisposeWorkspaceDevelopmentRequest, PrepareWorkspaceDevelopmentRequest,
@@ -151,7 +152,7 @@ def prepared_development_spec(callback, binding, request, command_id, environmen
 
 def development_operation_request(request, command_id, environment_id, binding, spec, environment):
     common = dict(
-        command_id=command_id, operation_id="workspace-dev-env-" + request.action + "-" + command_id,
+        command_id=command_id, operation_id=workspace_development_operation_id(request.action, command_id),
         environment_id=environment_id, binding=binding,
         source_manifest_digest=(spec.source_manifest_digest if spec is not None
                                 else environment["source_manifest_digest"]),
@@ -209,6 +210,12 @@ def store_development_operation(context, client_request, internal_request, bindi
         **internal_request.model_dump(mode="json"),
         "client_request": client_request.model_dump(mode="json"),
     }
+    register_operation(
+        connection, operation_id=operation_id, project_id=task["project_id"], kind="development",
+        owner_kind="task", owner_id=task["task_id"], task_id=task["task_id"], record_id=operation_id,
+        command_id=command_id, request_digest=operation_digest, authorization_action=context.envelope.action,
+        input_version=str(task["input_validity_revision"]), control_revision=task["control_revision"],
+    )
     connection.execute(insert(operation_table).values(
         operation_id=operation_id, environment_id=internal_request.environment_id,
         project_id=task["project_id"], task_id=task["task_id"], workspace_id=binding.workspace_id,

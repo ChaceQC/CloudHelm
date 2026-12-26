@@ -116,7 +116,8 @@ class Node:
 
     def startup(self):
         row = self.run("startup")
-        return {key: row[key] for key in ("target_id", "installation_id", "executor_instance", "generation")}
+        return {key: row[key] for key in (
+            "target_id", "installation_id", "physical_host_id", "executor_instance", "generation")}
 
     def restart(self, updated):
         assert self.run("idle")["status"] == "idle"
@@ -130,7 +131,7 @@ class Node:
         return self.startup()
 
     @contextmanager
-    def service(self, archive, *, artifacts=None, restore=None):
+    def service(self, archive, *, artifacts=None, archive_store_id=None, restore=None):
         root = self.root
         print("SSH 两端 UTC", datetime.now(UTC).isoformat(), ssh("date -u --iso-8601=ns"),
               datetime.now(UTC).isoformat(), self.unit, flush=True)
@@ -139,8 +140,10 @@ class Node:
             ssh(f"tar --no-same-owner -xzf - -C {root} && chmod 600 {root}/credential", data=archive.read_bytes())
             if restore:
                 artifacts = restore(self)
-            mount = (f"-p BindReadOnlyPaths={quote(artifacts)} --setenv=CLOUDHELM_NODE_ARTIFACT_ROOT={quote(artifacts)} "
-                     if artifacts else "")
+            mount = ""
+            if artifacts:
+                mount = (f"-p BindReadOnlyPaths={quote(artifacts)} --setenv=CLOUDHELM_NODE_ARTIFACT_ROOT={quote(artifacts)} "
+                         f"--setenv=CLOUDHELM_ARCHIVE_STORE_ID={quote(archive_store_id)} ")
             network = f"--setenv=P4_NODE_PORT={self.port} "
             if os.environ.get("SITE_DESKTOP") == "1":
                 network += "--setenv=SITE_DESKTOP=1 "

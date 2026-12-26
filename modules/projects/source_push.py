@@ -15,6 +15,7 @@ from database.commands import lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork, require_transaction
 from modules.collaboration.errors import TaskBoundaryError
+from modules.execution.operation_index import register_operation
 from modules.identity.actors import AuthoritativeResource, actor_for_command, validate_actor
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
@@ -324,12 +325,12 @@ def accept_git_source_push(
             uow.connection, project_id, credential_id, repository_url=repository_url,
         )
 
-    attempt_id = None
+    attempt_id = task_id = None
     if code is None and request.delivery_id is not None:
         # 任务页推送本次交付最后一次合入的提交，分支可能已被后续任务推进。
         d, m, e = project_deliveries.c, merge_queue.c, event_log.c
         merged = uow.connection.execute(select(
-            m.target_branch, e.event_id, e.payload["snapshot"]["candidate_commit"].astext.label("commit"),
+            m.target_branch, e.event_id, e.payload["snapshot"]["candidate_commit"].astext.label("commit"), d.task_id,
         ).select_from(project_deliveries.join(merge_queue, m.task_id == d.task_id)
                       .join(event_log, e.event_id == m.record_json["attempt_id"].astext)).where(
             d.delivery_id == request.delivery_id, d.project_id == project_id, d.source_id == source.source_id,
@@ -339,7 +340,7 @@ def accept_git_source_push(
         if merged is None or (request.source_branch and request.source_branch != merged.target_branch):
             code = "git_push_delivery_mismatch"
         else:
-            source_branch, attempt_id, source_commit = merged
+            source_branch, attempt_id, source_commit, task_id = merged
     elif code is None:
         source_branch = request.source_branch or source.target_branch
         registry = import_module("services.dev-runner.engineering_registry")
@@ -401,6 +402,12 @@ def accept_git_source_push(
             force_with_lease=bool(request.force_with_lease),
             accepted_at=_now_iso(),
         )
+        register_operation(
+            uow.connection, operation_id=operation_id, project_id=project_id, kind="source_push",
+            owner_kind="project", owner_id=project_id, task_id=task_id, record_id=operation_id,
+            command_id=envelope.command_id, request_digest=payload.execution_digest,
+            authorization_action=envelope.action, input_version=source_commit,
+        )
         append_event(
             uow.connection,
             command_id=envelope.command_id,
@@ -447,6 +454,7 @@ def enqueue_auto_push_after_merge_in_uow(
     integrated_commit: str,
     attempt_id: str,
     merge_command_id: str,
+    task_id: str | None = None,
 ) -> str | None:
     """在合并登记事务内排入本次合入提交的推送任务。"""
     require_transaction(uow.connection)
@@ -490,18 +498,12 @@ def enqueue_auto_push_after_merge_in_uow(
         force_with_lease=False,
         accepted_at=_now_iso(),
     )
-    e = event_log.c
-    already = uow.connection.scalar(
-        select(e.payload).where(
-            e.project_id == project_id,
-            e.aggregate_kind == PUSH_AGGREGATE_KIND,
-            e.aggregate_id == operation_id,
-            e.aggregate_version == 1,
-        )
-    )
-    if already is not None:
-        if _PushIntentPayload.model_validate(already).execution_digest != payload.execution_digest:
-            raise TaskBoundaryError("git_push_request_digest_conflict")
+    if not register_operation(
+        uow.connection, operation_id=operation_id, project_id=project_id, kind="source_push",
+        owner_kind="project", owner_id=project_id, task_id=task_id, record_id=operation_id,
+        command_id=merge_command_id, request_digest=payload.execution_digest,
+        authorization_action="project.manage", input_version=integrated_commit,
+    ):
         return operation_id
     new_revision = int(project["revision"]) + 1
     uow.connection.execute(
@@ -528,15 +530,15 @@ def enqueue_auto_push_after_merge_in_uow(
 
 
 def read_push_views(
-    connection, project_id: str, *, limit: int, operation_id: str | None = None,
+    connection, project_id: str, *, limit: int, operation_ids: tuple[str, ...] | None = None,
 ) -> tuple[SourcePushView, ...]:
     e = event_log.c
     accepted = select(e.payload).where(
         e.project_id == project_id, e.aggregate_kind == PUSH_AGGREGATE_KIND,
         e.event_type == PUSH_ACCEPTED_EVENT,
     )
-    if operation_id is not None:
-        accepted = accepted.where(e.aggregate_id == operation_id)
+    if operation_ids is not None:
+        accepted = accepted.where(e.aggregate_id.in_(operation_ids))
     intents = [
         _PushIntentPayload.model_validate(payload)
         for payload in connection.scalars(accepted.order_by(e.created_at.desc(), e.aggregate_id.desc()).limit(limit))

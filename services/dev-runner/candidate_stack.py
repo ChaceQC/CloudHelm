@@ -15,6 +15,7 @@ from modules.artifacts.content_store import ArtifactStore
 from packages.contracts.p1.build_records import BuildView, build_artifact_record, build_digest
 from packages.contracts.p1.workspace_git import content_digest
 from packages.contracts.p2.candidates import FixedCandidateRecord
+from packages.contracts.p2.human_tests import HumanTestSession
 
 from .candidate_preview_journal import read, write
 from .development_storage import StorageAdmission
@@ -64,7 +65,7 @@ def _validate_extra_binding(extra_binding: dict | None) -> dict:
     return dict(extra_binding)
 
 
-def _validate_build_and_candidate(candidate: FixedCandidateRecord, build: BuildView) -> dict:
+def _validate_build_and_candidate(candidate: FixedCandidateRecord | HumanTestSession, build: BuildView) -> dict:
     record, content, execution = build.record, build.content, build.execution
     if (
         build.state != "succeeded"
@@ -91,19 +92,29 @@ def _validate_build_and_candidate(candidate: FixedCandidateRecord, build: BuildV
     refs = candidate.input_set.references
     build_refs = [item for item in refs if item.kind == "build" and item.object_id == record.build_run_id]
     artifacts = {item.role: item for item in content.artifacts}
-    evidence = {item.scope: item for item in candidate.evidence}
     if (
         len(build_refs) != 1
         or build_refs[0].authority != "delivery"
         or build_refs[0].digest != build_digest(record)
-        or any(item not in refs for item in record.fixed_inputs.input_set.references)
+        or any(item.content_ref not in refs for item in artifacts.values())
+    ):
+        raise ProbeFailure("candidate_stack_fixed_inputs_unsupported")
+    if isinstance(candidate, HumanTestSession):
+        snapshot = record.fixed_inputs.candidate
+        if (candidate.candidate_id != snapshot.candidate_id or candidate.candidate_ref.digest != build_digest(snapshot)
+                or candidate.candidate_ref not in refs or candidate.build_evidence_ref is None
+                or any(item not in refs for item in record.fixed_inputs.source_input_set.references)):
+            raise ProbeFailure("candidate_stack_fixed_inputs_unsupported")
+        return artifacts
+    evidence = {item.scope: item for item in candidate.evidence}
+    if (
+        any(item not in refs for item in record.fixed_inputs.input_set.references)
         or "build_execution" not in evidence
         or "artifact_content" not in evidence
         or evidence["build_execution"].subject_ref != build_refs[0]
         or evidence["build_execution"].evidence_ref.digest != build_digest(execution)
         or evidence["artifact_content"].subject_ref != build_refs[0]
         or evidence["artifact_content"].evidence_ref.digest != build_digest(content)
-        or any(item.content_ref not in refs for item in artifacts.values())
     ):
         raise ProbeFailure("candidate_stack_fixed_inputs_unsupported")
     return artifacts
@@ -215,7 +226,7 @@ class CandidateStackLifecycle:
         operation_prefix: str,
         profile: str,
         envelope,
-        candidate: FixedCandidateRecord,
+        candidate: FixedCandidateRecord | HumanTestSession,
         build: BuildView,
         store: ArtifactStore,
         admission: StorageAdmission,
@@ -232,7 +243,10 @@ class CandidateStackLifecycle:
             or not isinstance(profile, str)
             or not profile
             or envelope is None
-            or type(candidate) is not FixedCandidateRecord
+            or (type(candidate) is not FixedCandidateRecord and not (
+                type(candidate) is HumanTestSession and operation_prefix == "candidate-preview-"
+                and candidate.environment_id == operation_id and candidate.verification_mode == "live_preview"
+            ))
             or type(build) is not BuildView
             or type(store) is not ArtifactStore
             or type(admission) is not StorageAdmission
@@ -242,7 +256,8 @@ class CandidateStackLifecycle:
 
         resources = group.request.resources
         if (
-            resources.request_vector != envelope
+            resources.identity.operation_id != operation_id
+            or resources.request_vector != envelope
             or resources.accounted_vector != envelope
             or resources.hard_limits != envelope
             or group.registration.storage.storage_id != admission.snapshot.registration.storage_id

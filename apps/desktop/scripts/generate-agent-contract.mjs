@@ -9,7 +9,7 @@ const endpoints = {
   ProjectInbox: "/api/projects/{project_id}/inbox",
 };
 const refPrefix = "#/components/schemas/";
-const referenced = new Set();
+const referenced = new Set(["ReadonlyAgentRunDetail"]);
 
 function render(schema) {
   if (schema.$ref?.startsWith(refPrefix)) {
@@ -41,7 +41,7 @@ function render(schema) {
   throw new Error(`Unsupported Hub schema: ${schema.title ?? schema.type}`);
 }
 
-const directExports = new Set();
+const directExports = new Set(["ReadonlyAgentRunDetail"]);
 const definitions = Object.entries(endpoints).flatMap(([name, path]) => {
   const schema = paths[path].get.responses["200"].content["application/json"].schema;
   const rendered = render(schema);

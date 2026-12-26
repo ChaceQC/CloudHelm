@@ -153,23 +153,68 @@ class CoordinatorHandoff(Contract):
         return self
 
 
+class ReadonlyRuntimeInput(Contract):
+    """每次分析或调查创建独立会话，崩溃恢复沿用同一 Run。"""
+
+    analysis_id: Identifier | None = None
+    incident_id: Identifier | None = None
+    session_id: Identifier
+    run_id: Identifier
+    expected_session_version: Literal[0] = 0
+    committed_history: EngineeringRef
+
+    @model_validator(mode="after")
+    def check_owner(self):
+        if (self.analysis_id is None) == (self.incident_id is None):
+            raise ValueError("readonly_owner_required")
+        expect_kind(self.committed_history, "history")
+        if self.committed_history.object_id != self.session_id or self.committed_history.revision != "0":
+            raise ValueError("agent_history_boundary_mismatch")
+        return self
+
+
+class ReadonlyContext(Contract):
+    project_id: Identifier
+    input_digest: Digest
+    tool_names: tuple[Identifier, ...]
+    permission_revision: Revision
+    budget_limit: Amount
+    budget_currency: Literal["USD", "CNY"]
+
+
 class RuntimeStartRequest(Contract):
     """Internal registration input; durable workflow parameters use RuntimeInput refs."""
 
-    runtime_input: RuntimeInput
-    context: ContextPackage
+    runtime_input: RuntimeInput | ReadonlyRuntimeInput
+    context: ContextPackage | ReadonlyContext
     policy: RunPolicy
+
+    @property
+    def owner_ids(self):
+        incoming = self.runtime_input
+        if isinstance(incoming, ReadonlyRuntimeInput):
+            return {"analysis_id": incoming.analysis_id, "incident_id": incoming.incident_id}
+        return {"task_id": incoming.task_id}
 
     @model_validator(mode="after")
     def check_binding(self):
         runtime_input, context = self.runtime_input, self.context
+        declarations = NAMED_TOOL_PROTOCOLS[self.policy.tool_protocol_revision]
+        if isinstance(runtime_input, ReadonlyRuntimeInput):
+            role = "deployment_planner" if runtime_input.analysis_id else "operator"
+            if (not isinstance(context, ReadonlyContext) or self.policy.role != role
+                    or any(tool.role != role or not tool.read_only for tool in declarations)
+                    or context.tool_names != tuple(tool.action for tool in declarations)):
+                raise ValueError("readonly_tool_protocol_binding_invalid")
+            return self
+        if not isinstance(context, ContextPackage) or self.policy.role in {"deployment_planner", "operator"}:
+            raise ValueError("agent_owner_mismatch")
         if (runtime_input.run_id != context.run_id
                 or runtime_input.context_package.object_id != context.context_id
                 or runtime_input.context_package.revision != context.context_revision
                 or runtime_input.input_set != context.input_set_ref
                 or runtime_input.committed_history != context.starting_history_ref):
             raise ValueError("runtime_context_binding_mismatch")
-        declarations = NAMED_TOOL_PROTOCOLS[self.policy.tool_protocol_revision]
         declared_actions = tuple(tool.action for tool in declarations)
         required_actions = tuple(action for action in declared_actions if action not in WEB_TOOL_ACTIONS)
         actual_required = tuple(action for action in context.tool_names if action not in WEB_TOOL_ACTIONS)

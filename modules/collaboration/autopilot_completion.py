@@ -224,7 +224,7 @@ def enqueue_after_cleanup_in_uow(uow, client, task, operation_id):
 
         enqueue_cancellation_if_ready(uow, client, task)
         return
-    if (client is None or task["state"] != "active" or task["is_internal"]
+    if (client is None or task["state"] != "active"
             or task["deleted_at"] is not None or task["ordinary_progress_closed"]):
         return
     merged = _latest_merged_entry(uow.connection, task["task_id"])
@@ -309,7 +309,7 @@ def enqueue_after_human_test_in_uow(
     """使用同一任务已授权的任务级命令入队 task.after_human_test。"""
     require_transaction(uow.connection)
     if (client is None or task is None or task["deleted_at"] is not None
-            or task["is_internal"] or task["state"] != "active"
+            or task["state"] != "active"
             or task["ordinary_progress_closed"] or task["cancel_requested_at"] is not None):
         return None
     merged = _latest_merged_entry(uow.connection, task["task_id"])

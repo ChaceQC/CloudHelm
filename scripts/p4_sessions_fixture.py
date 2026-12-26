@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from dbos import DBOSClient, DBOSPortableJSONSerializer
 
 from database.connection import create_business_pools, create_engine_from_settings
+from database.uow import UnitOfWork
 from modules.agent_runtime.inbox import InboxGateway
 from modules.agent_runtime.task_entry import TaskAgentApplication
 from modules.collaboration.application import TaskApplication
@@ -20,6 +21,7 @@ from modules.workflow.recovery import inspect_hub
 from modules.workflow.version import APPLICATION_NAME, DBOS_SCHEMA
 from packages.contracts.p1.identity_requests import CreateUserRequest, IssueSessionRequest
 from scripts.p1.database_fixture import database_fixture
+from scripts.p1.target_fixture import register_target_pool
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = "p4-notes"
@@ -62,6 +64,14 @@ def isolated_hub(*, port=None):
 
 @contextmanager
 def services(fixture, session_id):
+    def register_target_hosts(*targets):
+        with ExitStack() as setup:
+            engine = create_engine_from_settings(fixture.settings("migrator"), purpose="maintenance")
+            setup.callback(engine.dispose)
+            with UnitOfWork(engine) as uow:
+                for target in targets:
+                    register_target_pool(uow, target)
+
     with ExitStack() as cleanup:
         api = create_business_pools(fixture.settings("api"))
         cleanup.callback(api.dispose)
@@ -71,6 +81,7 @@ def services(fixture, session_id):
         cleanup.callback(client.destroy)
         yield SimpleNamespace(
             api=api, worker=worker, client=client, directory=fixture.runtime_dir,
+            register_target_hosts=register_target_hosts,
             actor=_authenticated_actor("owner", session_id, 1),
             tasks=TaskApplication(api.normal, api.control, client),
             agents=TaskAgentApplication(api.normal, api.control, client),

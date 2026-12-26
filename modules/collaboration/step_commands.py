@@ -123,6 +123,7 @@ def pending_cancellation_builds(engine, source_command_id: str) -> tuple[tuple[s
     from modules.collaboration.resource_facts import merge_resource_operation_blockers
     from modules.delivery.queries import pending_build_operations
     from modules.delivery.tables import build_runs
+    from modules.execution.operation_index import engineering_operations
     from modules.execution.tables import resource_reservations
 
     with UnitOfWork(engine) as uow:
@@ -142,9 +143,11 @@ def pending_cancellation_builds(engine, source_command_id: str) -> tuple[tuple[s
         generation = reservations.request_json[("resources", "identity", "resource_generation")].as_integer()
         attempts = select(build_runs.c.operation_id, generation).join(
             resource_reservations, reservations.operation_id == build_runs.c.operation_id,
+        ).join(
+            engineering_operations, engineering_operations.c.operation_id == reservations.operation_id,
         ).where(
-            build_runs.c.task_id == source.task_id,
-            reservations.task_id == source.task_id,
+            engineering_operations.c.owner_kind == "task",
+            engineering_operations.c.owner_id == source.task_id,
             build_runs.c.operation_id.in_([fact.operation_ref.object_id for fact in pending]),
         )
         return tuple((operation_id, generation) for operation_id, generation in uow.connection.execute(attempts))

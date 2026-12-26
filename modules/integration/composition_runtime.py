@@ -153,7 +153,7 @@ def execute_composition(engineering, operation_id: str) -> dict:
         context = TaskCommandContext(uow, actor, task, None, command.envelope)
         update_task(context)
         record_composition(uow.connection, context.task, plan.model_copy(update=outcome))
-        if item is not None and engineering.client is not None and not context.task["is_internal"]:
+        if item is not None and engineering.client is not None:
             enqueue_autopilot(
                 uow, engineering.client, "task.after_composition",
                 plan.task_id, plan.command_id, f"auto-after-compose-{plan.operation_id}",

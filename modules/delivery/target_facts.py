@@ -64,9 +64,20 @@ def register_target(uow, project_id, proof, *, allow_api_bootstrap: bool = False
     if not allow_api_bootstrap:
         require_maintenance_role(uow.connection)
     value = _verified(proof, TargetRegistration)
+    lock_target_execution(uow.connection, value.installation_id)
+    target = delivery_targets.c
+    installation = uow.connection.scalar(select(target.registration_json).where(
+        target.installation_id == value.installation_id,
+    ).limit(1))
+    if installation:
+        if installation["physical_host_id"] != value.physical_host_id:
+            raise TaskBoundaryError("target_physical_host_mismatch")
+        if installation["capacity"] != value.capacity.model_dump() or installation["platform"] != value.platform:
+            raise TaskBoundaryError("target_registration_conflict")
     digest = delivery_digest(value)
     uow.connection.execute(insert(delivery_targets).values(
         project_id=project_id, target_id=value.target_id, installation_id=value.installation_id,
+        physical_host_id=value.physical_host_id,
         registration_json=value.model_dump(mode="json"), digest=digest,
     ).on_conflict_do_nothing())
     current = read_target(uow.connection, project_id, value.target_id, value.installation_id)
@@ -91,6 +102,7 @@ class ExecutorReconcileIntent(Contract):
 class ExecutorStartup(Contract):
     target_id: Identifier
     installation_id: Identifier
+    physical_host_id: Identifier
     executor_instance: Identifier
     generation: Revision
 
@@ -200,6 +212,7 @@ def complete_target_executor_reconciliation(connection, project_id, target_id, i
         return result
     if (state.pending != intent or current.generation != selection.generation
             or current.executor_instance != intent.previous_executor_instance
+            or observed.physical_host_id != current.physical_host_id
             or (observed.target_id, observed.installation_id, observed.generation) != (
                 current.target_id, current.installation_id, intent.next_generation)
             or observed.executor_instance == current.executor_instance):
@@ -263,6 +276,7 @@ def _read_target_row(connection, project_id, target_id, installation_id, *, stat
 def _target_registration(row):
     value = TargetRegistration.model_validate(row["registration_json"])
     if (value.target_id != row["target_id"] or value.installation_id != row["installation_id"]
+            or value.physical_host_id != row["physical_host_id"]
             or delivery_digest(value) != row["digest"]):
         raise TaskBoundaryError("delivery_target_invalid")
     return value

@@ -15,7 +15,9 @@ from modules.delivery.closeout_application import close_deployment
 from modules.delivery.compose import ComposeParseError
 from modules.delivery.deployment_control import approve_plan, approved_preflight
 from modules.delivery.deployment_planning import create_plan
-from modules.delivery.deployment_prepare import prepare_deployment as prepare_deployment_plan
+from modules.delivery.deployment_prepare import (
+    deployment_resources, latest_binding_config, prepare_deployment as prepare_deployment_plan,
+)
 from modules.delivery.deployment_queries import (
     deployment_view, deployment_views, list_release_views, project_deployment_status, release_view,
 )
@@ -34,9 +36,9 @@ from modules.delivery.environment_secrets import (
 )
 from modules.delivery.release_commands import create_release
 from modules.delivery.release_recipe import delivery_digest
-from modules.delivery.remote_capacity import occupied_target_capacity, remaining_target_capacity
+from modules.delivery.remote_capacity import target_capacity
 from modules.delivery.ssh_tunnel import read_tunnel_endpoint
-from modules.delivery.target_facts import binding_stop_confirmed, current_executor_observation, latest_observation
+from modules.delivery.target_facts import binding_stop_confirmed, current_executor_observation, latest_observation, read_target
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, actor_for_command, validate_actor
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
@@ -184,8 +186,15 @@ def _environment_view(connection, row, binding, now) -> EnvironmentView:
         if not observation.reconciled:
             state = "unknown"
     entries = probe_entries(connection, binding, now)
+    config = latest_binding_config(connection, binding.project_id, binding.binding_id, row["config_revision_id"])
+    target = read_target(connection, binding.project_id, binding.target_id, binding.installation_id)
+    try:
+        _, available = target_capacity(connection, target, exclude_binding_id=binding.binding_id)
+    except TaskBoundaryError:
+        available = None
     return EnvironmentView(
         object_id=row["binding_id"], digest=delivery_digest(binding), value=binding,
+        resources=deployment_resources(connection, binding.project_id, config), available_capacity=available,
         environment_revision=row["environment_revision"], config_revision=row["config_revision"],
         active_operation_id=row["active_operation_id"], observation=observation,
         observation_state_digest=delivery_digest(observation.state) if observation else None,
@@ -381,8 +390,7 @@ class DeliveryApplication:
                 else:
                     hb = "stale"
                 try:
-                    allocated = occupied_target_capacity(uow.connection, target=reg)
-                    available = remaining_target_capacity(uow.connection, target=reg)
+                    allocated, available = target_capacity(uow.connection, reg)
                 except TaskBoundaryError:
                     allocated = None
                     available = None
@@ -400,6 +408,7 @@ class DeliveryApplication:
             items.append(TargetListItemView(
                 target_id=reg.target_id,
                 installation_id=reg.installation_id,
+                physical_host_id=reg.physical_host_id,
                 executor_instance=reg.executor_instance,
                 generation=reg.generation,
                 platform=reg.platform,

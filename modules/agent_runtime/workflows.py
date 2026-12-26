@@ -141,7 +141,11 @@ def execute_model_probe_in_worker(engine, payload: dict[str, Any], *, transport=
 
 @DBOS.step(name="agent_runtime.advance.apply.v1", retries_allowed=False)
 def _advance(run_id: str):
-    return _application.advance_session(run_id)
+    result = _application.advance_session(run_id)
+    # 部署建议和调查详情留在业务库，工作流只保留状态与结果引用。
+    if result["turn"]["reason_code"] in {"deployment_analysis_ready", "agent_diagnosis_ready"}:
+        return {"state": result["state"], "turn": result["turn"]}
+    return result
 
 
 @DBOS.workflow(name=WORKFLOW_NAME, serialization_type=WorkflowSerializationFormat.PORTABLE,

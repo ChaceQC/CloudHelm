@@ -283,8 +283,6 @@ _INTERRUPTED_READ_OR_CHECK_ACTIONS = frozenset({
     "candidate.list_directory", "candidate.read_file", "candidate.diff",
     "review.evidence", "verification.result", "message.inbox", "peer.diff",
     "web.search", "web.fetch",
-    "deployment.read_source", "deployment.check_spec", "deployment.read_target", "deployment.read_result",
-    "incident.read", "incident.version", "incident.evidence",
 })
 
 

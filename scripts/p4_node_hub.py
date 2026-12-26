@@ -7,17 +7,26 @@ from types import SimpleNamespace
 
 from database.uow import UnitOfWork
 from modules.delivery.deployment_application import DeliveryApplication
+from modules.delivery.target_build import register_build_binding, resolve_build_runner
 from modules.delivery.target_facts import (
     ExecutorReconcileSelection, ExecutorStartup, begin_target_executor_reconciliation,
-    collect_target_registration, complete_target_executor_reconciliation, replace_unplanned_target_executor,
+    collect_target_registration, complete_target_executor_reconciliation, read_target, replace_unplanned_target_executor,
+    stopped_binding_operations,
 )
+from modules.execution.registry import read_runner
 from modules.identity.bootstrap import IdentityMaintenance
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from packages.contracts.p1.identity_requests import RevokeSessionRequest
-from scripts.p4_integrated import approve_observed, https, provision
+from scripts.p4_integrated import approve_observed, https, provision, trial_target
 from scripts.p4_node_ssh import Node, bundle, ssh, tunnel
 from scripts.p4_node_tools import tools_directory
 from scripts.p4_permits_fixture import new_session
+
+
+def node_target():
+    # 节点还没装入本轮源码。只取宿主摘要，Runner 和 Remote Agent 启动时再各自核对。
+    digest = ssh("tr -d '[:space:]' </etc/machine-id | sha256sum").split()[0]
+    return trial_target("linux-host-" + digest, "oci_config")
 
 
 def wait_observation(delivery, actor, binding, *, after=None):
@@ -88,22 +97,39 @@ def upgrade(node, delivery, actor, binding, config, releases, maintenance, root)
 
 
 @contextmanager
-def installation(root, address, actor, delivery, engine, release, *, tools, artifacts=None, restore=None):
-    target, binding, config = provision(root, engine, delivery, actor, release, identity="oci_config")
+def installation(root, address, actor, delivery, engine, release, *, tools, artifacts=None, restore=None,
+                 replacement=False):
+    project = release.project_id
+    target = None
+    if release.node_runner_id is not None:
+        with UnitOfWork(engine) as uow:
+            source = resolve_build_runner(project, connection=uow.connection, platform=release.definition.platform)
+            assert source.runner_id == release.node_runner_id and source.archive_store_id == release.archive_store_id
+            if artifacts:
+                storage = read_runner(uow, source.runner_id).storage
+                assert artifacts.endswith(f"/development-storage/{storage.storage_id}/data/archive/artifacts")
+            if replacement:
+                stopped_binding_operations(uow.connection, source.installation_id)
+            else:
+                target = read_target(uow.connection, project, source.target_id, source.installation_id)
+    target, binding, config = provision(root, engine, delivery, actor, release, target=target or node_target())
     node = Node(target, tools=tools)
-    project = binding.project_id
     # 临时登记用于创建环境。正式接入时，使用 systemd 进程上报的实例和下一版本。
     archive = bundle(root, target.model_copy(update={"generation": target.generation + 1}), binding, address[1])
-    with node.service(archive, artifacts=artifacts, restore=restore):
+    with node.service(archive, artifacts=artifacts, archive_store_id=release.archive_store_id, restore=restore):
         observed = target.model_copy(update=node.startup())
         proof = collect_target_registration(SimpleNamespace(read_registration=lambda: observed))
         with UnitOfWork(engine) as uow:
             replace_unplanned_target_executor(uow, project, target.executor_instance, proof)
+            if replacement and release.node_runner_id is not None:
+                register_build_binding(uow, project, target_id=target.target_id, installation_id=target.installation_id,
+                                       runner_id=release.node_runner_id, archive_store_id=release.archive_store_id)
         yield node, binding, config, observed
 
 
-def exercise(root, address, actor, delivery, engine, versions, *, tools, artifacts=None, backup=None):
-    with installation(root, address, actor, delivery, engine, versions[0], tools=tools, artifacts=artifacts) as installed:
+def exercise(root, address, actor, delivery, engine, versions, *, tools, artifacts=None, backup=None, replacement=False):
+    with installation(root, address, actor, delivery, engine, versions[0], tools=tools, artifacts=artifacts,
+                      replacement=replacement) as installed:
         node, binding, config, observed = installed
         project = binding.project_id
         with tunnel(address[0], node.port):

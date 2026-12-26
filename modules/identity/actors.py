@@ -124,7 +124,9 @@ def validate_actor(actor: Actor) -> None:
     raise IdentityError("authentication_failed")
 
 
-def actor_for_command(uow: UnitOfWork, command_id: str) -> RecordedCommandActor:
+def actor_for_command(
+    uow: UnitOfWork, command_id: str, *, created_task_id: str | None = None,
+) -> RecordedCommandActor:
     """Resolve an accepted command and its matching immutable authorization audit."""
     from database.commands import get_by_id
 
@@ -152,11 +154,18 @@ def actor_for_command(uow: UnitOfWork, command_id: str) -> RecordedCommandActor:
         raise IdentityError("authorization_binding_mismatch")
     if (envelope.caller.kind == "agent") != (record["delegation_id"] is not None):
         raise IdentityError("authorization_binding_mismatch")
+    scope, target = envelope.scope, envelope.target
+    if created_task_id is not None:
+        # 创建时按项目去重，绑定输入和启动只能使用这条命令实际创建的任务。
+        if (envelope.request_schema_revision != "p1-task-create-r1" or envelope.action != "task.command"
+                or command.status_code != 201 or command.result.get("task_id") != created_task_id):
+            raise IdentityError("authorization_binding_mismatch")
+        scope = target = ResourceScope(project_id=scope.project_id, resource_kind="task", resource_id=created_task_id)
     return RecordedCommandActor(
         principal=envelope.caller, command_id=command_id,
         audit_session_id=command.audit_session_id,
         authorization_decision_id=command.authorization_decision_id,
-        source_scope=envelope.scope, source_target=envelope.target,
+        source_scope=scope, source_target=target,
         delegation_id=record["delegation_id"], _proof=_COMMAND_PROOF,
     )
 

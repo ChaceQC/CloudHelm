@@ -149,6 +149,12 @@ export function IncidentDetailPane({
   const detail = useIncidentQuery<IncidentDetailView>(hub, route, reload);
   const progress = useIncidentQuery<Progress>(hub, `${route}/repair-progress`, reload + progressReload);
   const investigation = useIncidentQuery<Investigation>(hub, `${route}/investigation`, reload);
+  const { data: inv, reload: reloadInvestigation } = investigation;
+  useEffect(() => {
+    if (inv?.run_state !== "queued" && inv?.run_state !== "running") return;
+    const timer = window.setTimeout(reloadInvestigation, 3000);
+    return () => window.clearTimeout(timer);
+  }, [inv, reloadInvestigation]);
   const restarts = useIncidentQuery<RestartListView>(hub, `${route}/restarts`, reload);
   const repair = useIncidentQuery<IncidentRepairView | null>(hub, `${route}/repair`, reload);
 
@@ -217,7 +223,6 @@ export function IncidentDetailPane({
   const scope = { incident, hub, nav, route, reload };
   const incidentId = incident.incident_id;
   const isOpen = incident.status === "investigating" || incident.status === "observing";
-  const inv = investigation.data;
   const releaseId = inv?.report.release_id ?? null;
   const releaseMissing = Boolean(inv && !inv.report.release_id && !data.deployment_id);
   const suggested = inv?.agent_requested_action ?? inv?.report.recommendation;

@@ -1,6 +1,5 @@
 """Immutable workspace operation intents and current execution gates."""
 
-import re
 import hashlib
 from typing import NamedTuple
 
@@ -19,6 +18,7 @@ from modules.collaboration.tables import task_inputs
 from modules.collaboration.task_source import matches_task_source, task_source
 from modules.collaboration.work_item_mutations import workspace_operation_item
 from modules.collaboration.writable_paths import DEFAULT_PROTECTED_GLOBS, is_path_allowed
+from modules.execution.operation_index import engineering_operations
 from modules.identity.actors import actor_for_command
 from modules.projects.source_receipts import latest_registered_import_row, read_source_registration
 from modules.sync.tables import event_log
@@ -64,15 +64,6 @@ class WorkspaceOperationIntent(Contract):
 
 def operation_identity(kind, command_id):
     return "workspace-" + kind + "-" + command_id
-
-
-def operation_command_id(operation_id):
-    if not isinstance(operation_id, str):
-        raise WorkspaceError("workspace_operation_not_found", status_code=404)
-    match = re.fullmatch(r"workspace-(materialize|mutate|candidate)-([0-9a-f]{32})", operation_id)
-    if match is None:
-        raise WorkspaceError("workspace_operation_not_found", status_code=404)
-    return match.group(2)
 
 
 def mutation_spec(intent, content):
@@ -127,9 +118,11 @@ def operation_request_digest(intent):
 def read_workspace_operation(connection, operation_id):
     """Internal lookup; callers must authorize before returning any result."""
     require_transaction(connection)
-    command_id = operation_command_id(operation_id)
-    event = connection.execute(select(event_log).where(
-        event_log.c.event_id == "workspace-intent-" + command_id,
+    op = engineering_operations.c
+    event = connection.execute(select(event_log).join(
+        engineering_operations, op.record_id == event_log.c.event_id,
+    ).where(
+        op.operation_id == operation_id, op.kind == "workspace",
     )).mappings().one_or_none()
     if event is None:
         raise WorkspaceError("workspace_operation_not_found", status_code=404)
@@ -140,7 +133,7 @@ def _validate_workspace_operation(connection, event, expected_operation_id=None)
     try:
         value = WorkspaceOperationIntent.model_validate(event["payload"])
         result, request = value.result, value.request
-        command_id = operation_command_id(result.operation_id)
+        command_id = result.command_id
         command = get_by_id(connection, command_id)
         if command is None:
             raise ValueError
@@ -301,14 +294,16 @@ def pending_workspace_operations(connection, task_id):
 
     # Stream history, but bound only unresolved operations. An exact receipt
     # must pass the original checks before it can remove an intent from the gate.
-    statement = select(event_log).where(
-        event_log.c.schema_version == OPERATION_SCHEMA,
-        event_log.c.payload["result"]["task_id"].astext == task_id,
-    ).order_by(event_log.c.event_id).execution_options(yield_per=128)
+    op = engineering_operations.c
+    statement = select(event_log, op.operation_id).join(
+        engineering_operations, op.record_id == event_log.c.event_id,
+    ).where(
+        op.kind == "workspace", op.owner_kind == "task", op.owner_id == task_id,
+    ).order_by(op.operation_id).execution_options(yield_per=128)
     pending = []
     with connection.execute(statement) as rows:
         for event in rows.mappings():
-            intent = _validate_workspace_operation(connection, event)
+            intent = _validate_workspace_operation(connection, event, event["operation_id"])
             if read_workspace_registration(connection, intent) is not None:
                 continue
             if len(pending) == 128:

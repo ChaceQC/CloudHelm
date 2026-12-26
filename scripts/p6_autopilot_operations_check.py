@@ -198,6 +198,7 @@ def _seed_live_environment(hub, api_merges, release_task_id: str, project_id: st
     target = TargetRegistration(
         target_id="target-p6-15",
         installation_id="install-p6-15",
+        physical_host_id="host-p6-15",
         executor_instance="remote-exec-1",
         generation=1,
         platform="linux/amd64",
@@ -208,6 +209,7 @@ def _seed_live_environment(hub, api_merges, release_task_id: str, project_id: st
         ),
         capacity=ResourceVector(memory_mib=4096, cpu_millicores=4000, disk_bytes=20 * 1024**3, pids=2048),
     )
+    hub.register_target_hosts(target)
     with UnitOfWork(hub.api.normal) as uow:
         register_target(
             uow, project_id,
@@ -428,7 +430,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
         http = TestClient(app)
 
         def _hdr(token: str, key: str | None = None) -> dict[str, str]:
-            out = {"Authorization": f"Bearer {token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r30"}
+            out = {"Authorization": f"Bearer {token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r31"}
             if key:
                 out["Idempotency-Key"] = key
             return out
@@ -564,7 +566,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
                         return json.dumps({"inv": inv, "jobs": jobs}, ensure_ascii=False)
 
                     inv1 = _wait_until(_wait_inv1, timeout=45.0, label="auto_operator_investigation", on_timeout=_inv1_debug)
-                    assert inv1["task_id"] is not None
+                    assert inv1["run"]["incident_id"] == inc1_id and "task_id" not in inv1
                     assert inv1["reason_code"] == "agent_diagnosis_ready"
                     assert inv1["agent_requested_action"] == "request_restart"
                     assert "一键批准" in (inv1["agent_summary"] or "")
@@ -674,7 +676,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
                     )
                     inv2 = http.get(f"/api/projects/{PROJECT}/incidents/{inc2_id}/investigation",
                                     headers=_hdr(owner_token)).json()
-                    assert inv2["task_id"] is None
+                    assert inv2["run"] is None
 
                     # 4. One-click quick-start repair -> auto-claim + auto-ack + maintenance branch + active task -> autopilot dev!
                     _seed_delivered_notice(hub.worker.normal, live.binding_id, inc2_id)
@@ -732,7 +734,7 @@ def _run(fixture, owner_session_id: str) -> dict[str, object]:
                     "status": "passed",
                     "scenarios": {
                         "auto_operator_investigation": {
-                            "incident_id": inc1_id, "task_id": inv1["task_id"],
+                            "incident_id": inc1_id, "run_id": inv1["run_id"],
                             "requested_action": inv1["agent_requested_action"],
                         },
                         "disabled_budget_skip": {"incident_id": inc2_id, "reason_code": skip_job["reason_code"]},

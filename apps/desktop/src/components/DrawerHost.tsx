@@ -29,13 +29,11 @@ const DRAWER_META: Record<DrawerRequest["kind"], { title: string; icon: Componen
 export function DrawerHost({
   drawer,
   hub,
-  selectedTaskId,
   nav,
   onClose,
 }: {
   drawer: DrawerRequest | null;
   hub: Hub;
-  selectedTaskId: string;
   nav: AppNavigation;
   onClose: () => void;
 }) {
@@ -130,7 +128,6 @@ export function DrawerHost({
             <OperationDrawerBody
               hub={hub}
               target={drawer.target}
-              defaultTaskId={selectedTaskId}
               nav={nav}
               onClose={onClose}
             />

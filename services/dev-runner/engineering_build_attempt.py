@@ -14,7 +14,9 @@ from packages.contracts.p0.decision_common import Contract, Digest, Identifier
 from packages.contracts.p0.engineering_contracts import UtcTimestamp
 from packages.contracts.p0.resource_contracts import AllocationIdentity
 from packages.contracts.p1.build_records import BuildExecutionObservation, BuildRunRecord
-from packages.contracts.p1.resource_protocol import DEVELOPMENT_BACKEND, ExecutorReceipt, canonical_digest, match_runner
+from packages.contracts.p1.resource_protocol import (
+    DEVELOPMENT_BACKEND, ExecutorReceipt, engineering_group_id, engineering_reservation_id, match_runner,
+)
 
 from .toolchain import ProbeFailure
 
@@ -98,10 +100,9 @@ def build_resource(storage, record: BuildRunRecord, group) -> BuildAttemptResour
             or group.dispatcher.runner.registration != registration):
         raise ProbeFailure("engineering_build_resource_binding_mismatch")
     match_runner(registration, resource, request.backend)
-    reservation = "engineering-resource-" + canonical_digest({
-        "key": record.operation_id, "storage": registration.storage.model_dump(mode="json"),
-    })[7:47]
-    if (resource.identity.reservation_id != reservation or resource.identity.resource_group_id != reservation
+    if (request.operation_request_digest != record.request_digest
+            or resource.identity.reservation_id != engineering_reservation_id(record.operation_id, registration.storage)
+            or resource.identity.resource_group_id != engineering_group_id(record.operation_id)
             or resource.identity.operation_id != record.operation_id):
         raise ProbeFailure("engineering_build_resource_binding_mismatch")
     return BuildAttemptResource(identity=resource.identity, request_digest=resource.request_digest,

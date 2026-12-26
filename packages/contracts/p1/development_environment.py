@@ -52,7 +52,7 @@ WORKSPACE_DEVELOPMENT_PROFILE = "container-dev-r1"
 WORKSPACE_DEVELOPMENT_PROBE_REVISION = "generic-dev-probes-r1"
 
 
-def _operation_id(action: str, command_id: str) -> str:
+def workspace_development_operation_id(action: str, command_id: str) -> str:
     return f"workspace-dev-env-{action}-{command_id}"
 
 
@@ -119,7 +119,7 @@ class _EnvironmentOperationRequest(Contract):
     source_manifest_digest: Digest
 
     def check_identity(self):
-        if self.operation_id != _operation_id(self.action, self.command_id):
+        if self.operation_id != workspace_development_operation_id(self.action, self.command_id):
             raise ValueError("workspace_development_operation_identity_mismatch")
         return self
 

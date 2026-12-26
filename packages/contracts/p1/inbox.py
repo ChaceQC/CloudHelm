@@ -63,6 +63,7 @@ class InboxConfigNeeded(Contract):
     release_id: Identifier
     task_id: Identifier
     task_title: str = Field(min_length=1, max_length=160)
+    missing_resources: StrictBool = False
     missing_parameters: tuple[MissingParameterSlot, ...] = Field(default=(), max_length=64)
     missing_secret_slots: tuple[MissingSecretSlot, ...] = Field(default=(), max_length=64)
     missing_config_files: tuple[MissingConfigFileSlot, ...] = Field(default=(), max_length=64)

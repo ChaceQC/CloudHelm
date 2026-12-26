@@ -87,7 +87,7 @@ def publish_checked(hub, version, view, artifact, previous):
     from modules.collaboration.guards import read_task
     from modules.delivery.deployment_application import DeliveryApplication
     from modules.delivery.release_validation import ArtifactRuntimeObservation
-    from modules.integration.product_checks import start_check
+    from modules.integration.product_checks import start_release_check
     from modules.integration.validity import require_verified_report
     from modules.projects.queries import get_project
     from modules.sync.tables import event_log
@@ -107,21 +107,21 @@ def publish_checked(hub, version, view, artifact, previous):
                                         build_operation_id=previous.report.build_operation_id)
             assert mismatch.exception.code == "verification_not_applicable"
             print("拒绝把当前有效报告用于另一提交的构建", mismatch.exception.code)
-    request = ReleaseCheckRequest(expected_version=hub.tasks.query(actor, task_id).version, report_id=report.report_id,
-                                  resource_task_id=None, expected_project_revision=revision)
+    request = ReleaseCheckRequest(build_operation_id=report.build_operation_id, report_id=report.report_id,
+                                  expected_project_revision=revision)
     if version == "broken":
         with TestCase().assertRaises(TaskBoundaryError) as failed:
-            start_check(hub, actor, task_id, request, "runtime-broken")
+            start_release_check(hub, actor, project, request, "runtime-broken")
         assert failed.exception.code == "verification_not_applicable"
         assert all(item.value.build_operation_id != report.build_operation_id
                    for item in delivery.list_releases(actor, project).items)
         print("错误候选无法进入发布验证", failed.exception.code)
         return previous
-    result = wait(hub, actor, task_id, start_check(hub, actor, task_id, request, "runtime-" + version))
+    result = wait(hub, actor, task_id, start_release_check(hub, actor, project, request, "runtime-" + version))
     assert result.state == "succeeded", result.reason_code
     with UnitOfWork(pools.control) as uow:
         facts = ArtifactRuntimeObservation.model_validate(uow.connection.scalar(select(event_log.c.payload).where(
-            event_log.c.event_id == "artifact-runtime-" + result.command_id)))
+            event_log.c.event_id == "artifact-runtime-" + result.operation_id)))
     assert not facts.database_postchecks and facts.state.database_revision is None
     assert set(facts.step_input_digests) == {"artifact_prepare", "runtime_input_check", "service_update", "health_verify"}
     assert facts.archive_digests == {"site": artifact.archive_digest}
@@ -159,6 +159,7 @@ def publish_checked(hub, version, view, artifact, previous):
 def exercise(db, registration, connection, *, credential=None):
     from dbos import DBOS
     from database.connection import create_engine_from_settings
+    from database.uow import UnitOfWork
     from modules.agent_runtime.task_entry import TaskAgentApplication
     from modules.identity.bootstrap import IdentityMaintenance
     from modules.workflow.engineering_enqueuers import engineering_enqueuer
@@ -213,10 +214,18 @@ def exercise(db, registration, connection, *, credential=None):
             app = create_app(RunnerChannelApplication(hub.worker.control, spool=spool))
             address, ca = stack.enter_context(serve_https(hub.directory / "runner-tls", app))
             stack.enter_context(tunnel(address, 58088))
-            archives = stack.enter_context(independent(hub, db, tools, ca, site=scenario not in ("renamed", "notes")))
+            projects = tuple(dict.fromkeys(queued.entry.project_id for _, queued, _ in cases.values()))
+            archives = stack.enter_context(independent(hub, db, tools, ca, projects=projects,
+                                                       site=scenario not in ("renamed", "notes")))
         else:
+            from scripts.stack_node import register_warmup
+
+            builder, _ = hub.eng.resources._configuration()
+            with UnitOfWork(hub.api.normal) as uow:
+                project_id = cases["v1"][1].entry.project_id
+                operation = register_warmup(uow, hub.actor, project_id, builder, "site-warm")
             with registry.admit(0) as storage:
-                group = hub.eng.resources.binding(key="site-warm", task_id=task_id, command_id=command,
+                group = hub.eng.resources.binding(operation_id=operation["operation_id"],
                     deadline=datetime.now(UTC) + timedelta(hours=1), storage=storage, start=True)
                 try:
                     connection.send(("warm-buildkit", str(group.socket)))

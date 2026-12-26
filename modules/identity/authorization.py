@@ -59,95 +59,6 @@ def _current_delegation(
     return row["delegation_id"]
 
 
-def _allow_bound_incident_investigation(
-    uow: UnitOfWork, actor: RecordedCommandActor, resource: AuthoritativeResource,
-) -> bool:
-    if (actor.principal.kind != "human"
-            or actor.source_scope.resource_kind != "project"
-            or actor.source_scope.project_id != resource.project_id
-            or resource.bound_task_id is None):
-        return False
-    from modules.operations.investigation_tables import incident_investigations
-    from modules.operations.tables import incidents
-
-    matched = uow.connection.scalar(
-        select(incident_investigations.c.incident_id)
-        .join(incidents, incidents.c.incident_id == incident_investigations.c.incident_id)
-        .where(
-            incident_investigations.c.task_id == resource.bound_task_id,
-            incidents.c.project_id == resource.project_id,
-            incidents.c.value_json["command_id"].astext == actor.command_id,
-        )
-        .limit(1)
-    )
-    return matched is not None
-
-
-def _allow_bound_internal_resource_task(
-    uow: UnitOfWork, actor: RecordedCommandActor, resource: AuthoritativeResource,
-) -> bool:
-    if (actor.principal.kind != "human"
-            or actor.source_scope.resource_kind != "project"
-            or actor.source_scope.project_id != resource.project_id
-            or resource.resource_kind != "task"
-            or resource.bound_task_id is None):
-        return False
-    from database.commands import commands
-    from modules.collaboration.tables import task_declarations, tasks
-
-    matched = uow.connection.scalar(
-        select(tasks.c.task_id)
-        .join(task_declarations, task_declarations.c.declaration_id == tasks.c.declaration_id)
-        .join(commands, commands.c.command_id == task_declarations.c.created_by_command_id)
-        .where(
-            tasks.c.task_id == resource.bound_task_id,
-            tasks.c.project_id == resource.project_id,
-            tasks.c.is_internal.is_(True),
-            tasks.c.deleted_at.is_(None),
-            commands.c.project_id == resource.project_id,
-            commands.c.caller_kind == "human",
-            commands.c.subject_id == actor.principal.subject_id,
-            commands.c.audit_session_id == actor.audit_session_id,
-            commands.c.idempotency_key.like("release-draft-%"),
-            commands.c.status_code == 201,
-        )
-        .limit(1)
-    )
-    return matched is not None
-
-
-def _allow_bound_deployment_rework_task(
-    uow: UnitOfWork, actor: RecordedCommandActor, resource: AuthoritativeResource,
-) -> bool:
-    if (actor.principal.kind != "human"
-            or actor.source_scope.resource_kind != "project"
-            or actor.source_scope.project_id != resource.project_id
-            or resource.resource_kind != "task"
-            or resource.bound_task_id is None):
-        return False
-    from database.commands import commands
-    from modules.collaboration.tables import task_declarations, tasks
-
-    matched = uow.connection.scalar(
-        select(tasks.c.task_id)
-        .join(task_declarations, task_declarations.c.declaration_id == tasks.c.declaration_id)
-        .join(commands, commands.c.command_id == task_declarations.c.created_by_command_id)
-        .where(
-            tasks.c.task_id == resource.bound_task_id,
-            tasks.c.project_id == resource.project_id,
-            tasks.c.deleted_at.is_(None),
-            commands.c.project_id == resource.project_id,
-            commands.c.caller_kind == "human",
-            commands.c.subject_id == actor.principal.subject_id,
-            commands.c.audit_session_id == actor.audit_session_id,
-            commands.c.idempotency_key.like("project-task-deploy-rework-%"),
-            commands.c.status_code == 201,
-        )
-        .limit(1)
-    )
-    return matched is not None
-
-
 def authorize_current(
     uow: UnitOfWork, actor: Actor, resource: AuthoritativeResource, action: Action,
 ) -> AuthorizationDecision:
@@ -158,15 +69,7 @@ def authorize_current(
     if action not in SUPPORTED_ACTIONS:
         raise IdentityError("role_action_denied")
     if isinstance(actor, RecordedCommandActor):
-        try:
-            check_recorded_scope(actor, resource)
-        except IdentityError as error:
-            if error.code != "authorization_binding_mismatch" or not (
-                _allow_bound_incident_investigation(uow, actor, resource)
-                or _allow_bound_internal_resource_task(uow, actor, resource)
-                or _allow_bound_deployment_rework_task(uow, actor, resource)
-            ):
-                raise
+        check_recorded_scope(actor, resource)
     policy = lock_project_policy(uow, resource.project_id)
     project = uow.connection.execute(select(projects).where(
         projects.c.project_id == resource.project_id,

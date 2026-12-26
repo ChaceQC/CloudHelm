@@ -192,6 +192,9 @@ export interface PrepareDeploymentResult {
   plan_id: string | null;
   plan_digest: string | null;
   readiness: DeploymentReadiness | null;
+  resources: ResourceVector | null;
+  available_capacity: ResourceVector | null;
+  missing_resources: boolean;
   missing_parameters: MissingParameterSlot[];
   missing_secret_slots: MissingSecretSlot[];
   missing_config_files: MissingConfigFileSlot[];
@@ -200,6 +203,7 @@ export interface Identity { user_id: string; display_name: string; session_id: s
 export type CollaborationMode = "single" | "multi";
 export interface ProjectDeliveryPolicy {
   target_branch: string | null;
+  default_resources: ResourceVector | null;
   acceptance: "project" | "required";
   release: "manual" | "after_acceptance" | "after_push";
   auto_deploy: boolean;
@@ -278,7 +282,7 @@ export interface Task {
   delivery_id: string | null;
   task_id: string; project_id: string; state: string; version: number; control_revision: number;
   input_validity_revision: number; input_status: string; ordinary_progress_closed: boolean;
-  is_internal?: boolean; collaboration_mode?: CollaborationMode;
+  collaboration_mode?: CollaborationMode;
   stage?: TaskStage; attention?: TaskAttention | null;
   declaration: {
     title: string; goal: string; budget: { amount: string; currency: string };
@@ -740,6 +744,8 @@ export interface DeploymentState extends Json {
 export type ProbeCoverage = "missing" | "current" | "stale";
 export interface EnvironmentView extends Json {
   object_id: string; digest: string; value: Deployment["plan"]["value"]["binding"];
+  resources: ResourceVector | null;
+  available_capacity: ResourceVector | null;
   environment_revision: number; config_revision: number; active_operation_id: string | null;
   observation: {
     observed_at: string; executor_instance: string; generation: number; reconciled: boolean;
@@ -1371,6 +1377,7 @@ export interface ResourceVector {
 export interface TargetListItemView {
   target_id: string;
   installation_id: string;
+  physical_host_id: string;
   executor_instance: string;
   generation: number;
   platform: "linux/amd64" | "linux/arm64";
@@ -1911,6 +1918,13 @@ export interface RollbackPlanResult {
 
 export type ProjectOperationKind =
   | "build"
+  | "final_check"
+  | "release_check"
+  | "merge"
+  | "preview"
+  | "preview_stop"
+  | "storage"
+  | "runner_warmup"
   | "workspace"
   | "development"
   | "source"
@@ -1923,8 +1937,7 @@ export type ProjectOperationKind =
 
 export type ProjectOperationOwnerKind =
   | "task"
-  | "workspace"
-  | "development_environment"
+  | "human_test"
   | "environment"
   | "incident"
   | "project";
@@ -1934,6 +1947,11 @@ export interface ProjectOperationSummary {
   kind: ProjectOperationKind;
   owner_kind: ProjectOperationOwnerKind;
   owner_id: string;
+  command_id: string;
+  record_id: string;
+  authorization_action: string;
+  input_version: string;
+  control_revision: number | null;
   owner_name?: string | null;
   object_id?: string | null;
   object_name?: string | null;

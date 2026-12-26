@@ -1,8 +1,8 @@
-"""Task-facing Agent intent and bounded, read-only runtime projections."""
+"""开发任务的 Agent 命令，以及开发、部署分析和故障调查的运行详情。"""
 
 from typing import Annotated, Literal
 
-from pydantic import Field, JsonValue, StrictBool, field_validator
+from pydantic import Field, JsonValue, StrictBool, field_validator, model_validator
 
 from packages.contracts.p0.decision_common import Contract, Identifier, Revision
 from packages.contracts.p0.engineering_contracts import EngineeringRef, UtcTimestamp
@@ -166,14 +166,14 @@ class TaskAgentDiff(Contract):
 
 
 class TaskAgentBudgetSummary(Contract):
-    """All requests in this scope, including reservations and deleted sessions."""
+    """按工作项、任务、部署分析或故障统计费用，保留已删除会话的请求。"""
 
     currency: BudgetCurrency
     budget_limit: BudgetAmount | None = Field(description="Null for a WorkItem sharing the Task ceiling.")
     known_calculated_cost: TaskAgentTotalAmount | None
     known_billed_cost: TaskAgentTotalAmount | None
     effective_budget_cost: TaskAgentTotalAmount
-    remaining_budget: TaskAgentAmount = Field(description="Available now, capped by the Task balance.")
+    remaining_budget: TaskAgentAmount = Field(description="可用余额。工作项还受所属任务余额限制。")
     unknown_request_count: int = Field(strict=True, ge=0)
     unknown_reserved_cost: TaskAgentTotalAmount
 
@@ -211,10 +211,8 @@ class TaskAgentPolicySummary(Contract):
     max_output_tokens: int = Field(strict=True, ge=1, le=1000000)
 
 
-class TaskAgentRunSummary(Contract):
+class _RunSummary(Contract):
     run_id: Identifier
-    work_item_id: Identifier
-    work_item_revision: Revision
     state: Literal["queued", "running", "succeeded", "failed", "interrupted"]
     request_count: int = Field(strict=True, ge=0)
     reserved_cost: TaskAgentAmount
@@ -224,6 +222,11 @@ class TaskAgentRunSummary(Contract):
     tool_protocol_revision: AgentToolProtocolRevision
     reason_code: Identifier | None
     handoff_summary: Annotated[str, Field(max_length=280)] | None = None
+
+
+class TaskAgentRunSummary(_RunSummary):
+    work_item_id: Identifier
+    work_item_revision: Revision
 
 
 class TaskAgentSessionSummary(Contract):
@@ -349,24 +352,35 @@ class TaskAgentHandoffSummary(Contract):
     uncovered: tuple[Annotated[str, Field(max_length=256)], ...] = Field(default=(), max_length=16)
 
 
-class TaskAgentRunDetail(TaskAgentRunSummary):
-    """One Run's registered references and bounded display timeline."""
+class _RunDetail(_RunSummary):
+    """运行详情只展示请求、工具调用摘要和结果引用。"""
 
-    task_id: Identifier
     session_id: Identifier
-    workspace_id: Identifier | None
     outcome: Literal["tool_requests", "waiting_condition", "submitted", "continue_required"] | None
-    input_set_ref: EngineeringRef
     tool_timeline: tuple[TaskAgentToolEvent, ...] = Field(max_length=256)
     requests: tuple[TaskAgentRequestSummary, ...] = Field(max_length=128)
-    waits: tuple[TaskAgentWait, ...] = Field(max_length=64)
-    operation_ids: tuple[Identifier, ...] = Field(max_length=128)
     evidence_refs: tuple[EngineeringRef, ...] = Field(
         max_length=64, description="Registered delivery references from the Run's turn result.",
     )
-    verification_report_id: Identifier | None
     handoff: TaskAgentHandoffSummary | None = None
     truncated: bool
+
+
+class TaskAgentRunDetail(_RunDetail, TaskAgentRunSummary):
+    task_id: Identifier
+    workspace_id: Identifier | None
+    input_set_ref: EngineeringRef
+    waits: tuple[TaskAgentWait, ...] = Field(max_length=64)
+    operation_ids: tuple[Identifier, ...] = Field(max_length=128)
+    verification_report_id: Identifier | None
+
+
+class ReadonlyAgentRunDetail(_RunDetail):
+    """请求明细属于当前 Run，预算包括同一故障此前所有调查的费用。"""
+
+    analysis_id: Identifier | None
+    incident_id: Identifier | None
+    budget: TaskAgentBudgetSummary
 
 
 class AgentRunEventPayload(Contract):
@@ -374,10 +388,18 @@ class AgentRunEventPayload(Contract):
 
     run_id: Identifier
     session_id: Identifier
-    task_id: Identifier
+    task_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
+    analysis_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
+    incident_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     state: Literal["queued", "running", "succeeded", "failed", "interrupted"]
     outcome: Literal["tool_requests", "waiting_condition", "submitted", "continue_required"] | None = None
     reason_code: Identifier | None = None
+
+    @model_validator(mode="after")
+    def check_owner(self):
+        if sum(value is not None for value in (self.task_id, self.analysis_id, self.incident_id)) != 1:
+            raise ValueError("agent_owner_mismatch")
+        return self
 
 
 AGENT_RUN_STREAM_SCHEMA_REVISION = "p2-agent-stream-r1"

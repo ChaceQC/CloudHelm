@@ -22,7 +22,7 @@ from modules.integration.merge_tables import merge_queue
 from modules.integration.merge_validity import (
     latest_merged_build_entry, require_merged_build, require_merged_report, task_acceptance_mode,
 )
-from modules.integration.product_checks import last_check, start_check
+from modules.integration.product_checks import last_check, start_release_check
 from modules.integration.validity import require_verified_report, selected_verification
 from modules.operations.restart_tables import restart_unconfirmed
 from modules.projects.deliveries import delivery_targets
@@ -41,7 +41,7 @@ def _short_hash(value: str) -> str:
 
 
 def _task_completed_and_current(task, ctx: AutopilotContext) -> bool:
-    if task is None or task["deleted_at"] is not None or task["is_internal"]:
+    if task is None or task["deleted_at"] is not None:
         return False
     if task["state"] != "completed" or task["cancel_requested_at"] is not None:
         return False
@@ -142,9 +142,8 @@ def handle_after_completed(ctx: AutopilotContext) -> AutopilotOutcome:
         if project_actor is None:
             return AutopilotOutcome("failed", "project_actor_unavailable")
         request = ReleaseCheckRequest(
-            expected_version=task["version"],
-            report_id=subject_id,
-            resource_task_id=None,
+            build_operation_id=build_operation_id,
+            report_id=subject_id if subject_id != build_operation_id else None,
             expected_project_revision=project_rev,
         )
 
@@ -152,10 +151,9 @@ def handle_after_completed(ctx: AutopilotContext) -> AutopilotOutcome:
         pools=BusinessPools(runtime.engine, runtime.control_engine),
         client=runtime.client,
     )
-    start_check(
-        check_runtime, ctx.actor, ctx.subject_id, request,
-        key=f"auto-release-check-{_short_hash(ctx.subject_id + ':' + request.report_id)}",
-        project_actor=project_actor,
+    start_release_check(
+        check_runtime, project_actor, ctx.project_id, request,
+        key=f"auto-release-check-{_short_hash(ctx.subject_id + ':' + subject_id)}",
     )
     return AutopilotOutcome("waiting_external", "release_check_queued")
 

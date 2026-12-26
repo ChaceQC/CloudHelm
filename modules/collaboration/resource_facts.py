@@ -3,44 +3,16 @@
 from sqlalchemy import select
 
 from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.fact_reads import bounded_rows
 from modules.collaboration.operation_projection import MAX_OPERATION_FACTS, merge_operation_facts
+from modules.execution.operation_index import engineering_operations
 from modules.execution.tables import resource_reservations, resource_runners
 from modules.identity.tables import audit_records
 from packages.contracts.p0.engineering_contracts import EngineeringRef
 from packages.contracts.p0.resource_contracts import ResourceAllocation, ResourceVector
 from packages.contracts.p0.task_control_contracts import OperationClosureFact
 from packages.contracts.p1.resource_protocol import (
-    DEVELOPMENT_BACKEND, STORAGE_BACKEND, ExecutorReceipt, ReserveResourcesRequest,
-    RunnerRegistration, allocation_from_receipt, match_runner,
+    ExecutorReceipt, ReserveResourcesRequest, RunnerRegistration, allocation_from_receipt, match_runner,
 )
-
-
-def _shared_backing(connection, row, request, allocation, receipt, runner):
-    """A confirmed disk-only backing owner can be referenced by other Tasks."""
-    if (request.backend != STORAGE_BACKEND or allocation.state != "active"
-            or receipt.state != "running" or runner.storage is None
-            or receipt.process_binding != "storage-" + runner.storage.storage_id
-            or receipt.evidence.get("whole_backing_charged") is not True
-            or receipt.evidence.get("backing_bytes") != request.resources.hard_limits.disk_bytes
-            or allocation.accounted_vector != request.resources.accounted_vector
-            or allocation.hard_limits != request.resources.hard_limits):
-        return False
-    registrations = bounded_rows(connection, select(resource_runners).where(
-        resource_runners.c.host_resource_pool_id == row["host_resource_pool_id"],
-        resource_runners.c.registration_json["storage_owner_reservation_id"].astext == row["reservation_id"],
-    ), "resource_operation_scope_too_large")
-    for record in registrations:
-        try:
-            other = RunnerRegistration.model_validate(record["registration_json"])
-        except ValueError:
-            continue
-        if (other.backend == DEVELOPMENT_BACKEND and other.executor_instance_id == record["executor_instance_id"]
-                and other.host_resource_pool_id == record["host_resource_pool_id"]
-                and other.storage == runner.storage and other.hub_incarnation == runner.hub_incarnation
-                and other.resource_generation == runner.resource_generation):
-            return True
-    return False
 
 
 def _execution_closed(connection, row):
@@ -77,9 +49,7 @@ def _execution_closed(connection, row):
         if allocation.state in {"releasing", "released"} and receipt.state in {"closed_unstarted", "stopped"}:
             return (allocation.hard_limits == ResourceVector()
                     and allocation.accounted_vector == ResourceVector(disk_bytes=allocation.accounted_vector.disk_bytes))
-        return _shared_backing(connection, row, request, allocation, receipt, runner)
-    except TaskBoundaryError:
-        raise
+        return False
     except ValueError:
         # Invalid, missing or contradictory ledger facts never prove physical closure.
         return False
@@ -87,10 +57,12 @@ def _execution_closed(connection, row):
 
 def merge_resource_operation_blockers(connection, task_id, operations):
     """Preserve existing facts and add/strengthen only unsettled Task-owned executions."""
+    operation = engineering_operations.c
     statement = select(
         resource_reservations, resource_runners.c.registration_json.label("runner_json"),
-    ).outerjoin(resource_runners, resource_runners.c.executor_instance_id == resource_reservations.c.executor_instance_id)
-    statement = statement.where(resource_reservations.c.task_id == task_id).order_by(resource_reservations.c.operation_id)
+    ).select_from(resource_reservations.join(engineering_operations).outerjoin(resource_runners)).where(
+        operation.owner_kind == "task", operation.owner_id == task_id,
+    ).order_by(operation.operation_id)
     by_id = {fact.operation_ref.object_id: fact for fact in operations}
     added = []
     unsettled = 0

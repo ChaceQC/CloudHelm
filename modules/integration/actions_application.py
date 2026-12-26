@@ -13,6 +13,7 @@ from database.commands import lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
+from modules.execution.operation_index import register_operation
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource
 from modules.identity.authorization import _current_role, authorize_current
 from modules.identity.errors import IdentityError
@@ -191,6 +192,11 @@ def run_actions(engine, actor: AuthenticatedActor, project_id: str, key: str,
             operation = ActionsOperation(operation_id=operation_id, project_id=project_id, action=action,
                 target=target, correlation_id=operation_id if action == "dispatch" else None,
                 run_id=run_id, created_at=now, updated_at=now)
+            register_operation(
+                db, operation_id=operation_id, project_id=project_id, kind="github_actions",
+                owner_kind="project", owner_id=project_id, record_id=operation_id, command_id=command.command_id,
+                request_digest=command.request_digest, authorization_action=required, input_version=target.commit,
+            )
             created = db.scalar(insert(operations).values(operation_id=operation_id, project_id=project_id,
                 command_id=command.command_id, active_target=_workflow(target) if action == "dispatch" else None,
                 record_json=operation.model_dump(mode="json")).on_conflict_do_nothing(index_elements=["active_target"])

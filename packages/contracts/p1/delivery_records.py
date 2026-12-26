@@ -39,6 +39,7 @@ class ReleaseManifest(Contract):
     variant: ComposeArchiveVariant = COMPOSE_ARCHIVE_VARIANT
     variant_digest: Digest
     node_runner_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
+    archive_store_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     artifacts: tuple[BuildArtifactRecord, ...] = Field(min_length=1, max_length=16)
     runtime: ComposeReleaseSpec
     build_observation_id: Identifier
@@ -48,6 +49,8 @@ class ReleaseManifest(Contract):
 
     @model_validator(mode="after")
     def complete_artifacts(self):
+        if (self.node_runner_id is None) != (self.archive_store_id is None):
+            raise ValueError("release_archive_store_binding_mismatch")
         roles = [item.role for item in self.artifacts]
         if len(set(roles)) != len(roles):
             raise ValueError("release_artifact_roles_duplicate")
@@ -77,6 +80,7 @@ class EnvironmentBinding(Contract):
 class TargetRegistration(Contract):
     target_id: Identifier
     installation_id: Identifier
+    physical_host_id: Identifier
     executor_instance: Identifier
     generation: Revision = Field(ge=1)
     platform: BuildPlatform = "linux/amd64"
@@ -266,6 +270,8 @@ class EnvironmentView(Contract):
     object_id: Identifier
     digest: Digest
     value: EnvironmentBinding
+    resources: ResourceVector | None
+    available_capacity: ResourceVector | None
     environment_revision: Revision
     config_revision: Revision
     active_operation_id: Identifier | None
@@ -301,6 +307,7 @@ class DeploymentStepProgress(Contract):
 class DeploymentView(Contract):
     plan: DeliveryObject
     node_runner_id: Identifier | None = None
+    archive_store_id: Identifier | None = None
     observed_state: EnvironmentState | None = None
     observed_at: UtcTimestamp | None = None
     observed_state_digest: Digest | None = None
