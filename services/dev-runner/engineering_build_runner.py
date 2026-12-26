@@ -33,8 +33,8 @@ from .toolchain import DockerClient, ProbeFailure, private_directory
 
 STOP_RECONCILIATION_METHOD = EngineeringRef(
     kind="method", object_id="controlled-reference-build-stop",
-    revision="p1-build-stop-reconciliation-r2", authority="runner", digest_algorithm="sha256",
-    digest=content_digest(b"p1-build-stop-reconciliation-r2: bound Runner stop, start fence, and tmpfs reclamation"),
+    revision="build-stop-reconciliation-r2", authority="runner", digest_algorithm="sha256",
+    digest=content_digest(b"build-stop-reconciliation-r2: bound Runner stop, start fence, and tmpfs reclamation"),
 )
 
 

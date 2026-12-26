@@ -4,12 +4,19 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from packages.contracts.common.primitives import Contract, Digest, Identifier, ProtocolRevision, Revision
+from packages.contracts.common.primitives import (
+    Contract,
+    Digest,
+    Identifier,
+    PROTOCOL_REVISION,
+    ProtocolRevision,
+    Revision,
+)
 from packages.contracts.common.references import EngineeringRef, expect_kind
 
 
 class RuntimeInput(Contract):
-    protocol_revision: ProtocolRevision = "p0-decisions-r1"
+    protocol_revision: ProtocolRevision = PROTOCOL_REVISION
     task_id: Identifier
     session_id: Identifier
     run_id: Identifier
@@ -35,7 +42,7 @@ class RuntimeInput(Contract):
 
 
 class TurnResult(Contract):
-    protocol_revision: ProtocolRevision = "p0-decisions-r1"
+    protocol_revision: ProtocolRevision = PROTOCOL_REVISION
     run_id: Identifier
     outcome: Literal["tool_requests", "waiting_condition", "submitted", "continue_required"]
     history_delta: EngineeringRef
@@ -134,11 +141,11 @@ NAMED_FULL_TOOL_PROTOCOL_REVISION = "named-r5"
 NAMED_REVIEW_TOOL_PROTOCOL_REVISION = "named-review-r1"
 NAMED_VERIFY_TOOL_PROTOCOL_REVISION = "named-verify-r1"
 NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION = "named-coordinator-r2"
-OPERATOR_TOOL_PROTOCOL_REVISION = "p5-operations-tools-r2"
+OPERATOR_TOOL_PROTOCOL_REVISION = "operations-tools-r2"
 DEPLOYMENT_TOOL_PROTOCOL_REVISION = "deployment-tools-r2"
 
 AgentRunRole = Literal["developer", "verifier", "reviewer", "coordinator", "operator", "deployment_planner"]
 AgentToolProtocolRevision = Literal[
-    "named-r5", "named-review-r1", "named-verify-r1", "named-coordinator-r2", "p5-operations-tools-r2",
+    "named-r5", "named-review-r1", "named-verify-r1", "named-coordinator-r2", "operations-tools-r2",
     "deployment-tools-r2",
 ]

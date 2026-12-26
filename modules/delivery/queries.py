@@ -30,11 +30,14 @@ from packages.contracts.tasks.control import OperationClosureFact
 from packages.contracts.workspaces.git import content_digest
 
 SETTLED_BUILD_CLOSURES = {"closed_unstarted", "ended_reconciled", "safely_stopped"}
+BUILD_OPERATION_SCHEMA = "build-operation-r1"
+BUILD_CONTENT_EVENT_SCHEMA = "build-content-event-r1"
+BUILD_OBSERVATION_EVENT_SCHEMA = "build-observation-event-r1"
 
 
 def build_operation_digest(operation_id: str, build_run_id: str, input_digest: str) -> str:
     return content_digest(rfc8785.dumps({
-        "schema_revision": "p1-build-operation-r1", "operation_id": operation_id,
+        "schema_revision": BUILD_OPERATION_SCHEMA, "operation_id": operation_id,
         "build_run_id": build_run_id, "build_input_digest": input_digest,
     }))
 
@@ -99,7 +102,7 @@ def read_build_content(connection, record: BuildRunRecord):
         return None
     try:
         content = BuildContentRegistration.model_validate(event["payload"])
-        if (not _event_matches(event, record, "build.content_verified", "p1-build-content-event-r1")
+        if (not _event_matches(event, record, "build.content_verified", BUILD_CONTENT_EVENT_SCHEMA)
                 or content.operation_id != record.operation_id or content.build_input_digest != record.build_input_digest
                 or not record.fixed_inputs.definition.matches_services(content.artifacts)):
             raise ValueError
@@ -120,7 +123,7 @@ def read_build_execution(connection, record: BuildRunRecord):
         for event in events:
             entry = BuildObservationRegistration.model_validate(event["payload"])
             receipt = entry.observation
-            if (not _event_matches(event, record, "build.execution_observed", "p1-build-observation-event-r1")
+            if (not _event_matches(event, record, "build.execution_observed", BUILD_OBSERVATION_EVENT_SCHEMA)
                     or receipt.operation_id != record.operation_id or receipt.request_digest != record.request_digest
                     or receipt.build_input_digest != record.build_input_digest
                     or receipt.observation_id in entries
@@ -210,7 +213,7 @@ def pending_build_operations(connection, task_id: str) -> tuple[OperationClosure
                 raise BuildBoundaryError("build_operation_scope_too_large")
             pending.append(OperationClosureFact(
                 operation_ref=EngineeringRef(kind="operation", object_id=record.operation_id,
-                                             revision="p1-build-operation-r1", authority="delivery"),
+                                             revision=BUILD_OPERATION_SCHEMA, authority="delivery"),
                 owner_kind="task", owner_id=task_id, affects_completion=True,
                 closure="running" if view.state == "running" else "unknown", effects_recorded=False,
             ))

@@ -4,7 +4,7 @@
 Phase 5 矩阵的每一项要求，支持 `--only A,B,C,D` 单测或全量运行：
 
 - 项目 A (`matrix-spa`)：React 18 + Vite + TypeScript 现代静态/SPA 站点
-  1. 联网缓存构建（npmmirror + `/tmp/cloudhelm-p5-npm-cache` + 二次离线缓存命中）；
+  1. 联网缓存构建（npmmirror + `/tmp/cloudhelm-mx-npm-cache` + 二次离线缓存命中）；
   2. 开发容器/沙箱运行 `npx tsc --noEmit`、自定义 Lint 脚本与 `node --test` 单测；
   3. `npm run build` 生成真实 `dist/` 并离线构建 `nginx:1.29-alpine` 镜像；
   4. 真实 `CandidatePreview` + `PreviewServer` + `PreviewProxy` 验证 SPA 深层路由、`.woff2`、`.png` 与自定义 CSP；
@@ -264,9 +264,9 @@ PG18_IMAGE = "postgres:18-alpine"
 REDIS_IMAGE = "redis@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf"
 PYTHON_IMAGE = "python:3.12.13-slim-bookworm"
 
-NPM_CACHE_DIR = Path("/tmp/cloudhelm-p5-npm-cache")
+NPM_CACHE_DIR = Path("/tmp/cloudhelm-mx-npm-cache")
 NPM_REGISTRY = "https://registry.npmmirror.com"
-API_SCHEMA = "p1-hub-api-r31"
+API_SCHEMA = import_module("services.hub-api.contracts").API_SCHEMA_REVISION
 
 
 # ==============================================================================
@@ -349,7 +349,7 @@ def _make_woff2_bytes() -> bytes:
 def _make_large_png_bytes(min_bytes: int = 600 * 1024) -> bytes:
     """生成超过 512 KiB 的 PNG 魔数二进制数据，用于大文件上传校验。"""
     base = _make_png_bytes()
-    block = b"CLOUDHELM_PHASE5_LARGE_PNG_PAYLOAD_BLOCK_" * 64
+    block = b"CLOUDHELM_MATRIX_LARGE_PNG_PAYLOAD_BLOCK_" * 64
     repeats = (min_bytes // len(block)) + 2
     data = base + (block * repeats)
     assert len(data) > 512 * 1024
@@ -415,7 +415,7 @@ def _unlock_tree(root: Path) -> None:
                 pass
 
 
-class _Phase5Cleaner:
+class _MatrixCleaner:
     """集中记录本次运行新建的全部 Docker 资源与临时目录，退出时强制清空，绝不误删基础镜像或 npm 缓存。"""
 
     def __init__(self) -> None:
@@ -592,7 +592,7 @@ def _make_storage_admission(workspace_dir: Path, storage_ref: DevelopmentStorage
     )
 
 
-class _Phase5Registry(_ENG_REGISTRY_MOD.EngineeringRegistry):
+class _MatrixRegistry(_ENG_REGISTRY_MOD.EngineeringRegistry):
     """基于 isolated_hub 临时目录的真实文件工程存储，退出前恢复写权限防止清理报错。"""
 
     def __init__(self, base_dir: Path) -> None:
@@ -645,13 +645,13 @@ class _Phase5Registry(_ENG_REGISTRY_MOD.EngineeringRegistry):
             pass
 
 
-class _Phase5BoundGroup:
+class _MatrixBoundGroup:
     """为非 root WSL 环境下的开发/构建/预览/验收容器提供资源组与 Docker socket 绑定。"""
 
     def __init__(self, storage_ref: DevelopmentStorageRef, *, label: str, preview: bool = False) -> None:
         token = token_hex(20)
         self.binding = f"resource-{token}"
-        self.unit = f"cloudhelmphase5{label}{token[:8]}.slice"
+        self.unit = f"cloudhelmmatrix{label}{token[:8]}.slice"
         self.path = Path("/sys/fs/cgroup") / self.unit
         self.socket = Path("/var/run/docker.sock")
         self.stopped = False
@@ -690,8 +690,8 @@ def _git(repo: Path, *args: str) -> str:
     return subprocess.check_output(
         [
             "git",
-            "-c", "user.name=CloudHelm Phase5",
-            "-c", "user.email=phase5@example.invalid",
+            "-c", "user.name=CloudHelm Matrix",
+            "-c", "user.email=matrix@example.invalid",
             "-c", "commit.gpgSign=false",
             *args,
         ],
@@ -895,7 +895,7 @@ def _issue_permit(
     hello = RemoteHello(
         executor_instance=reg.executor_instance,
         generation=reg.generation,
-        mapping_epoch="m-epoch-p5",
+        mapping_epoch="m-epoch-mx",
         clock_continuity_id="clk-p5",
         sample_nonce=uuid4().hex,
     )
@@ -1135,7 +1135,7 @@ def _adapt_volume_mountpoint_if_nonroot(docker):
 def _materialize_workspace(
     hub,
     worker,
-    registry: _Phase5Registry,
+    registry: _MatrixRegistry,
     task_id: str,
     input_set_ref: EngineeringRef,
     *,
@@ -1189,7 +1189,7 @@ def _materialize_workspace(
 def _edit_and_freeze_candidate(
     hub,
     worker,
-    registry: _Phase5Registry,
+    registry: _MatrixRegistry,
     task_id: str,
     workspace_id: str,
     input_set_ref: EngineeringRef,
@@ -1262,8 +1262,8 @@ def _edit_and_freeze_candidate(
 @contextmanager
 def _managed_dev_sandbox(
     hub,
-    registry: _Phase5Registry,
-    cleaner: _Phase5Cleaner,
+    registry: _MatrixRegistry,
+    cleaner: _MatrixCleaner,
     task_id: str,
     workspace_id: str,
     input_set_ref: EngineeringRef,
@@ -1278,7 +1278,7 @@ def _managed_dev_sandbox(
     binding = ws_status.binding
     manifest_digest = ws_status.current_manifest_digest
 
-    dev_group = _Phase5BoundGroup(registry.storage_ref, label=label)
+    dev_group = _MatrixBoundGroup(registry.storage_ref, label=label)
     controller = _DEV_LIFECYCLE_MOD.WorkspaceDevelopmentController(
         registry, lambda op_id: dev_app.read_operation(op_id).intent,
     )
@@ -1329,7 +1329,7 @@ def _managed_dev_sandbox(
                     expected_workspace_revision=binding.workspace_revision,
                     expected_write_generation=binding.write_generation,
                 ),
-                f"p5-dev-prep-{tag}",
+                f"mx-dev-prep-{tag}",
             )
             assert prep_http.status_code == 202, prep_http.body
             env_id = prep_http.body.environment_id
@@ -1366,7 +1366,7 @@ def _managed_dev_sandbox(
                     expected_write_generation=binding.write_generation,
                     expected_environment_revision=env_view.environment_revision,
                 ),
-                f"p5-dev-dispose-{tag}",
+                f"mx-dev-dispose-{tag}",
             )
             assert disp_http.status_code == 202, disp_http.body
             disp_obs = controller.apply(dev_app.read_operation(disp_http.body.operation_id).intent)
@@ -1382,8 +1382,8 @@ def _managed_dev_sandbox(
 def _register_prebaked_image_build(
     hub,
     worker,
-    registry: _Phase5Registry,
-    cleaner: _Phase5Cleaner,
+    registry: _MatrixRegistry,
+    cleaner: _MatrixCleaner,
     task_id: str,
     entry: MergeQueueEntry,
     input_set_ref: EngineeringRef,
@@ -1410,7 +1410,7 @@ def _register_prebaked_image_build(
             input_set_ref=input_set_ref,
             definition=definition,
         ),
-        idempotency_key=f"p5-prebaked-build-{tag}",
+        idempotency_key=f"mx-prebaked-build-{tag}",
     )
     assert acc.status_code == 202, acc.body
     build_op_id = acc.body.operation_id
@@ -1419,12 +1419,12 @@ def _register_prebaked_image_build(
 
     verified_artifacts: list[BuildArtifactRecord] = []
     exec_artifacts: list[BuildExecutionArtifact] = []
-    build_group = _Phase5BoundGroup(registry.storage_ref, label=f"exp{tag[:6]}")
+    build_group = _MatrixBoundGroup(registry.storage_ref, label=f"exp{tag[:6]}")
     with (
         registry.pin() as storage,
         build_group.context(),
         ArtifactStore(storage.archive_root / "artifacts") as store,
-        TemporaryDirectory(prefix=f"p5-oci-exp-{tag}-", dir="/tmp") as exp_tmp,
+        TemporaryDirectory(prefix=f"mx-oci-exp-{tag}-", dir="/tmp") as exp_tmp,
     ):
         exp_dir = Path(exp_tmp)
         docker_client = _TOOLCHAIN_MOD.DockerClient.create(exp_dir / "dockercfg", endpoint="/var/run/docker.sock")
@@ -1465,8 +1465,8 @@ def _register_prebaked_image_build(
             ),
         )
         method_ref = EngineeringRef(
-            kind="method", object_id=f"p5-build-method-{tag}", revision="1",
-            authority="execution", digest=_sha_text(f"p5-build-method-{tag}"), digest_algorithm="sha256",
+            kind="method", object_id=f"mx-build-method-{tag}", revision="1",
+            authority="execution", digest=_sha_text(f"mx-build-method-{tag}"), digest_algorithm="sha256",
         )
         register_verified_build_observation(
             uow,
@@ -1477,7 +1477,7 @@ def _register_prebaked_image_build(
                     operation_id=build_op_id,
                     request_digest=build_record.request_digest,
                     build_input_digest=build_record.build_input_digest,
-                    executor_instance_id="runner-phase5",
+                    executor_instance_id="runner-matrix",
                     executor_generation=1,
                     closure="ended_reconciled",
                     exit_code=0,
@@ -1497,8 +1497,8 @@ def _register_prebaked_image_build(
 def _real_build_integration_snapshot(
     hub,
     worker,
-    registry: _Phase5Registry,
-    cleaner: _Phase5Cleaner,
+    registry: _MatrixRegistry,
+    cleaner: _MatrixCleaner,
     task_id: str,
     entry: MergeQueueEntry,
     input_set_ref: EngineeringRef,
@@ -1529,14 +1529,14 @@ def _real_build_integration_snapshot(
             input_set_ref=input_set_ref,
             definition=prepared.definition,
         ),
-        idempotency_key=f"p5-build-{tag}",
+        idempotency_key=f"mx-build-{tag}",
     )
     assert acc.status_code == 202, acc.body
     build_op_id = acc.body.operation_id
     with UnitOfWork(hub.api.control) as uow:
         _, build_record = read_build_intent(uow.connection, build_op_id)
 
-    build_group = _Phase5BoundGroup(registry.storage_ref, label=f"bld{tag[:6]}")
+    build_group = _MatrixBoundGroup(registry.storage_ref, label=f"bld{tag[:6]}")
     with (
         registry.pin() as storage,
         build_group.context(),
@@ -1552,9 +1552,9 @@ def _real_build_integration_snapshot(
                         operation_id=build_record.operation_id,
                         resource_group_id="grp-" + build_record.command_id,
                         resource_group_digest="sha256:" + "a" * 64,
-                        host_resource_pool_id="pool-phase5",
-                        executor_instance_id="runner-phase5",
-                        hub_incarnation="inc-phase5",
+                        host_resource_pool_id="pool-matrix",
+                        executor_instance_id="runner-matrix",
+                        hub_incarnation="inc-matrix",
                         resource_generation=1,
                         conflict_keys=(),
                         cpu_period_us=100000,
@@ -1593,8 +1593,8 @@ def _real_build_integration_snapshot(
             ),
         )
         method_ref = EngineeringRef(
-            kind="method", object_id=f"p5-build-method-{tag}", revision="1",
-            authority="execution", digest=_sha_text(f"p5-build-method-{tag}"), digest_algorithm="sha256",
+            kind="method", object_id=f"mx-build-method-{tag}", revision="1",
+            authority="execution", digest=_sha_text(f"mx-build-method-{tag}"), digest_algorithm="sha256",
         )
         register_verified_build_observation(
             uow,
@@ -1605,7 +1605,7 @@ def _real_build_integration_snapshot(
                     operation_id=build_op_id,
                     request_digest=build_record.request_digest,
                     build_input_digest=build_record.build_input_digest,
-                    executor_instance_id="runner-phase5",
+                    executor_instance_id="runner-matrix",
                     executor_generation=1,
                     closure="ended_reconciled",
                     exit_code=0,
@@ -1647,7 +1647,7 @@ def _fix_candidate_for_build(
         purpose="product",
         principal=hub.actor.principal,
         method_ref=method_ref,
-        executor_ids=("phase5-runner",),
+        executor_ids=("matrix-runner",),
     )
     environment = EnvironmentMetadata(
         support_scope=verification_scope(spec),
@@ -1916,7 +1916,7 @@ networks:
     driver: bridge
     egress: restricted
 x-cloudhelm:
-  contract: cloudhelm.p1.compose-r3
+  contract: cloudhelm.compose-r3
 """
 
 
@@ -1924,7 +1924,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
     """项目 A (`matrix-spa`)：现代静态/SPA 站点全链路验收。"""
     t0 = time.perf_counter()
     project_id = "matrix-spa"
-    cleaner = _Phase5Cleaner()
+    cleaner = _MatrixCleaner()
     woff2_bytes = _make_woff2_bytes()
     png_bytes = _make_png_bytes()
     expected_woff2_sha = _sha(woff2_bytes)
@@ -1937,7 +1937,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
 
     try:
         with ExitStack() as stack:
-            work_tmp = stack.enter_context(TemporaryDirectory(prefix=f"p5-spa-{run_id}-", dir="/tmp"))
+            work_tmp = stack.enter_context(TemporaryDirectory(prefix=f"mx-spa-{run_id}-", dir="/tmp"))
             work_root = Path(work_tmp)
             spa_src = work_root / "spa-build"
             spa_src.mkdir(mode=0o755)
@@ -1966,7 +1966,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
             (spa_src / "public" / "fonts" / "matrix-ui.woff2").write_bytes(woff2_bytes)
             (spa_src / "public" / "images" / "hero-badge.png").write_bytes(png_bytes)
 
-            # 1. 真实联网缓存构建：挂载 /tmp/cloudhelm-p5-npm-cache 与 npmmirror 执行 npm install
+            # 1. 真实联网缓存构建：挂载 /tmp/cloudhelm-mx-npm-cache 与 npmmirror 执行 npm install
             NPM_CACHE_DIR.mkdir(parents=True, exist_ok=True)
             try:
                 NPM_CACHE_DIR.chmod(0o777)
@@ -2057,7 +2057,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
                 encoding="utf-8",
             )
             spa_dev_tag, _ = _docker_build_offline(
-                dev_ctx, f"cloudhelm-p5-spa-dev-{run_id}:v1", cleaner.image_tags,
+                dev_ctx, f"cloudhelm-mx-spa-dev-{run_id}:v1", cleaner.image_tags,
             )
 
             # 3b. 离线构建 nginx:1.29-alpine 生产镜像（包含真实 dist/ 与自定义 nginx.conf）
@@ -2073,7 +2073,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
                 encoding="utf-8",
             )
             spa_img_tag, spa_img_id = _docker_build_offline(
-                nginx_ctx, f"cloudhelm-p5-spa-{run_id}:v1", cleaner.image_tags,
+                nginx_ctx, f"cloudhelm-mx-spa-{run_id}:v1", cleaner.image_tags,
             )
 
             # 初始化独立 Hub 环境（真实 PG + Git 裸仓 + Hub API + Remote Agent）
@@ -2097,7 +2097,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
             hub = stack.enter_context(services(fixture, owner_session_id))
             owner_token = (fixture.runtime_dir / "owner-session").read_text(encoding="utf-8").strip()
 
-            registry = _Phase5Registry(fixture.runtime_dir)
+            registry = _MatrixRegistry(fixture.runtime_dir)
             stack.callback(registry.unlock_for_cleanup)
             stack.callback(registry.close)
             hub.agents.engineering_registration = registry.registration
@@ -2111,7 +2111,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
 
             compose_yaml = _spa_compose_yaml(spa_port)
             spa_descriptor_obj = {
-                "schema_revision": "p2-project-descriptor-r2",
+                "schema_revision": "project-descriptor-r2",
                 "project_kind": "generic-web",
                 "compose_path": "compose.yaml",
                 "entry_service": "spa",
@@ -2192,7 +2192,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
             projects_app.create_project(
                 hub.actor,
                 CreateProjectApiRequest(project_id=project_id, name="Matrix SPA 现代静态站点"),
-                idempotency_key="p5-a-create-proj",
+                idempotency_key="mx-a-create-proj",
             )
             sources = SourceImportApplication(hub.api.normal, hub.api.control)
             imp_acc = sources.import_git_repository(
@@ -2204,7 +2204,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
                     git_ref="main",
                     target_branch="refs/heads/main",
                 ),
-                idempotency_key="p5-a-import",
+                idempotency_key="mx-a-import",
             )
             assert imp_acc.status_code == 202, imp_acc.body
             with _patch_local_git_fetch(git_repo):
@@ -2226,7 +2226,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
                         resource_policy="project-development",
                         human_test="disabled",
                     ),
-                    "p5-a-task",
+                    "mx-a-task",
                 )
             task_id = task_res.task.task_id
             input_ref = task_res.input_set_ref
@@ -2267,7 +2267,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
             entry = hub.merges.enqueue(
                 hub.actor, task_id,
                 EnqueueMergeRequest(**guard(hub.tasks.query(hub.actor, task_id)), candidate_id=snap.candidate_id),
-                idempotency_key="p5-a-enq",
+                idempotency_key="mx-a-enq",
             )
             assert execute_merge(eng_worker, "merge-prepare-" + entry.attempt_id)["state"] == "awaiting_evidence"
             entry = hub.merges.query(hub.actor, entry.entry_id).entry
@@ -2277,12 +2277,12 @@ def _run_project_a(run_id: str) -> dict[str, object]:
                 decl.acceptance_assets_ref, {"spa": spa_img_tag}, tag="spa",
             )
             candidate, _, _ = _fix_candidate_for_build(
-                hub, task_id, build_op_id, bview, entry, run_id=f"p5-a-{run_id}",
+                hub, task_id, build_op_id, bview, entry, run_id=f"mx-a-{run_id}",
             )
 
             # 4. 真实 CandidatePreview + PreviewServer + PreviewProxy 验证 SPA 深层路由 / .woff2 / .png / 自定义 CSP
             clock = PreviewClock()
-            proxy_identity = PreviewProxyIdentity(proxy_id="p5-spa-proxy", boot_id="boot-" + token_hex(6))
+            proxy_identity = PreviewProxyIdentity(proxy_id="mx-spa-proxy", boot_id="boot-" + token_hex(6))
             access_app = PreviewAccessApplication(
                 hub.api.normal, hub.api.control, proxy_identity=proxy_identity, clock=clock,
             )
@@ -2314,7 +2314,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
                     **guard(hub.tasks.query(hub.actor, task_id)),
                     candidate_id=candidate.candidate_id,
                 ),
-                idempotency_key="p5-a-start-preview",
+                idempotency_key="mx-a-start-preview",
             )
             pv_env_id = started_pv.environment.environment_id
             cleaner.operation_ids.add(pv_env_id)
@@ -2333,7 +2333,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
             resolved = _ENG_PREVIEWS_MOD._resolve_preview_inputs(
                 eng_worker, env_rec, dict(intent_row), bview, materialize_secrets=False,
             )
-            preview_group = _Phase5BoundGroup(registry.storage_ref, label="spapv", preview=True)
+            preview_group = _MatrixBoundGroup(registry.storage_ref, label="spapv", preview=True)
             runner_inst = None
             try:
                 with (
@@ -2395,7 +2395,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
                             expected_environment_revision=ready_rec.revision,
                             expires_at=ready_rec.expires_at,
                         ),
-                        "p5-a-issue-ticket",
+                        "mx-a-issue-ticket",
                         installation.management_origin,
                     )
                     ticket_value = issued.ticket.get_secret_value()
@@ -2476,7 +2476,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
                                 assert _sha(r_png.content) == expected_png_sha
                                 assert r_png.headers.get("content-security-policy") == SPA_CUSTOM_CSP
 
-                                await asyncio.to_thread(access_app.revoke, hub.actor, auth_id, "p5-spa-preview-done")
+                                await asyncio.to_thread(access_app.revoke, hub.actor, auth_id, "mx-spa-preview-done")
                                 return {
                                     "deep_route_status": r_deep.status_code,
                                     "deep_route_content_type": r_deep.headers.get("content-type"),
@@ -2510,7 +2510,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
             )
             node_cap = ResourceVector(memory_mib=1024, cpu_millicores=2000, disk_bytes=4 * 1024**3, pids=256)
             quota_env = ResourceVector(memory_mib=512, cpu_millicores=1000, disk_bytes=2 * 1024**3, pids=128)
-            inst_id = f"p5-spa-node-{run_id}"
+            inst_id = f"mx-spa-node-{run_id}"
             reg_spa = TargetRegistration(
                 target_id="target-spa",
                 installation_id=inst_id,
@@ -2531,7 +2531,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
                     allow_api_bootstrap=True,
                 )
                 enroll_remote(
-                    uow, credential_id="cred-p5-spa", project_id=project_id,
+                    uow, credential_id="cred-mx-spa", project_id=project_id,
                     target_id=reg_spa.target_id, installation_id=inst_id,
                     token=SecretStr(tok_spa), expires_at=datetime.now(UTC) + timedelta(hours=2),
                     allow_api_bootstrap=True,
@@ -2539,7 +2539,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
             env_res = delivery_app.command(
                 hub.actor, project_id,
                 CreateEnvironmentRequest(environment_id="env-spa-live", target_id="target-spa", installation_id=inst_id),
-                idempotency_key="p5-a-env",
+                idempotency_key="mx-a-env",
             ).body
             env_spa = env_res.object_id
 
@@ -2616,13 +2616,13 @@ def _run_project_a(run_id: str) -> dict[str, object]:
 
             prep_r = http.post(
                 f"/api/projects/{project_id}/environments/{env_spa}/prepare-deployment",
-                headers={**hdr, "Idempotency-Key": "p5-a-prep-deploy"},
+                headers={**hdr, "Idempotency-Key": "mx-a-prep-deploy"},
                 json={"release_id": manifest_spa.release_id, "resources": quota_env.model_dump(mode="json")},
             )
             assert prep_r.status_code == 201, prep_r.text
             appr_r = http.post(
                 f"/api/projects/{project_id}/deployment-plans/{prep_r.json()['plan_id']}/approvals",
-                headers={**hdr, "Idempotency-Key": "p5-a-appr-deploy"},
+                headers={**hdr, "Idempotency-Key": "mx-a-appr-deploy"},
                 json={"plan_digest": prep_r.json()["plan_digest"]},
             )
             assert appr_r.status_code == 200, appr_r.text
@@ -2643,7 +2643,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
             # 配置通用外部 HTTP 探针（external_http + body_contains）并真实巡检通过
             probe_resp = http.post(
                 f"/api/projects/{project_id}/environments/{env_spa}/probes",
-                headers={**hdr, "Idempotency-Key": "p5-a-ext-probe"},
+                headers={**hdr, "Idempotency-Key": "mx-a-ext-probe"},
                 json={
                     "probe_key": "spa-ext-overview",
                     "source": "external_http",
@@ -3254,7 +3254,7 @@ func NewMux() *http.ServeMux {
 			http.Error(w, "redis ping failed: "+err.Error(), http.StatusBadGateway)
 			return
 		}
-		setReply, err := rediswire.Do(redisAddr, 3*time.Second, "SET", "matrix:go:key", "phase5-redis-ok")
+		setReply, err := rediswire.Do(redisAddr, 3*time.Second, "SET", "matrix:go:key", "matrix-redis-ok")
 		if err != nil {
 			http.Error(w, "redis set failed: "+err.Error(), http.StatusBadGateway)
 			return
@@ -3539,7 +3539,7 @@ volumes:
   redis_data:
     driver: local
 x-cloudhelm:
-  contract: cloudhelm.p1.compose-r3
+  contract: cloudhelm.compose-r3
   secret_refs:
     POSTGRES_PASSWORD:
       services: [pg]
@@ -3566,7 +3566,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
     t0 = time.perf_counter()
     project_id = "matrix-go-stack"
     migration_ver = "20261224-pg18-001"
-    cleaner = _Phase5Cleaner()
+    cleaner = _MatrixCleaner()
 
     orig_env = {
         key: os.environ.get(key)
@@ -3575,7 +3575,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
 
     try:
         with ExitStack() as stack:
-            work_tmp = stack.enter_context(TemporaryDirectory(prefix=f"p5-go-{run_id}-", dir="/tmp"))
+            work_tmp = stack.enter_context(TemporaryDirectory(prefix=f"mx-go-{run_id}-", dir="/tmp"))
             work_root = Path(work_tmp)
             api_port, relay_port, hub_port = _pick_free_ports(3)
             compose_yaml = _go_stack_compose_yaml(api_port, relay_port)
@@ -3686,11 +3686,11 @@ def _run_project_b(run_id: str) -> dict[str, object]:
                 dest.write_text(content, encoding="utf-8", newline="\n")
 
             api_tag, api_img_id = _docker_build_offline(
-                go_repo, f"cloudhelm-p5-go-api-{run_id}:v1", cleaner.image_tags,
+                go_repo, f"cloudhelm-mx-go-api-{run_id}:v1", cleaner.image_tags,
                 dockerfile=go_repo / "Dockerfile.api",
             )
             relay_tag, relay_img_id = _docker_build_offline(
-                go_repo, f"cloudhelm-p5-go-relay-{run_id}:v1", cleaner.image_tags,
+                go_repo, f"cloudhelm-mx-go-relay-{run_id}:v1", cleaner.image_tags,
                 dockerfile=go_repo / "Dockerfile.relay",
             )
             role_images = {
@@ -3739,7 +3739,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
             hub = stack.enter_context(services(fixture, owner_session_id))
             owner_token = (fixture.runtime_dir / "owner-session").read_text(encoding="utf-8").strip()
 
-            registry = _Phase5Registry(fixture.runtime_dir)
+            registry = _MatrixRegistry(fixture.runtime_dir)
             stack.callback(registry.unlock_for_cleanup)
             stack.callback(registry.close)
             hub.agents.engineering_registration = registry.registration
@@ -3755,7 +3755,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
             projects_app.create_project(
                 hub.actor,
                 CreateProjectApiRequest(project_id=project_id, name="Matrix Go Stack 通用后端栈"),
-                idempotency_key="p5-b-create-proj",
+                idempotency_key="mx-b-create-proj",
             )
             sources = SourceImportApplication(hub.api.normal, hub.api.control)
             imp_acc = sources.import_git_repository(
@@ -3767,7 +3767,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
                     git_ref="main",
                     target_branch="refs/heads/main",
                 ),
-                idempotency_key="p5-b-import",
+                idempotency_key="mx-b-import",
             )
             assert imp_acc.status_code == 202, imp_acc.body
             with _patch_local_git_fetch(go_repo):
@@ -3789,7 +3789,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
                         resource_policy="project-development",
                         human_test="disabled",
                     ),
-                    "p5-b-task",
+                    "mx-b-task",
                 )
             ws_id, _ = _materialize_workspace(
                 hub, eng_worker, registry, task_res.task.task_id, task_res.input_set_ref, tag="go",
@@ -3818,7 +3818,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
             )
             node_cap = ResourceVector(memory_mib=2048, cpu_millicores=4000, disk_bytes=8 * 1024**3, pids=512)
             quota_env = ResourceVector(memory_mib=1024, cpu_millicores=2000, disk_bytes=4 * 1024**3, pids=256)
-            inst_id = f"p5-go-node-{run_id}"
+            inst_id = f"mx-go-node-{run_id}"
             reg_go = TargetRegistration(
                 target_id="target-go",
                 installation_id=inst_id,
@@ -3839,7 +3839,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
                     allow_api_bootstrap=True,
                 )
                 enroll_remote(
-                    uow, credential_id="cred-p5-go", project_id=project_id,
+                    uow, credential_id="cred-mx-go", project_id=project_id,
                     target_id=reg_go.target_id, installation_id=inst_id,
                     token=SecretStr(tok_go), expires_at=datetime.now(UTC) + timedelta(hours=2),
                     allow_api_bootstrap=True,
@@ -3847,7 +3847,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
             env_res = delivery_app.command(
                 hub.actor, project_id,
                 CreateEnvironmentRequest(environment_id="env-go-live", target_id="target-go", installation_id=inst_id),
-                idempotency_key="p5-b-env",
+                idempotency_key="mx-b-env",
             ).body
             env_go = env_res.object_id
 
@@ -3956,13 +3956,13 @@ def _run_project_b(run_id: str) -> dict[str, object]:
 
             prep_r = http.post(
                 f"/api/projects/{project_id}/environments/{env_go}/prepare-deployment",
-                headers={**hdr, "Idempotency-Key": "p5-b-prep-deploy"},
+                headers={**hdr, "Idempotency-Key": "mx-b-prep-deploy"},
                 json={"release_id": manifest_go.release_id, "resources": quota_env.model_dump(mode="json")},
             )
             assert prep_r.status_code == 201, prep_r.text
             appr_r = http.post(
                 f"/api/projects/{project_id}/deployment-plans/{prep_r.json()['plan_id']}/approvals",
-                headers={**hdr, "Idempotency-Key": "p5-b-appr-deploy"},
+                headers={**hdr, "Idempotency-Key": "mx-b-appr-deploy"},
                 json={"plan_digest": prep_r.json()["plan_digest"]},
             )
             assert appr_r.status_code == 200, appr_r.text
@@ -4000,7 +4000,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
             assert api_chk["api_cert_file"]["ro_blocked"] is True, api_chk["api_cert_file"]
             assert api_chk["redis"]["ping"] == "PONG"
             assert api_chk["redis"]["set"] == "OK"
-            assert api_chk["redis"]["get"] == "phase5-redis-ok"
+            assert api_chk["redis"]["get"] == "matrix-redis-ok"
             assert api_chk["postgres"]["migration_version"] == migration_ver
             assert str(api_chk["postgres"]["server_version"]).startswith("18."), api_chk["postgres"]
 
@@ -4084,11 +4084,11 @@ networks:
     driver: bridge
     egress: restricted
 x-cloudhelm:
-  contract: cloudhelm.p1.compose-r3
+  contract: cloudhelm.compose-r3
 """
 
 COLLAB_DESCRIPTOR_OBJ = {
-    "schema_revision": "p2-project-descriptor-r2",
+    "schema_revision": "project-descriptor-r2",
     "project_kind": "generic-web",
     "compose_path": "compose.yaml",
     "entry_service": "portal",
@@ -4561,7 +4561,7 @@ def _run_project_c(run_id: str) -> dict[str, object]:
     """项目 C (`matrix-node-collab`)：Node.js 22 全栈交互预览、通用 E2E 验收与合并队列闭环。"""
     t0 = time.perf_counter()
     project_id = "matrix-node-collab"
-    cleaner = _Phase5Cleaner()
+    cleaner = _MatrixCleaner()
 
     orig_env = {
         key: os.environ.get(key)
@@ -4570,7 +4570,7 @@ def _run_project_c(run_id: str) -> dict[str, object]:
 
     try:
         with ExitStack() as stack:
-            work_tmp = stack.enter_context(TemporaryDirectory(prefix=f"p5-collab-{run_id}-", dir="/tmp"))
+            work_tmp = stack.enter_context(TemporaryDirectory(prefix=f"mx-collab-{run_id}-", dir="/tmp"))
             work_root = Path(work_tmp)
             key_dir = work_root / "keys"
             key_dir.mkdir(mode=0o700)
@@ -4591,7 +4591,7 @@ def _run_project_c(run_id: str) -> dict[str, object]:
             fixture, owner_session_id = stack.enter_context(isolated_hub())
             hub = stack.enter_context(services(fixture, owner_session_id))
 
-            registry = _Phase5Registry(fixture.runtime_dir)
+            registry = _MatrixRegistry(fixture.runtime_dir)
             stack.callback(registry.unlock_for_cleanup)
             stack.callback(registry.close)
             hub.agents.engineering_registration = registry.registration
@@ -4629,7 +4629,7 @@ def _run_project_c(run_id: str) -> dict[str, object]:
             ProjectApplication(hub.api.normal).create_project(
                 hub.actor,
                 CreateProjectApiRequest(project_id=project_id, name="Matrix Node Collab 交互型全栈应用"),
-                idempotency_key="p5-c-create-proj",
+                idempotency_key="mx-c-create-proj",
             )
             sources = SourceImportApplication(hub.api.normal, hub.api.control)
             imp_acc = sources.import_git_repository(
@@ -4641,7 +4641,7 @@ def _run_project_c(run_id: str) -> dict[str, object]:
                     git_ref="main",
                     target_branch="refs/heads/main",
                 ),
-                idempotency_key="p5-c-import",
+                idempotency_key="mx-c-import",
             )
             assert imp_acc.status_code == 202, imp_acc.body
             with _patch_local_git_fetch(repo):
@@ -4664,7 +4664,7 @@ def _run_project_c(run_id: str) -> dict[str, object]:
                         resource_policy="project-development",
                         human_test="disabled",
                     ),
-                    "p5-c-task",
+                    "mx-c-task",
                 )
             task_id = task_res.task.task_id
             input_ref = task_res.input_set_ref
@@ -4681,7 +4681,7 @@ def _run_project_c(run_id: str) -> dict[str, object]:
             entry = merges.enqueue(
                 hub.actor, task_id,
                 EnqueueMergeRequest(**guard(hub.tasks.query(hub.actor, task_id)), candidate_id=snap.candidate_id),
-                idempotency_key="p5-c-enqueue",
+                idempotency_key="mx-c-enqueue",
             )
             assert execute_merge(eng_worker, "merge-prepare-" + entry.attempt_id)["state"] == "awaiting_evidence"
             entry = merges.query(hub.actor, entry.entry_id).entry
@@ -4693,12 +4693,12 @@ def _run_project_c(run_id: str) -> dict[str, object]:
             assert {a.role for a in bview.content.artifacts} == {"gateway", "portal"}
 
             candidate, execution, source = _fix_candidate_for_build(
-                hub, task_id, build_op_id, bview, entry, run_id=f"p5-c-{run_id}",
+                hub, task_id, build_op_id, bview, entry, run_id=f"mx-c-{run_id}",
             )
 
             # 2. 启动真实 CandidatePreview + PreviewServer + PreviewProxy 验证全部交互能力
             clock = PreviewClock()
-            proxy_identity = PreviewProxyIdentity(proxy_id="p5-collab-proxy", boot_id="boot-" + token_hex(6))
+            proxy_identity = PreviewProxyIdentity(proxy_id="mx-collab-proxy", boot_id="boot-" + token_hex(6))
             access_app = PreviewAccessApplication(
                 hub.api.normal, hub.api.control, proxy_identity=proxy_identity, clock=clock,
             )
@@ -4730,7 +4730,7 @@ def _run_project_c(run_id: str) -> dict[str, object]:
                     **guard(hub.tasks.query(hub.actor, task_id)),
                     candidate_id=candidate.candidate_id,
                 ),
-                idempotency_key="p5-c-start-preview",
+                idempotency_key="mx-c-start-preview",
             )
             pv_env_id = started_pv.environment.environment_id
             cleaner.operation_ids.add(pv_env_id)
@@ -4749,7 +4749,7 @@ def _run_project_c(run_id: str) -> dict[str, object]:
             resolved = _ENG_PREVIEWS_MOD._resolve_preview_inputs(
                 eng_worker, env_rec, dict(intent_row), bview, materialize_secrets=False,
             )
-            preview_group = _Phase5BoundGroup(registry.storage_ref, label="colpv", preview=True)
+            preview_group = _MatrixBoundGroup(registry.storage_ref, label="colpv", preview=True)
             runner_inst = None
             try:
                 with (
@@ -4813,7 +4813,7 @@ def _run_project_c(run_id: str) -> dict[str, object]:
                             expected_environment_revision=ready_rec.revision,
                             expires_at=ready_rec.expires_at,
                         ),
-                        "p5-c-issue-ticket",
+                        "mx-c-issue-ticket",
                         installation.management_origin,
                     )
                     ticket_value = issued.ticket.get_secret_value()
@@ -4902,7 +4902,7 @@ def _run_project_c(run_id: str) -> dict[str, object]:
                                     await ws.send("hello-matrix-collab")
                                     txt_reply = await asyncio.wait_for(ws.recv(), timeout=5)
                                     assert txt_reply == "echo[collab.v1]:hello-matrix-collab", txt_reply
-                                    bin_msg = b"\x01\x02phase5-collab-bin\xfe\xff"
+                                    bin_msg = b"\x01\x02matrix-collab-bin\xfe\xff"
                                     await ws.send(bin_msg)
                                     bin_reply = await asyncio.wait_for(ws.recv(), timeout=5)
                                     assert bin_reply == b"BIN:" + bin_msg, bin_reply
@@ -4933,7 +4933,7 @@ def _run_project_c(run_id: str) -> dict[str, object]:
                                 assert "v1.1-candidate" in r_home_1.text and "Matrix Collab Portal" in r_home_1.text
                                 assert r_home_1.text != r_home_2.text, "连续两次请求动态首页内容相同，未产生实时时间戳"
 
-                                await asyncio.to_thread(access_app.revoke, hub.actor, auth_id, "p5-collab-preview-done")
+                                await asyncio.to_thread(access_app.revoke, hub.actor, auth_id, "mx-collab-preview-done")
                                 return {
                                     "bearer_passthrough_verified": True,
                                     "ws_subprotocol": "collab.v1",
@@ -4966,9 +4966,9 @@ def _run_project_c(run_id: str) -> dict[str, object]:
             spec = verification_spec(definition)
             ver_op_id = _CAND_VERIFY_MOD.CandidateVerification.operation_prefix + token_hex(16)
             cleaner.operation_ids.add(ver_op_id)
-            verify_group = _Phase5BoundGroup(registry.storage_ref, label="colvr", preview=False)
+            verify_group = _MatrixBoundGroup(registry.storage_ref, label="colvr", preview=False)
             verifier = VerificationApplication(hub.api.normal, hub.api.control, ROOT)
-            ver_round = f"p5-c-ver-{run_id}"
+            ver_round = f"mx-c-ver-{run_id}"
             binding_kw = dict(candidate_id=candidate.candidate_id, round_id=ver_round, source_id=source.source_id)
             subject = cand_ref("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate)
             inputs_ref = cand_ref(
@@ -5060,7 +5060,7 @@ def _run_project_c(run_id: str) -> dict[str, object]:
                     conclusion="approved",
                     reason="Node E2E 验收与预览反代全部通过，批准合入主干",
                 ),
-                idempotency_key="p5-c-review",
+                idempotency_key="mx-c-review",
             )
             assert review_res.conclusion == "approved"
             adv_res = merges.advance(
@@ -5072,7 +5072,7 @@ def _run_project_c(run_id: str) -> dict[str, object]:
                     action="merge",
                     verification_report_id=rep.report_id,
                 ),
-                idempotency_key="p5-c-merge",
+                idempotency_key="mx-c-merge",
             )
             assert adv_res.state == "applying"
             with patch.object(_DEV_STORAGE_MOD.StorageAdmission, "observe", lambda self: self.snapshot):
@@ -5128,7 +5128,7 @@ QUAD_SENSITIVE_BEARER = "quad-secret-bearer-token-987654"
 QUAD_SENSITIVE_DSN = "postgresql://quad:secretpw@primary-db:5432/quaddb"
 QUAD_SENSITIVE_API_KEY = "sk-quadops9876543210abcdefghijkl"
 QUAD_BACKUP_SENTINEL = "/var/lib/quad_db/quad_backup_sentinel.txt"
-QUAD_BACKUP_TEXT = "CLOUDHELM-PHASE5-QUAD-BACKUP-V1\n"
+QUAD_BACKUP_TEXT = "CLOUDHELM-MATRIX-QUAD-BACKUP-V1\n"
 
 QUAD_PRIMARY_DB_PY = r'''"""5 服务测试栈中的轻量持久化存储服务（监听 5432，数据落盘 /var/lib/quad_db）。"""
 
@@ -5477,7 +5477,7 @@ volumes:
   primary_db_data:
     driver: local
 x-cloudhelm:
-  contract: cloudhelm.p1.compose-r3
+  contract: cloudhelm.compose-r3
   parameters:
     QUAD_ENV_TAG:
       services: [portal]
@@ -5612,7 +5612,7 @@ def _build_quad_images(
             (ctx / fname).write_text(content, encoding="utf-8")
         (ctx / "Dockerfile").write_text(dockerfile, encoding="utf-8")
         images_v1[role] = _docker_build_offline(
-            ctx, f"cloudhelm-p5-quad-{run_id}-{role}:v1", cleanup_images,
+            ctx, f"cloudhelm-mx-quad-{run_id}-{role}:v1", cleanup_images,
         )
 
     # 构建 core-api v2 镜像
@@ -5621,7 +5621,7 @@ def _build_quad_images(
     (ctx_v2 / "api.py").write_text(_render(QUAD_CORE_API_PY, "v2"), encoding="utf-8")
     (ctx_v2 / "migrate.py").write_text(QUAD_MIGRATE_PY, encoding="utf-8")
     (ctx_v2 / "Dockerfile").write_text(specs["core-api"][1], encoding="utf-8")
-    api_v2 = _docker_build_offline(ctx_v2, f"cloudhelm-p5-quad-{run_id}-core-api:v2", cleanup_images)
+    api_v2 = _docker_build_offline(ctx_v2, f"cloudhelm-mx-quad-{run_id}-core-api:v2", cleanup_images)
     images_v2 = {**images_v1, "core-api": api_v2}
     return images_v1, images_v2
 
@@ -5659,7 +5659,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
     """项目 D (`matrix-quad-ops`)：5 服务 + 0 端口后台服务 + 双环境共存 + SSE 日志 + 重启 + 备份与一键回滚。"""
     t0 = time.perf_counter()
     project_id = "matrix-quad-ops"
-    cleaner = _Phase5Cleaner()
+    cleaner = _MatrixCleaner()
 
     orig_env = {
         key: os.environ.get(key)
@@ -5672,7 +5672,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
 
     try:
         with ExitStack() as stack:
-            work_tmp = stack.enter_context(TemporaryDirectory(prefix=f"p5-quad-{run_id}-", dir="/tmp"))
+            work_tmp = stack.enter_context(TemporaryDirectory(prefix=f"mx-quad-{run_id}-", dir="/tmp"))
             work_root = Path(work_tmp)
             images_v1, images_v2 = _build_quad_images(work_root, run_id, cleaner.image_tags)
 
@@ -5708,7 +5708,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             projects_app.create_project(
                 hub.actor,
                 CreateProjectApiRequest(project_id=project_id, name="Matrix Quad Ops 5服务全运维栈"),
-                idempotency_key="p5-d-create-proj",
+                idempotency_key="mx-d-create-proj",
             )
             delivery_app = DeliveryApplication(
                 hub.api.normal, hub.api.control, enqueue_deployment=lambda *_a, **_kw: None,
@@ -5717,7 +5717,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             # 注册单目标机 target-quad，承载 env-quad-a (40%) 与 env-quad-b (40%)
             node_cap = ResourceVector(memory_mib=2000, cpu_millicores=4000, disk_bytes=10 * 1024**3, pids=500)
             quota_40 = ResourceVector(memory_mib=800, cpu_millicores=1600, disk_bytes=4 * 1024**3, pids=200)
-            inst_id = f"p5-quad-node-{run_id}"
+            inst_id = f"mx-quad-node-{run_id}"
             reg_quad = TargetRegistration(
                 target_id="target-quad",
                 installation_id=inst_id,
@@ -5738,7 +5738,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
                     allow_api_bootstrap=True,
                 )
                 enroll_remote(
-                    uow, credential_id="cred-p5-quad", project_id=project_id,
+                    uow, credential_id="cred-mx-quad", project_id=project_id,
                     target_id=reg_quad.target_id, installation_id=inst_id,
                     token=SecretStr(tok_quad), expires_at=datetime.now(UTC) + timedelta(hours=2),
                     allow_api_bootstrap=True,
@@ -5747,13 +5747,13 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             env_a_res = delivery_app.command(
                 hub.actor, project_id,
                 CreateEnvironmentRequest(environment_id="env-quad-a", target_id="target-quad", installation_id=inst_id),
-                idempotency_key="p5-d-env-a",
+                idempotency_key="mx-d-env-a",
             ).body
             env_quad_a = env_a_res.object_id
             env_quad_b = delivery_app.command(
                 hub.actor, project_id,
                 CreateEnvironmentRequest(environment_id="env-quad-b", target_id="target-quad", installation_id=inst_id),
-                idempotency_key="p5-d-env-b",
+                idempotency_key="mx-d-env-b",
             ).body.object_id
 
             with UnitOfWork(hub.api.normal) as uow:
@@ -5837,7 +5837,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             # 1a. 部署主环境 env-quad-a (40% 配额, v1)
             prep_a = http.post(
                 f"/api/projects/{project_id}/environments/{env_quad_a}/prepare-deployment",
-                headers={**hdr, "Idempotency-Key": "p5-d-prep-a-v1"},
+                headers={**hdr, "Idempotency-Key": "mx-d-prep-a-v1"},
                 json={
                     "release_id": manifest_a_v1.release_id,
                     "parameters": {"QUAD_ENV_TAG": "env-quad-a"},
@@ -5847,7 +5847,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             assert prep_a.status_code == 201, prep_a.text
             appr_a = http.post(
                 f"/api/projects/{project_id}/deployment-plans/{prep_a.json()['plan_id']}/approvals",
-                headers={**hdr, "Idempotency-Key": "p5-d-appr-a-v1"},
+                headers={**hdr, "Idempotency-Key": "mx-d-appr-a-v1"},
                 json={"plan_digest": prep_a.json()["plan_digest"]},
             )
             assert appr_a.status_code == 200, appr_a.text
@@ -5900,7 +5900,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             # 1b. 同目标机部署第二个独立环境 env-quad-b (40% 配额, v1)
             prep_b = http.post(
                 f"/api/projects/{project_id}/environments/{env_quad_b}/prepare-deployment",
-                headers={**hdr, "Idempotency-Key": "p5-d-prep-b-v1"},
+                headers={**hdr, "Idempotency-Key": "mx-d-prep-b-v1"},
                 json={
                     "release_id": manifest_b_v1.release_id,
                     "parameters": {"QUAD_ENV_TAG": "env-quad-b"},
@@ -5910,7 +5910,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             assert prep_b.status_code == 201, prep_b.text
             appr_b = http.post(
                 f"/api/projects/{project_id}/deployment-plans/{prep_b.json()['plan_id']}/approvals",
-                headers={**hdr, "Idempotency-Key": "p5-d-appr-b-v1"},
+                headers={**hdr, "Idempotency-Key": "mx-d-appr-b-v1"},
                 json={"plan_digest": prep_b.json()["plan_digest"]},
             )
             assert appr_b.status_code == 200, appr_b.text
@@ -6021,7 +6021,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             )
             req_restart = http.post(
                 f"/api/projects/{project_id}/incidents/{inc_id}/restarts",
-                headers={**hdr, "Idempotency-Key": "p5-d-restart-job-worker"},
+                headers={**hdr, "Idempotency-Key": "mx-d-restart-job-worker"},
                 json=restart_req_model.model_dump(mode="json"),
             )
             assert req_restart.status_code == 201, req_restart.text
@@ -6031,7 +6031,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
 
             appr_restart = http.post(
                 f"/api/projects/{project_id}/incidents/{inc_id}/restarts/{restart_op_id}/approve",
-                headers={**hdr, "Idempotency-Key": "p5-d-approve-job-worker"},
+                headers={**hdr, "Idempotency-Key": "mx-d-approve-job-worker"},
                 json={"plan_digest": restart_op["plan_digest"]},
             )
             assert appr_restart.status_code == 200 and appr_restart.json()["status"] == "approved", appr_restart.text
@@ -6062,14 +6062,14 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             )
             bk_create = http.post(
                 f"/api/projects/{project_id}/environments/{env_quad_a}/backups",
-                headers={**hdr, "Idempotency-Key": "p5-d-backup-create"},
-                json={"note": "Phase5 在线加密备份 env-quad-a", "include_volumes": True, "include_database": False},
+                headers={**hdr, "Idempotency-Key": "mx-d-backup-create"},
+                json={"note": "Matrix 在线加密备份 env-quad-a", "include_volumes": True, "include_database": False},
             )
             assert bk_create.status_code == 201, bk_create.text
             backup_id = bk_create.json()["backup_id"]
             bk_appr = http.post(
                 f"/api/projects/{project_id}/environments/{env_quad_a}/backups/{backup_id}/approve",
-                headers={**hdr, "Idempotency-Key": "p5-d-backup-approve"},
+                headers={**hdr, "Idempotency-Key": "mx-d-backup-approve"},
                 json={"backup_id": backup_id},
             )
             assert bk_appr.status_code == 200, bk_appr.text
@@ -6094,7 +6094,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             )
             prep_v2 = http.post(
                 f"/api/projects/{project_id}/environments/{env_quad_a}/prepare-deployment",
-                headers={**hdr, "Idempotency-Key": "p5-d-prep-a-v2"},
+                headers={**hdr, "Idempotency-Key": "mx-d-prep-a-v2"},
                 json={
                     "release_id": manifest_a_v2.release_id,
                     "parameters": {"QUAD_ENV_TAG": "env-quad-a-v2"},
@@ -6104,7 +6104,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             assert prep_v2.status_code == 201, prep_v2.text
             appr_v2 = http.post(
                 f"/api/projects/{project_id}/deployment-plans/{prep_v2.json()['plan_id']}/approvals",
-                headers={**hdr, "Idempotency-Key": "p5-d-appr-a-v2"},
+                headers={**hdr, "Idempotency-Key": "mx-d-appr-a-v2"},
                 json={"plan_digest": prep_v2.json()["plan_digest"]},
             )
             assert appr_v2.status_code == 200, appr_v2.text
@@ -6124,7 +6124,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             # 5c. 调用 POST .../rollbacks 一键回滚回 v1：风险拦截 -> 确认生成跳过前向迁移计划 -> 真实部署恢复到 v1
             rb_prompt = http.post(
                 f"/api/projects/{project_id}/environments/{env_quad_a}/rollbacks",
-                headers={**hdr, "Idempotency-Key": "p5-d-rb-check"},
+                headers={**hdr, "Idempotency-Key": "mx-d-rb-check"},
                 json={"target_release_id": manifest_a_v1.release_id, "acknowledge_migration_risk": False},
             )
             assert rb_prompt.status_code == 200, rb_prompt.text
@@ -6134,7 +6134,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
 
             rb_ok = http.post(
                 f"/api/projects/{project_id}/environments/{env_quad_a}/rollbacks",
-                headers={**hdr, "Idempotency-Key": "p5-d-rb-confirmed"},
+                headers={**hdr, "Idempotency-Key": "mx-d-rb-confirmed"},
                 json={
                     "target_release_id": manifest_a_v1.release_id,
                     "backup_id": backup_id,
@@ -6154,7 +6154,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             # 审批并真实部署标准回滚计划，验证容器恢复到 v1
             appr_rb = http.post(
                 f"/api/projects/{project_id}/deployment-plans/{rb_json['plan_id']}/approvals",
-                headers={**hdr, "Idempotency-Key": "p5-d-rb-approve"},
+                headers={**hdr, "Idempotency-Key": "mx-d-rb-approve"},
                 json={"plan_digest": rb_json["plan_digest"]},
             )
             assert appr_rb.status_code == 200, appr_rb.text

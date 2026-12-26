@@ -14,6 +14,7 @@ from packages.contracts.identity.auth import (
     request_digest,
 )
 
+TASK_CONTROL_SCHEMA = "task-control-r1"
 TaskState = Literal["draft", "active", "paused", "waiting_input", "completed", "failed", "cancelled"]
 TaskAction = Literal["complete_task", "cancel_task"]
 
@@ -43,7 +44,7 @@ class TaskControlCommand(Contract):
         action = "task.command" if self.request.action == "complete_task" else "task.cancel"
         if self.envelope.target.resource_kind != "task" or self.envelope.action != action:
             raise ValueError("task_command_binding_mismatch")
-        if self.envelope.request_schema_revision != "p0-task-control-r1":
+        if self.envelope.request_schema_revision != TASK_CONTROL_SCHEMA:
             raise ValueError("task_request_schema_unsupported")
         if self.envelope.request_digest != request_digest(self.envelope, self.request):
             raise ValueError("request_digest_mismatch")

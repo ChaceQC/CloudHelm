@@ -10,7 +10,14 @@ from typing import Literal
 import rfc8785
 from pydantic import Field, StrictBool, field_validator, model_validator
 
-from packages.contracts.common.primitives import Contract, Digest, Identifier, ProtocolRevision, Revision
+from packages.contracts.common.primitives import (
+    Contract,
+    Digest,
+    Identifier,
+    PROTOCOL_REVISION,
+    ProtocolRevision,
+    Revision,
+)
 from packages.contracts.common.references import EngineeringRef, expect_kind
 
 Action = Literal[
@@ -47,7 +54,7 @@ class ResourceScope(Contract):
 
 
 class CommandIntent(Contract):
-    protocol_revision: ProtocolRevision = "p0-decisions-r1"
+    protocol_revision: ProtocolRevision = PROTOCOL_REVISION
     digest_profile: Literal["cloudhelm-jcs-sha256-r1"] = "cloudhelm-jcs-sha256-r1"
     request_schema_revision: Identifier
     caller: Principal
@@ -81,7 +88,7 @@ class CommandEnvelope(CommandIntent):
 class AuthorizationEnvelope(Contract):
     """Trusted adapter's fresh authorization facts, never a client capability."""
 
-    protocol_revision: ProtocolRevision = "p0-decisions-r1"
+    protocol_revision: ProtocolRevision = PROTOCOL_REVISION
     caller: Principal
     role: Role
     scope: ResourceScope
@@ -203,7 +210,7 @@ def check_command(
     if command.caller.kind == "agent" and not authorization.delegation_current:
         raise ValueError("delegation_not_current")
     if command.action.startswith("emergency."):
-        raise ValueError("emergency_not_enabled_before_p4")
+        raise ValueError("emergency_mode_disabled")
     if existing is not None:
         for field in ("caller", "scope", "idempotency_key"):
             if getattr(command, field) != getattr(existing, field):

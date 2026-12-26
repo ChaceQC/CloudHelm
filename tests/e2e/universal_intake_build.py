@@ -5,7 +5,7 @@
 按 docs/implementation/universal-development-refactor-plan.md 的 Phase 1 验收标准实测以下 6 个阶段：
 
 1. 导入无配置仓库 -> 自动探测 suggested_descriptor -> 真实 AI 部署分析注入草稿并产出
-   p2-project-descriptor-r2 -> 提交到源仓库并多轮 git_fetch -> 验证部署要求与源码记录正常；
+   project-descriptor-r2 -> 提交到源仓库并多轮 git_fetch -> 验证部署要求与源码记录正常；
 2. 创建开发任务（writable_globs=["server/**", "web/**"]），验证 acceptance.protected_paths 自动并入 protected_globs；
 3. 启动真实多服务开发容器（compose-dev-r1：server Go 容器 + web Node 容器 + cache Redis + db Postgres 18），
    分容器真实执行 go test / go vet / node test.mjs / node lint.mjs 与 sandbox.exec 白名单/自定义/黑名单校验；
@@ -169,7 +169,7 @@ volumes:
   db_data:
     driver: local
 x-cloudhelm:
-  contract: cloudhelm.p1.compose-r3
+  contract: cloudhelm.compose-r3
   secret_refs:
     POSTGRES_PASSWORD:
       services: [db]
@@ -353,7 +353,7 @@ ACCEPTANCE_SUITE_JSON = json.dumps(
 ) + "\n"
 
 
-class _Phase1DockerCleaner:
+class _IntakeDockerCleaner:
     """记录本次实测新创建的容器、网络与镜像摘要，确保 finally 中无残留且不误删既有基础镜像。"""
 
     def __init__(self) -> None:
@@ -457,7 +457,7 @@ class _TempStorageAdmission:
             os.close(self.directory_fd)
 
 
-class _Phase1Registry(_ENG_REGISTRY_MOD.EngineeringRegistry):
+class _IntakeRegistry(_ENG_REGISTRY_MOD.EngineeringRegistry):
     """基于 isolated_hub 临时目录的真实文件存储登记（含 git/workspace/cache/archive 与 pin 支持）。"""
 
     def __init__(self, base_dir: Path) -> None:
@@ -510,13 +510,13 @@ class _Phase1Registry(_ENG_REGISTRY_MOD.EngineeringRegistry):
         self._admission.close()
 
 
-class _Phase1BoundGroup:
+class _IntakeBoundGroup:
     """为非 root WSL 验收提供真实 Docker socket 与 systemd cgroup slice 绑定。"""
 
     def __init__(self, storage_ref: DevelopmentStorageRef, *, label: str) -> None:
         token = token_hex(12)
         self.binding = f"resource-{token}"
-        self.unit = f"cloudhelmphase1{label}{token[:8]}.slice"
+        self.unit = f"cloudhelmintake{label}{token[:8]}.slice"
         self.path = Path("/sys/fs/cgroup") / self.unit
         self.socket = Path("/var/run/docker.sock")
         self.stopped = False
@@ -548,8 +548,8 @@ def _git(repo: Path, *args: str) -> str:
     return subprocess.check_output(
         [
             "git",
-            "-c", "user.name=CloudHelm Phase1",
-            "-c", "user.email=phase1@example.invalid",
+            "-c", "user.name=CloudHelm Intake",
+            "-c", "user.email=intake@example.invalid",
             "-c", "commit.gpgSign=false",
             *args,
         ],
@@ -587,13 +587,13 @@ def _create_initial_pulseboard_repo(repo: Path) -> str:
 
 
 def _build_full_descriptor(suggested: dict) -> dict:
-    """基于自动探测草稿构造完整 p2-project-descriptor-r2 配置。"""
-    assert suggested["schema_revision"] == "p2-project-descriptor-r2"
+    """基于自动探测草稿构造完整 project-descriptor-r2 配置。"""
+    assert suggested["schema_revision"] == "project-descriptor-r2"
     assert suggested["compose_path"] == "compose.yaml"
     assert set(suggested["services"]) == {"server", "web", "cache", "db"}
 
     descriptor = {
-        "schema_revision": "p2-project-descriptor-r2",
+        "schema_revision": "project-descriptor-r2",
         "project_kind": "generic-web",
         "compose_path": "compose.yaml",
         "entry_service": "web",
@@ -798,13 +798,13 @@ def _project_revision(engine, project_id: str) -> int:
         return db.scalar(select(projects.c.revision).where(projects.c.project_id == project_id))
 
 
-def _stage1_import_detect_analyze_fetch(hub, worker, registry: _Phase1Registry, repo: Path) -> dict:
+def _stage1_import_detect_analyze_fetch(hub, worker, registry: _IntakeRegistry, repo: Path) -> dict:
     t0 = time.perf_counter()
     initial_commit = _create_initial_pulseboard_repo(repo)
 
     created = ProjectApplication(hub.api.normal).create_project(
         hub.actor, CreateProjectApiRequest(project_id=PROJECT_ID, name="PulseBoard 多服务通用项目"),
-        idempotency_key="phase1-create-project",
+        idempotency_key="intake-create-project",
     )
     assert created.status_code == 201, created.body.code
     sources = SourceImportApplication(hub.api.normal, hub.api.control)
@@ -816,7 +816,7 @@ def _stage1_import_detect_analyze_fetch(hub, worker, registry: _Phase1Registry, 
         git_ref="main",
         target_branch="refs/heads/main",
     )
-    accepted = sources.import_git_repository(hub.actor, PROJECT_ID, imp_req, idempotency_key="phase1-import-1")
+    accepted = sources.import_git_repository(hub.actor, PROJECT_ID, imp_req, idempotency_key="intake-import-1")
     assert accepted.status_code == 202, accepted.body.code
     import_op_id = accepted.body.operation_id
 
@@ -844,8 +844,8 @@ def _stage1_import_detect_analyze_fetch(hub, worker, registry: _Phase1Registry, 
     # 1c. 登记离线模型配置（OpenAI Chat 用于部署分析，Anthropic Messages 用于 Stage 4 开发 Run）
     model_apps = ModelConfigApplication(hub.api.normal, hub.api.control)
     analysis_cfg = UpsertModelConfigRequest(
-        config_id="phase1-analysis",
-        display_name="Phase1 部署分析离线模型",
+        config_id="intake-analysis",
+        display_name="Intake 部署分析离线模型",
         auth_mode="none",
         api_protocol="openai_chat_completions",
         base_url="https://offline-analysis.invalid/v1",
@@ -896,7 +896,7 @@ def _stage1_import_detect_analyze_fetch(hub, worker, registry: _Phase1Registry, 
                     "proposed_changes": [
                         {
                             "path": "cloudhelm.project.json",
-                            "reason": "补充通用项目描述符 p2-project-descriptor-r2",
+                            "reason": "补充通用项目描述符 project-descriptor-r2",
                             "content": descriptor_text,
                         }
                     ],
@@ -930,10 +930,10 @@ def _stage1_import_detect_analyze_fetch(hub, worker, registry: _Phase1Registry, 
             source_ref=import_view.registration.source_ref,
             reason="自动探测并生成 PulseBoard 多服务项目的 cloudhelm.project.json",
             budget={"amount": "2", "currency": "USD"},
-            model_config_id="phase1-analysis",
+            model_config_id="intake-analysis",
             model_name="analysis-offline",
         ),
-        "phase1-start-analysis",
+        "intake-start-analysis",
     )
     planner_app = runtime_app_module.AgentRuntimeApplication(
         hub.worker.normal, hub.client,
@@ -964,7 +964,7 @@ def _stage1_import_detect_analyze_fetch(hub, worker, registry: _Phase1Registry, 
         expected_project_revision=_project_revision(hub.api.normal, PROJECT_ID),
         git_ref="main",
     )
-    fetch1_acc = sources.fetch_git_repository(hub.actor, PROJECT_ID, fetch1_req, idempotency_key="phase1-fetch-1")
+    fetch1_acc = sources.fetch_git_repository(hub.actor, PROJECT_ID, fetch1_req, idempotency_key="intake-fetch-1")
     assert fetch1_acc.status_code == 202, fetch1_acc.body.code
     with _patch_local_git_fetch(repo):
         fetch1_res = worker.source_import(fetch1_acc.body.operation_id)
@@ -983,7 +983,7 @@ def _stage1_import_detect_analyze_fetch(hub, worker, registry: _Phase1Registry, 
         expected_project_revision=_project_revision(hub.api.normal, PROJECT_ID),
         git_ref="main",
     )
-    fetch2_acc = sources.fetch_git_repository(hub.actor, PROJECT_ID, fetch2_req, idempotency_key="phase1-fetch-2")
+    fetch2_acc = sources.fetch_git_repository(hub.actor, PROJECT_ID, fetch2_req, idempotency_key="intake-fetch-2")
     assert fetch2_acc.status_code == 202, fetch2_acc.body.code
     fetch2_op_id = fetch2_acc.body.operation_id
     with _patch_local_git_fetch(repo):
@@ -1020,19 +1020,19 @@ def _stage1_import_detect_analyze_fetch(hub, worker, registry: _Phase1Registry, 
     }
 
 
-def _stage2_create_task_and_check_globs(hub, registry: _Phase1Registry, source_ref) -> dict:
+def _stage2_create_task_and_check_globs(hub, registry: _IntakeRegistry, source_ref) -> dict:
     t0 = time.perf_counter()
     # 先切换项目默认模型为 Anthropic Messages 免密配置（供 Stage 4 开发 Run 使用）
     model_apps = ModelConfigApplication(hub.api.normal, hub.api.control)
     anthropic_cfg = UpsertModelConfigRequest(
-        config_id="phase1-anthropic",
-        display_name="Phase1 Anthropic 免密离线模型",
+        config_id="intake-anthropic",
+        display_name="Intake Anthropic 免密离线模型",
         auth_mode="none",
         api_protocol="anthropic_messages",
         base_url="https://offline-anthropic.invalid/v1",
-        default_model_name="claude-phase1-offline",
+        default_model_name="claude-intake-offline",
         set_as_default=True,
-        models=({"model_id": "claude-phase1-offline", "pricing": {"basis": "free"}},),
+        models=({"model_id": "claude-intake-offline", "pricing": {"basis": "free"}},),
     )
     st, saved = model_apps.upsert_config(
         hub.actor, anthropic_cfg, project_id=PROJECT_ID, idempotency_key="cfg-anthropic",
@@ -1052,7 +1052,7 @@ def _stage2_create_task_and_check_globs(hub, registry: _Phase1Registry, source_r
         human_test="disabled",
     )
     with patch.object(_ENG_REGISTRY_MOD, "EngineeringRegistry", return_value=registry):
-        created = create_project_task(hub.agents, hub.actor, PROJECT_ID, body, "phase1-create-task")
+        created = create_project_task(hub.agents, hub.actor, PROJECT_ID, body, "intake-create-task")
 
     task_id = created.task.task_id
     with UnitOfWork(hub.api.control) as uow:
@@ -1079,8 +1079,8 @@ def _stage2_create_task_and_check_globs(hub, registry: _Phase1Registry, source_r
 def _stage3_real_dev_containers_and_sandbox(
     hub,
     worker,
-    registry: _Phase1Registry,
-    cleaner: _Phase1DockerCleaner,
+    registry: _IntakeRegistry,
+    cleaner: _IntakeDockerCleaner,
     task_id: str,
     input_set_ref,
 ) -> dict:
@@ -1091,7 +1091,7 @@ def _stage3_real_dev_containers_and_sandbox(
     code, started_run = hub.agents.start(
         hub.actor, task_id,
         StartTaskAgentRequest(**guard(task_view), work_item_id=work_item.work_item_id),
-        idempotency_key="phase1-start-dev-run",
+        idempotency_key="intake-start-dev-run",
     )
     assert code == 202, started_run.code
 
@@ -1141,7 +1141,7 @@ def _stage3_real_dev_containers_and_sandbox(
     manifest_digest = ws_status.current_manifest_digest
 
     # 组装真实 WorkspaceDevelopmentApplication + WorkspaceDevelopmentController（真实 Docker 容器与网络）
-    dev_group = _Phase1BoundGroup(registry.storage_ref, label="dev")
+    dev_group = _IntakeBoundGroup(registry.storage_ref, label="dev")
     controller = _DEV_LIFECYCLE_MOD.WorkspaceDevelopmentController(registry, lambda op_id: dev_app.read_operation(op_id).intent)
     controller.resource_binding = dev_group
 
@@ -1187,7 +1187,7 @@ def _stage3_real_dev_containers_and_sandbox(
                 expected_workspace_revision=binding.workspace_revision,
                 expected_write_generation=binding.write_generation,
             )
-            prep_http = dev_app.prepare(hub.actor, workspace_id, prep_req, "phase1-dev-prepare")
+            prep_http = dev_app.prepare(hub.actor, workspace_id, prep_req, "intake-dev-prepare")
             assert prep_http.status_code == 202, prep_http.body
             env_id = prep_http.body.environment_id
             prepare_op_id = prep_http.body.operation_id
@@ -1296,7 +1296,7 @@ def _stage3_real_dev_containers_and_sandbox(
                 expected_write_generation=binding.write_generation,
                 expected_environment_revision=env_view.environment_revision,
             )
-            disp_http = dev_app.control(hub.actor, env_id, disp_req, "phase1-dev-dispose")
+            disp_http = dev_app.control(hub.actor, env_id, disp_req, "intake-dev-dispose")
             assert disp_http.status_code == 202, disp_http.body
             disp_intent = dev_app.read_operation(disp_http.body.operation_id).intent
             disp_obs = controller.apply(disp_intent)
@@ -1335,7 +1335,7 @@ def _stage3_real_dev_containers_and_sandbox(
 def _stage4_agent_anthropic_develop_and_freeze(
     hub,
     worker,
-    registry: _Phase1Registry,
+    registry: _IntakeRegistry,
     task_id: str,
     session_id: str,
     run_id: str,
@@ -1475,7 +1475,7 @@ def _stage4_agent_anthropic_develop_and_freeze(
                     "expected_manifest_digest": state["manifest"],
                     "expected_file_digest": state["go_digest"],
                     "old_text": 'Banner:  "PulseBoard Initial",',
-                    "new_text": 'Banner:  "PulseBoard Phase1 Upgraded",',
+                    "new_text": 'Banner:  "PulseBoard Intake Upgraded",',
                 },
             )
         if step == 5:
@@ -1609,8 +1609,8 @@ def _stage4_agent_anthropic_develop_and_freeze(
 def _stage5_universal_4service_oci_build(
     hub,
     worker,
-    registry: _Phase1Registry,
-    cleaner: _Phase1DockerCleaner,
+    registry: _IntakeRegistry,
+    cleaner: _IntakeDockerCleaner,
     task_id: str,
     input_set_ref,
     acceptance_assets_ref,
@@ -1621,7 +1621,7 @@ def _stage5_universal_4service_oci_build(
     with registry.admit(0) as storage:
         candidate_bytes = _ENG_BUILD_MOD._workspace_candidate_bytes(worker, storage, snapshot)
 
-    assert b"PulseBoard Phase1 Upgraded" in candidate_bytes["server/main.go"]
+    assert b"PulseBoard Intake Upgraded" in candidate_bytes["server/main.go"]
     assert b"PulseBoard Dashboard v2" in candidate_bytes["web/src/app.mjs"]
     assert "server/.dockerignore" in candidate_bytes and "web/.dockerignore" in candidate_bytes
 
@@ -1648,14 +1648,14 @@ def _stage5_universal_4service_oci_build(
         input_set_ref=input_set_ref,
         definition=prepared.definition,
     )
-    accepted = builds_app.request(hub.actor, task_id, build_req, idempotency_key="phase1-build-all-4")
+    accepted = builds_app.request(hub.actor, task_id, build_req, idempotency_key="intake-build-all-4")
     assert accepted.status_code == 202, accepted.body
     build_op_id = accepted.body.operation_id
     with UnitOfWork(hub.api.control) as uow:
         _, build_record = read_build_intent(uow.connection, build_op_id)
 
     # 5c. 用真实 ControlledBuildRunner 执行全部 4 服务构建/导出 -> ArtifactStore -> load_oci_archive -> verify_build_artifacts
-    build_group = _Phase1BoundGroup(registry.storage_ref, label="bld")
+    build_group = _IntakeBoundGroup(registry.storage_ref, label="bld")
     with registry.pin() as storage, build_group.context():
         with closing(_BUILD_RUNNER_MOD.ControlledBuildRunner(storage, build_record, storage.observe)) as runner:
             runner._open(create=True)
@@ -1668,9 +1668,9 @@ def _stage5_universal_4service_oci_build(
                         operation_id=build_record.operation_id,
                         resource_group_id="grp-" + build_record.command_id,
                         resource_group_digest="sha256:" + "a" * 64,
-                        host_resource_pool_id="pool-phase1",
-                        executor_instance_id="runner-phase1",
-                        hub_incarnation="inc-phase1",
+                        host_resource_pool_id="pool-intake",
+                        executor_instance_id="runner-intake",
+                        hub_incarnation="inc-intake",
                         resource_generation=1,
                         conflict_keys=(),
                         cpu_period_us=100000,
@@ -1735,7 +1735,7 @@ def _stage5_universal_4service_oci_build(
 
 def _stage6_parallel_multi_project_builds(
     base_dir: Path,
-    cleaner: _Phase1DockerCleaner,
+    cleaner: _IntakeDockerCleaner,
     candidate_bytes: dict[str, bytes],
 ) -> dict:
     t0 = time.perf_counter()
@@ -1754,7 +1754,7 @@ def _stage6_parallel_multi_project_builds(
         if k.startswith("server/")
     }
     files_alpha["server/main.go"] = files_alpha["server/main.go"].replace(
-        b"PulseBoard Phase1 Upgraded", b"Parallel Project Alpha",
+        b"PulseBoard Intake Upgraded", b"Parallel Project Alpha",
     )
     files_beta = {
         k: v for k, v in candidate_bytes.items()
@@ -1779,7 +1779,7 @@ def _stage6_parallel_multi_project_builds(
         work_dir = parallel_root / f"work-{project_tag}"
         work_dir.mkdir(mode=0o700, exist_ok=True)
         client = _TOOLCHAIN_MOD.DockerClient.create(work_dir / "client", endpoint="/var/run/docker.sock")
-        op_id = f"phase1-parallel-{project_tag}-{token_hex(6)}"
+        op_id = f"intake-parallel-{project_tag}-{token_hex(6)}"
         barrier.wait(timeout=15)
         start_ts = time.perf_counter()
         report = _BUILDKIT_MOD.build_service_image(
@@ -1843,12 +1843,12 @@ def _stage6_parallel_multi_project_builds(
 
 def main() -> None:
     total_t0 = time.perf_counter()
-    cleaner = _Phase1DockerCleaner()
+    cleaner = _IntakeDockerCleaner()
     report: dict[str, object] = {}
 
     try:
         with isolated_hub() as (fixture, session), services(fixture, session) as hub:
-            registry = _Phase1Registry(fixture.runtime_dir)
+            registry = _IntakeRegistry(fixture.runtime_dir)
             repo = fixture.runtime_dir / "pulseboard-origin"
             repo.mkdir(mode=0o700)
 

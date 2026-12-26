@@ -1,6 +1,7 @@
 """Durable acceptance/start/stop protocol shared by independent Runner instances."""
 
 from packages.contracts.execution.protocol import (
+    LIFECYCLE_PROTOCOL,
     ExecutorReceipt,
     allocation_from_receipt,
     match_runner,
@@ -67,7 +68,7 @@ class ResourceRunner:
     def _save(self, db, request, previous, **values):
         evidence = values.get("evidence", {})
         if values.get("state") == "stopped" and "disk_remaining_bytes" in evidence:
-            values |= {"protocol_revision": "p1-resources-r2",
+            values |= {"protocol_revision": LIFECYCLE_PROTOCOL,
                        "disk_remaining_bytes": evidence["disk_remaining_bytes"]}
         receipt = ExecutorReceipt.model_validate(previous.model_dump() | {
             "sequence": previous.sequence + 1, **values,
@@ -130,7 +131,7 @@ class ResourceRunner:
                 return self._save(db, request, previous, state="closed_unstarted", disk_reclaimed=True)
             if previous.state == "closed_unstarted" or (previous.state == "stopped" and previous.disk_reclaimed):
                 return previous
-            if previous.state == "stopped" and previous.protocol_revision == "p1-resources-r2":
+            if previous.state == "stopped" and previous.protocol_revision == LIFECYCLE_PROTOCOL:
                 return self.query(reservation_id)
             try:
                 reclaimed, evidence = self.boundary.stop(request)

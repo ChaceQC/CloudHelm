@@ -49,7 +49,7 @@ def change_budget(engine, actor, project_id, incident_id, key, body, *, budget_i
     with UnitOfWork(engine) as uow:
         db = uow.connection
         auth = delivery_context(uow, actor, project_id, action).authorization.envelope
-        intent = CommandIntent(request_schema_revision="p5-budget-r1", caller=actor.principal,
+        intent = CommandIntent(request_schema_revision="budget-r1", caller=actor.principal,
             scope=auth.scope, target=auth.target, action=action, expected_resource_revision=0)
         request = DeliveryCommandBody(target_id=budget_id,
             request={"incident_id": incident_id, **body.model_dump(mode="json")})
@@ -89,7 +89,7 @@ def change_budget(engine, actor, project_id, incident_id, key, body, *, budget_i
         value = _view(row, now)
         append_event(db, command_id=command.command_id, project_id=project_id, aggregate_kind="emergency_budget",
             aggregate_id=value.budget_id, aggregate_version=2 if budget_id else 1,
-            event_type="emergency_budget." + value.status, schema_version="p5-budget-event-r1", payload=value)
+            event_type="emergency_budget." + value.status, schema_version="budget-event-r1", payload=value)
         save_result(db, command, value, status_code=200 if budget_id else 201, authorization=auth)
         return value
 

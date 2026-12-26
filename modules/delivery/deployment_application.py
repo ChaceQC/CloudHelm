@@ -97,13 +97,15 @@ def delivery_context(uow, actor, project_id, action, *, additional_user_ids=()):
     return DeliveryContext(uow, actor, project_id, decision)
 
 
+DELIVERY_EVENT_SCHEMA = "delivery-event-r1"
+
 _REQUESTS = {
-    CreateReleaseRequest: ("p1-release-create-r1", create_release),
-    CreateEnvironmentRequest: ("p1-environment-create-r1", create_environment),
-    CreateEnvironmentConfigRequest: ("p1-environment-config-create-r1", create_config),
-    CreateDeploymentPlanRequest: ("p1-deployment-plan-create-r1", create_plan),
-    ApproveDeploymentPlanRequest: ("p1-deployment-approve-r1", approve_plan),
-    CloseDeploymentRequest: ("p1-deployment-closeout-r1", close_deployment),
+    CreateReleaseRequest: ("release-create-r1", create_release),
+    CreateEnvironmentRequest: ("environment-create-r1", create_environment),
+    CreateEnvironmentConfigRequest: ("environment-config-create-r1", create_config),
+    CreateDeploymentPlanRequest: ("deployment-plan-create-r1", create_plan),
+    ApproveDeploymentPlanRequest: ("deployment-approve-r1", approve_plan),
+    CloseDeploymentRequest: ("deployment-closeout-r1", close_deployment),
 }
 
 
@@ -156,7 +158,7 @@ def _execute_delivery(context, request, *, idempotency_key, target_id=None, enqu
             if not closing or uow.connection.scalar(select(event_log.c.event_id).where(event_log.c.event_id == event_id)) is None:
                 append_event(uow.connection, command_id=context.envelope.command_id, project_id=project_id,
                     aggregate_kind="delivery", aggregate_id=value.object_id, aggregate_version=1,
-                    event_type="delivery." + result.outcome, schema_version="p1-delivery-event-r1", payload=result,
+                    event_type="delivery." + result.outcome, schema_version=DELIVERY_EVENT_SCHEMA, payload=result,
                     event_id=event_id)
             status = 200 if approving or closing else 201
     except ComposeParseError:

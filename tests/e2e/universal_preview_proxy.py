@@ -229,7 +229,7 @@ networks:
     driver: bridge
     internal: true
 x-cloudhelm:
-  contract: cloudhelm.p1.compose-r3
+  contract: cloudhelm.compose-r3
   parameters:
     APP_GREETING:
       services: [api]
@@ -249,7 +249,7 @@ x-cloudhelm:
 """
 
 CHATBOARD_DESCRIPTOR_OBJ = {
-    "schema_revision": "p2-project-descriptor-r2",
+    "schema_revision": "project-descriptor-r2",
     "project_kind": "generic-web",
     "compose_path": "compose.yaml",
     "entry_service": "web",
@@ -835,7 +835,7 @@ def _ws_exchange(base_url: str, path: str) -> None:
         op1, data1 = _recv_frame()
         assert op1 == 0x1 and data1 == b"echo[chat.v1]:hello-e2e", (op1, data1)
 
-        bin_payload = b"\x00\x01\x02phase2-binary-payload\xff"
+        bin_payload = b"\x00\x01\x02preview-binary-payload\xff"
         _send_masked(0x2, bin_payload)
         op2, data2 = _recv_frame()
         assert op2 == 0x2 and data2 == b"BIN:" + bin_payload, (op2, data2)
@@ -898,7 +898,7 @@ if __name__ == "__main__":
 # 资源清理与测试夹具（零残留）
 # ==============================================================================
 
-class _Phase2DockerCleaner:
+class _PreviewDockerCleaner:
     """记录本次实测新创建的容器、网络与镜像摘要，退出时彻底清理且不误删既有基础镜像。"""
 
     def __init__(self) -> None:
@@ -1002,7 +1002,7 @@ def _make_real_storage_admission(workspace_dir: Path, storage_ref: DevelopmentSt
     )
 
 
-class _Phase2Registry(_ENG_REGISTRY_MOD.EngineeringRegistry):
+class _PreviewRegistry(_ENG_REGISTRY_MOD.EngineeringRegistry):
     def __init__(self, base_dir: Path) -> None:
         self.storage_ref = DevelopmentStorageRef(
             storage_id="dev-storage-" + token_hex(16),
@@ -1046,13 +1046,13 @@ class _Phase2Registry(_ENG_REGISTRY_MOD.EngineeringRegistry):
         os.close(self._admission.directory_fd)
 
 
-class _Phase2BoundGroup:
+class _PreviewBoundGroup:
     """为 WSL 非 root 真实容器栈提供符合 ENVELOPE / PREVIEW_ENVELOPE 契约的绑定组。"""
 
     def __init__(self, storage_ref: DevelopmentStorageRef, *, label: str, preview: bool = False) -> None:
         token = token_hex(20)
         self.binding = f"resource-{token}"
-        self.unit = f"cloudhelmphase2{label}{token[:8]}.slice"
+        self.unit = f"cloudhelmpreview{label}{token[:8]}.slice"
         self.path = Path("/sys/fs/cgroup") / self.unit
         self.socket = Path("/var/run/docker.sock")
         self.stopped = False
@@ -1095,8 +1095,8 @@ def _git(repo: Path, *args: str) -> str:
     return subprocess.check_output(
         [
             "git",
-            "-c", "user.name=CloudHelm Phase2",
-            "-c", "user.email=phase2@example.invalid",
+            "-c", "user.name=CloudHelm Preview",
+            "-c", "user.email=preview@example.invalid",
             "-c", "commit.gpgSign=false",
             *args,
         ],
@@ -1164,7 +1164,7 @@ def _create_ready_task(hub, project_id: str, request: CreateProjectTask, key: st
 def _materialize_and_edit_candidate(
     hub,
     worker,
-    registry: _Phase2Registry,
+    registry: _PreviewRegistry,
     task_id: str,
     input_set_ref: EngineeringRef,
     edits: dict[str, bytes],
@@ -1270,8 +1270,8 @@ def _materialize_and_edit_candidate(
 def _real_build_integration_snapshot(
     hub,
     worker,
-    registry: _Phase2Registry,
-    cleaner: _Phase2DockerCleaner,
+    registry: _PreviewRegistry,
+    cleaner: _PreviewDockerCleaner,
     task_id: str,
     entry: MergeQueueEntry,
     input_set_ref: EngineeringRef,
@@ -1308,7 +1308,7 @@ def _real_build_integration_snapshot(
     with UnitOfWork(hub.api.control) as uow:
         _, build_record = read_build_intent(uow.connection, build_op_id)
 
-    build_group = _Phase2BoundGroup(registry.storage_ref, label="bld")
+    build_group = _PreviewBoundGroup(registry.storage_ref, label="bld")
     with (
         registry.pin() as storage,
         build_group.context(),
@@ -1324,9 +1324,9 @@ def _real_build_integration_snapshot(
                         operation_id=build_record.operation_id,
                         resource_group_id="grp-" + build_record.command_id,
                         resource_group_digest="sha256:" + "a" * 64,
-                        host_resource_pool_id="pool-phase2",
-                        executor_instance_id="runner-phase2",
-                        hub_incarnation="inc-phase2",
+                        host_resource_pool_id="pool-preview",
+                        executor_instance_id="runner-preview",
+                        hub_incarnation="inc-preview",
                         resource_generation=1,
                         conflict_keys=(),
                         cpu_period_us=100000,
@@ -1367,15 +1367,15 @@ def _real_build_integration_snapshot(
             ),
         )
         method_ref = EngineeringRef(
-            kind="method", object_id="phase2-build-method", revision="1",
-            authority="execution", digest=_sha("phase2-build-method"), digest_algorithm="sha256",
+            kind="method", object_id="preview-build-method", revision="1",
+            authority="execution", digest=_sha("preview-build-method"), digest_algorithm="sha256",
         )
         observation = BuildExecutionObservation(
             observation_id="obs-" + uuid4().hex,
             operation_id=build_op_id,
             request_digest=build_record.request_digest,
             build_input_digest=build_record.build_input_digest,
-            executor_instance_id="runner-phase2",
+            executor_instance_id="runner-preview",
             executor_generation=1,
             closure="ended_reconciled",
             exit_code=0,
@@ -1395,8 +1395,8 @@ def _real_build_integration_snapshot(
 def _run_real_candidate_verification(
     hub,
     worker,
-    registry: _Phase2Registry,
-    cleaner: _Phase2DockerCleaner,
+    registry: _PreviewRegistry,
+    cleaner: _PreviewDockerCleaner,
     task_id: str,
     build_op_id: str,
     bview,
@@ -1426,7 +1426,7 @@ def _run_real_candidate_verification(
         purpose="product",
         principal=hub.actor.principal,
         method_ref=method_ref,
-        executor_ids=("phase2-verifier",),
+        executor_ids=("preview-verifier",),
     )
     environment = EnvironmentMetadata(
         support_scope=verification_scope(spec),
@@ -1456,7 +1456,7 @@ def _run_real_candidate_verification(
 
     op_id = _CAND_VERIFY_MOD.CandidateVerification.operation_prefix + token_hex(16)
     cleaner.operation_ids.add(op_id)
-    verify_group = _Phase2BoundGroup(registry.storage_ref, label="ver", preview=False)
+    verify_group = _PreviewBoundGroup(registry.storage_ref, label="ver", preview=False)
 
     verifier = VerificationApplication(hub.api.normal, hub.api.control, ROOT)
     binding = dict(candidate_id=candidate.candidate_id, round_id=run_id, source_id=source.source_id)
@@ -1561,8 +1561,8 @@ def _create_chatboard_repo(repo: Path) -> str:
 def _run_live_preview_verification(
     hub,
     worker,
-    registry: _Phase2Registry,
-    cleaner: _Phase2DockerCleaner,
+    registry: _PreviewRegistry,
+    cleaner: _PreviewDockerCleaner,
     project_id: str,
     task_id: str,
     candidate,
@@ -1571,7 +1571,7 @@ def _run_live_preview_verification(
 ) -> dict:
     """启动真实 CandidatePreview + 真实 Uvicorn PreviewServer/PreviewProxy，实测全部现代 Web 代理能力与强断撤销。"""
     clock = PreviewClock()
-    proxy_identity = PreviewProxyIdentity(proxy_id="phase2-proxy", boot_id="boot-" + token_hex(6))
+    proxy_identity = PreviewProxyIdentity(proxy_id="preview-proxy", boot_id="boot-" + token_hex(6))
     access_app = PreviewAccessApplication(
         hub.api.normal, hub.api.control, proxy_identity=proxy_identity, clock=clock,
     )
@@ -1602,7 +1602,7 @@ def _run_live_preview_verification(
     preview_env_app.start_blocker = lambda _uow: None
 
     # 1. 拒绝读取部署环境，再仅带普通参数启动预览。
-    custom_greeting = "Hello ChatBoard Phase2 Live"
+    custom_greeting = "Hello ChatBoard Preview Live"
     start_req = StartCandidatePreviewRequest(
         **guard(hub.tasks.query(hub.actor, task_id)),
         candidate_id=candidate.candidate_id,
@@ -1611,14 +1611,14 @@ def _run_live_preview_verification(
     try:
         preview_env_app.start(
             hub.actor, task_id, start_req.model_copy(update={"binding_id": deployment_binding_id}),
-            idempotency_key="phase2-reject-deployment-binding",
+            idempotency_key="preview-reject-deployment-binding",
         )
     except TaskBoundaryError as error:
         assert error.status_code == 422 and error.code == "preview_environment_binding_forbidden"
     else:
         raise AssertionError("预览不应接受部署环境绑定")
     assert not enqueued_ops
-    started = preview_env_app.start(hub.actor, task_id, start_req, idempotency_key="phase2-start-preview")
+    started = preview_env_app.start(hub.actor, task_id, start_req, idempotency_key="preview-start-preview")
     env_id = started.environment.environment_id
     assert enqueued_ops == [env_id]
     cleaner.operation_ids.add(env_id)
@@ -1659,7 +1659,7 @@ def _run_live_preview_verification(
     assert resolved["runtime_env"]["api"]["API_SIGNING_SECRET"] == env_secret_plain
     assert resolved["secret_files"]["api"][0]["content"] == file_secret_plain
 
-    preview_group = _Phase2BoundGroup(registry.storage_ref, label="prv", preview=True)
+    preview_group = _PreviewBoundGroup(registry.storage_ref, label="prv", preview=True)
     runner_inst = None
     try:
         with (
@@ -1741,7 +1741,7 @@ def _run_live_preview_verification(
                 expires_at=ready_rec.expires_at,
             )
             issued = access_app.issue(
-                hub.actor, env_id, issue_req, "phase2-issue-ticket", installation.management_origin,
+                hub.actor, env_id, issue_req, "preview-issue-ticket", installation.management_origin,
             )
             assert issued.ticket is not None
             ticket_value = issued.ticket.get_secret_value()
@@ -1923,7 +1923,7 @@ def _run_live_preview_verification(
                         assert len(sse_chunks) == 3 and json.loads(sse_chunks[-1])["seq"] == 3, sse_chunks
 
                         # (g) 真实 1.6 MiB 图片流式上传校验 SHA-256 + 超限 2.2 MiB 返回 413
-                        img_payload = b"\x89PNG\r\n\x1a\n" + (b"PHASE2_LIVE_PREVIEW_IMG_" * 70_000)
+                        img_payload = b"\x89PNG\r\n\x1a\n" + (b"PREVIEW_LIVE_PREVIEW_IMG_" * 70_000)
                         assert len(img_payload) > 1_572_864
                         expected_img_sha = "sha256:" + hashlib.sha256(img_payload).hexdigest()
                         r_up = await client.post(
@@ -1995,7 +1995,7 @@ def _run_live_preview_verification(
                             txt_reply = await asyncio.wait_for(ws.recv(), timeout=5)
                             assert txt_reply == "echo[chat.v1]:hello-live-ws", txt_reply
 
-                            bin_msg = b"\x00\xde\xad\xbe\xefphase2-ws-bin"
+                            bin_msg = b"\x00\xde\xad\xbe\xefpreview-ws-bin"
                             await ws.send(bin_msg)
                             bin_reply = await asyncio.wait_for(ws.recv(), timeout=5)
                             assert bin_reply == b"BIN:" + bin_msg, bin_reply
@@ -2003,7 +2003,7 @@ def _run_live_preview_verification(
                             # 保持 WebSocket 处于活跃连接状态，主动发起 revoke
                             revoke_t0 = time.perf_counter()
                             rev_res = await asyncio.to_thread(
-                                access_app.revoke, hub.actor, auth_id, "phase2-revoke-live-ws",
+                                access_app.revoke, hub.actor, auth_id, "preview-revoke-live-ws",
                             )
                             assert rev_res.state in {"revoking", "revoked"}, rev_res
 
@@ -2072,7 +2072,7 @@ def _run_live_preview_verification(
                 pass
 
 
-def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCleaner, runtime_dir: Path) -> dict:
+def _run_part1(hub, worker, registry: _PreviewRegistry, cleaner: _PreviewDockerCleaner, runtime_dir: Path) -> dict:
     t0 = time.perf_counter()
     project_id = "chatboard"
     repo = runtime_dir / "chatboard-origin"
@@ -2082,7 +2082,7 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
     # 1. 创建项目、交付主密钥、环境绑定与真实加密 env/file 密钥
     created_proj = ProjectApplication(hub.api.normal).create_project(
         hub.actor, CreateProjectApiRequest(project_id=project_id, name="ChatBoard 通用多服务交互应用"),
-        idempotency_key="p2-proj-chatboard",
+        idempotency_key="pv-proj-chatboard",
     )
     assert created_proj.status_code == 201, created_proj.body
 
@@ -2107,7 +2107,7 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
     env_binding_id = delivery_app.command(
         hub.actor, project_id,
         CreateEnvironmentRequest(environment_id="preview-staging", target_id="target-p2", installation_id="inst-p2"),
-        idempotency_key="p2-env-binding",
+        idempotency_key="pv-env-binding",
     ).body.object_id
 
     with patch.dict(os.environ, CLOUDHELM_DELIVERY_SECRET_KEY_FILE=str(delivery_key_file)):
@@ -2134,7 +2134,7 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
             git_ref="main",
             target_branch="refs/heads/main",
         ),
-        idempotency_key="p2-import-chatboard",
+        idempotency_key="pv-import-chatboard",
     )
     assert imp_acc.status_code == 202
     with _patch_local_git_fetch(repo):
@@ -2157,7 +2157,7 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
                 resource_policy="project-development",
                 human_test="disabled",
             ),
-            "p2-task-chatboard",
+            "pv-task-chatboard",
         )
     task_id = task_res.task.task_id
     input_v1 = task_res.input_set_ref
@@ -2176,7 +2176,7 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
     entry_v1 = merges.enqueue(
         hub.actor, task_id,
         EnqueueMergeRequest(**guard(hub.tasks.query(hub.actor, task_id)), candidate_id=snap_v1.candidate_id),
-        idempotency_key="p2-enq-v1",
+        idempotency_key="pv-enq-v1",
     )
     prep_v1 = execute_merge(worker, "merge-prepare-" + entry_v1.attempt_id)
     assert prep_v1["state"] == "awaiting_evidence", prep_v1
@@ -2186,7 +2186,7 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
         hub, worker, registry, cleaner, task_id, entry_v1, input_v1, acceptance_assets_ref, tag="cb-v1",
     )
     _, pub_v1, _ = _run_real_candidate_verification(
-        hub, worker, registry, cleaner, task_id, build_v1_id, bview_v1, entry_v1, run_id="p2-ver-v1",
+        hub, worker, registry, cleaner, task_id, build_v1_id, bview_v1, entry_v1, run_id="pv-ver-v1",
     )
     rep_v1 = pub_v1.view.report
     assert rep_v1.evidence.result == "failed", rep_v1
@@ -2256,7 +2256,7 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
             attempt_id=entry_v1.attempt_id,
             action="withdraw",
         ),
-        idempotency_key="p2-withdraw-v1",
+        idempotency_key="pv-withdraw-v1",
     )
     assert withdrawn.state == "withdrawn"
 
@@ -2274,7 +2274,7 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
             ),
         ),
     )
-    rev_res = hub.tasks.revise_work_plan(hub.actor, task_id, rev_req, idempotency_key="p2-revise-req")
+    rev_res = hub.tasks.revise_work_plan(hub.actor, task_id, rev_req, idempotency_key="pv-revise-req")
     assert rev_res.status_code == 200, rev_res.body
     task_after_rev = hub.tasks.query(hub.actor, task_id)
     assert task_after_rev.input_validity_revision == 2, task_after_rev.input_validity_revision
@@ -2298,7 +2298,7 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
     entry_v2 = merges.enqueue(
         hub.actor, task_id,
         EnqueueMergeRequest(**guard(hub.tasks.query(hub.actor, task_id)), candidate_id=snap_v2.candidate_id),
-        idempotency_key="p2-enq-v2",
+        idempotency_key="pv-enq-v2",
     )
     prep_v2 = execute_merge(worker, "merge-prepare-" + entry_v2.attempt_id)
     assert prep_v2["state"] == "awaiting_evidence", prep_v2
@@ -2308,7 +2308,7 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
         hub, worker, registry, cleaner, task_id, entry_v2, input_v2, decl_v2.acceptance_assets_ref, tag="cb-v2",
     )
     cand_v2, pub_v2, ephemeral_probe = _run_real_candidate_verification(
-        hub, worker, registry, cleaner, task_id, build_v2_id, bview_v2, entry_v2, run_id="p2-ver-v2",
+        hub, worker, registry, cleaner, task_id, build_v2_id, bview_v2, entry_v2, run_id="pv-ver-v2",
     )
     rep_v2 = pub_v2.view.report
     assert pub_v2.view.usable and rep_v2.evidence.result == "passed", rep_v2
@@ -2332,7 +2332,7 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
             conclusion="approved",
             reason="全部通用自定义验收与现代 Web 预览联调通过",
         ),
-        idempotency_key="p2-review-v2",
+        idempotency_key="pv-review-v2",
     )
     assert review_v2.conclusion == "approved"
     adv_v2 = merges.advance(
@@ -2343,7 +2343,7 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
             action="merge",
             verification_report_id=rep_v2.report_id,
         ),
-        idempotency_key="p2-merge-v2",
+        idempotency_key="pv-merge-v2",
     )
     assert adv_v2.state == "applying"
     applied_v2 = execute_merge(worker, "merge-apply-" + entry_v2.attempt_id)
@@ -2431,7 +2431,7 @@ def _register_fast_build(hub, task_id: str, entry: MergeQueueEntry, input_set_re
             artifacts.append(BuildArtifactRecord(
                 role=role, storage_id=sid,
                 content_ref=EngineeringRef(
-                    kind="artifact", object_id=sid, revision="p1-oci-artifact-r1",
+                    kind="artifact", object_id=sid, revision="artifact-content-r1",
                     authority="artifacts", digest=arch_dig, digest_algorithm="sha256",
                 ),
                 archive_digest=arch_dig, archive_bytes=1024, platform="linux/amd64",
@@ -2475,7 +2475,7 @@ def _register_fast_build(hub, task_id: str, entry: MergeQueueEntry, input_set_re
     return op_id, builds_app.query(hub.actor, task_id, op_id)
 
 
-def _part2_acceptance_none_lifecycle(hub, worker, registry: _Phase2Registry, runtime_dir: Path) -> dict:
+def _part2_acceptance_none_lifecycle(hub, worker, registry: _PreviewRegistry, runtime_dir: Path) -> dict:
     """验收 acceptance.mode == 'none' 项目完整闭环（零伪造验收报告，仅凭 build_operation_id 完结全链路）。"""
     project_id = "worker-cli"
     repo = runtime_dir / "worker-cli-origin"
@@ -2491,7 +2491,7 @@ networks:
     internal: true
 """
     descriptor = {
-        "schema_revision": "p2-project-descriptor-r2",
+        "schema_revision": "project-descriptor-r2",
         "project_kind": "cli-worker",
         "compose_path": "compose.yaml",
         "entry_service": "worker",
@@ -2715,7 +2715,7 @@ networks:
     }
 
 
-def _part2_dual_branch_multi_commit_monorepo(hub, worker, registry: _Phase2Registry, runtime_dir: Path) -> dict:
+def _part2_dual_branch_multi_commit_monorepo(hub, worker, registry: _PreviewRegistry, runtime_dir: Path) -> dict:
     """验证同项目双分支并发排队、多提交历史合并、双父合并提交与 Monorepo source_prefix 合并/外部冲突归类。"""
     # --- A. 同项目双分支（main + release/v1）并发独立排队 ---
     project_id = "dual-branch-app"
@@ -2732,7 +2732,7 @@ networks:
     internal: true
 """
     descriptor = {
-        "schema_revision": "p2-project-descriptor-r2",
+        "schema_revision": "project-descriptor-r2",
         "project_kind": "cli-worker",
         "compose_path": "compose.yaml",
         "entry_service": "app",
@@ -3030,7 +3030,7 @@ networks:
     }
 
 
-def _part2_pagination_and_batched_invalidation(hub, registry: _Phase2Registry, runtime_dir: Path) -> dict:
+def _part2_pagination_and_batched_invalidation(hub, registry: _PreviewRegistry, runtime_dir: Path) -> dict:
     """插入 >130 条 merge_queue 与 >130 条 verification_dependencies，验证游标分页与分批失效无硬上限崩溃。"""
     # 借用已存在的 chatboard 项目与任务
     project_id = "chatboard"
@@ -3157,7 +3157,7 @@ def _part2_pagination_and_batched_invalidation(hub, registry: _Phase2Registry, r
 
 def main() -> None:
     total_t0 = time.perf_counter()
-    cleaner = _Phase2DockerCleaner()
+    cleaner = _PreviewDockerCleaner()
     report: dict[str, object] = {}
 
     try:
@@ -3166,7 +3166,7 @@ def main() -> None:
             isolated_hub() as (fixture, session),
             services(fixture, session) as hub,
         ):
-            registry = _Phase2Registry(fixture.runtime_dir)
+            registry = _PreviewRegistry(fixture.runtime_dir)
             queue_mod = importlib.import_module("modules.workflow.engineering_enqueuers")
             hub.spaces = WorkspaceApplication(
                 hub.api.normal, hub.api.control,

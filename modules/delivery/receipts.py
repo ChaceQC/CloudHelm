@@ -13,6 +13,8 @@ from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.tables import task_inputs
 from modules.delivery.errors import BuildBoundaryError
 from modules.delivery.queries import (
+    BUILD_CONTENT_EVENT_SCHEMA,
+    BUILD_OBSERVATION_EVENT_SCHEMA,
     SETTLED_BUILD_CLOSURES, observation_event_id, read_build_content, read_build_execution, read_build_intent,
 )
 from modules.identity.actors import AuthoritativeResource, actor_for_command
@@ -168,7 +170,7 @@ def register_verified_build_content(uow, operation_id: str, verified: _VerifiedB
         artifacts=verified.artifacts, observed_at=verified.observed_at, applicable=applicable,
     )
     _append(uow, record, event_id="build-content-" + record.command_id, event_type="build.content_verified",
-            schema="p1-build-content-event-r1", payload=registration)
+            schema=BUILD_CONTENT_EVENT_SCHEMA, payload=registration)
     return registration
 
 
@@ -201,5 +203,5 @@ def register_verified_build_observation(uow, operation_id: str, verified: _Verif
         raise BuildBoundaryError("build_observation_predecessor_conflict")
     entry = BuildObservationRegistration(observation=receipt, applicable=applicable)
     _append(uow, record, event_id=event_id, event_type="build.execution_observed",
-            schema="p1-build-observation-event-r1", payload=entry)
+            schema=BUILD_OBSERVATION_EVENT_SCHEMA, payload=entry)
     return entry

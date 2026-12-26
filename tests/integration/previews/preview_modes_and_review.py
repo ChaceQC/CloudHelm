@@ -611,7 +611,7 @@ def check_a3_network_rules() -> dict[str, object]:
         if len(roles) == 3:
             assert not any(addrs["web"] in r and addrs["store"] in r for r in rules["FORWARD"])
 
-    for bad_labels in ({}, {"cloudhelm.method": "p1-workspace-development-r1"}):
+    for bad_labels in ({}, {"cloudhelm.method": "workspace-development-r1"}):
         try:
             _PREVIEW_NET.decode_topology({"Labels": bad_labels})
         except ValueError as error:
@@ -741,7 +741,7 @@ def _fast_build(engineering, operation_id: str) -> dict:
             config_digest = _sha(f"config:{operation_id}:{role}")
             storage_id = "oci-" + archive_digest[7:]
             content_ref = EngineeringRef(
-                kind="artifact", object_id=storage_id, revision="p1-oci-artifact-r1",
+                kind="artifact", object_id=storage_id, revision="artifact-content-r1",
                 authority="artifacts", digest=archive_digest, digest_algorithm="sha256",
             )
             artifacts.append(BuildArtifactRecord(

@@ -13,7 +13,7 @@ from packages.contracts.common.references import (
     expect_kind,
 )
 
-CANDIDATE_SCHEMA = "p2-fixed-candidate-r1"
+CANDIDATE_SCHEMA = "fixed-candidate-r1"
 
 
 class FixCandidateRequest(Contract):
@@ -42,7 +42,7 @@ class CandidateEvidenceLink(Contract):
 
 
 class FixedCandidateRecord(Contract):
-    schema_revision: Literal["p2-fixed-candidate-r1"] = CANDIDATE_SCHEMA
+    schema_revision: Literal["fixed-candidate-r1"] = CANDIDATE_SCHEMA
     candidate_id: Identifier
     command_id: Identifier
     project_id: Identifier

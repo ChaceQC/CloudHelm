@@ -23,7 +23,7 @@ from packages.contracts.tasks.work_items import WorkItemRequirements
 from packages.contracts.workspaces.requests import CreateWorkspaceRequest
 
 
-SCHEMA = "p3-composition-r1"
+SCHEMA = "composition-r1"
 
 
 def latest_composition(connection, task, *, candidate_id=None):

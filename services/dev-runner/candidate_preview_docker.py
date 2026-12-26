@@ -496,7 +496,7 @@ class CandidatePreviewDocker:
         self.labels = {
             "cloudhelm.method": METHOD,
             "cloudhelm.operation_id": operation_id,
-            "cloudhelm.scope": "p2-fixed-" + kind,
+            "cloudhelm.scope": "candidate-" + kind,
             "cloudhelm.input_binding": binding_digest,
         }
         self.network_id: str | None = None

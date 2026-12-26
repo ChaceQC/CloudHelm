@@ -26,13 +26,14 @@ from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, req
 from packages.contracts.workspaces.candidates import CandidateFreezeReceipt
 from packages.contracts.workspaces.git import CandidateSnapshot, WorkspaceBinding
 from packages.contracts.workspaces.handoffs import (
+    WORKSPACE_HANDOFF_INPUT_SCHEMA,
     WorkspaceHandoffInputConfirmationRequest,
     WorkspaceHandoffInputConfirmationResult,
     WorkspaceHandoffRecord,
 )
 from packages.contracts.workspaces.records import workspace_metadata_digest
 
-_SCHEMA = "p2-workspace-handoff-input-r1"
+_SCHEMA = WORKSPACE_HANDOFF_INPUT_SCHEMA
 _INVALIDATED = "task.handoff_input_invalidated"
 
 

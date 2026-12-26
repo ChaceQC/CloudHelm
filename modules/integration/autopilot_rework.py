@@ -48,6 +48,7 @@ from packages.contracts.integration.merge_queue import (
 )
 from packages.contracts.integration.product_checks import ProductCheck
 from packages.contracts.integration.verification import VerificationReport
+from packages.contracts.tasks.requests import TASK_EVENT_SCHEMA
 from packages.contracts.tasks.results import TaskChangedEvent
 from packages.contracts.tasks.work_items import WorkItemRequirements
 
@@ -444,7 +445,7 @@ def _delivery_config_target(
             aggregate_version=context.task["version"],
             event_id=f"auto-rework-globs-{short_hash(entry.attempt_id + ':' + target_id)}",
             event_type="task.work_plan_updated",
-            schema_version="p1-task-event-r1",
+            schema_version=TASK_EVENT_SCHEMA,
             payload=TaskChangedEvent(
                 result=command_result(context, "planned", "work_plan_delivery_paths_assigned"),
             ),

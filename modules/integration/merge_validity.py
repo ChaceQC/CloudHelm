@@ -28,7 +28,7 @@ from packages.contracts.tasks.facts import (
 )
 from packages.contracts.workspaces.git import CandidateSnapshot
 
-BUILD_VERIFIED_REVISION = "p2-build-verified-r1"
+BUILD_VERIFIED_REVISION = "build-verified-r1"
 
 
 @dataclass(frozen=True)

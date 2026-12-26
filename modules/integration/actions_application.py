@@ -131,7 +131,7 @@ def _event(db, command_id, operation):
     append_event(db, command_id=command_id, project_id=operation.project_id,
         aggregate_kind="github_actions", aggregate_id=operation.operation_id, aggregate_version=operation.revision,
         event_type="github_actions.observed" if operation.result else "github_actions.requested",
-        schema_version="p5-actions-event-r1", payload=operation)
+        schema_version="actions-event-r1", payload=operation)
 
 
 def _observe(engine, operation: ActionsOperation, command_id: str, result: ActionsResult):
@@ -177,7 +177,7 @@ def run_actions(engine, actor: AuthenticatedActor, project_id: str, key: str,
             raise TaskBoundaryError("actions_" + reason)
         if action == "dispatch" and target != expected_target:
             raise TaskBoundaryError("actions_target_changed")
-        intent = CommandIntent(request_schema_revision=f"p5-actions-{action}-r1", caller=auth.caller,
+        intent = CommandIntent(request_schema_revision=f"actions-{action}-r1", caller=auth.caller,
             scope=auth.scope, target=auth.target, action=auth.action, expected_resource_revision=0)
         body = _ActionsCommand(target=target, run_id=run_id, operation_id=operation_id)
         command = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex, idempotency_key=key,

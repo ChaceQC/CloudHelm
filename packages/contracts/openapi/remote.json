@@ -1177,9 +1177,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-build-definition-r6",
+            "const": "build-definition-r6",
             "title": "Schema Revision",
-            "default": "p1-build-definition-r6"
+            "default": "build-definition-r6"
           },
           "recipes": {
             "items": {
@@ -1495,21 +1495,21 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-compose-deployment-r1",
+            "const": "compose-deployment-r1",
             "title": "Schema Revision",
-            "default": "p1-compose-deployment-r1"
+            "default": "compose-deployment-r1"
           },
           "contract": {
             "type": "string",
-            "const": "cloudhelm.p1.compose-r3",
+            "const": "cloudhelm.compose-r3",
             "title": "Contract",
-            "default": "cloudhelm.p1.compose-r3"
+            "default": "cloudhelm.compose-r3"
           },
           "parser_revision": {
             "type": "string",
-            "const": "p1-compose-parser-r3",
+            "const": "compose-parser-r3",
             "title": "Parser Revision",
-            "default": "p1-compose-parser-r3"
+            "default": "compose-parser-r3"
           },
           "plan_id": {
             "type": "string",
@@ -2063,21 +2063,21 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-compose-release-r1",
+            "const": "compose-release-r1",
             "title": "Schema Revision",
-            "default": "p1-compose-release-r1"
+            "default": "compose-release-r1"
           },
           "contract": {
             "type": "string",
-            "const": "cloudhelm.p1.compose-r3",
+            "const": "cloudhelm.compose-r3",
             "title": "Contract",
-            "default": "cloudhelm.p1.compose-r3"
+            "default": "cloudhelm.compose-r3"
           },
           "parser_revision": {
             "type": "string",
-            "const": "p1-compose-parser-r3",
+            "const": "compose-parser-r3",
             "title": "Parser Revision",
-            "default": "p1-compose-parser-r3"
+            "default": "compose-parser-r3"
           },
           "release_id": {
             "type": "string",
@@ -2821,9 +2821,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-deployment-plan-r1",
+            "const": "deployment-plan-r1",
             "title": "Schema Revision",
-            "default": "p1-deployment-plan-r1"
+            "default": "deployment-plan-r1"
           },
           "plan_id": {
             "type": "string",
@@ -3403,9 +3403,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-environment-config-r1",
+            "const": "environment-config-r1",
             "title": "Schema Revision",
-            "default": "p1-environment-config-r1"
+            "default": "environment-config-r1"
           },
           "binding_id": {
             "type": "string",
@@ -3585,9 +3585,9 @@
         "properties": {
           "protocol_revision": {
             "type": "string",
-            "const": "p0-decisions-r1",
+            "const": "decisions-r1",
             "title": "Protocol Revision",
-            "default": "p0-decisions-r1"
+            "default": "decisions-r1"
           },
           "input_set_id": {
             "type": "string",
@@ -4026,9 +4026,9 @@
         "properties": {
           "protocol_revision": {
             "type": "string",
-            "const": "p0-decisions-r1",
+            "const": "decisions-r1",
             "title": "Protocol Revision",
-            "default": "p0-decisions-r1"
+            "default": "decisions-r1"
           },
           "step_id": {
             "type": "string",
@@ -5396,9 +5396,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-release-manifest-r1",
+            "const": "release-manifest-r1",
             "title": "Schema Revision",
-            "default": "p1-release-manifest-r1"
+            "default": "release-manifest-r1"
           },
           "release_id": {
             "type": "string",
@@ -5873,9 +5873,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-archive-closeout-r2",
+            "const": "archive-closeout-r2",
             "title": "Schema Revision",
-            "default": "p1-archive-closeout-r2"
+            "default": "archive-closeout-r2"
           },
           "scope": {
             "type": "string",
@@ -7475,9 +7475,9 @@
         "properties": {
           "protocol_revision": {
             "type": "string",
-            "const": "p0-decisions-r1",
+            "const": "decisions-r1",
             "title": "Protocol Revision",
-            "default": "p0-decisions-r1"
+            "default": "decisions-r1"
           },
           "grant_id": {
             "type": "string",
@@ -7635,9 +7635,9 @@
         "properties": {
           "protocol_revision": {
             "type": "string",
-            "const": "p0-decisions-r1",
+            "const": "decisions-r1",
             "title": "Protocol Revision",
-            "default": "p0-decisions-r1"
+            "default": "decisions-r1"
           },
           "time_domain": {
             "type": "string",

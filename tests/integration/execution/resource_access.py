@@ -25,6 +25,7 @@ from modules.identity.tables import audit_records, device_sessions
 from modules.projects.deployment_adoption import create_project_task
 from packages.contracts.execution.protocol import (
     DEVELOPMENT_BACKEND,
+    LIFECYCLE_PROTOCOL,
     ExecutorReceipt,
     ReserveResourcesRequest,
     RunnerRegistration,
@@ -44,7 +45,7 @@ def register_host(uow, entry, *, preview=False):
     dev = import_module("services.dev-runner.resource_development")
     storage = import_module("services.dev-runner.resource_storage")
     ref = DevelopmentStorageRef(storage_id="dev-storage-" + "1" * 32, instance_revision="2" * 32, purpose="workspace")
-    shared = dict(protocol_revision="p1-resources-r2", physical_host_id=entry.runner.physical_host_id,
+    shared = dict(protocol_revision=LIFECYCLE_PROTOCOL, physical_host_id=entry.runner.physical_host_id,
         host_resource_pool_id="shared", hub_incarnation="hub", resource_generation=1, cpu_period_us=100000,
         storage=ref, capability_evidence_ref="evidence")
     backing = RunnerRegistration(**shared, executor_instance_id="disk", backend=STORAGE_BACKEND,

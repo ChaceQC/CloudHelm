@@ -76,8 +76,14 @@ def safe_symlink_target(path: str, target: str, *, root_prefix: str = "") -> str
     return target
 
 
+WORKSPACE_GIT_SCHEMA = "workspace-git-r1"
+WORKSPACE_MANIFEST_SCHEMA = "workspace-manifest-r1"
+WORKSPACE_OPERATION_SCHEMA = "workspace-operation-r1"
+WORKSPACE_FILE_OPERATION_SCHEMA = "workspace-file-operation-r1"
+
+
 class RegisteredGitSource(Contract):
-    schema_revision: Literal["p1-workspace-git-r1"] = "p1-workspace-git-r1"
+    schema_revision: Literal["workspace-git-r1"] = WORKSPACE_GIT_SCHEMA
     project_id: Identifier
     source_id: Identifier
     source_revision: Revision
@@ -172,7 +178,7 @@ def _check_file_paths(files: tuple[WorkspaceFile, ...]) -> None:
 
 
 class WorkspaceManifest(Contract):
-    schema_revision: Literal["p1-workspace-manifest-r1"] = "p1-workspace-manifest-r1"
+    schema_revision: Literal["workspace-manifest-r1"] = WORKSPACE_MANIFEST_SCHEMA
     files: tuple[WorkspaceFile, ...] = Field(max_length=MAX_FILES)
 
     @model_validator(mode="after")
@@ -184,7 +190,7 @@ class WorkspaceManifest(Contract):
 def manifest_bytes(files: tuple[WorkspaceFile, ...]) -> bytes:
     entries = [item.model_dump(exclude={"blob_id"}) for item in files]
     entries.sort(key=lambda item: item["path"].encode("utf-8"))
-    return rfc8785.dumps({"schema_revision": "p1-workspace-manifest-r1", "files": entries})
+    return rfc8785.dumps({"schema_revision": WORKSPACE_MANIFEST_SCHEMA, "files": entries})
 
 
 def content_digest(data: bytes) -> str:
@@ -276,7 +282,7 @@ class WorkspaceMutationSpec(WorkspaceReadSpec):
 
 def workspace_mutation_digest(spec: WorkspaceMutationSpec) -> str:
     payload = {
-        "schema_revision": "p1-workspace-file-operation-r1", "binding": spec.binding.model_dump(mode="json"),
+        "schema_revision": WORKSPACE_FILE_OPERATION_SCHEMA, "binding": spec.binding.model_dump(mode="json"),
         "materialization_operation_id": spec.materialization_operation_id, "action": spec.action, "path": spec.path,
         "expected_manifest_digest": spec.expected_manifest_digest,
         "expected_file": spec.expected_file.model_dump() if spec.expected_file else None,
@@ -323,7 +329,7 @@ class WorkspaceDiff(Contract):
 
 
 class WorkspaceMutationReceipt(Contract):
-    schema_revision: Literal["p1-workspace-file-operation-r1"] = "p1-workspace-file-operation-r1"
+    schema_revision: Literal["workspace-file-operation-r1"] = WORKSPACE_FILE_OPERATION_SCHEMA
     operation_id: Identifier
     request_digest: Digest
     binding: WorkspaceBinding

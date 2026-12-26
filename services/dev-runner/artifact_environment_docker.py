@@ -16,7 +16,7 @@ from .toolchain import DOCKER, ProbeFailure, RUNTIME_ROOT, classify_diagnostic, 
 from modules.execution.docker_endpoint import socket_path
 
 ENVIRONMENT = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
-METHOD = "p1-artifact-environment-r1"
+METHOD = "artifact-environment-r1"
 
 
 class _DockerConnection(http.client.HTTPConnection):

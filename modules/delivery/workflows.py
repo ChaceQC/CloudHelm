@@ -18,7 +18,7 @@ def build_recovery_dispatch(record: BuildRunRecord, runner_id: str) -> Engineeri
         business_id=record.build_run_id, advance_revision=record.accepted_task_version + 1,
         workflow_name=BUILD_WORKFLOW, recovery_runner_id=runner_id,
         request_digest=canonical_digest({
-            "schema_revision": "p1-build-recovery-dispatch-r1", "request_digest": record.request_digest,
+            "schema_revision": "build-recovery-dispatch-r1", "request_digest": record.request_digest,
             "operation_id": record.operation_id, "runner_id": runner_id,
         }),
     )

@@ -42,7 +42,7 @@ def _frame(event, value):
 
 
 @router.get("/events", name="sync.events", response_class=StreamingResponse,
-            responses={200: {"content": {"text/event-stream": {}}, "description": "p1-sync-r1 invalidation batches"}})
+            responses={200: {"content": {"text/event-stream": {}}, "description": "sync-r1 invalidation batches"}})
 async def events(request: Request, project_id: Identifier, actor: ControlActor,
                  stream_id: Identifier, after: Annotated[int, Query(ge=0, le=9007199254740991)],
                  permission_revision: Annotated[int, Query(ge=0, le=9007199254740991)]):

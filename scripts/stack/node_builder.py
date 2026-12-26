@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from modules.execution.docker_endpoint import use_socket
 from modules.platform_paths import observed_host_id
-from packages.contracts.execution.protocol import ReserveResourcesRequest, STORAGE_BACKEND
+from packages.contracts.execution.protocol import LIFECYCLE_PROTOCOL, ReserveResourcesRequest, STORAGE_BACKEND
 from packages.contracts.execution.resources import ResourceVector
 from packages.contracts.execution.storage import DevelopmentStorageRef
 from packages.contracts.nodes.runner_channel import RunnerBinding
@@ -70,7 +70,7 @@ def registration(install, ref, backing, *, prefix="p4", capacity_before=None, ar
         executor_instance_ids=[store_id, runner_id], configured_budget=budget,
         measured_allocatable_capacity=measured, unknown_occupancy_upper_bound=ResourceVector(),
         host_identity_evidence_ref=evidence, capacity_evidence_ref=evidence, group_limits_evidence_ref=evidence))
-    common = dict(**identity, **binding, protocol_revision="p1-resources-r2", cpu_period_us=100000,
+    common = dict(**identity, **binding, protocol_revision=LIFECYCLE_PROTOCOL, cpu_period_us=100000,
                   capability_evidence_ref=evidence, storage=ref)
     storage = RunnerRegistration(**common, executor_instance_id=store_id, backend=STORAGE_BACKEND,
         maximum=ResourceVector(disk_bytes=backing), recipe_digest=runner("resource_storage").storage_recipe(ref))
@@ -79,8 +79,9 @@ def registration(install, ref, backing, *, prefix="p4", capacity_before=None, ar
         storage_owner_reservation_id=owner, archive_store_id=archive_store_id)
     host = runner("resource_host").HostConfiguration(registrations=[
         dict(pool=pool, runner=storage), dict(pool=pool, runner=builder)])
-    engineering = runner("engineering_registry").EngineeringRegistration(
-        schema_revision="p1-engineering-registration-r2", storage=ref, resource_runner_id=runner_id,
+    reg_mod = runner("engineering_registry")
+    engineering = reg_mod.EngineeringRegistration(
+        schema_revision=reg_mod.ENGINEERING_REGISTRATION_SCHEMA, storage=ref, resource_runner_id=runner_id,
         storage_runner_id=store_id, storage_owner_reservation_id=owner)
     return host, engineering
 

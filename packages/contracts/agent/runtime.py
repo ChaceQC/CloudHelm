@@ -38,7 +38,7 @@ class ContextSourceRead(Contract):
 class ContextPackage(Contract):
     """Immutable references and snapshots for one Run, without prompt or history contents."""
 
-    schema_revision: Literal["p2-context-r1"] = "p2-context-r1"
+    schema_revision: Literal["context-r1"] = "context-r1"
     context_id: Identifier
     context_revision: Identifier
     run_id: Identifier

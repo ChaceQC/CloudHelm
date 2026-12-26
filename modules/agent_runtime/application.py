@@ -31,7 +31,7 @@ from modules.workspaces.tables import current_workspaces as workspaces
 from pydantic_ai.tools import DeferredToolResults
 from packages.contracts.agent.review_agent import REVIEW_TOOL_SCHEMAS
 from packages.contracts.agent.runtime import ReadonlyRuntimeInput, RuntimeStartRequest
-from packages.contracts.agent.sessions import AgentRunEventPayload
+from packages.contracts.agent.sessions import AGENT_RUN_EVENT_SCHEMA, AgentRunEventPayload
 from packages.contracts.agent.tool_protocol import (
     DEPLOYMENT_TOOL_PROTOCOL_REVISION,
     NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION,
@@ -51,6 +51,7 @@ from packages.contracts.agent.workspace_ops import (
 from packages.contracts.agent.workspace_sandbox import WORKSPACE_INSPECT_SCHEMAS, WORKSPACE_SANDBOX_SCHEMAS
 from packages.contracts.agent.workspace_tools import CODE_TOOL_SCHEMAS, WORKSPACE_TOOL_SCHEMAS
 from packages.contracts.common.references import EngineeringRef
+from packages.contracts.tasks.requests import TASK_EVENT_SCHEMA
 from .admission import RuntimeAdmission, current_run
 from .billing import RuntimeBilling
 from .compaction import HISTORY_HARD_LIMIT_BYTES, compact_history_if_needed
@@ -675,7 +676,7 @@ class AgentRuntimeApplication:
                     aggregate_version=task["version"],
                     event_id="agent-run-submitted-" + run_id,
                     event_type="task.work_item_submitted",
-                    schema_version="p1-task-event-r1",
+                    schema_version=TASK_EVENT_SCHEMA,
                     payload=TaskChangedEvent(
                         result=command_result(task_ctx, "ready", "work_item_candidate_submitted"),
                     ),
@@ -736,7 +737,7 @@ class AgentRuntimeApplication:
             append_event(uow.connection, command_id=stored["source_command_id"], project_id=task["project_id"],
                 aggregate_kind="agent_run", aggregate_id=run_id, aggregate_version=run["request_count"] + 2,
                 event_id="agent-run-finished-" + run_id, event_type="agent_run.finished",
-                schema_version="p2-agent-run-event-r1", payload=AgentRunEventPayload(
+                schema_version=AGENT_RUN_EVENT_SCHEMA, payload=AgentRunEventPayload(
                     run_id=run_id, session_id=session["session_id"], task_id=task["task_id"],
                     state=state, outcome=turn.outcome, reason_code=turn.reason_code))
             if current and delivery_refs and (request.context.verification is not None or request.context.review is not None):

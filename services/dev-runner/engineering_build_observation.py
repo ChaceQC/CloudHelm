@@ -21,11 +21,11 @@ FINAL_OBSERVATION = "observation.json"
 UNIVERSAL_BUILD_METHOD = EngineeringRef(
     kind="method",
     object_id="universal-container-build",
-    revision="p1-universal-container-build-r1",
+    revision="universal-container-build-r1",
     authority="runner",
     digest_algorithm="sha256",
     digest=content_digest(
-        b"p1-universal-container-build-r1: universal compose container build, "
+        b"universal-container-build-r1: universal compose container build, "
         b"rootless buildkit and image oci export, multi-arch archive verification, "
         b"exporter/load identities and builder stop reconciliation"
     ),

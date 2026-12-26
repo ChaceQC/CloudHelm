@@ -13,7 +13,7 @@ from packages.contracts.workspaces.records import GitSourceRecord
 
 
 class SourceImportRegistration(Contract):
-    schema_revision: Literal["p1-source-registration-r1"] = "p1-source-registration-r1"
+    schema_revision: Literal["source-registration-r1"] = "source-registration-r1"
     operation_id: Identifier
     receipt_digest: Digest
     source_record: GitSourceRecord

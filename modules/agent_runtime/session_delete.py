@@ -14,7 +14,11 @@ from modules.collaboration.tables import task_wait_conditions
 from modules.collaboration.work_item_mutations import release_session_work
 from modules.identity.actors import validate_actor
 from modules.sync.events import append_event
-from packages.contracts.agent.sessions import DeleteAgentSessionRequest, DeleteAgentSessionResult
+from packages.contracts.agent.sessions import (
+    AGENT_SESSION_EVENT_SCHEMA,
+    DeleteAgentSessionRequest,
+    DeleteAgentSessionResult,
+)
 from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
 from .operation_tables import agent_operation_waits
@@ -41,7 +45,7 @@ def delete_agent_session(
         task, authorization = lock_task_access(uow, actor, task_id, "task.command")
         resource = task_resource(task)
         intent = CommandIntent(
-            request_schema_revision="p2-agent-session-delete-r1",
+            request_schema_revision="agent-session-delete-r1",
             caller=actor.principal,
             scope=resource.scope,
             target=resource.target_scope,
@@ -129,7 +133,7 @@ def delete_agent_session(
                     aggregate_id=task_id,
                     aggregate_version=context.task["version"],
                     event_type="task.agent_session_deleted",
-                    schema_version="p2-agent-session-event-r1",
+                    schema_version=AGENT_SESSION_EVENT_SCHEMA,
                     payload=result,
                 )
                 return 200, result

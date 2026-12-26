@@ -6337,7 +6337,7 @@
         ],
         "responses": {
           "200": {
-            "description": "p2-agent-stream-r1 finite live display SSE stream (non-authoritative)",
+            "description": "agent-stream-r1 finite live display SSE stream (non-authoritative)",
             "content": {
               "text/event-stream": {}
             }
@@ -33275,7 +33275,7 @@
         ],
         "responses": {
           "200": {
-            "description": "p1-sync-r1 invalidation batches",
+            "description": "sync-r1 invalidation batches",
             "content": {
               "text/event-stream": {}
             }
@@ -40114,9 +40114,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-build-definition-r6",
+            "const": "build-definition-r6",
             "title": "Schema Revision",
-            "default": "p1-build-definition-r6"
+            "default": "build-definition-r6"
           },
           "recipes": {
             "items": {
@@ -40949,9 +40949,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-workspace-candidate-r1",
+            "const": "workspace-candidate-r1",
             "title": "Schema Revision",
-            "default": "p1-workspace-candidate-r1"
+            "default": "workspace-candidate-r1"
           },
           "operation_id": {
             "type": "string",
@@ -41168,9 +41168,9 @@
         "properties": {
           "protocol_revision": {
             "type": "string",
-            "const": "p0-decisions-r1",
+            "const": "decisions-r1",
             "title": "Protocol Revision",
-            "default": "p0-decisions-r1"
+            "default": "decisions-r1"
           },
           "digest_profile": {
             "type": "string",
@@ -41494,21 +41494,21 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-compose-deployment-r1",
+            "const": "compose-deployment-r1",
             "title": "Schema Revision",
-            "default": "p1-compose-deployment-r1"
+            "default": "compose-deployment-r1"
           },
           "contract": {
             "type": "string",
-            "const": "cloudhelm.p1.compose-r3",
+            "const": "cloudhelm.compose-r3",
             "title": "Contract",
-            "default": "cloudhelm.p1.compose-r3"
+            "default": "cloudhelm.compose-r3"
           },
           "parser_revision": {
             "type": "string",
-            "const": "p1-compose-parser-r3",
+            "const": "compose-parser-r3",
             "title": "Parser Revision",
-            "default": "p1-compose-parser-r3"
+            "default": "compose-parser-r3"
           },
           "plan_id": {
             "type": "string",
@@ -42062,21 +42062,21 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-compose-release-r1",
+            "const": "compose-release-r1",
             "title": "Schema Revision",
-            "default": "p1-compose-release-r1"
+            "default": "compose-release-r1"
           },
           "contract": {
             "type": "string",
-            "const": "cloudhelm.p1.compose-r3",
+            "const": "cloudhelm.compose-r3",
             "title": "Contract",
-            "default": "cloudhelm.p1.compose-r3"
+            "default": "cloudhelm.compose-r3"
           },
           "parser_revision": {
             "type": "string",
-            "const": "p1-compose-parser-r3",
+            "const": "compose-parser-r3",
             "title": "Parser Revision",
-            "default": "p1-compose-parser-r3"
+            "default": "compose-parser-r3"
           },
           "release_id": {
             "type": "string",
@@ -43982,9 +43982,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-identity-r1",
+            "const": "identity-r1",
             "title": "Schema Revision",
-            "default": "p1-identity-r1"
+            "default": "identity-r1"
           },
           "user_id": {
             "type": "string",
@@ -45778,9 +45778,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-deployment-plan-r1",
+            "const": "deployment-plan-r1",
             "title": "Schema Revision",
-            "default": "p1-deployment-plan-r1"
+            "default": "deployment-plan-r1"
           },
           "plan_id": {
             "type": "string",
@@ -46815,9 +46815,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-development-storage-ref-r1",
+            "const": "development-storage-ref-r1",
             "title": "Schema Revision",
-            "default": "p1-development-storage-ref-r1"
+            "default": "development-storage-ref-r1"
           },
           "storage_id": {
             "type": "string",
@@ -48165,9 +48165,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-environment-config-r1",
+            "const": "environment-config-r1",
             "title": "Schema Revision",
-            "default": "p1-environment-config-r1"
+            "default": "environment-config-r1"
           },
           "binding_id": {
             "type": "string",
@@ -49226,9 +49226,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p2-fixed-candidate-r1",
+            "const": "fixed-candidate-r1",
             "title": "Schema Revision",
-            "default": "p2-fixed-candidate-r1"
+            "default": "fixed-candidate-r1"
           },
           "candidate_id": {
             "type": "string",
@@ -49532,9 +49532,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-workspace-records-r1",
+            "const": "workspace-records-r1",
             "title": "Schema Revision",
-            "default": "p1-workspace-records-r1"
+            "default": "workspace-records-r1"
           },
           "source": {
             "$ref": "#/components/schemas/RegisteredGitSource"
@@ -50253,9 +50253,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p2-human-test-r1",
+            "const": "human-test-r1",
             "title": "Schema Revision",
-            "default": "p2-human-test-r1"
+            "default": "human-test-r1"
           },
           "session_id": {
             "type": "string",
@@ -52152,9 +52152,9 @@
         "properties": {
           "protocol_revision": {
             "type": "string",
-            "const": "p0-decisions-r1",
+            "const": "decisions-r1",
             "title": "Protocol Revision",
-            "default": "p0-decisions-r1"
+            "default": "decisions-r1"
           },
           "input_set_id": {
             "type": "string",
@@ -53568,9 +53568,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p2-model-config-r2",
+            "const": "model-config-r2",
             "title": "Schema Revision",
-            "default": "p2-model-config-r2"
+            "default": "model-config-r2"
           },
           "project_id": {
             "anyOf": [
@@ -55042,9 +55042,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-workspace-records-r1",
+            "const": "workspace-records-r1",
             "title": "Schema Revision",
-            "default": "p1-workspace-records-r1"
+            "default": "workspace-records-r1"
           },
           "snapshot": {
             "$ref": "#/components/schemas/CandidateSnapshot"
@@ -55087,9 +55087,9 @@
         "properties": {
           "protocol_revision": {
             "type": "string",
-            "const": "p0-decisions-r1",
+            "const": "decisions-r1",
             "title": "Protocol Revision",
-            "default": "p0-decisions-r1"
+            "default": "decisions-r1"
           },
           "step_id": {
             "type": "string",
@@ -57776,9 +57776,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-inbox-r1",
+            "const": "inbox-r1",
             "title": "Schema Revision",
-            "default": "p1-inbox-r1"
+            "default": "inbox-r1"
           },
           "project_id": {
             "type": "string",
@@ -58641,9 +58641,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-identity-r1",
+            "const": "identity-r1",
             "title": "Schema Revision",
-            "default": "p1-identity-r1"
+            "default": "identity-r1"
           },
           "project_id": {
             "type": "string",
@@ -58946,7 +58946,7 @@
               "named-review-r1",
               "named-verify-r1",
               "named-coordinator-r2",
-              "p5-operations-tools-r2",
+              "operations-tools-r2",
               "deployment-tools-r2"
             ],
             "title": "Tool Protocol Revision"
@@ -59345,9 +59345,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-workspace-git-r1",
+            "const": "workspace-git-r1",
             "title": "Schema Revision",
-            "default": "p1-workspace-git-r1"
+            "default": "workspace-git-r1"
           },
           "project_id": {
             "type": "string",
@@ -59672,9 +59672,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-release-manifest-r1",
+            "const": "release-manifest-r1",
             "title": "Schema Revision",
-            "default": "p1-release-manifest-r1"
+            "default": "release-manifest-r1"
           },
           "release_id": {
             "type": "string",
@@ -60190,9 +60190,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-archive-closeout-r2",
+            "const": "archive-closeout-r2",
             "title": "Schema Revision",
-            "default": "p1-archive-closeout-r2"
+            "default": "archive-closeout-r2"
           },
           "scope": {
             "type": "string",
@@ -60905,11 +60905,11 @@
           "protocol_revision": {
             "type": "string",
             "enum": [
-              "p1-resources-r1",
-              "p1-resources-r2"
+              "resources-r1",
+              "resources-r2"
             ],
             "title": "Protocol Revision",
-            "default": "p1-resources-r1"
+            "default": "resources-r1"
           },
           "operation_request_digest": {
             "type": "string",
@@ -61194,9 +61194,9 @@
           },
           "protocol_revision": {
             "type": "string",
-            "const": "p0-decisions-r1",
+            "const": "decisions-r1",
             "title": "Protocol Revision",
-            "default": "p0-decisions-r1"
+            "default": "decisions-r1"
           },
           "identity": {
             "$ref": "#/components/schemas/AllocationIdentity"
@@ -62335,9 +62335,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p2-rework-r1",
+            "const": "rework-r1",
             "title": "Schema Revision",
-            "default": "p2-rework-r1"
+            "default": "rework-r1"
           },
           "issue_id": {
             "type": "string",
@@ -63253,9 +63253,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-source-registration-r1",
+            "const": "source-registration-r1",
             "title": "Schema Revision",
-            "default": "p1-source-registration-r1"
+            "default": "source-registration-r1"
           },
           "operation_id": {
             "type": "string",
@@ -65170,9 +65170,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-sync-r1",
+            "const": "sync-r1",
             "title": "Schema Revision",
-            "default": "p1-sync-r1"
+            "default": "sync-r1"
           },
           "stream_id": {
             "type": "string",
@@ -66448,7 +66448,7 @@
               "named-review-r1",
               "named-verify-r1",
               "named-coordinator-r2",
-              "p5-operations-tools-r2",
+              "operations-tools-r2",
               "deployment-tools-r2"
             ],
             "title": "Tool Protocol Revision"
@@ -66701,7 +66701,7 @@
               "named-review-r1",
               "named-verify-r1",
               "named-coordinator-r2",
-              "p5-operations-tools-r2",
+              "operations-tools-r2",
               "deployment-tools-r2"
             ],
             "title": "Tool Protocol Revision"
@@ -68824,9 +68824,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p2-verification-r2",
+            "const": "verification-r2",
             "title": "Schema Revision",
-            "default": "p2-verification-r2"
+            "default": "verification-r2"
           },
           "report_id": {
             "type": "string",
@@ -70113,9 +70113,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-workspace-development-observation-r1",
+            "const": "workspace-development-observation-r1",
             "title": "Schema Revision",
-            "default": "p1-workspace-development-observation-r1"
+            "default": "workspace-development-observation-r1"
           },
           "environment_id": {
             "type": "string",
@@ -71177,9 +71177,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-workspace-file-operation-r1",
+            "const": "workspace-file-operation-r1",
             "title": "Schema Revision",
-            "default": "p1-workspace-file-operation-r1"
+            "default": "workspace-file-operation-r1"
           },
           "operation_id": {
             "type": "string",
@@ -71401,9 +71401,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-workspace-records-r1",
+            "const": "workspace-records-r1",
             "title": "Schema Revision",
-            "default": "p1-workspace-records-r1"
+            "default": "workspace-records-r1"
           },
           "binding": {
             "$ref": "#/components/schemas/WorkspaceBinding"
@@ -71532,5 +71532,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "p1-hub-api-r31"
+  "x-cloudhelm-schema-revision": "hub-api-r32"
 }

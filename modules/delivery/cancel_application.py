@@ -45,7 +45,7 @@ def request_stop(connection, plan, operation_id, command_id, code, *, active):
     append_event(connection, command_id=command_id, project_id=plan.value.project_id,
         aggregate_kind="deployment", aggregate_id=operation_id, aggregate_version=result.control_revision,
         event_id="deployment-cancel-" + operation_id, event_type="deployment.cancel_requested",
-        schema_version="p4-deployment-cancel-r1", payload=result)
+        schema_version="deployment-cancel-r1", payload=result)
     return result
 
 
@@ -66,7 +66,7 @@ def cancel_deployment(engine, actor, project_id, operation_id, request, *, idemp
             target=ResourceScope(project_id=project_id, resource_kind="operation", resource_id=operation_id),
         )
         decision = authorize_current(uow, actor, resource, "deployment.approve").envelope
-        intent = CommandIntent(request_schema_revision="p4-deployment-cancel-r1", caller=actor.principal,
+        intent = CommandIntent(request_schema_revision="deployment-cancel-r1", caller=actor.principal,
             scope=decision.scope, target=decision.target, action=decision.action,
             expected_resource_revision=request.expected_control_revision)
         body = DeliveryCommandBody(target_id=operation_id, request=request.model_dump(mode="json"))
@@ -147,5 +147,5 @@ def accept_remote_stop(connection, credential, receipt):
     append_event(connection, command_id=cancellation["command_id"], project_id=credential["project_id"],
         aggregate_kind="deployment", aggregate_id=operation, aggregate_version=receipt.control_revision,
         event_id="deployment-stop-" + operation, event_type="deployment.stopped",
-        schema_version="p4-deployment-stop-r1", payload=receipt)
+        schema_version="deployment-stop-r1", payload=receipt)
     return response

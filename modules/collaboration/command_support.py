@@ -21,8 +21,9 @@ from modules.sync.events import append_event
 from packages.contracts.common.primitives import Contract
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.integration.composition import ComposeCandidatesRequest
-from packages.contracts.tasks.control import TaskControlRequest
+from packages.contracts.tasks.control import TASK_CONTROL_SCHEMA, TaskControlRequest
 from packages.contracts.tasks.requests import (
+    TASK_EVENT_SCHEMA,
     AcceptWorkItemResultRequest,
     CancelTaskRequest,
     CompleteTaskRequest,
@@ -72,31 +73,36 @@ def request_action(request: Contract) -> str:
     return "fact.archive" if isinstance(request, InvalidateTaskInputRequest) else "task.command"
 
 
+TASK_START_SCHEMA = "task-start-r1"
+TASK_RECONCILE_SCHEMA = "task-reconcile-r1"
+TASK_PAUSE_SCHEMA = "task-pause-r1"
+
+
 def normalized_request(request: Contract) -> tuple[str, Contract]:
     if isinstance(request, CompleteTaskRequest):
-        return "p0-task-control-r1", TaskControlRequest(
+        return TASK_CONTROL_SCHEMA, TaskControlRequest(
             action="complete_task", expected_control_revision=request.expected_control_revision,
             expected_input_validity_revision=request.expected_input_validity_revision,
         )
     if isinstance(request, CancelTaskRequest):
-        return "p0-task-control-r1", TaskControlRequest(
+        return TASK_CONTROL_SCHEMA, TaskControlRequest(
             action="cancel_task", expected_control_revision=request.expected_control_revision,
             cancel_reason=request.cancel_reason,
         )
     schemas = {
-        StartTaskRequest: "p1-task-start-r1", ReconcileTaskRequest: "p1-task-reconcile-r1",
-        PauseTaskRequest: "p3-task-pause-r1", ResumeTaskRequest: "p3-task-resume-r1",
-        SetWorkPlanRequest: "p3-work-plan-r1",
-        ReviseWorkPlanRequest: "p3-work-plan-revise-r1",
-        ExpandPlanRequest: "p3-work-plan-expand-r1",
-        ConsolidatePlanRequest: "p3-work-plan-consolidate-r1",
-        ComposeCandidatesRequest: "p3-compose-candidates-r1",
-        TransferPathRequest: "p3-work-plan-transfer-r1",
-        DeleteTaskRequest: "p1-task-delete-r1",
-        AcceptWorkItemResultRequest: "p2-work-item-accept-r2",
-        BindInitialTaskInputRequest: "p1-task-initial-input-bind-r1",
-        InvalidateTaskInputRequest: "p1-task-input-invalidate-r1",
-        RegisterTaskWriteIntentRequest: "p1-task-write-intent-r1", TaskAdvanceRequest: "p1-task-advance-r1",
+        StartTaskRequest: TASK_START_SCHEMA, ReconcileTaskRequest: TASK_RECONCILE_SCHEMA,
+        PauseTaskRequest: TASK_PAUSE_SCHEMA, ResumeTaskRequest: "task-resume-r1",
+        SetWorkPlanRequest: "work-plan-r1",
+        ReviseWorkPlanRequest: "work-plan-revise-r1",
+        ExpandPlanRequest: "work-plan-expand-r1",
+        ConsolidatePlanRequest: "work-plan-consolidate-r1",
+        ComposeCandidatesRequest: "compose-candidates-r1",
+        TransferPathRequest: "work-plan-transfer-r1",
+        DeleteTaskRequest: "task-delete-r1",
+        AcceptWorkItemResultRequest: "work-item-accept-r2",
+        BindInitialTaskInputRequest: "task-initial-input-bind-r1",
+        InvalidateTaskInputRequest: "task-input-invalidate-r1",
+        RegisterTaskWriteIntentRequest: "task-write-intent-r1", TaskAdvanceRequest: "task-advance-r1",
     }
     if type(request) not in schemas:
         raise TaskBoundaryError("task_request_schema_invalid", status_code=422)
@@ -223,7 +229,7 @@ def record_event(context: TaskCommandContext, result: TaskCommandResult, event_t
     append_event(context.uow.connection, command_id=context.envelope.command_id,
                  project_id=context.task["project_id"], aggregate_kind="task",
                  aggregate_id=context.task["task_id"], aggregate_version=context.task["version"],
-                 event_type=event_type, schema_version="p1-task-event-r1",
+                 event_type=event_type, schema_version=TASK_EVENT_SCHEMA,
                  payload=TaskChangedEvent(result=result, **references))
 
 

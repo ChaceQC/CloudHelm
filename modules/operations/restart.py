@@ -176,7 +176,7 @@ def save_restart(db, record, *, finished_at=None, creation_command: CommandEnvel
     append_event(db, command_id=record.approval_command_id or record.command_id,
         project_id=record.plan.binding.project_id, aggregate_kind="incident_restart",
         aggregate_id=record.operation_id, aggregate_version=record.revision,
-        event_type="incident_restart." + record.status, schema_version="p5-restart-event-r1", payload=record)
+        event_type="incident_restart." + record.status, schema_version="restart-event-r1", payload=record)
     return record
 
 
@@ -219,7 +219,7 @@ def change_restart(engine, actor, project_id, incident_id, key, body, *, operati
     with UnitOfWork(engine) as uow:
         db = uow.connection
         auth = delivery_context(uow, actor, project_id, action).authorization.envelope
-        intent = CommandIntent(request_schema_revision="p5-restart-r1", caller=actor.principal,
+        intent = CommandIntent(request_schema_revision="restart-r1", caller=actor.principal,
             scope=auth.scope, target=auth.target, action=action, expected_resource_revision=0)
         request = DeliveryCommandBody(target_id=operation_id,
             request={"incident_id": incident_id, **body.model_dump(mode="json")})
@@ -243,7 +243,7 @@ def quick_approve_restart(engine, actor, project_id, incident_id, key, body):
         db = uow.connection
         delivery_context(uow, actor, project_id, "incident.respond")
         auth = delivery_context(uow, actor, project_id, "incident.approve").authorization.envelope
-        intent = CommandIntent(request_schema_revision="p5-restart-quick-approve-r1", caller=actor.principal,
+        intent = CommandIntent(request_schema_revision="restart-quick-approve-r1", caller=actor.principal,
             scope=auth.scope, target=auth.target, action="incident.approve", expected_resource_revision=0)
         request = DeliveryCommandBody(target_id=incident_id, request=body.model_dump(mode="json"))
         envelope = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex, idempotency_key=key,

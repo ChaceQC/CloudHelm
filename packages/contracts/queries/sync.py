@@ -11,7 +11,7 @@ from packages.contracts.identity.auth import Action
 from packages.contracts.projects.settings import ProjectView
 from packages.contracts.tasks.results import TaskView
 
-SYNC_SCHEMA = "p1-sync-r1"
+SYNC_SCHEMA = "sync-r1"
 
 
 class SyncObject(Contract):
@@ -32,7 +32,7 @@ class SyncObject(Contract):
 
 
 class SyncSnapshot(Contract):
-    schema_revision: Literal["p1-sync-r1"] = SYNC_SCHEMA
+    schema_revision: Literal["sync-r1"] = SYNC_SCHEMA
     stream_id: Identifier
     cursor: Revision
     captured_at: UtcTimestamp
@@ -56,7 +56,7 @@ class SyncEvent(Contract):
 
 
 class SyncBatch(Contract):
-    schema_revision: Literal["p1-sync-r1"] = SYNC_SCHEMA
+    schema_revision: Literal["sync-r1"] = SYNC_SCHEMA
     stream_id: Identifier
     cursor: Revision
     events: tuple[SyncEvent, ...] = Field(max_length=32)

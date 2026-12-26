@@ -57,7 +57,7 @@ def pending_preview_operations(connection, task_id):
             reason = "preview_resource_stop_unconfirmed"
         pending.append(SandboxOperation(
             operation_ref=EngineeringRef(kind="operation", object_id=row["operation_id"] or row["environment_id"],
-                                         revision="p2-preview-r1", authority="sandboxes"),
+                                         revision="preview-r1", authority="sandboxes"),
             owner_kind="task", owner_id=task_id, affects_completion=True,
             closure="stop_requested" if row["state"] == "stopping" else "unknown",
             environment_id=row["environment_id"], reason_code=reason,

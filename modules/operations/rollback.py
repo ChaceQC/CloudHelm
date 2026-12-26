@@ -11,7 +11,7 @@ from database.commands import lock_and_get, save_result
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.compose import ComposeParseError, bind_environment_config
-from modules.delivery.deployment_application import delivery_context
+from modules.delivery.deployment_application import DELIVERY_EVENT_SCHEMA, delivery_context
 from modules.delivery.deployment_control import check_plan_resources
 from modules.delivery.deployment_planning import (
     _release_migrations,
@@ -48,7 +48,7 @@ from packages.contracts.deployments.requests import (
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.maintenance.backups import CreateRollbackPlanRequest, RollbackPlanResult
 
-_ROLLBACK_SCHEMA = "p4-rollback-plan-r1"
+_ROLLBACK_SCHEMA = "rollback-plan-r1"
 
 
 def _resolve_historical_deployment(db, project_id: str, binding_id: str, deployment_id: str):
@@ -421,7 +421,7 @@ def create_rollback_plan(
                         aggregate_id=plan_obj.object_id,
                         aggregate_version=1,
                         event_type="delivery.created",
-                        schema_version="p1-delivery-event-r1",
+                        schema_version=DELIVERY_EVENT_SCHEMA,
                         payload=event_payload,
                     )
                     result = RollbackPlanResult(

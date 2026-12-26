@@ -11,7 +11,7 @@ from packages.contracts.identity.auth import Principal
 from packages.contracts.projects.descriptor import PreviewMode, ProjectPreviewEntry, ServiceKey
 from packages.contracts.tasks.facts import HumanConclusionMetadata, HumanPolicyMetadata
 
-HUMAN_TEST_SCHEMA = "p2-human-test-r1"
+HUMAN_TEST_SCHEMA = "human-test-r1"
 HUMAN_TEST_INITIAL_DURATION = timedelta(hours=4)
 HUMAN_TEST_RENEWAL_DURATION = timedelta(hours=2)
 HUMAN_TEST_MAX_DURATION = timedelta(hours=6)
@@ -76,7 +76,7 @@ class HumanTestConclusionRequest(HumanTestSessionGuard):
 
 
 class HumanTestSession(Contract):
-    schema_revision: Literal["p2-human-test-r1"] = HUMAN_TEST_SCHEMA
+    schema_revision: Literal["human-test-r1"] = HUMAN_TEST_SCHEMA
     session_id: Identifier
     command_id: Identifier
     project_id: Identifier

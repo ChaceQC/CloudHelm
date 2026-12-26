@@ -34,7 +34,7 @@ from packages.contracts.agent.turns import AcceptedReceipt
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.sandboxes.development_requests import WorkspaceDevelopmentCommandResult
 from packages.contracts.tasks.messages import AwaitAnswer
-from packages.contracts.workspaces.git import WorkspaceBinding
+from packages.contracts.workspaces.git import WORKSPACE_OPERATION_SCHEMA, WorkspaceBinding
 from packages.contracts.workspaces.requests import MaterializeWorkspaceRequest, WorkspaceCommandResult
 from .admission import current_run
 from .inbox import check_reply_cycle, require_inbox_access
@@ -54,7 +54,7 @@ def _receipt(result):
     if result.outcome != "accepted":
         return {"status": "rejected", "code": result.code}
     reference = EngineeringRef(kind="operation", object_id=result.operation_id,
-        revision="p1-workspace-operation-r1", authority="workspaces",
+        revision=WORKSPACE_OPERATION_SCHEMA, authority="workspaces",
         digest=result.request_digest, digest_algorithm="sha256")
     return AcceptedReceipt(operation_id=result.operation_id, request_digest=result.request_digest,
         query_ref=reference, wait_ref=reference).model_dump(mode="json")

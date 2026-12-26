@@ -907,7 +907,7 @@ export function AgentRunLiveStream({
       if (cancelled || notice.subscription_id !== subRef.current) return;
       if (notice.kind === "chunk") {
         const chunk = notice.data as AgentRunStreamChunk;
-        if (!chunk || chunk.schema_revision !== "p2-agent-stream-r1" || chunk.run_id !== runId) return;
+        if (!chunk || chunk.schema_revision !== "agent-stream-r1" || chunk.run_id !== runId) return;
         setPhase(prev => (prev === "streaming" ? prev : "streaming"));
         setErrorCode(prev => (prev === null ? prev : null));
         if (accRef.current && appendChunk(accRef.current, chunk)) {
@@ -916,7 +916,7 @@ export function AgentRunLiveStream({
         }
       } else if (notice.kind === "status") {
         const st = notice.data as AgentRunStreamStatus;
-        if (!st || st.schema_revision !== "p2-agent-stream-r1" || st.run_id !== runId) return;
+        if (!st || st.schema_revision !== "agent-stream-r1" || st.run_id !== runId) return;
         cursorRef.current = Math.max(cursorRef.current, st.cursor);
         if (dirtyRef.current) flushLive();
         setLiveStatus(st);

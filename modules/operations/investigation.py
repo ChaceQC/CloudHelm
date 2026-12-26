@@ -111,7 +111,7 @@ def queue_investigation(uow, agents, actor, project_id, incident_id, body, key, 
     row = _investigation(db, project_id, incident_id, lock=True)
     if automatic and row["command_id"]:
         return None
-    intent = CommandIntent(request_schema_revision="p5-investigation-r2", caller=actor.principal,
+    intent = CommandIntent(request_schema_revision="investigation-r2", caller=actor.principal,
         scope=auth.scope, target=auth.target, action=auth.action, expected_resource_revision=0)
     request = DeliveryCommandBody(target_id=incident_id, request=body.model_dump(mode="json"))
     command = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex, idempotency_key=key,
@@ -132,5 +132,5 @@ def queue_investigation(uow, agents, actor, project_id, incident_id, body, key, 
     append_event(db, command_id=command.command_id, project_id=project_id,
         aggregate_kind="incident_investigation", aggregate_id=incident_id,
         aggregate_version=row["incident_json"]["revision"], event_type="incident.investigation_requested",
-        schema_version="p5-investigation-r2", payload=result)
+        schema_version="investigation-r2", payload=result)
     return result

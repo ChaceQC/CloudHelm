@@ -42,7 +42,7 @@ networks:
 volumes:
   database: {}
 x-cloudhelm:
-  contract: cloudhelm.p1.compose-r3
+  contract: cloudhelm.compose-r3
   parameters:
     NGINX_WORKER_PROCESSES:
       services: [web]

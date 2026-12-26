@@ -242,7 +242,7 @@ def register_work_item_acceptance(
         acceptance_assets_ref=report.acceptance_assets_ref, work_item_id=work_item_id,
         work_item_revision=work_item_revision, fact_digest=view.evidence_ref.digest)
     evidence_digest = contract_digest(metadata)
-    evidence_ref = EngineeringRef(kind="evidence", object_id=acceptance_id, revision="p2-work-item-accept-r1",
+    evidence_ref = EngineeringRef(kind="evidence", object_id=acceptance_id, revision="work-item-accept-r1",
         authority="integration", digest=evidence_digest, digest_algorithm="sha256")
     record = RegisteredReference(project_id=report.project_id, registration_id=acceptance_id,
         source_id=proof.source_id, source_record_id=acceptance_id, reference=evidence_ref,
@@ -315,7 +315,7 @@ def register_build_work_item_acceptance(
     )
     evidence_digest = contract_digest(metadata)
     evidence_ref = EngineeringRef(
-        kind="evidence", object_id=acceptance_id, revision="p2-work-item-accept-r1",
+        kind="evidence", object_id=acceptance_id, revision="work-item-accept-r1",
         authority="integration", digest=evidence_digest, digest_algorithm="sha256",
     )
     record = RegisteredReference(

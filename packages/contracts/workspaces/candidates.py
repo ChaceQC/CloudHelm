@@ -30,9 +30,13 @@ class CandidateFreezeSpec(WorkspaceReadSpec):
     runtime_scope_id: Identifier
 
 
+WORKSPACE_CANDIDATE_SCHEMA = "workspace-candidate-r1"
+WORKSPACE_READONLY_WRITERS_METHOD = "workspace-readonly-writers-r1"
+
+
 def candidate_freeze_digest(spec: CandidateFreezeSpec) -> str:
     return content_digest(rfc8785.dumps({
-        "schema_revision": "p1-workspace-candidate-r1", **spec.model_dump(mode="json"),
+        "schema_revision": WORKSPACE_CANDIDATE_SCHEMA, **spec.model_dump(mode="json"),
     }))
 
 
@@ -73,7 +77,7 @@ class WorkspaceWriterScope(Contract):
 
 
 class WorkspaceFreezeProof(Contract):
-    method: Literal["p1-workspace-readonly-writers-r1"] = "p1-workspace-readonly-writers-r1"
+    method: Literal["workspace-readonly-writers-r1"] = WORKSPACE_READONLY_WRITERS_METHOD
     runtime_scope_id: Identifier
     writer_scope_digest: Digest
     service_instance_id: Identifier
@@ -84,7 +88,7 @@ class WorkspaceFreezeProof(Contract):
 
 
 class CandidateFreezeReceipt(Contract):
-    schema_revision: Literal["p1-workspace-candidate-r1"] = "p1-workspace-candidate-r1"
+    schema_revision: Literal["workspace-candidate-r1"] = WORKSPACE_CANDIDATE_SCHEMA
     operation_id: Identifier
     request_digest: Digest
     snapshot: CandidateSnapshot

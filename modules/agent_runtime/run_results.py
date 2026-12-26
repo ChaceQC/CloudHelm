@@ -10,7 +10,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.records import contract_digest
 from modules.projects.deployment_tables import deployment_analyses
 from modules.sync.events import append_event
-from packages.contracts.agent.sessions import AgentRunEventPayload
+from packages.contracts.agent.sessions import AGENT_RUN_EVENT_SCHEMA, AgentRunEventPayload
 from packages.contracts.agent.turns import TurnResult
 from packages.contracts.common.references import EngineeringRef
 from .admission import RunDisqualified, check_readonly_budget, current_run
@@ -80,7 +80,7 @@ def finish_readonly(uow, stored, request, history, failure, handoff, checked, ep
     append_event(db, command_id=run["source_command_id"], project_id=request.context.project_id,
         aggregate_kind="agent_run", aggregate_id=incoming.run_id, aggregate_version=run["request_count"] + 2,
         event_id="agent-run-finished-" + incoming.run_id, event_type="agent_run.finished",
-        schema_version="p2-agent-run-event-r1", payload=AgentRunEventPayload(
+        schema_version=AGENT_RUN_EVENT_SCHEMA, payload=AgentRunEventPayload(
             run_id=incoming.run_id, session_id=incoming.session_id, **request.owner_ids,
             state=state, outcome=turn.outcome, reason_code=turn.reason_code))
     return result

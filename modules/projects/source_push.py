@@ -42,8 +42,8 @@ from packages.contracts.projects.sources import (
 )
 from packages.contracts.workspaces.git import GitObjectId, RegisteredGitSource, content_digest
 
-GIT_SOURCE_PUSH_SCHEMA = "p1-source-git-push-r2"
-GIT_PUSH_CONFIG_SCHEMA = "p1-source-git-push-config-r1"
+GIT_SOURCE_PUSH_SCHEMA = "source-git-push-r2"
+GIT_PUSH_CONFIG_SCHEMA = "source-git-push-config-r1"
 PUSH_AGGREGATE_KIND = "git_push"
 PUSH_CONFIG_AGGREGATE_KIND = "git_push_config"
 PUSH_ACCEPTED_EVENT = "project.source_push_accepted"

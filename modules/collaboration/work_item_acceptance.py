@@ -120,7 +120,7 @@ def accept_work_item(context: TaskCommandContext, request: AcceptWorkItemResultR
     result = command_result(context, "work_item_accepted", "work_item_accepted")
     append_event(connection, command_id=context.envelope.command_id, project_id=task["project_id"],
         aggregate_kind="task", aggregate_id=task["task_id"], aggregate_version=result.version,
-        event_type="task.work_item_accepted", schema_version="p2-work-item-accepted-event-r1",
+        event_type="task.work_item_accepted", schema_version="work-item-accepted-event-r1",
         payload=WorkItemAcceptedEvent(result=result, work_item_id=item["work_item_id"], work_item_revision=revision,
             input_set_ref=request.input_set_ref, report_evidence_ref=event_evidence_ref))
     return result, 200

@@ -16,7 +16,7 @@ from modules.delivery.deployment_tables import environment_bindings
 from modules.operations.http_probe import run_probe, validate_probe_target
 from modules.operations.incident_store import persist_incident
 from modules.operations.incidents import recovery_progress
-from modules.operations.sampling import EXTERNAL_PROBE_SOURCES, delete_probe_policy
+from modules.operations.sampling import EXTERNAL_PROBE_SOURCES, POLICY_EVENT_SCHEMA, delete_probe_policy
 from modules.operations.tables import (
     incidents,
     notification_channel_secret_payloads,
@@ -68,7 +68,7 @@ def _begin(uow, actor, project_id, object_id, body, key, operation):
     action = "incident.respond" if isinstance(body, IncidentAction) else "project.manage"
     auth = delivery_context(uow, actor, project_id, action).authorization.envelope
     intent = CommandIntent(
-        request_schema_revision=f"p5-{operation}-r1",
+        request_schema_revision=f"{operation}-r1",
         caller=actor.principal,
         scope=auth.scope,
         target=auth.target,
@@ -185,7 +185,7 @@ def save_policy(engine, actor, project_id, binding_id, body, key, *, trial=False
                 aggregate_id=binding_id,
                 aggregate_version=revision,
                 event_type=operation + ".saved",
-                schema_version="p5-policy-event-r1",
+                schema_version=POLICY_EVENT_SCHEMA,
                 payload=value,
             )
         save_result(db, envelope, value, status_code=202 if trial else 201, authorization=auth)

@@ -7,6 +7,9 @@ from sqlalchemy import select
 from database.commands import get_by_id, lock_and_get, save_result
 from database.uow import UnitOfWork
 from modules.collaboration.command_support import (
+    TASK_PAUSE_SCHEMA,
+    TASK_RECONCILE_SCHEMA,
+    TASK_START_SCHEMA,
     TaskCommandContext, assert_result_read_access, lock_task_access,
     normalized_request, rejected_result,
 )
@@ -22,6 +25,8 @@ from modules.sync.tables import event_log
 from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, CONTROL_WORKFLOW, INITIAL_WORKFLOW, queue_for
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.tasks.control import TASK_CONTROL_SCHEMA
+from packages.contracts.tasks.requests import TASK_EVENT_SCHEMA
 from packages.contracts.tasks.results import (
     TaskAdvanceRequest,
     TaskChangedEvent,
@@ -52,19 +57,19 @@ def _source(uow, command_id, workflow_name):
             or command.envelope.target.resource_kind != "task"):
         raise TaskBoundaryError("workflow_binding_invalid")
     if workflow_name == INITIAL_WORKFLOW:
-        valid = (command.envelope.request_schema_revision == "p1-task-start-r1" and result.outcome == "started"
+        valid = (command.envelope.request_schema_revision == TASK_START_SCHEMA and result.outcome == "started"
                  and command.envelope.action == "task.command")
         purpose = "initial"
-    elif command.envelope.request_schema_revision == "p3-task-pause-r1":
+    elif command.envelope.request_schema_revision == TASK_PAUSE_SCHEMA:
         valid = (result.outcome == "paused" and result.state == "paused" and result.control_purpose == "pause"
                  and command.envelope.action == "task.command")
         purpose = "pause"
     else:
-        pairs = {"p0-task-control-r1": "cancellation_requested", "p1-task-reconcile-r1": "reconciliation_requested"}
+        pairs = {TASK_CONTROL_SCHEMA: "cancellation_requested", TASK_RECONCILE_SCHEMA: "reconciliation_requested"}
         valid = (pairs.get(command.envelope.request_schema_revision) == result.outcome
                  and result.control_purpose in {"completion", "cancellation"}
                  and command.envelope.action == ("task.cancel" if result.control_purpose == "cancellation" else "task.command")
-                 and (command.envelope.request_schema_revision != "p0-task-control-r1" or result.control_purpose == "cancellation"))
+                 and (command.envelope.request_schema_revision != TASK_CONTROL_SCHEMA or result.control_purpose == "cancellation"))
         purpose = result.control_purpose
     if not valid:
         raise TaskBoundaryError("workflow_source_kind_invalid")
@@ -180,7 +185,7 @@ def _run_step(uow, source_command_id, workflow_name, client) -> TaskCommandResul
             append_event(
                 uow.connection, event_id=identity, command_id=source_command_id, project_id=task["project_id"],
                 aggregate_kind="task", aggregate_id=original.task_id, aggregate_version=original.version,
-                event_type="task.initial_permission_denied", schema_version="p1-task-event-r1",
+                event_type="task.initial_permission_denied", schema_version=TASK_EVENT_SCHEMA,
                 payload=TaskChangedEvent(result=original, reason=error.code),
             )
         return error

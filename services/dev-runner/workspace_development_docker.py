@@ -26,8 +26,8 @@ from .workspace_development_bootstrap import service_command
 from .workspace_development_inputs import ResolvedDevService
 from .workspace_development_recipe import PROFILE_CONTAINER, SUPPORTED_PROFILES
 
-SCOPE = "p1-workspace-development"
-METHOD = "p1-workspace-development-r1"
+SCOPE = "workspace-development"
+METHOD = "workspace-development-r1"
 DEFAULT_MEMORY_BYTES = 512 * 1024**2
 DEFAULT_CPU_QUOTA = 100_000
 DEFAULT_CPU_PERIOD = 100_000

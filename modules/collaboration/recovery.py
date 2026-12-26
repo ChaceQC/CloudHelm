@@ -25,7 +25,7 @@ from modules.workspaces.git_objects import GitObjectStore
 from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.identity.auth import AuthorizationEnvelope
 from packages.contracts.tasks.control import TaskCompletionReport, decide_completion
-from packages.contracts.tasks.requests import CompleteTaskRequest
+from packages.contracts.tasks.requests import TASK_EVENT_SCHEMA, CompleteTaskRequest
 from packages.contracts.tasks.results import TaskChangedEvent, TaskCommandResult
 
 
@@ -120,4 +120,4 @@ def restore_completion(uow, record, git_root):
     fence_dependents(context)
     append_event(db, event_id=record.event_id, command_id=result.command_id, project_id=task["project_id"],
         aggregate_kind="task", aggregate_id=report.task_id, aggregate_version=report.committed_version,
-        event_type="task.completed", schema_version="p1-task-event-r1", payload=TaskChangedEvent(result=result))
+        event_type="task.completed", schema_version=TASK_EVENT_SCHEMA, payload=TaskChangedEvent(result=result))

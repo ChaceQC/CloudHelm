@@ -29,7 +29,7 @@ def check() -> dict[str, object]:
         raise ValueError("runner_openapi_snapshot_mismatch")
     methods = {"get", "post", "put", "patch", "delete", "options", "head"}
     return {
-        "method_revision": "p1-public-contracts-r1",
+        "method_revision": "public-contracts-r1",
         "schema_revision": schema["x-cloudhelm-schema-revision"],
         "path_count": len(schema["paths"]),
         "operation_count": sum(len(methods.intersection(path)) for path in schema["paths"].values()),

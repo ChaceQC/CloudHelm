@@ -23,7 +23,12 @@ from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION
 from modules.workspaces.handoff_gates import active_handoff
 from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.agent.runtime import ReadonlyRuntimeInput, RuntimeStartRequest
-from packages.contracts.agent.sessions import AgentRunEventPayload, TaskAgentCommandResult
+from packages.contracts.agent.sessions import (
+    AGENT_RUN_EVENT_SCHEMA,
+    TASK_AGENT_EVENT_SCHEMA,
+    AgentRunEventPayload,
+    TaskAgentCommandResult,
+)
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.workspaces.git import WorkspaceBinding
 from .admission import check_new_run_budget
@@ -270,7 +275,7 @@ def enqueue_wait_continuation_in_uow(uow, client, wait, previous, old, result_di
         aggregate_version=task["version"],
         event_id="task-agent-cont-queued-" + run_id,
         event_type="task.agent_run_queued",
-        schema_version="p2-task-agent-event-r1",
+        schema_version=TASK_AGENT_EVENT_SCHEMA,
         payload=TaskAgentCommandResult(
             command_id=previous["source_command_id"],
             task_id=task["task_id"],
@@ -290,7 +295,7 @@ def enqueue_wait_continuation_in_uow(uow, client, wait, previous, old, result_di
         aggregate_version=0,
         event_id="agent-run-queued-" + run_id,
         event_type="agent_run.queued",
-        schema_version="p2-agent-run-event-r1",
+        schema_version=AGENT_RUN_EVENT_SCHEMA,
         payload=AgentRunEventPayload(
             run_id=run_id,
             session_id=session["session_id"],

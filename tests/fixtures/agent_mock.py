@@ -197,7 +197,7 @@ class FastDevRouter:
             "expected_manifest_digest": last_status["manifest_digest"],
             "expected_file_digest": last_read["digest"],
             "old_text": first_line,
-            "new_text": f"{first_line}\n{prefix}p6-14-edit-{self.seq}",
+            "new_text": f"{first_line}\n{prefix}mock-edit-{self.seq}",
         })
 
 

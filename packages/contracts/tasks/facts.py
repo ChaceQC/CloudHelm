@@ -277,7 +277,7 @@ def operation_scope_digest(
     executor_id: str, executor_generation: int, input_set_ref: EngineeringRef,
 ) -> str:
     value = {
-        "profile": "p1-task-operation-scope-r1", "operation_ref": operation_ref.model_dump(mode="json"),
+        "profile": "task-operation-scope-r1", "operation_ref": operation_ref.model_dump(mode="json"),
         "attempt_id": attempt_id, "step_ids": step_ids, "executor_id": executor_id,
         "executor_generation": executor_generation, "input_set_ref": input_set_ref.model_dump(mode="json"),
     }

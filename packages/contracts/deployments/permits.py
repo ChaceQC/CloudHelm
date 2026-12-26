@@ -5,7 +5,14 @@ from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
-from packages.contracts.common.primitives import Contract, Digest, Identifier, ProtocolRevision, Revision
+from packages.contracts.common.primitives import (
+    Contract,
+    Digest,
+    Identifier,
+    PROTOCOL_REVISION,
+    ProtocolRevision,
+    Revision,
+)
 
 Micros = Annotated[int, Field(strict=True, ge=0, le=9007199254740991)]
 Flag = Annotated[bool, Field(strict=True)]
@@ -38,7 +45,7 @@ STEP_LIMITS = MappingProxyType({
 
 
 class PlanStep(Contract):
-    protocol_revision: ProtocolRevision = "p0-decisions-r1"
+    protocol_revision: ProtocolRevision = PROTOCOL_REVISION
     step_id: Identifier
     kind: StepKind
     type_revision: Literal["1"] = "1"
@@ -84,7 +91,7 @@ class PermitBinding(Contract):
 
 
 class TimeMapping(Contract):
-    protocol_revision: ProtocolRevision = "p0-decisions-r1"
+    protocol_revision: ProtocolRevision = PROTOCOL_REVISION
     time_domain: TimeDomain = ONLINE_TIME_DOMAIN
     time_epoch: Identifier
     mapping_id: Identifier
@@ -109,7 +116,7 @@ class TimeMapping(Contract):
 
 
 class StepPermit(Contract):
-    protocol_revision: ProtocolRevision = "p0-decisions-r1"
+    protocol_revision: ProtocolRevision = PROTOCOL_REVISION
     grant_id: Identifier
     binding: PermitBinding
     time_domain: TimeDomain = ONLINE_TIME_DOMAIN

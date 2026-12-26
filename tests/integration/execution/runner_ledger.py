@@ -105,4 +105,4 @@ if __name__ == "__main__":
               patch.object(recovery, "engine", return_value=stale),
               patch.object(limits.DockerScratchBoundary, "check_capability", return_value=None)):
             run(path, stale)
-    print("P4-06 Runner 账本、原操作核对、共享宿主和换绑检查通过。")
+    print("Runner 账本、原操作核对、共享宿主和换绑检查通过。")

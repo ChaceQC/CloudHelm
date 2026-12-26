@@ -127,15 +127,15 @@ remote_migration = import_module("services.remote-agent.migration")
 remote_obs = import_module("services.remote-agent.observations")
 remote_release_val = import_module("services.remote-agent.release_validation")
 
-PROJECT = "p3-universal"
-API_SCHEMA = "p1-hub-api-r31"
+PROJECT = "cr-universal"
+API_SCHEMA = import_module("services.hub-api.contracts").API_SCHEMA_REVISION
 CUSTOM_MIGRATION_VERSION = "20261224-go-001"
 CUSTOM_CSP = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'"
 
 # 含前导/尾随空白与多行换行的公钥 PEM，用于验证环境变量未经 .strip() 完整透传
 MULTILINE_JWT_PEM = (
     "  -----BEGIN PUBLIC KEY-----\n"
-    "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAphase3universal0001\n"
+    "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAcomposereleaseuniversal0001\n"
     "LineTwoKeepTrailingSpaces   \n"
     "-----END PUBLIC KEY-----\n  "
 )
@@ -526,10 +526,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = urlsplit(self.path).path
         if path == "/":
-            greeting = os.environ.get("WEB_BANNER", "Phase3 Universal Web")
+            greeting = os.environ.get("WEB_BANNER", "ComposeRelease Universal Web")
             html = (
                 "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
-                "<title>Phase3 Universal Web</title></head>"
+                "<title>ComposeRelease Universal Web</title></head>"
                 f"<body><h1>{greeting}</h1><p>service=web</p></body></html>"
             ).encode("utf-8")
             self._send_bytes(
@@ -726,7 +726,7 @@ CMD ["python3", "/app/worker.py", "--interval", "1"]
     }
 
     built: dict[str, tuple[str, str]] = {}
-    with TemporaryDirectory(prefix=f"p3-build-{run_id}-", dir="/tmp") as tmp:
+    with TemporaryDirectory(prefix=f"cr-build-{run_id}-", dir="/tmp") as tmp:
         root = Path(tmp)
         for role, (files, dockerfile) in specs.items():
             ctx = root / role
@@ -734,7 +734,7 @@ CMD ["python3", "/app/worker.py", "--interval", "1"]
             for fname, content in files.items():
                 (ctx / fname).write_text(content, encoding="utf-8")
             (ctx / "Dockerfile").write_text(dockerfile, encoding="utf-8")
-            tag = f"cloudhelm-p3-verify-{run_id}-{role}:v1"
+            tag = f"cloudhelm-cr-verify-{run_id}-{role}:v1"
             build_res = subprocess.run(
                 ["docker", "build", "--network=none", "--pull=false", "-q", "-t", tag, str(ctx)],
                 check=False, capture_output=True, text=True, timeout=120,
@@ -816,7 +816,7 @@ def _cleanup_docker_resources(
 
 def _build_5service_compose_yaml(web_port: int, api_port: int) -> str:
     """构造覆盖全部 Compose r3 新特性的 5 服务源码。"""
-    return f"""name: p3-universal-stack
+    return f"""name: cr-universal-stack
 services:
   db:
     image: postgres:17-alpine
@@ -949,7 +949,7 @@ configs:
       [p3]
       mode=universal
 x-cloudhelm:
-  contract: cloudhelm.p1.compose-r3
+  contract: cloudhelm.compose-r3
   parameters:
     SHARED_GREETING:
       services: [api, worker]
@@ -957,7 +957,7 @@ x-cloudhelm:
       kind: string
       min_length: 2
       max_length: 128
-      default: "hello-p3-default"
+      default: "hello-cr-default"
     API_HOST:
       services: [api, worker]
       target: environment.API_HOST
@@ -983,7 +983,7 @@ x-cloudhelm:
       services: [web]
       target: environment.WEB_BANNER
       kind: string
-      default: "Phase3 Universal Web"
+      default: "ComposeRelease Universal Web"
   secret_refs:
     POSTGRES_PASSWORD:
       services: [db]
@@ -1022,7 +1022,7 @@ x-cloudhelm:
 
 def _build_worker_only_compose_yaml() -> str:
     """构造 0 端口纯后台 Worker 单服务 Compose，用于验证已部署应用代理返回 409。"""
-    return """name: p3-worker-only
+    return """name: cr-worker-only
 services:
   worker:
     build:
@@ -1040,7 +1040,7 @@ networks:
     driver: bridge
     egress: restricted
 x-cloudhelm:
-  contract: cloudhelm.p1.compose-r3
+  contract: cloudhelm.compose-r3
 """
 
 
@@ -1245,7 +1245,7 @@ def _issue_permit(
     hello = RemoteHello(
         executor_instance=reg.executor_instance,
         generation=reg.generation,
-        mapping_epoch="m-epoch-p3",
+        mapping_epoch="m-epoch-cr",
         clock_continuity_id="clk-p3",
         sample_nonce=uuid4().hex,
     )
@@ -1434,7 +1434,7 @@ def _check_1_and_2a_compose_and_release_validation(
     assert spec.config_file_contract["app_config"].services == ("api", "worker")
 
     # 2a. 动态发布前验收 build_validation_configuration（零硬编码）
-    val_cfg, val_digests = build_validation_configuration("p3-val-check", spec)
+    val_cfg, val_digests = build_validation_configuration("cr-val-check", spec)
     assert "NGINX_WORKER_PROCESSES" not in val_cfg.parameters
     assert set(val_cfg.parameters) == {
         "SHARED_GREETING", "API_HOST", "MAX_RETRIES", "ENABLE_METRICS", "CALLBACK_URL", "WEB_BANNER",
@@ -1460,7 +1460,7 @@ def _check_1_and_2a_compose_and_release_validation(
     assert len(bound_val.config_file_mounts["worker"]) == 1
 
     # 同时校验 _LocalBackend._synthesize_validation_inputs 动态合成的 DATABASE_URL 无 reference_notes
-    with TemporaryDirectory(prefix="p3-val-local-", dir="/tmp") as tmp_dir:
+    with TemporaryDirectory(prefix="cr-val-local-", dir="/tmp") as tmp_dir:
         tmp_root = Path(tmp_dir)
         state_dir = tmp_root / "state"
         state_dir.mkdir(mode=0o700)
@@ -1534,12 +1534,12 @@ def _run_full_e2e_checks(
     # 构造 > 512 KiB bundle-inputs 所需的密钥与配置明文
     tls_cert_plain = (
         b"-----BEGIN CERTIFICATE-----\n"
-        + (b"PHASE3CERTLINE0123456789ABCDEFGH\n" * 6200)
+        + (b"COMPOSERELEASECERTLINE0123456789ABCDEFGH\n" * 6200)
         + b"-----END CERTIFICATE-----\n"
     )
     ca_bundle_plain = (
         b"-----BEGIN CERTIFICATE-----\n"
-        + (b"PHASE3CABUNDLE9876543210ZYXWVUTS\n" * 6200)
+        + (b"COMPOSERELEASECABUNDLE9876543210ZYXWVUTS\n" * 6200)
         + b"-----END CERTIFICATE-----\n"
     )
     assert 190_000 < len(tls_cert_plain) <= 262_144
@@ -1552,11 +1552,11 @@ def _run_full_e2e_checks(
     }, ensure_ascii=False)
     assert 45_000 < len(app_config_plain.encode("utf-8")) <= 65_536
 
-    pg_password_v1 = "p3-db-secret-v1-" + secrets.token_hex(8)
-    pg_password_v2 = "p3-db-secret-v2-" + secrets.token_hex(8)
+    pg_password_v1 = "cr-db-secret-v1-" + secrets.token_hex(8)
+    pg_password_v2 = "cr-db-secret-v2-" + secrets.token_hex(8)
     db_url_plain = f"postgresql+psycopg://appuser:{pg_password_v1}@db:5432/appdb?sslmode=disable"
     shared_token_plain = "shared-api-worker-token-" + secrets.token_hex(12)
-    registry_secret_plain = "reg-pat-phase3-" + secrets.token_hex(16)
+    registry_secret_plain = "reg-pat-composerelease-" + secrets.token_hex(16)
 
     orig_env = {
         "CLOUDHELM_MODEL_SECRET_KEY_FILE": os.environ.get("CLOUDHELM_MODEL_SECRET_KEY_FILE"),
@@ -1565,7 +1565,7 @@ def _run_full_e2e_checks(
     }
 
     with ExitStack() as stack:
-        key_tmp = stack.enter_context(TemporaryDirectory(prefix="p3-keys-", dir="/tmp"))
+        key_tmp = stack.enter_context(TemporaryDirectory(prefix="cr-keys-", dir="/tmp"))
         key_dir = Path(key_tmp)
         model_key = key_dir / "model_secret_key"
         delivery_key = key_dir / "delivery_secret_key"
@@ -1594,8 +1594,8 @@ def _run_full_e2e_checks(
         projects = ProjectApplication(hub.api.normal)
         projects.create_project(
             hub.actor,
-            CreateProjectApiRequest(project_id=PROJECT, name="Phase3 通用部署验证项目"),
-            idempotency_key="p3-create-proj",
+            CreateProjectApiRequest(project_id=PROJECT, name="ComposeRelease 通用部署验证项目"),
+            idempotency_key="cr-create-proj",
         )
         delivery_app = DeliveryApplication(
             hub.api.normal, hub.api.control, enqueue_deployment=lambda *a, **kw: None,
@@ -1660,33 +1660,33 @@ def _run_full_e2e_checks(
         env_a_res = delivery_app.command(
             hub.actor, PROJECT,
             CreateEnvironmentRequest(environment_id="env-a", target_id="target-main", installation_id="inst-main"),
-            idempotency_key="p3-env-a",
+            idempotency_key="cr-env-a",
         ).body
         env_a = env_a_res.object_id
         env_b = delivery_app.command(
             hub.actor, PROJECT,
             CreateEnvironmentRequest(environment_id="env-b", target_id="target-main", installation_id="inst-main"),
-            idempotency_key="p3-env-b",
+            idempotency_key="cr-env-b",
         ).body.object_id
         env_c = delivery_app.command(
             hub.actor, PROJECT,
             CreateEnvironmentRequest(environment_id="env-c", target_id="target-main", installation_id="inst-main"),
-            idempotency_key="p3-env-c",
+            idempotency_key="cr-env-c",
         ).body.object_id
         env_rec = delivery_app.command(
             hub.actor, PROJECT,
             CreateEnvironmentRequest(environment_id="env-rec", target_id="target-rec", installation_id="inst-rec"),
-            idempotency_key="p3-env-rec",
+            idempotency_key="cr-env-rec",
         ).body.object_id
         env_zero = delivery_app.command(
             hub.actor, PROJECT,
             CreateEnvironmentRequest(environment_id="env-zero", target_id="target-zero", installation_id="inst-zero"),
-            idempotency_key="p3-env-zero",
+            idempotency_key="cr-env-zero",
         ).body.object_id
         env_arm64 = delivery_app.command(
             hub.actor, PROJECT,
             CreateEnvironmentRequest(environment_id="env-arm64", target_id="target-arm64", installation_id="inst-arm64"),
-            idempotency_key="p3-env-arm64",
+            idempotency_key="cr-env-arm64",
         ).body.object_id
 
         # 登记 ReleaseManifest
@@ -1767,10 +1767,10 @@ def _run_full_e2e_checks(
             f"/api/projects/{PROJECT}/registry-credentials",
             headers=hdr,
             json={
-                "name": "p3-private-reg",
+                "name": "cr-private-reg",
                 "registry_host": "registry.example.test",
                 "auth_kind": "basic",
-                "username": "p3-puller",
+                "username": "cr-puller",
                 "secret": registry_secret_plain,
             },
         )
@@ -1877,7 +1877,7 @@ def _run_full_e2e_checks(
         cache_art_a = next(art for art in manifest_a.artifacts if art.role == "cache")
         prep_a = http.post(
             f"/api/projects/{PROJECT}/environments/{env_a}/prepare-deployment",
-            headers={**hdr, "Idempotency-Key": "p3-prep-env-a"},
+            headers={**hdr, "Idempotency-Key": "cr-prep-env-a"},
             json={
                 "release_id": manifest_a.release_id,
                 "parameters": {
@@ -1886,7 +1886,7 @@ def _run_full_e2e_checks(
                     "MAX_RETRIES": "3",
                     "ENABLE_METRICS": "true",
                     "CALLBACK_URL": "https://hooks.example.test/p3",
-                    "WEB_BANNER": "Phase3 Env-A Web",
+                    "WEB_BANNER": "ComposeRelease Env-A Web",
                 },
                 "resources": quota_40.model_dump(mode="json"),
                 "registry_sources": [
@@ -1908,7 +1908,7 @@ def _run_full_e2e_checks(
 
         appr_a = http.post(
             f"/api/projects/{PROJECT}/deployment-plans/{plan_a_id}/approvals",
-            headers={**hdr, "Idempotency-Key": "p3-approve-env-a"},
+            headers={**hdr, "Idempotency-Key": "cr-approve-env-a"},
             json={"plan_digest": plan_a_digest},
         )
         assert appr_a.status_code == 200, appr_a.text
@@ -1923,7 +1923,7 @@ def _run_full_e2e_checks(
         cleanup_namespaces.add(ns_a)
 
         # 建立主节点 Remote Agent 执行环境（包含真实 Channel 与共享 FrontendLoopback）
-        node_tmp = stack.enter_context(TemporaryDirectory(prefix="p3-node-main-", dir="/tmp"))
+        node_tmp = stack.enter_context(TemporaryDirectory(prefix="cr-node-main-", dir="/tmp"))
         node_root = Path(node_tmp)
         state_dir = node_root / "state"
         state_dir.mkdir(mode=0o700)
@@ -2197,7 +2197,7 @@ def _run_full_e2e_checks(
 
         prep_b = http.post(
             f"/api/projects/{PROJECT}/environments/{env_b}/prepare-deployment",
-            headers={**hdr, "Idempotency-Key": "p3-prep-env-b"},
+            headers={**hdr, "Idempotency-Key": "cr-prep-env-b"},
             json={
                 "release_id": manifest_b.release_id,
                 "parameters": {
@@ -2205,8 +2205,8 @@ def _run_full_e2e_checks(
                     "API_HOST": "api",
                     "MAX_RETRIES": "2",
                     "ENABLE_METRICS": "false",
-                    "CALLBACK_URL": "https://hooks.example.test/p3-b",
-                    "WEB_BANNER": "Phase3 Env-B Web",
+                    "CALLBACK_URL": "https://hooks.example.test/cr-b",
+                    "WEB_BANNER": "ComposeRelease Env-B Web",
                 },
                 "resources": quota_40.model_dump(mode="json"),
             },
@@ -2216,7 +2216,7 @@ def _run_full_e2e_checks(
         plan_b_digest = prep_b.json()["plan_digest"]
         appr_b = http.post(
             f"/api/projects/{PROJECT}/deployment-plans/{plan_b_id}/approvals",
-            headers={**hdr, "Idempotency-Key": "p3-approve-env-b"},
+            headers={**hdr, "Idempotency-Key": "cr-approve-env-b"},
             json={"plan_digest": plan_b_digest},
         )
         assert appr_b.status_code == 200, appr_b.text
@@ -2304,7 +2304,7 @@ def _run_full_e2e_checks(
 
         who_a = httpx.get(f"http://127.0.0.1:{port_a_web}/whoami", timeout=5.0).json()
         who_b = httpx.get(f"http://127.0.0.1:{port_b_web}/whoami", timeout=5.0).json()
-        assert who_a["banner"] == "Phase3 Env-A Web" and who_b["banner"] == "Phase3 Env-B Web"
+        assert who_a["banner"] == "ComposeRelease Env-A Web" and who_b["banner"] == "ComposeRelease Env-B Web"
 
         with UnitOfWork(hub.api.normal) as uow:
             rem_after_ab = remaining_target_capacity(uow.connection, target=reg_main)
@@ -2315,7 +2315,7 @@ def _run_full_e2e_checks(
         # 环境 C 申请 30%（累计 40% + 40% + 30% = 110% > 100%）必须被 deployment_target_capacity_exceeded 拒收
         prep_c = http.post(
             f"/api/projects/{PROJECT}/environments/{env_c}/prepare-deployment",
-            headers={**hdr, "Idempotency-Key": "p3-prep-env-c-overflow"},
+            headers={**hdr, "Idempotency-Key": "cr-prep-env-c-overflow"},
             json={
                 "release_id": manifest_a.release_id,
                 "parameters": {
@@ -2323,8 +2323,8 @@ def _run_full_e2e_checks(
                     "API_HOST": "api",
                     "MAX_RETRIES": "1",
                     "ENABLE_METRICS": "false",
-                    "CALLBACK_URL": "https://hooks.example.test/p3-c",
-                    "WEB_BANNER": "Phase3 Env-C Web",
+                    "CALLBACK_URL": "https://hooks.example.test/cr-c",
+                    "WEB_BANNER": "ComposeRelease Env-C Web",
                 },
                 "resources": quota_30.model_dump(mode="json"),
             },
@@ -2346,7 +2346,7 @@ def _run_full_e2e_checks(
         r_root = http.get(proxy_base, headers=hdr)
         assert r_root.status_code == 200, r_root.text
         assert "text/html" in r_root.headers.get("content-type", "")
-        assert "Phase3 Env-A Web" in r_root.text
+        assert "ComposeRelease Env-A Web" in r_root.text
         assert r_root.headers.get("content-security-policy") == CUSTOM_CSP
 
         # 6b. GET /api/info?tag=p3 -> query string 透传
@@ -2363,13 +2363,13 @@ def _run_full_e2e_checks(
         assert _sha(r_png.content) == EXPECTED_PNG_SHA256
 
         # 6d. POST /api/echo -> 原始非 JSON 请求体 + X-CloudHelm-App-Authorization -> Authorization
-        raw_payload = b"\x00\x01phase3-raw-non-json-body\xff\nsecond-line"
+        raw_payload = b"\x00\x01composerelease-raw-non-json-body\xff\nsecond-line"
         r_echo = http.post(
             f"{proxy_base}/api/echo",
             headers={
                 **hdr,
                 "Content-Type": "application/octet-stream",
-                "X-CloudHelm-App-Authorization": "Bearer p3-upstream-user-jwt",
+                "X-CloudHelm-App-Authorization": "Bearer cr-upstream-user-jwt",
             },
             content=raw_payload,
         )
@@ -2377,7 +2377,7 @@ def _run_full_e2e_checks(
         echo_json = r_echo.json()
         assert echo_json["body_sha256"] == _sha(raw_payload)
         assert base64.b64decode(echo_json["body_base64"]) == raw_payload
-        assert echo_json["authorization"] == "Bearer p3-upstream-user-jwt"
+        assert echo_json["authorization"] == "Bearer cr-upstream-user-jwt"
         assert echo_json["has_cloudhelm_header"] is False
         assert owner_token not in r_echo.text
 
@@ -2390,7 +2390,7 @@ def _run_full_e2e_checks(
         # 6f. 0 端口部署返回 409 deployed_app_route_unavailable
         prep_zero = http.post(
             f"/api/projects/{PROJECT}/environments/{env_zero}/prepare-deployment",
-            headers={**hdr, "Idempotency-Key": "p3-prep-zero"},
+            headers={**hdr, "Idempotency-Key": "cr-prep-zero"},
             json={"release_id": manifest_zero.release_id, "resources": quota_40.model_dump(mode="json")},
         )
         assert prep_zero.status_code == 201, prep_zero.text
@@ -2398,7 +2398,7 @@ def _run_full_e2e_checks(
         plan_zero_digest = prep_zero.json()["plan_digest"]
         appr_zero = http.post(
             f"/api/projects/{PROJECT}/deployment-plans/{plan_zero_id}/approvals",
-            headers={**hdr, "Idempotency-Key": "p3-approve-zero"},
+            headers={**hdr, "Idempotency-Key": "cr-approve-zero"},
             json={"plan_digest": plan_zero_digest},
         )
         assert appr_zero.status_code == 200, appr_zero.text
@@ -2412,7 +2412,7 @@ def _run_full_e2e_checks(
         ns_zero = dep_zero.plan.binding.namespace
         cleanup_namespaces.add(ns_zero)
 
-        zero_tmp = stack.enter_context(TemporaryDirectory(prefix="p3-node-zero-", dir="/tmp"))
+        zero_tmp = stack.enter_context(TemporaryDirectory(prefix="cr-node-zero-", dir="/tmp"))
         zero_root = Path(zero_tmp)
         zero_state_dir = zero_root / "state"
         zero_state_dir.mkdir(mode=0o700)
@@ -2495,7 +2495,7 @@ def _run_full_e2e_checks(
         )
         prep_rot_denied = http.post(
             f"/api/projects/{PROJECT}/environments/{env_a}/prepare-deployment",
-            headers={**hdr, "Idempotency-Key": "p3-rot-denied"},
+            headers={**hdr, "Idempotency-Key": "cr-rot-denied"},
             json={
                 "release_id": manifest_a.release_id,
                 "secret_refs": {"POSTGRES_PASSWORD": rot_pg_ref},
@@ -2508,7 +2508,7 @@ def _run_full_e2e_checks(
 
         prep_rot_ok = http.post(
             f"/api/projects/{PROJECT}/environments/{env_a}/prepare-deployment",
-            headers={**hdr, "Idempotency-Key": "p3-rot-allowed"},
+            headers={**hdr, "Idempotency-Key": "cr-rot-allowed"},
             json={
                 "release_id": manifest_a.release_id,
                 "secret_refs": {"POSTGRES_PASSWORD": rot_pg_ref},
@@ -2531,7 +2531,7 @@ def _run_full_e2e_checks(
         # ----------------------------------------------------------------------
         prep_rec_orig = http.post(
             f"/api/projects/{PROJECT}/environments/{env_rec}/prepare-deployment",
-            headers={**hdr, "Idempotency-Key": "p3-prep-rec-orig"},
+            headers={**hdr, "Idempotency-Key": "cr-prep-rec-orig"},
             json={
                 "release_id": manifest_rec.release_id,
                 "parameters": {
@@ -2539,8 +2539,8 @@ def _run_full_e2e_checks(
                     "API_HOST": "api",
                     "MAX_RETRIES": "2",
                     "ENABLE_METRICS": "false",
-                    "CALLBACK_URL": "https://hooks.example.test/p3-rec",
-                    "WEB_BANNER": "Phase3 Rec Web",
+                    "CALLBACK_URL": "https://hooks.example.test/cr-rec",
+                    "WEB_BANNER": "ComposeRelease Rec Web",
                 },
                 "resources": quota_40.model_dump(mode="json"),
             },
@@ -2552,7 +2552,7 @@ def _run_full_e2e_checks(
 
         appr_rec_orig = http.post(
             f"/api/projects/{PROJECT}/deployment-plans/{rec_orig_plan_id}/approvals",
-            headers={**hdr, "Idempotency-Key": "p3-approve-rec-orig"},
+            headers={**hdr, "Idempotency-Key": "cr-approve-rec-orig"},
             json={"plan_digest": rec_orig_plan_digest},
         )
         assert appr_rec_orig.status_code == 200, appr_rec_orig.text
@@ -2566,7 +2566,7 @@ def _run_full_e2e_checks(
         ns_rec = dep_rec_orig.plan.binding.namespace
         cleanup_namespaces.add(ns_rec)
 
-        rec_tmp = stack.enter_context(TemporaryDirectory(prefix="p3-node-rec-", dir="/tmp"))
+        rec_tmp = stack.enter_context(TemporaryDirectory(prefix="cr-node-rec-", dir="/tmp"))
         rec_root = Path(rec_tmp)
         rec_state_dir = rec_root / "state"
         rec_state_dir.mkdir(mode=0o700)
@@ -2640,7 +2640,7 @@ def _run_full_e2e_checks(
                 plan_digest=dep_rec_orig.plan_digest,
                 expected_control_revision=1,
             ),
-            idempotency_key="p3-cancel-rec-orig",
+            idempotency_key="cr-cancel-rec-orig",
         )
         assert cancel_res.status == "cancel_requested" and cancel_res.control_revision == 2
 
@@ -2669,7 +2669,7 @@ def _run_full_e2e_checks(
                 start_before=datetime.now(UTC) + timedelta(hours=2),
                 recovery_of=op_rec_orig_id,
             ),
-            idempotency_key="p3-create-recovery-plan",
+            idempotency_key="cr-create-recovery-plan",
             target_id=env_rec,
         )
         assert rec_plan_res.status_code == 201, rec_plan_res.body
@@ -2683,7 +2683,7 @@ def _run_full_e2e_checks(
         # 批准恢复计划 -> 清空节点本地密钥/配置缓存 -> 凭 runtime_input_check 步级许可重拉 bundle-inputs 成功
         appr_rec = http.post(
             f"/api/projects/{PROJECT}/deployment-plans/{rec_plan_id}/approvals",
-            headers={**hdr, "Idempotency-Key": "p3-approve-recovery"},
+            headers={**hdr, "Idempotency-Key": "cr-approve-recovery"},
             json={"plan_digest": rec_plan_digest},
         )
         assert appr_rec.status_code == 200, appr_rec.text
@@ -2713,7 +2713,7 @@ def _run_full_e2e_checks(
         # ----------------------------------------------------------------------
         prep_arm64 = http.post(
             f"/api/projects/{PROJECT}/environments/{env_arm64}/prepare-deployment",
-            headers={**hdr, "Idempotency-Key": "p3-prep-arm64"},
+            headers={**hdr, "Idempotency-Key": "cr-prep-arm64"},
             json={
                 "release_id": manifest_arm64.release_id,
                 "parameters": {
@@ -2721,8 +2721,8 @@ def _run_full_e2e_checks(
                     "API_HOST": "api",
                     "MAX_RETRIES": "1",
                     "ENABLE_METRICS": "false",
-                    "CALLBACK_URL": "https://hooks.example.test/p3-arm64",
-                    "WEB_BANNER": "Phase3 ARM64 Web",
+                    "CALLBACK_URL": "https://hooks.example.test/cr-arm64",
+                    "WEB_BANNER": "ComposeRelease ARM64 Web",
                 },
                 "resources": quota_40.model_dump(mode="json"),
             },

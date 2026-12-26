@@ -22,6 +22,8 @@ from modules.tool_gateway.web_tools import filter_protocol_tools_in_uow
 from packages.contracts.agent.review_agent import ReviewContext
 from packages.contracts.agent.runtime import ContextPackage, RunPolicy, RuntimeStartRequest
 from packages.contracts.agent.sessions import (
+    AGENT_RUN_EVENT_SCHEMA,
+    TASK_AGENT_EVENT_SCHEMA,
     AgentRunEventPayload,
     CancelAgentRunRequest,
     CancelAgentRunResult,
@@ -61,7 +63,7 @@ def cancel_agent_run(engine, client, actor, task_id: str, run_id: str, request: 
         task, authorization = lock_task_access(uow, actor, task_id, "task.command")
         resource = task_resource(task)
         intent = CommandIntent(
-            request_schema_revision="p2-task-agent-run-cancel-r1",
+            request_schema_revision="task-agent-run-cancel-r1",
             caller=actor.principal,
             scope=resource.scope,
             target=resource.target_scope,
@@ -172,7 +174,7 @@ def cancel_agent_run(engine, client, actor, task_id: str, run_id: str, request: 
                         aggregate_version=run_row["request_count"] + 2,
                         event_id="agent-run-finished-" + run_id,
                         event_type="agent_run.finished",
-                        schema_version="p2-agent-run-event-r1",
+                        schema_version=AGENT_RUN_EVENT_SCHEMA,
                         payload=AgentRunEventPayload(
                             run_id=run_id,
                             session_id=session["session_id"],
@@ -237,7 +239,7 @@ def start_specialist_run(
     validate_actor(actor)
     is_review = role == "reviewer"
     protocol = NAMED_REVIEW_TOOL_PROTOCOL_REVISION if is_review else NAMED_VERIFY_TOOL_PROTOCOL_REVISION
-    schema = "p2-task-agent-review-start-r1" if is_review else "p2-task-agent-verify-start-r1"
+    schema = "task-agent-review-start-r1" if is_review else "task-agent-verify-start-r1"
     with UnitOfWork(engine) as uow:
         assert_runtime_ready(uow.connection, role="api")
         task, authorization = lock_task_access(uow, actor, task_id, "task.command")
@@ -368,7 +370,7 @@ def start_specialist_run(
                     aggregate_id=task_id,
                     aggregate_version=context.task["version"],
                     event_type="task.agent_run_queued",
-                    schema_version="p2-task-agent-event-r1",
+                    schema_version=TASK_AGENT_EVENT_SCHEMA,
                     payload=result,
                 )
                 return 202, result

@@ -26,7 +26,7 @@ from modules.sync.events import append_event
 from modules.workflow.dispatch import bind_and_enqueue
 from modules.workflow.version import INITIAL_WORKFLOW
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.tasks.requests import StartTaskRequest
+from packages.contracts.tasks.requests import TASK_CREATE_SCHEMA, TASK_EVENT_SCHEMA, StartTaskRequest
 from packages.contracts.tasks.results import (
     TaskBlocker,
     TaskChangedEvent,
@@ -49,7 +49,7 @@ def _create_context(uow, actor, project_id, request, key):
     authorization = authorize_current(uow, actor, resource, "task.command")
     authorize_current(uow, actor, resource, "resource.read")
     intent = CommandIntent(
-        request_schema_revision="p1-task-create-r1", caller=actor.principal,
+        request_schema_revision=TASK_CREATE_SCHEMA, caller=actor.principal,
         scope=resource.scope, target=resource.target_scope, action="task.command",
         expected_resource_revision=request.expected_project_revision,
     )
@@ -83,7 +83,7 @@ def _insert_task(uow, envelope, project, request):
                                input_validity_revision=0)
     append_event(uow.connection, command_id=envelope.command_id, project_id=project["project_id"],
                  aggregate_kind="task", aggregate_id=task_id, aggregate_version=1,
-                 event_type="task.created", schema_version="p1-task-event-r1",
+                 event_type="task.created", schema_version=TASK_EVENT_SCHEMA,
                  payload=TaskChangedEvent(result=result))
     return result
 

@@ -9,6 +9,7 @@ from modules.execution.tables import resource_reservations, resource_runners
 from modules.identity.tables import audit_records
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.execution.protocol import (
+    PROTOCOL as RESOURCE_PROTOCOL,
     ExecutorReceipt,
     ReserveResourcesRequest,
     RunnerRegistration,
@@ -88,7 +89,7 @@ def merge_resource_operation_blockers(connection, task_id, operations):
             else:
                 added.append(OperationClosureFact(
                     operation_ref=EngineeringRef(kind="operation", object_id=identity,
-                                                 revision="p1-resources-r1", authority="execution"),
+                                                 revision=RESOURCE_PROTOCOL, authority="execution"),
                     owner_kind="task", owner_id=task_id, affects_completion=True, closure="unknown",
                 ))
     return merge_operation_facts(tuple(by_id[fact.operation_ref.object_id] for fact in operations), added)

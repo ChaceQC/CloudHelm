@@ -9,6 +9,8 @@ from packages.contracts.common.references import EngineeringRef, UtcTimestamp, e
 from packages.contracts.deployments.records import EnvironmentState
 from packages.contracts.projects.descriptor import ServiceKey
 
+MAINTENANCE_APPROVE_SCHEMA = "maintenance-approve-r1"
+
 
 class EmergencyAccessProfile(Contract):
     profile_id: Identifier

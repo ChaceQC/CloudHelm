@@ -30,7 +30,7 @@ from modules.sync.tables import event_log
 from modules.workflow.engineering_enqueuers import build_enqueuer
 from packages.contracts.deployments.requests import CreateReleaseRequest
 from packages.contracts.integration.product_checks import CandidateConfiguration, FinalCheckRequest
-from packages.contracts.integration.verification import FinalizeVerificationRequest
+from packages.contracts.integration.verification import VERIFICATION_SCHEMA, FinalizeVerificationRequest
 from packages.contracts.releases.build_requests import RequestBuildRequest
 
 
@@ -157,7 +157,7 @@ def execute_check(runtime, command_id):
                 append_event(uow.connection, event_id="report-input-" + command_id,
                     command_id=command_id, project_id=run.project_id, aggregate_kind="verification",
                     aggregate_id=command_id, aggregate_version=1, event_type="verification.ready_for_report",
-                    schema_version="p2-verification-r1", payload=report_request)
+                    schema_version=VERIFICATION_SCHEMA, payload=report_request)
             record_check(uow, next_run)
             if runtime.client is not None and next_run.state in {"succeeded", "failed", "unknown"} and not (
                     final and next_run.state == "unknown" and next_run.stage == "cleanup"):

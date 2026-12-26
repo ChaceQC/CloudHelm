@@ -46,7 +46,7 @@ def linked_declaration(db, envelope, auth, original, source_ref, *, target_branc
     previous = read_registered_reference(db, project_id, original.requirement_ref)
     identity = "linked-requirement-" + envelope.command_id
     metadata = RequirementMetadata(statement=goal)
-    ref = EngineeringRef(kind="requirement", object_id=identity, revision="p5-linked-requirement-r1",
+    ref = EngineeringRef(kind="requirement", object_id=identity, revision="linked-requirement-r1",
         authority=previous.reference.authority, digest=contract_digest(metadata), digest_algorithm="sha256")
     record = RegisteredReference(project_id=project_id, registration_id=identity, source_id=previous.source_id,
         source_record_id=identity, reference=ref, metadata=metadata, observed_at_utc=db.scalar(select(func.clock_timestamp())))
@@ -79,7 +79,7 @@ def bind_task_inputs(uow, actor, authorization, envelope, original_task_id, crea
     identity = "linked-input-" + created.task_id
     inputs = InputSet(input_set_id=identity, references=refs, set_digest=input_set_digest(refs))
     metadata = InputSetMetadata(input_set=inputs)
-    ref = EngineeringRef(kind="input_set", object_id=identity, revision="p5-linked-input-r1",
+    ref = EngineeringRef(kind="input_set", object_id=identity, revision="linked-input-r1",
         authority=producer.reference.authority, digest=contract_digest(metadata), digest_algorithm="sha256")
     record = RegisteredReference(project_id=project_id, registration_id=identity, source_id=producer.source_id,
         source_record_id=identity, reference=ref, metadata=metadata, observed_at_utc=db.scalar(select(func.clock_timestamp())))

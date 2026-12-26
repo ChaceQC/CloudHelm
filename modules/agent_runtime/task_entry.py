@@ -24,7 +24,12 @@ from modules.workspaces.operations import current_engineering_input
 from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.agent.runtime import ContextPackage, ReadonlyRuntimeInput, RunPolicy, RuntimeStartRequest
-from packages.contracts.agent.sessions import AgentRunEventPayload, TaskAgentCommandResult
+from packages.contracts.agent.sessions import (
+    AGENT_RUN_EVENT_SCHEMA,
+    TASK_AGENT_EVENT_SCHEMA,
+    AgentRunEventPayload,
+    TaskAgentCommandResult,
+)
 from packages.contracts.agent.tool_protocol import (
     DEPLOYMENT_TOOL_PROTOCOL_REVISION,
     NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION,
@@ -74,7 +79,7 @@ class TaskAgentApplication:
                                     new_session=request.session_id is None)
         append_event(uow.connection, command_id=envelope.command_id, project_id=context.task["project_id"],
             aggregate_kind="task", aggregate_id=incoming.task_id, aggregate_version=context.task["version"],
-            event_type="task.agent_run_queued", schema_version="p2-task-agent-event-r1", payload=result)
+            event_type="task.agent_run_queued", schema_version=TASK_AGENT_EVENT_SCHEMA, payload=result)
         return result
 
     def queue_readonly_run_in_uow(self, uow, command_id, body, *, analysis_id=None, incident_id=None):
@@ -97,7 +102,7 @@ class TaskAgentApplication:
         append_event(uow.connection, command_id=command_id, project_id=context.project_id,
             aggregate_kind="agent_run", aggregate_id=run_id, aggregate_version=0,
             event_id="agent-run-queued-" + run_id, event_type="agent_run.queued",
-            schema_version="p2-agent-run-event-r1", payload=AgentRunEventPayload(
+            schema_version=AGENT_RUN_EVENT_SCHEMA, payload=AgentRunEventPayload(
                 run_id=run_id, session_id=session_id, **request.owner_ids, state="queued"))
         return run_id
 

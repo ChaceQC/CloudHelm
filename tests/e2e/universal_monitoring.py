@@ -41,7 +41,7 @@
      首次不带 acknowledge_migration_risk 返回 migration_risk_confirmation_required，
      二次带 acknowledge_migration_risk=True 成功生成标准回滚 DeploymentPlan。
 5. Step 4.5 生产可用本机应急与真实服务器宿主兼容：
-   - 验证非 /tmp 配置目录与非 p4-drill-* installation_id 下通过 emergency.enabled=True 与
+   - 验证非 /tmp 配置目录与非 drill-* installation_id 下通过 emergency.enabled=True 与
      cross_reboot 签名审批（含 60 秒时钟漂移容忍度）在无库环境对自定义服务 worker 执行本机应急
      恢复并上报，Hub 按 target.emergency_enabled=True 放行并完成交还控制权（同时负向验证
      target.emergency_enabled=False 返回 403 emergency_disabled）；
@@ -195,19 +195,19 @@ _ENG_RUNTIME_MOD = import_module("services.hub-worker.engineering_runtime")
 _ENG_DEF_MOD = import_module("services.dev-runner.engineering_definition")
 _DEV_STORAGE_MOD = import_module("services.dev-runner.development_storage")
 
-PROJECT = "p4-universal"
-API_SCHEMA = "p1-hub-api-r31"
+PROJECT = "mon-universal"
+API_SCHEMA = import_module("services.hub-api.contracts").API_SCHEMA_REVISION
 MIGRATION_V1 = "20261224-v1"
 MIGRATION_V2 = "20261224-v2"
-PROBE_CUSTOM_HEADER_VALUE = "p4-probe-secret-header"
+PROBE_CUSTOM_HEADER_VALUE = "mon-probe-secret-header"
 
 SENSITIVE_BEARER = "secret-xyz"
 SENSITIVE_DSN = "postgresql://u:pass@db:5432/app"
 SENSITIVE_API_KEY = "sk-1234567890abcdefghijklmnop"
 TRACEBACK_SENTINEL = "RuntimeError: upstream_sync_failed: timeout after 3000ms"
 BACKUP_SENTINEL_PATH = "/var/lib/appdb/p4_backup_test.txt"
-BACKUP_ORIGINAL_CONTENT = "CLOUDHELM-PHASE4-BACKUP-ORIGINAL-V1\n"
-BACKUP_TAMPERED_CONTENT = "CLOUDHELM-PHASE4-CORRUPTED-AFTER-BACKUP\n"
+BACKUP_ORIGINAL_CONTENT = "CLOUDHELM-MONITOR-BACKUP-ORIGINAL-V1\n"
+BACKUP_TAMPERED_CONTENT = "CLOUDHELM-MONITOR-CORRUPTED-AFTER-BACKUP\n"
 
 
 def _sha(data: bytes) -> str:
@@ -819,7 +819,7 @@ CMD ["python3", "/app/worker.py", "--interval", "0.5"]
     }
 
     images_v1: dict[str, tuple[str, str]] = {}
-    with TemporaryDirectory(prefix=f"p4-build-{run_id}-", dir="/tmp") as tmp:
+    with TemporaryDirectory(prefix=f"mon-build-{run_id}-", dir="/tmp") as tmp:
         root = Path(tmp)
         for role, (files, dockerfile) in specs.items():
             ctx = root / role
@@ -827,7 +827,7 @@ CMD ["python3", "/app/worker.py", "--interval", "0.5"]
             for fname, content in files.items():
                 (ctx / fname).write_text(content, encoding="utf-8")
             (ctx / "Dockerfile").write_text(dockerfile, encoding="utf-8")
-            tag = f"cloudhelm-p4-verify-{run_id}-{role}:v1"
+            tag = f"cloudhelm-mon-verify-{run_id}-{role}:v1"
             res = subprocess.run(
                 ["docker", "build", "--network=none", "--pull=false", "-q", "-t", tag, str(ctx)],
                 check=False, capture_output=True, text=True, timeout=120,
@@ -857,7 +857,7 @@ LABEL com.example.release="v2"
 """,
             encoding="utf-8",
         )
-        tag_v2 = f"cloudhelm-p4-verify-{run_id}-api:v2"
+        tag_v2 = f"cloudhelm-mon-verify-{run_id}-api:v2"
         res_v2 = subprocess.run(
             ["docker", "build", "--network=none", "--pull=false", "-q", "-t", tag_v2, str(ctx_v2)],
             check=False, capture_output=True, text=True, timeout=120,
@@ -945,7 +945,7 @@ def _cleanup_docker_and_dirs(
 # ==============================================================================
 
 def _build_multi_compose_yaml(web_port: int, api_port: int) -> str:
-    return f"""name: p4-multi-stack
+    return f"""name: mon-multi-stack
 services:
   db:
     image: postgres:17-alpine
@@ -1018,13 +1018,13 @@ volumes:
   db_data:
     driver: local
 x-cloudhelm:
-  contract: cloudhelm.p1.compose-r3
+  contract: cloudhelm.compose-r3
   parameters:
     API_BANNER:
       services: [api]
       target: environment.API_BANNER
       kind: string
-      default: "Phase4 Multi-Service"
+      default: "Monitor Multi-Service"
   secret_refs:
     POSTGRES_PASSWORD:
       services: [db]
@@ -1038,7 +1038,7 @@ x-cloudhelm:
 
 
 def _build_nodb_compose_yaml() -> str:
-    return """name: p4-nodb-worker
+    return """name: mon-nodb-worker
 services:
   worker:
     build:
@@ -1055,7 +1055,7 @@ networks:
     driver: bridge
     egress: restricted
 x-cloudhelm:
-  contract: cloudhelm.p1.compose-r3
+  contract: cloudhelm.compose-r3
 """
 
 
@@ -1292,7 +1292,7 @@ def _make_storage_admission(workspace_dir: Path, storage_ref: DevelopmentStorage
     )
 
 
-class _Phase4Registry(_ENG_REGISTRY_MOD.EngineeringRegistry):
+class _MonitorRegistry(_ENG_REGISTRY_MOD.EngineeringRegistry):
     """本地受控工程存储注册表，为无库项目的真实源码导入与修复分支创建提供隔离 Git 存储。"""
 
     def __init__(self, base_dir: Path) -> None:
@@ -1402,7 +1402,7 @@ def _patch_local_git_fetch(repo: Path):
 def _seed_nodb_real_build_and_release(
     hub,
     worker,
-    registry: _Phase4Registry,
+    registry: _MonitorRegistry,
     repo_dir: Path,
     *,
     project_id: str,
@@ -1422,11 +1422,11 @@ def _seed_nodb_real_build_and_release(
         project_id,
         ImportGitSourceRequest(
             expected_project_revision=proj_rev,
-            repository_url="https://example.invalid/p4-nodb-worker.git",
+            repository_url="https://example.invalid/mon-nodb-worker.git",
             git_ref="main",
             target_branch="refs/heads/main",
         ),
-        idempotency_key="p4-nodb-import",
+        idempotency_key="mon-nodb-import",
     )
     assert imp.status_code == 202, imp.body
     with _patch_local_git_fetch(repo_dir):
@@ -1452,7 +1452,7 @@ def _seed_nodb_real_build_and_release(
                 resource_policy="project-development",
                 human_test="disabled",
             ),
-            "p4-nodb-task",
+            "mon-nodb-task",
         )
     task_id = created.task.task_id
     input_ref = created.input_set_ref
@@ -1466,7 +1466,7 @@ def _seed_nodb_real_build_and_release(
         **guard(task_view), input_set_ref=input_ref, goal=work_item.goal,
     )
     with UnitOfWork(hub.api.normal) as uow:
-        ctx, _, _ = ws_prepare(uow, hub.actor, task_id, None, create_ws_req, "p4-nodb-ws-create")
+        ctx, _, _ = ws_prepare(uow, hub.actor, task_id, None, create_ws_req, "mon-nodb-ws-create")
         reg_ws = ws_guard(ctx, create_ws_req, None)
         wi_row = uow.connection.execute(
             select(work_items).where(work_items.c.work_item_id == work_item.work_item_id).with_for_update()
@@ -1490,7 +1490,7 @@ def _seed_nodb_real_build_and_release(
             expected_workspace_revision=ws_rev,
             expected_write_generation=ws_gen,
         ),
-        idempotency_key="p4-nodb-ws-mat",
+        idempotency_key="mon-nodb-ws-mat",
     )
     assert mat_acc.status_code == 202, mat_acc.body
     assert worker.workspace_operation(mat_acc.body.operation_id)["state"] == "registered"
@@ -1523,7 +1523,7 @@ def _seed_nodb_real_build_and_release(
                 content_digest=staged_digest,
             ),
         ),
-        idempotency_key="p4-nodb-ws-mut",
+        idempotency_key="mon-nodb-ws-mut",
     )
     assert mut_acc.status_code == 202, mut_acc.body
     assert worker.workspace_operation(mut_acc.body.operation_id)["state"] == "registered"
@@ -1540,7 +1540,7 @@ def _seed_nodb_real_build_and_release(
                 expected_write_generation=current_ws.binding.write_generation,
                 expected_manifest_digest=current_ws.current_manifest_digest,
             ),
-            idempotency_key="p4-nodb-ws-freeze",
+            idempotency_key="mon-nodb-ws-freeze",
         )
         assert freeze_acc.status_code == 202, freeze_acc.body
         assert worker.workspace_operation(freeze_acc.body.operation_id)["state"] == "registered"
@@ -1571,7 +1571,7 @@ def _seed_nodb_real_build_and_release(
             input_set_ref=input_ref,
             definition=definition,
         ),
-        idempotency_key="p4-nodb-build-req",
+        idempotency_key="mon-nodb-build-req",
     )
     assert build_acc.status_code == 202, build_acc.body
     build_op_id = build_acc.body.operation_id
@@ -1654,7 +1654,7 @@ def _issue_permit(
     hello = RemoteHello(
         executor_instance=reg.executor_instance,
         generation=reg.generation,
-        mapping_epoch="m-epoch-p4",
+        mapping_epoch="m-epoch-mon",
         clock_continuity_id="clk-p4",
         sample_nonce=uuid4().hex,
     )
@@ -1913,8 +1913,8 @@ def _check_host_compatibility(docker_main, ns_multi: str) -> dict[str, object]:
     res_obj = remote_resources.Resources(
         docker_main,
         mount_root="/",
-        cgroup_path="/sys/fs/cgroup/cloudhelm-p4-test",
-        cgroup_parent="cloudhelm-p4-test",
+        cgroup_path="/sys/fs/cgroup/cloudhelm-mon-test",
+        cgroup_parent="cloudhelm-mon-test",
         daemon_pid_file="/var/run/docker.pid",
     )
 
@@ -1969,7 +1969,7 @@ def _check_host_compatibility(docker_main, ns_multi: str) -> dict[str, object]:
 # 主流程：完整端到端跑通 Phase 4 全部 5 步验收点
 # ==============================================================================
 
-def _run_phase4_e2e(
+def _run_monitoring_e2e(
     run_id: str,
     images_v1: dict[str, tuple[str, str]],
     images_v2: dict[str, tuple[str, str]],
@@ -1985,12 +1985,12 @@ def _run_phase4_e2e(
     desc_v2 = _build_multi_descriptor(MIGRATION_V2)
     desc_nodb = _build_nodb_descriptor()
 
-    webhook_secret = "p4-hmac-secret-" + secrets.token_hex(16)
-    pg_password = "p4-db-pw-" + secrets.token_hex(8)
+    webhook_secret = "mon-hmac-secret-" + secrets.token_hex(16)
+    pg_password = "mon-db-pw-" + secrets.token_hex(8)
     db_url_plain = f"postgresql+psycopg://appuser:{pg_password}@db:5432/appdb?sslmode=disable"
 
     # 非 /tmp 路径用于 Step 4.5 生产本机应急验证（同时作为 env-nodb 节点状态根目录，保持路径 < 108 字节）
-    nodb_non_tmp_root = Path.home() / f".ch-p4-nodb-{run_id}"
+    nodb_non_tmp_root = Path.home() / f".ch-mon-nodb-{run_id}"
     nodb_non_tmp_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     cleanup_dirs.append(nodb_non_tmp_root)
     assert not str(nodb_non_tmp_root.resolve()).startswith("/tmp"), nodb_non_tmp_root
@@ -2006,7 +2006,7 @@ def _run_phase4_e2e(
     }
 
     with ExitStack() as stack:
-        key_tmp = stack.enter_context(TemporaryDirectory(prefix=f"p4-keys-{run_id}-", dir="/tmp"))
+        key_tmp = stack.enter_context(TemporaryDirectory(prefix=f"mon-keys-{run_id}-", dir="/tmp"))
         key_dir = Path(key_tmp)
         model_key = _write_private_bytes(key_dir / "model_secret_key", secrets.token_urlsafe(48).encode("ascii"))
         delivery_key = _write_private_bytes(key_dir / "delivery_secret_key", secrets.token_urlsafe(48).encode("ascii"))
@@ -2035,7 +2035,7 @@ def _run_phase4_e2e(
         hub = stack.enter_context(services(fixture, owner_session_id))
         owner_token = (fixture.runtime_dir / "owner-session").read_text(encoding="utf-8").strip()
 
-        registry = _Phase4Registry(fixture.runtime_dir)
+        registry = _MonitorRegistry(fixture.runtime_dir)
         stack.callback(registry.unlock_for_cleanup)
         stack.callback(registry.close)
         hub.agents = TaskAgentApplication(
@@ -2053,20 +2053,20 @@ def _run_phase4_e2e(
         projects_app = ProjectApplication(hub.api.normal)
         projects_app.create_project(
             hub.actor,
-            CreateProjectApiRequest(project_id=PROJECT, name="Phase4 通用运维验证项目"),
-            idempotency_key="p4-create-project",
+            CreateProjectApiRequest(project_id=PROJECT, name="Monitor 通用运维验证项目"),
+            idempotency_key="mon-create-project",
         )
         delivery_app = DeliveryApplication(
             hub.api.normal, hub.api.control, enqueue_deployment=lambda *a, **kw: None,
         )
 
-        # 注册两个非 p4-drill-* 目标节点：target-main（emergency_enabled=False）与 target-nodb（emergency_enabled=True）
+        # 注册两个非 drill-* 目标节点：target-main（emergency_enabled=False）与 target-nodb（emergency_enabled=True）
         node_cap = ResourceVector(memory_mib=2048, cpu_millicores=4000, disk_bytes=8 * 1024**3, pids=512)
         quota_env = ResourceVector(memory_mib=1024, cpu_millicores=2000, disk_bytes=4 * 1024**3, pids=256)
 
         inst_main = f"prod-node-main-{run_id}"
         inst_nodb = f"prod-node-nodb-{run_id}"
-        assert not inst_main.startswith("p4-drill-") and not inst_nodb.startswith("p4-drill-")
+        assert not inst_main.startswith("drill-") and not inst_nodb.startswith("drill-")
 
         reg_main = TargetRegistration(
             target_id="target-main",
@@ -2098,8 +2098,8 @@ def _run_phase4_e2e(
         hub.register_target_hosts(reg_main, reg_nodb)
         with UnitOfWork(hub.api.normal) as uow:
             for reg, cred_id, tok in (
-                (reg_main, "cred-p4-main", tok_main),
-                (reg_nodb, "cred-p4-nodb", tok_nodb),
+                (reg_main, "cred-mon-main", tok_main),
+                (reg_nodb, "cred-mon-nodb", tok_nodb),
             ):
                 register_target(
                     uow, PROJECT,
@@ -2120,14 +2120,14 @@ def _run_phase4_e2e(
         env_multi_res = delivery_app.command(
             hub.actor, PROJECT,
             CreateEnvironmentRequest(environment_id="env-multi", target_id="target-main", installation_id=inst_main),
-            idempotency_key="p4-env-multi",
+            idempotency_key="mon-env-multi",
         ).body
         env_multi = env_multi_res.object_id
 
         env_nodb_res = delivery_app.command(
             hub.actor, PROJECT,
             CreateEnvironmentRequest(environment_id="env-nodb", target_id="target-nodb", installation_id=inst_nodb),
-            idempotency_key="p4-env-nodb",
+            idempotency_key="mon-env-nodb",
         ).body
         env_nodb = env_nodb_res.object_id
 
@@ -2178,7 +2178,7 @@ def _run_phase4_e2e(
         hdr = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": API_SCHEMA}
         json_hdr = {**hdr, "Content-Type": "application/json"}
 
-        # 离线交付验证钩子（与 check_phase3_universal.py 一致）
+        # 离线交付验证钩子（与 universal_compose_release.py 一致）
         def _fake_inspect(manifest, *_args, **_kwargs):
             return (
                 DeploymentCheck(kind="https", passed=True, code="deployment_https_ready", detail="ok"),
@@ -2208,7 +2208,7 @@ def _run_phase4_e2e(
         _observe_and_send(remote_app, tok_nodb, reg_nodb, env_nodb, empty_state)
 
         # 建立两个目标节点的真实 Remote Agent 实例（含真实 Channel、SQLite Ledger、FrontendLoopback）
-        main_tmp = stack.enter_context(TemporaryDirectory(prefix=f"p4-node-main-{run_id}-", dir="/tmp"))
+        main_tmp = stack.enter_context(TemporaryDirectory(prefix=f"mon-node-main-{run_id}-", dir="/tmp"))
         main_root = Path(main_tmp)
         main_state_dir = main_root / "state"
         main_state_dir.mkdir(mode=0o700)
@@ -2245,17 +2245,17 @@ def _run_phase4_e2e(
         # 部署 env-multi (v1, 5 服务) 与 env-nodb (worker-only, 无库)
         prep_m1 = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/prepare-deployment",
-            headers={**hdr, "Idempotency-Key": "p4-prep-multi-v1"},
+            headers={**hdr, "Idempotency-Key": "mon-prep-multi-v1"},
             json={
                 "release_id": manifest_v1.release_id,
-                "parameters": {"API_BANNER": "Phase4 Multi-Service v1"},
+                "parameters": {"API_BANNER": "Monitor Multi-Service v1"},
                 "resources": quota_env.model_dump(mode="json"),
             },
         )
         assert prep_m1.status_code == 201, prep_m1.text
         appr_m1 = http.post(
             f"/api/projects/{PROJECT}/deployment-plans/{prep_m1.json()['plan_id']}/approvals",
-            headers={**hdr, "Idempotency-Key": "p4-appr-multi-v1"},
+            headers={**hdr, "Idempotency-Key": "mon-appr-multi-v1"},
             json={"plan_digest": prep_m1.json()["plan_digest"]},
         )
         assert appr_m1.status_code == 200, appr_m1.text
@@ -2289,7 +2289,7 @@ def _run_phase4_e2e(
         evidence_bucket_end = log_end(datetime.now(UTC)) + LOG_INTERVAL
 
         # 启动真实 Tty=True 容器用于 Step 4.3 TTY 零丢行验证
-        tty_name = f"cloudhelm-p4-tty-{run_id}"
+        tty_name = f"cloudhelm-mon-tty-{run_id}"
         cleanup_containers.add(tty_name)
         tty_script = (
             "import sys, time\n"
@@ -2321,13 +2321,13 @@ def _run_phase4_e2e(
         # 部署无库环境 env-nodb（worker-only）
         prep_nodb = http.post(
             f"/api/projects/{PROJECT}/environments/{env_nodb}/prepare-deployment",
-            headers={**hdr, "Idempotency-Key": "p4-prep-nodb"},
+            headers={**hdr, "Idempotency-Key": "mon-prep-nodb"},
             json={"release_id": manifest_nodb.release_id, "resources": quota_env.model_dump(mode="json")},
         )
         assert prep_nodb.status_code == 201, prep_nodb.text
         appr_nodb = http.post(
             f"/api/projects/{PROJECT}/deployment-plans/{prep_nodb.json()['plan_id']}/approvals",
-            headers={**hdr, "Idempotency-Key": "p4-appr-nodb"},
+            headers={**hdr, "Idempotency-Key": "mon-appr-nodb"},
             json={"plan_digest": prep_nodb.json()["plan_digest"]},
         )
         assert appr_nodb.status_code == 200, appr_nodb.text
@@ -2365,14 +2365,14 @@ def _run_phase4_e2e(
         }
         r_p1 = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/probes",
-            headers={**hdr, "Idempotency-Key": "p4-probe-api-http"},
+            headers={**hdr, "Idempotency-Key": "mon-probe-api-http"},
             json=probe_api_body,
         )
         assert r_p1.status_code == 201, r_p1.text
 
         r_p2 = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/probes",
-            headers={**hdr, "Idempotency-Key": "p4-probe-cache-tcp"},
+            headers={**hdr, "Idempotency-Key": "mon-probe-cache-tcp"},
             json={
                 "probe_key": "cache-tcp",
                 "source": "internal_tcp",
@@ -2389,7 +2389,7 @@ def _run_phase4_e2e(
 
         r_p3 = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/probes",
-            headers={**hdr, "Idempotency-Key": "p4-probe-ext-web"},
+            headers={**hdr, "Idempotency-Key": "mon-probe-ext-web"},
             json={
                 "probe_key": "ext-web",
                 "source": "external_http",
@@ -2430,7 +2430,7 @@ def _run_phase4_e2e(
         # 验证 POST .../probes/{probe_key}/delete 逻辑停用 cache-tcp
         del_probe = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/probes/cache-tcp/delete",
-            headers={**json_hdr, "Idempotency-Key": "p4-del-cache-tcp"},
+            headers={**json_hdr, "Idempotency-Key": "mon-del-cache-tcp"},
         )
         assert del_probe.status_code == 200, del_probe.text
         assert del_probe.json()["settings"]["enabled"] is False and del_probe.json()["revision"] == 2
@@ -2470,7 +2470,7 @@ def _run_phase4_e2e(
             f"/api/projects/{PROJECT}/environments/{env_multi}/notification-channels",
             headers=hdr,
             json={
-                "name": "Phase4 通用 HMAC Webhook",
+                "name": "Monitor 通用 HMAC Webhook",
                 "channel_type": "webhook",
                 "target_url": f"{webhook_srv.base_url}/webhook",
                 "allow_private_network": True,
@@ -2490,7 +2490,7 @@ def _run_phase4_e2e(
             f"/api/projects/{PROJECT}/environments/{env_multi}/notification-channels",
             headers=hdr,
             json={
-                "name": "Phase4 运维群 Slack",
+                "name": "Monitor 运维群 Slack",
                 "channel_type": "slack",
                 "target_url": f"{webhook_srv.base_url}/slack",
                 "allow_private_network": True,
@@ -2540,7 +2540,7 @@ def _run_phase4_e2e(
         # 保存通知策略并绑定两条渠道
         save_np = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/notification-policy",
-            headers={**hdr, "Idempotency-Key": "p4-save-notif-policy"},
+            headers={**hdr, "Idempotency-Key": "mon-save-notif-policy"},
             json={
                 "recipient_id": "oncall-primary",
                 "backup_id": "oncall-backup",
@@ -2561,7 +2561,7 @@ def _run_phase4_e2e(
         assert flip_500.status_code == 200
         r_p1_rev2 = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/probes",
-            headers={**hdr, "Idempotency-Key": "p4-probe-api-http-rev2"},
+            headers={**hdr, "Idempotency-Key": "mon-probe-api-http-rev2"},
             json=probe_api_body,
         )
         assert r_p1_rev2.status_code == 201, r_p1_rev2.text
@@ -2590,7 +2590,7 @@ def _run_phase4_e2e(
 
         repair_create_resp = http.post(
             f"/api/projects/{PROJECT}/incidents/{inc_nodb_id}/repair",
-            headers={**hdr, "Idempotency-Key": "p4-create-nodb-repair"},
+            headers={**hdr, "Idempotency-Key": "mon-create-nodb-repair"},
             json={
                 "observation_id": repair_src["observation_id"],
                 "acceptance_criteria": "修复无库 worker 进程异常退出问题并验证重启后持续稳定运行。",
@@ -2606,7 +2606,7 @@ def _run_phase4_e2e(
         cur_nodb_inc = http.get(f"/api/projects/{PROJECT}/incidents/{inc_nodb_id}", headers=hdr).json()["incident"]
         req_restart_resp = http.post(
             f"/api/projects/{PROJECT}/incidents/{inc_nodb_id}/restarts",
-            headers={**hdr, "Idempotency-Key": "p4-restart-nodb-worker-req"},
+            headers={**hdr, "Idempotency-Key": "mon-restart-nodb-worker-req"},
             json={"incident_revision": cur_nodb_inc["revision"], "services": ["worker"]},
         )
         assert req_restart_resp.status_code == 201, req_restart_resp.text
@@ -2617,7 +2617,7 @@ def _run_phase4_e2e(
 
         appr_restart_resp = http.post(
             f"/api/projects/{PROJECT}/incidents/{inc_nodb_id}/restarts/{restart_op_id}/approve",
-            headers={**hdr, "Idempotency-Key": "p4-restart-nodb-worker-appr"},
+            headers={**hdr, "Idempotency-Key": "mon-restart-nodb-worker-appr"},
             json={"plan_digest": restart_op["plan_digest"]},
         )
         assert appr_restart_resp.status_code == 200, appr_restart_resp.text
@@ -2837,8 +2837,8 @@ def _run_phase4_e2e(
 
         bk_create = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/backups",
-            headers={**hdr, "Idempotency-Key": "p4-backup-create"},
-            json={"note": "Phase4 在线加密命名卷备份", "include_volumes": True, "include_database": False},
+            headers={**hdr, "Idempotency-Key": "mon-backup-create"},
+            json={"note": "Monitor 在线加密命名卷备份", "include_volumes": True, "include_database": False},
         )
         assert bk_create.status_code == 201, bk_create.text
         backup_id = bk_create.json()["backup_id"]
@@ -2846,7 +2846,7 @@ def _run_phase4_e2e(
 
         bk_appr = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/backups/{backup_id}/approve",
-            headers={**hdr, "Idempotency-Key": "p4-backup-approve"},
+            headers={**hdr, "Idempotency-Key": "mon-backup-approve"},
             json={"backup_id": backup_id},
         )
         assert bk_appr.status_code == 200, bk_appr.text
@@ -2882,7 +2882,7 @@ def _run_phase4_e2e(
         # 用错误 SHA-256 发起还原必须被拒绝
         wrong_restore = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/backups/{backup_id}/restore",
-            headers={**hdr, "Idempotency-Key": "p4-restore-wrong-sha"},
+            headers={**hdr, "Idempotency-Key": "mon-restore-wrong-sha"},
             json={
                 "expected_sha256": "sha256:" + "0" * 64,
                 "expected_environment_revision": 1,
@@ -2895,7 +2895,7 @@ def _run_phase4_e2e(
         # 用正确 SHA-256 发起并审批还原 -> Remote Agent 校验摘要并解密还原命名卷
         ok_restore = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/backups/{backup_id}/restore",
-            headers={**hdr, "Idempotency-Key": "p4-restore-ok"},
+            headers={**hdr, "Idempotency-Key": "mon-restore-ok"},
             json={
                 "expected_sha256": backup_sha256,
                 "expected_environment_revision": 1,
@@ -2907,7 +2907,7 @@ def _run_phase4_e2e(
 
         appr_restore = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/restores/{restore_id}/approve",
-            headers={**hdr, "Idempotency-Key": "p4-restore-approve"},
+            headers={**hdr, "Idempotency-Key": "mon-restore-approve"},
             json={"expected_sha256": backup_sha256},
         )
         assert appr_restore.status_code == 200, appr_restore.text
@@ -2935,17 +2935,17 @@ def _run_phase4_e2e(
         )
         prep_m2 = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/prepare-deployment",
-            headers={**hdr, "Idempotency-Key": "p4-prep-multi-v2"},
+            headers={**hdr, "Idempotency-Key": "mon-prep-multi-v2"},
             json={
                 "release_id": manifest_v2.release_id,
-                "parameters": {"API_BANNER": "Phase4 Multi-Service v2"},
+                "parameters": {"API_BANNER": "Monitor Multi-Service v2"},
                 "resources": quota_env.model_dump(mode="json"),
             },
         )
         assert prep_m2.status_code == 201, prep_m2.text
         appr_m2 = http.post(
             f"/api/projects/{PROJECT}/deployment-plans/{prep_m2.json()['plan_id']}/approvals",
-            headers={**hdr, "Idempotency-Key": "p4-appr-multi-v2"},
+            headers={**hdr, "Idempotency-Key": "mon-appr-multi-v2"},
             json={"plan_digest": prep_m2.json()["plan_digest"]},
         )
         assert appr_m2.status_code == 200, appr_m2.text
@@ -2962,7 +2962,7 @@ def _run_phase4_e2e(
         # 首次回滚不带 acknowledge_migration_risk -> 返回 migration_risk_confirmation_required
         rb_prompt = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/rollbacks",
-            headers={**hdr, "Idempotency-Key": "p4-rollback-check-risk"},
+            headers={**hdr, "Idempotency-Key": "mon-rollback-check-risk"},
             json={"target_release_id": manifest_v1.release_id, "acknowledge_migration_risk": False},
         )
         assert rb_prompt.status_code == 200, rb_prompt.text
@@ -2975,7 +2975,7 @@ def _run_phase4_e2e(
         # 二次带 acknowledge_migration_risk=True -> 成功生成标准回滚 DeploymentPlan
         rb_ok = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/rollbacks",
-            headers={**hdr, "Idempotency-Key": "p4-rollback-confirmed"},
+            headers={**hdr, "Idempotency-Key": "mon-rollback-confirmed"},
             json={
                 "target_release_id": manifest_v1.release_id,
                 "backup_id": backup_id,
@@ -2994,7 +2994,7 @@ def _run_phase4_e2e(
         assert rb_plan_view["step_inputs"]["health_verify"]["database_revision"] == MIGRATION_V2
 
         # ======================================================================
-        # Step 4.5：生产可用本机应急（非 /tmp、非 p4-drill-*、emergency.enabled=True、cross_reboot + 60s 时钟漂移）
+        # Step 4.5：生产可用本机应急（非 /tmp、非 drill-*、emergency.enabled=True、cross_reboot + 60s 时钟漂移）
         #          并在无库项目上对自定义服务 worker 完成应急恢复与交还控制权，最后验证无探针漂移开单
         # ======================================================================
 
@@ -3169,7 +3169,7 @@ def _run_phase4_e2e(
         # 5. Hub 人工审批交还控制权（验证无库项目 reconcile_services 放行并递增 generation=2）
         em_appr_resp = http.post(
             f"/api/projects/{PROJECT}/emergency-maintenance/{maintenance_id}/approvals",
-            headers={**hdr, "Idempotency-Key": "p4-approve-em-handback"},
+            headers={**hdr, "Idempotency-Key": "mon-approve-em-handback"},
             json={
                 "recovery_result_digest": recovery_digest,
                 "resource_scope": [env_nodb, inst_nodb],
@@ -3338,7 +3338,7 @@ def main() -> int:
     try:
         python_base = _detect_local_python_image()
         images_v1, images_v2 = _build_lightweight_images(python_base, run_id, cleanup_images)
-        summary = _run_phase4_e2e(
+        summary = _run_monitoring_e2e(
             run_id,
             images_v1,
             images_v2,

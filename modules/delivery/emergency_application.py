@@ -21,7 +21,7 @@ from modules.sync.tables import event_log
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.deployments.requests import DeliveryCommandBody, DeliveryCommandResult
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.maintenance.emergency import EmergencyDecision
+from packages.contracts.maintenance.emergency import MAINTENANCE_APPROVE_SCHEMA, EmergencyDecision
 
 
 def _check_scope(credential, report):
@@ -59,7 +59,7 @@ def receive_report(connection, credential, report, incarnation):
         original, _, _ = lock_original(connection, project_id, report)
         append_event(connection, command_id=original["command_id"], project_id=project_id,
             aggregate_kind="maintenance", aggregate_id=gate.maintenance_id, aggregate_version=state.version + 1,
-            event_type="maintenance.rechecked", schema_version="p4-maintenance-recheck-r1",
+            event_type="maintenance.rechecked", schema_version="maintenance-recheck-r1",
             payload=RecordedRecheck(hub_incarnation=incarnation, recovery_result_digest=record.recovery_result_digest,
                 generation=state.generation))
         return response
@@ -70,13 +70,13 @@ def receive_report(connection, credential, report, incarnation):
     # 失败和结果不明也要暂停普通部署，核对结果只决定能否交还。
     append_event(connection, command_id=original["command_id"], project_id=project_id,
         aggregate_kind="maintenance", aggregate_id=gate.maintenance_id, aggregate_version=1,
-        event_id=key, event_type="maintenance.reported", schema_version="p4-maintenance-report-r1",
+        event_id=key, event_type="maintenance.reported", schema_version="maintenance-report-r1",
         payload=RecordedMaintenance(report=report, hub_incarnation=incarnation))
     return response
 
 
 def approval_command(auth, maintenance_id, request, idempotency_key):
-    intent = CommandIntent(request_schema_revision="p4-maintenance-approve-r1", caller=auth.caller,
+    intent = CommandIntent(request_schema_revision=MAINTENANCE_APPROVE_SCHEMA, caller=auth.caller,
         scope=auth.scope, target=auth.target, action=auth.action, expected_resource_revision=1)
     body = DeliveryCommandBody(target_id=maintenance_id, request=request.model_dump(mode="json", exclude_none=True))
     return CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex, idempotency_key=idempotency_key,
@@ -137,7 +137,7 @@ def _approve(connection, command, project_id, maintenance_id, request):
             digest=delivery_digest(updated)))
     append_event(connection, command_id=command.command_id, project_id=project_id,
         aggregate_kind="maintenance", aggregate_id=maintenance_id, aggregate_version=state.version + 1,
-        event_id=key + "-decision", event_type="maintenance.approved", schema_version="p4-maintenance-decision-r1",
+        event_id=key + "-decision", event_type="maintenance.approved", schema_version="maintenance-decision-r1",
         payload=decision)
     return decision
 
@@ -184,5 +184,5 @@ def receive_receipt(connection, credential, receipt, incarnation):
     append_event(connection, command_id=decision.hub_confirmation_ref.object_id, project_id=project_id,
         aggregate_kind="maintenance", aggregate_id=handback.maintenance_id, aggregate_version=state.version + 1,
         event_id=report_key(project_id, handback.maintenance_id) + "-unlocked",
-        event_type="maintenance.unlocked", schema_version="p4-maintenance-receipt-r1", payload=receipt)
+        event_type="maintenance.unlocked", schema_version="maintenance-receipt-r1", payload=receipt)
     return response

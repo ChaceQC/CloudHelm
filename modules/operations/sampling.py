@@ -29,6 +29,7 @@ from packages.contracts.operations.probes import (
 
 INTERNAL_PROBE_SOURCES = ("internal_http", "internal_tcp")
 EXTERNAL_PROBE_SOURCES = ("external_http", "external_tcp")
+POLICY_EVENT_SCHEMA = "policy-event-r1"
 
 
 def _binding_plans(connection, binding_ids: Sequence[str]) -> dict[str, str | None]:
@@ -550,7 +551,7 @@ def delete_probe_policy(
         aggregate_id=binding_id,
         aggregate_version=revision,
         event_type="probe-policy.deleted",
-        schema_version="p5-policy-event-r1",
+        schema_version=POLICY_EVENT_SCHEMA,
         payload=value,
     )
     return value

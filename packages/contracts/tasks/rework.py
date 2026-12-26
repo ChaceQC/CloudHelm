@@ -8,7 +8,7 @@ from packages.contracts.common.primitives import Contract, Digest, Identifier, R
 from packages.contracts.common.references import EngineeringRef, expect_kind
 from packages.contracts.workspaces.git import GitObjectId
 
-REWORK_SCHEMA = "p2-rework-r1"
+REWORK_SCHEMA = "rework-r1"
 
 
 class ReceiveReworkRequest(Contract):
@@ -43,7 +43,7 @@ class ResolveReworkRequest(Contract):
 
 
 class ReworkIssue(Contract):
-    schema_revision: Literal["p2-rework-r1"] = REWORK_SCHEMA
+    schema_revision: Literal["rework-r1"] = REWORK_SCHEMA
     issue_id: Identifier
     task_id: Identifier
     work_item_id: Identifier

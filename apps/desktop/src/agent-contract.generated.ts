@@ -14,7 +14,7 @@ export type ReadonlyAgentRunDetail = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "named-r5" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r2" | "p5-operations-tools-r2" | "deployment-tools-r2";
+  "tool_protocol_revision": "named-r5" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r2" | "operations-tools-r2" | "deployment-tools-r2";
   "reason_code": string | null;
   "handoff_summary"?: string | null;
   "session_id": string;
@@ -55,7 +55,7 @@ type TaskAgentRunDetail = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "named-r5" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r2" | "p5-operations-tools-r2" | "deployment-tools-r2";
+  "tool_protocol_revision": "named-r5" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r2" | "operations-tools-r2" | "deployment-tools-r2";
   "reason_code": string | null;
   "handoff_summary"?: string | null;
   "work_item_id": string;
@@ -83,7 +83,7 @@ type ActionsOverview = {
 };
 
 export type ProjectInbox = {
-  "schema_revision"?: "p1-inbox-r1";
+  "schema_revision"?: "inbox-r1";
   "project_id": string;
   "captured_at": string;
   "action_required_count": number;
@@ -403,7 +403,7 @@ type TaskAgentRunSummary = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "named-r5" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r2" | "p5-operations-tools-r2" | "deployment-tools-r2";
+  "tool_protocol_revision": "named-r5" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r2" | "operations-tools-r2" | "deployment-tools-r2";
   "reason_code": string | null;
   "handoff_summary"?: string | null;
   "work_item_id": string;

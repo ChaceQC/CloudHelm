@@ -123,7 +123,7 @@ def query_agent_run(request: Request, task_id: Identifier, run_id: Identifier, a
     responses={
         200: {
             "content": {"text/event-stream": {}},
-            "description": "p2-agent-stream-r1 finite live display SSE stream (non-authoritative)",
+            "description": "agent-stream-r1 finite live display SSE stream (non-authoritative)",
         },
     },
 )

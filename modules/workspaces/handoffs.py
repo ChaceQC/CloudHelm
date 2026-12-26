@@ -33,6 +33,7 @@ from packages.contracts.workspaces.candidates import (
 )
 from packages.contracts.workspaces.git import RegisteredGitSource, WorkspaceBinding
 from packages.contracts.workspaces.handoffs import (
+    WORKSPACE_HANDOFF_SCHEMA,
     WorkspaceHandoffRecord,
     WorkspaceHandoffRequest,
     WorkspaceHandoffResult,
@@ -83,7 +84,7 @@ class WorkspaceHandoffApplication:
             task, authorization = lock_task_access(uow, actor, task_id, "workspace.write")
             workspace = read_workspace_row(uow.connection, workspace_id, for_update=True)
             resource = task_resource(task)
-            intent = CommandIntent(request_schema_revision="p2-workspace-handoff-r1", caller=actor.principal,
+            intent = CommandIntent(request_schema_revision=WORKSPACE_HANDOFF_SCHEMA, caller=actor.principal,
                 scope=resource.scope, target=resource.target_scope, action="workspace.write",
                 expected_resource_revision=request.expected_version)
             command = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex,
@@ -102,7 +103,7 @@ class WorkspaceHandoffApplication:
             append_event(uow.connection, command_id=command.command_id, project_id=task["project_id"],
                 aggregate_kind="workspace", aggregate_id=workspace_id,
                 aggregate_version=record.takeover_spec.binding.workspace_revision,
-                event_type="workspace.handoff_requested", schema_version="p2-workspace-handoff-r1", payload=result)
+                event_type="workspace.handoff_requested", schema_version=WORKSPACE_HANDOFF_SCHEMA, payload=result)
             if self.enqueue_operation is not None:
                 spec = record.takeover_spec if request.action == "takeover" else record.return_spec
                 self.enqueue_operation(uow, "workspace-handoff-" + request.action + "-" + command.command_id,
@@ -275,7 +276,7 @@ class WorkspaceHandoffApplication:
                 record_handoff_input_invalidation(context, record.handoff_id, receipt)
             append_event(uow.connection, command_id=command.envelope.command_id, project_id=binding.project_id,
                 aggregate_kind="workspace", aggregate_id=binding.workspace_id, aggregate_version=binding.workspace_revision,
-                event_type="workspace.handoff_confirmed", schema_version="p2-workspace-handoff-r1",
+                event_type="workspace.handoff_confirmed", schema_version=WORKSPACE_HANDOFF_SCHEMA,
                 payload=_HandoffChanged(handoff_id=record.handoff_id, state=record.state,
                     record_digest=contract_digest(record), change_count=len(record.changes)))
             return record

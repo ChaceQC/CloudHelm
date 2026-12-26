@@ -1017,9 +1017,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-build-definition-r6",
+            "const": "build-definition-r6",
             "title": "Schema Revision",
-            "default": "p1-build-definition-r6"
+            "default": "build-definition-r6"
           },
           "recipes": {
             "items": {
@@ -1719,9 +1719,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p1-development-storage-ref-r1",
+            "const": "development-storage-ref-r1",
             "title": "Schema Revision",
-            "default": "p1-development-storage-ref-r1"
+            "default": "development-storage-ref-r1"
           },
           "storage_id": {
             "type": "string",
@@ -1961,11 +1961,11 @@
           "protocol_revision": {
             "type": "string",
             "enum": [
-              "p1-resources-r1",
-              "p1-resources-r2"
+              "resources-r1",
+              "resources-r2"
             ],
             "title": "Protocol Revision",
-            "default": "p1-resources-r1"
+            "default": "resources-r1"
           },
           "identity": {
             "$ref": "#/components/schemas/AllocationIdentity"
@@ -2057,9 +2057,9 @@
         "properties": {
           "schema_revision": {
             "type": "string",
-            "const": "p2-fixed-candidate-r1",
+            "const": "fixed-candidate-r1",
             "title": "Schema Revision",
-            "default": "p2-fixed-candidate-r1"
+            "default": "fixed-candidate-r1"
           },
           "candidate_id": {
             "type": "string",
@@ -2169,9 +2169,9 @@
         "properties": {
           "protocol_revision": {
             "type": "string",
-            "const": "p0-decisions-r1",
+            "const": "decisions-r1",
             "title": "Protocol Revision",
-            "default": "p0-decisions-r1"
+            "default": "decisions-r1"
           },
           "host_resource_pool_id": {
             "type": "string",
@@ -2280,9 +2280,9 @@
         "properties": {
           "protocol_revision": {
             "type": "string",
-            "const": "p0-decisions-r1",
+            "const": "decisions-r1",
             "title": "Protocol Revision",
-            "default": "p0-decisions-r1"
+            "default": "decisions-r1"
           },
           "input_set_id": {
             "type": "string",
@@ -2918,9 +2918,9 @@
         "properties": {
           "protocol_revision": {
             "type": "string",
-            "const": "p1-resources-r1",
+            "const": "resources-r1",
             "title": "Protocol Revision",
-            "default": "p1-resources-r1"
+            "default": "resources-r1"
           },
           "pool": {
             "$ref": "#/components/schemas/HostResourcePool"
@@ -3705,11 +3705,11 @@
           "protocol_revision": {
             "type": "string",
             "enum": [
-              "p1-resources-r1",
-              "p1-resources-r2"
+              "resources-r1",
+              "resources-r2"
             ],
             "title": "Protocol Revision",
-            "default": "p1-resources-r1"
+            "default": "resources-r1"
           },
           "operation_request_digest": {
             "type": "string",
@@ -3813,9 +3813,9 @@
           },
           "protocol_revision": {
             "type": "string",
-            "const": "p0-decisions-r1",
+            "const": "decisions-r1",
             "title": "Protocol Revision",
-            "default": "p0-decisions-r1"
+            "default": "decisions-r1"
           },
           "identity": {
             "$ref": "#/components/schemas/AllocationIdentity"
@@ -3952,9 +3952,9 @@
         "properties": {
           "protocol_revision": {
             "type": "string",
-            "const": "p1-runner-channel-r3",
+            "const": "runner-channel-r3",
             "title": "Protocol Revision",
-            "default": "p1-runner-channel-r3"
+            "default": "runner-channel-r3"
           },
           "executor_instance_id": {
             "type": "string",
@@ -4234,9 +4234,9 @@
         "properties": {
           "protocol_revision": {
             "type": "string",
-            "const": "p1-runner-channel-r3",
+            "const": "runner-channel-r3",
             "title": "Protocol Revision",
-            "default": "p1-runner-channel-r3"
+            "default": "runner-channel-r3"
           },
           "record": {
             "$ref": "#/components/schemas/BuildRunRecord"
@@ -4431,11 +4431,11 @@
           "protocol_revision": {
             "type": "string",
             "enum": [
-              "p1-resources-r1",
-              "p1-resources-r2"
+              "resources-r1",
+              "resources-r2"
             ],
             "title": "Protocol Revision",
-            "default": "p1-resources-r1"
+            "default": "resources-r1"
           },
           "executor_instance_id": {
             "type": "string",

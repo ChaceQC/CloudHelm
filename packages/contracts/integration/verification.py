@@ -13,7 +13,7 @@ from packages.contracts.common.references import (
     expect_kind,
 )
 
-VERIFICATION_SCHEMA = "p2-verification-r2"
+VERIFICATION_SCHEMA = "verification-r2"
 Phase = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")]
 FailureDetail = Annotated[str, Field(min_length=1, max_length=1024)]
 MAX_VERIFICATION_PHASES = 32
@@ -79,7 +79,7 @@ class FinalizeVerificationRequest(Contract):
 
 
 class VerificationReport(Contract):
-    schema_revision: Literal["p2-verification-r2"] = VERIFICATION_SCHEMA
+    schema_revision: Literal["verification-r2"] = VERIFICATION_SCHEMA
     report_id: Identifier
     project_id: Identifier
     task_id: Identifier

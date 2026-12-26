@@ -9,6 +9,7 @@ from modules.sandboxes.cleanup import SandboxOperation, release_pending
 from modules.sync.tables import event_log
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.integration.product_checks import ProductCheck
+from packages.contracts.integration.verification import VERIFICATION_SCHEMA
 
 
 def latest_final_checks(*filters):
@@ -39,7 +40,7 @@ def pending_verification_operations(connection, task_id):
         cleaning = check.stage in {"cleaning", "cleanup"} or check.state not in {"queued", "running"}
         pending.append(SandboxOperation(
             operation_ref=EngineeringRef(kind="operation", object_id=check.operation_id,
-                                         revision="p2-verification-r1", authority="integration"),
+                                         revision=VERIFICATION_SCHEMA, authority="integration"),
             owner_kind="task", owner_id=task_id, affects_completion=True,
             closure="stop_requested" if cleaning else "running",
             environment_id=check.command_id + "-environment" if check.reservation_id else None,

@@ -382,7 +382,7 @@ class RemoteApplication:
                 append_event(uow.connection, command_id=command_id, project_id=project_id,
                     aggregate_kind="deployment", aggregate_id=result.operation_id,
                     aggregate_version=next(index + 1 for index, step in enumerate(plan.value.steps) if step.step_id == result.step_id),
-                    event_type="deployment.step_observed", schema_version="p1-remote-step-r1", payload=result, event_id=key)
+                    event_type="deployment.step_observed", schema_version="remote-step-r1", payload=result, event_id=key)
             results = step_results(uow.connection, result.operation_id)
             if not closed and not cancellation and all(
                     step.step_id in results and results[step.step_id].status == "succeeded" for step in plan.value.steps):

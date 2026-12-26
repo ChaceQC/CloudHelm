@@ -7,7 +7,14 @@ from typing import Annotated, Literal
 import rfc8785
 from pydantic import AfterValidator, AwareDatetime, Field, model_validator
 
-from packages.contracts.common.primitives import Contract, Digest, Identifier, ProtocolRevision, Revision
+from packages.contracts.common.primitives import (
+    Contract,
+    Digest,
+    Identifier,
+    PROTOCOL_REVISION,
+    ProtocolRevision,
+    Revision,
+)
 
 
 def _utc(value):
@@ -64,7 +71,7 @@ def input_set_digest(refs: tuple[EngineeringRef, ...]) -> str:
 
 
 class InputSet(Contract):
-    protocol_revision: ProtocolRevision = "p0-decisions-r1"
+    protocol_revision: ProtocolRevision = PROTOCOL_REVISION
     input_set_id: Identifier
     canonicalization: Literal["rfc8785-reference-set-r1"] = "rfc8785-reference-set-r1"
     references: tuple[EngineeringRef, ...] = Field(min_length=1, max_length=128)

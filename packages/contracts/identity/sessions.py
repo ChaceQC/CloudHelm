@@ -8,7 +8,7 @@ from pydantic import Field, field_validator, model_validator
 from packages.contracts.common.primitives import Contract, Identifier, Revision
 from packages.contracts.identity.auth import Action
 
-IDENTITY_SCHEMA_REVISION = "p1-identity-r1"
+IDENTITY_SCHEMA_REVISION = "identity-r1"
 MemberRole = Literal["developer", "reviewer", "tester", "deployment_approver"]
 IdentityErrorCode = Literal[
     "authentication_required", "authentication_failed", "identity_not_current",
@@ -22,7 +22,7 @@ class IdentityErrorResponse(Contract):
 
 
 class CurrentIdentity(Contract):
-    schema_revision: Literal["p1-identity-r1"] = IDENTITY_SCHEMA_REVISION
+    schema_revision: Literal["identity-r1"] = IDENTITY_SCHEMA_REVISION
     user_id: Identifier
     display_name: str = Field(min_length=1, max_length=160)
     session_id: Identifier

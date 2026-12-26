@@ -483,7 +483,7 @@ class VerificationApplication:
             task, authorization = lock_task_access(uow, actor, task_id, "task.command")
             resource = task_resource(task)
             intent = CommandIntent(
-                request_schema_revision="p2-verification-accept-r1", caller=actor.principal,
+                request_schema_revision="verification-accept-r1", caller=actor.principal,
                 scope=resource.scope, target=resource.target_scope, action="task.command",
                 expected_resource_revision=request.expected_version,
             )

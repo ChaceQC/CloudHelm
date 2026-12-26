@@ -9,6 +9,7 @@ from packages.contracts.identity.auth import (
     request_digest,
 )
 from packages.contracts.tasks.control import (
+    TASK_CONTROL_SCHEMA,
     CancellationTarget,
     CompletionBasis,
     CurrentTaskAccess,
@@ -33,7 +34,7 @@ def run_checks() -> dict[str, bool]:
     scope = ResourceScope(project_id="project", resource_kind="task", resource_id="task")
     request = TaskControlRequest(action="complete_task", expected_control_revision=5,
                                  expected_input_validity_revision=7)
-    intent = CommandIntent(request_schema_revision="p0-task-control-r1", caller=person, scope=scope,
+    intent = CommandIntent(request_schema_revision=TASK_CONTROL_SCHEMA, caller=person, scope=scope,
                            target=scope, action="task.command", expected_resource_revision=3)
     envelope = CommandEnvelope(**intent.model_dump(), command_id="command", idempotency_key="key",
                                request_digest=request_digest(intent, request))

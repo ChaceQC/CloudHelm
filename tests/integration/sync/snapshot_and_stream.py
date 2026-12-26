@@ -24,6 +24,7 @@ from modules.sync.dispatch import dispatch_pending, stream_head
 from modules.sync.tables import dispatch_events, outbox
 from packages.contracts.identity.sessions import CreateUserRequest, DisableUserRequest, IssueSessionRequest
 from packages.contracts.projects.settings import CreateProjectRequest, RenameProjectRequest
+from packages.contracts.queries.sync import SYNC_SCHEMA
 from tests.fixtures.database import database_fixture
 
 
@@ -123,7 +124,7 @@ def main():
         print(json.dumps({"status": "failed", "category": type(error).__name__,
                           "code": str(error) if isinstance(error, AssertionError) else "sync_probe_failed"}))
         return 1
-    print(json.dumps({"method": "p1-sync-r1", "status": "passed", "started_at": started,
+    print(json.dumps({"method": SYNC_SCHEMA, "status": "passed", "started_at": started,
                       "finished_at": datetime.now(UTC).isoformat(), **result}))
     return 0
 

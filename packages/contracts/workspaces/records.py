@@ -15,7 +15,8 @@ from packages.contracts.workspaces.git import (
     WorkspaceFiles,
 )
 
-RecordRevision = Literal["p1-workspace-records-r1"]
+WORKSPACE_RECORDS_SCHEMA = "workspace-records-r1"
+RecordRevision = Literal["workspace-records-r1"]
 GitMetadata = RegisteredGitSource | WorkspaceBinding | WorkspaceFiles | CandidateSnapshot
 
 
@@ -31,7 +32,7 @@ def workspace_metadata_digest(value: GitMetadata) -> str:
 
 
 class GitSourceRecord(Contract):
-    schema_revision: RecordRevision = "p1-workspace-records-r1"
+    schema_revision: RecordRevision = WORKSPACE_RECORDS_SCHEMA
     source: RegisteredGitSource
     source_digest: Digest
     registered_by_command_id: Identifier
@@ -46,7 +47,7 @@ class GitSourceRecord(Contract):
 
 
 class WorkspaceRecord(Contract):
-    schema_revision: RecordRevision = "p1-workspace-records-r1"
+    schema_revision: RecordRevision = WORKSPACE_RECORDS_SCHEMA
     binding: WorkspaceBinding
     binding_digest: Digest
     files: WorkspaceFiles | None = None
@@ -75,7 +76,7 @@ class WorkspaceRecord(Contract):
 
 
 class PhysicalCandidateRecord(Contract):
-    schema_revision: RecordRevision = "p1-workspace-records-r1"
+    schema_revision: RecordRevision = WORKSPACE_RECORDS_SCHEMA
     snapshot: CandidateSnapshot
     snapshot_digest: Digest
     created_by_command_id: Identifier

@@ -110,7 +110,7 @@ def _persist_source_intent(
     append_event(
         uow.connection, command_id=envelope.command_id, project_id=project_id,
         aggregate_kind="project", aggregate_id=project_id, aggregate_version=revision,
-        event_type="project.source_import_accepted", schema_version="p1-source-import-event-r1", payload=result,
+        event_type="project.source_import_accepted", schema_version="source-import-event-r1", payload=result,
     )
     return result
 

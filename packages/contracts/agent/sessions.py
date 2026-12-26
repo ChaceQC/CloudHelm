@@ -406,7 +406,10 @@ class AgentRunEventPayload(Contract):
         return self
 
 
-AGENT_RUN_STREAM_SCHEMA_REVISION = "p2-agent-stream-r1"
+TASK_AGENT_EVENT_SCHEMA = "task-agent-event-r1"
+AGENT_RUN_EVENT_SCHEMA = "agent-run-event-r1"
+AGENT_SESSION_EVENT_SCHEMA = "agent-session-event-r1"
+AGENT_RUN_STREAM_SCHEMA_REVISION = "agent-stream-r1"
 
 AgentRunStreamChunkKind = Literal[
     "request_started",
@@ -422,7 +425,7 @@ AgentRunStreamChunkKind = Literal[
 class AgentRunStreamChunk(Contract):
     """Bounded, redacted ephemeral display chunk from an Agent Run SSE stream (non-authoritative)."""
 
-    schema_revision: Literal["p2-agent-stream-r1"] = AGENT_RUN_STREAM_SCHEMA_REVISION
+    schema_revision: Literal["agent-stream-r1"] = AGENT_RUN_STREAM_SCHEMA_REVISION
     run_id: Identifier
     seq: int = Field(strict=True, ge=1, le=4096)
     kind: AgentRunStreamChunkKind
@@ -448,7 +451,7 @@ class AgentRunStreamChunk(Contract):
 class AgentRunStreamStatus(Contract):
     """Live state heartbeat or terminal close frame on the Agent Run display SSE stream."""
 
-    schema_revision: Literal["p2-agent-stream-r1"] = AGENT_RUN_STREAM_SCHEMA_REVISION
+    schema_revision: Literal["agent-stream-r1"] = AGENT_RUN_STREAM_SCHEMA_REVISION
     run_id: Identifier
     state: Literal["queued", "running", "succeeded", "failed", "interrupted"]
     request_count: int = Field(strict=True, ge=0)

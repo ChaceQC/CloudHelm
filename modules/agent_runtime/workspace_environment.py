@@ -23,6 +23,10 @@ from packages.contracts.agent.workspace_ops import (
     WorkspacePrepareEnvironment,
 )
 from packages.contracts.common.references import EngineeringRef
+from packages.contracts.sandboxes.development import (
+    WORKSPACE_DEVELOPMENT_OPERATION_SCHEMA,
+    workspace_development_request_schema,
+)
 from packages.contracts.sandboxes.development_requests import (
     DisposeWorkspaceDevelopmentRequest,
     PrepareWorkspaceDevelopmentRequest,
@@ -38,7 +42,7 @@ def _development_receipt(result):
     if result.outcome != "accepted":
         return {"status": "rejected", "code": result.code}
     reference = EngineeringRef(kind="operation", object_id=result.operation_id,
-        revision="p1-workspace-development-operation-r1", authority="workspace-development",
+        revision=WORKSPACE_DEVELOPMENT_OPERATION_SCHEMA, authority="workspace-development",
         digest=result.request_digest, digest_algorithm="sha256")
     return AcceptedReceipt(operation_id=result.operation_id, request_digest=result.request_digest,
         query_ref=reference, wait_ref=reference).model_dump(mode="json")
@@ -70,7 +74,7 @@ class WorkspaceEnvironmentGateway:
                 if previous_id is not None:
                     previous = get_by_id(uow.connection, previous_id)
                     if (previous.envelope.idempotency_key != key
-                            or previous.envelope.request_schema_revision != "p1-workspace-development-" + action + "-r1"):
+                            or previous.envelope.request_schema_revision != workspace_development_request_schema(action)):
                         raise TaskBoundaryError("agent_tool_call_identity_conflict")
                     result = WorkspaceDevelopmentCommandResult.model_validate(previous.result)
                     if (result.action != action or result.task_id != task["task_id"]

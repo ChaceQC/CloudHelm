@@ -31,7 +31,7 @@ def archive_closeout_scope(plan) -> ArchiveCloseoutScope | None:
 
 
 class RemoteCloseoutReceipt(Contract):
-    schema_revision: Literal["p1-archive-closeout-r2"] = "p1-archive-closeout-r2"
+    schema_revision: Literal["archive-closeout-r2"] = "archive-closeout-r2"
     scope: ArchiveCloseoutScope
     operation_id: Identifier
     plan_digest: Digest

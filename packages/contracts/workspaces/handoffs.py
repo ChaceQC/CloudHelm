@@ -11,6 +11,9 @@ from packages.contracts.workspaces.candidates import CandidateFreezeReceipt, Can
 from packages.contracts.workspaces.git import CandidateSnapshot, WorkspaceBinding, WorkspaceChange, WorkspaceFile
 from packages.contracts.workspaces.requests import MAX_UPLOAD_BYTES, WorkspaceVersionGuard
 
+WORKSPACE_HANDOFF_SCHEMA = "workspace-handoff-r1"
+WORKSPACE_HANDOFF_INPUT_SCHEMA = "workspace-handoff-input-r1"
+
 
 class WorkspaceEditorRequest(Contract):
     path: WritablePath | None = None

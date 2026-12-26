@@ -187,6 +187,9 @@ def source_binding_in_use(
     return connection.scalar(select(merge_queue.c.entry_id).where(*filters).limit(1)) is not None
 
 
+SOURCE_REGISTRATION_EVENT_SCHEMA = "source-registration-event-r1"
+
+
 def read_source_registration(connection, row) -> SourceImportRegistration | None:
     """Read an immutable registration fact; this is not a live storage health check."""
     payload = read_source_registration_event(connection, row)
@@ -206,7 +209,7 @@ def read_source_registration_event(connection, row) -> _SourceImportedEvent | No
         if not all((event["command_id"] == row["command_id"], event["project_id"] == row["project_id"],
                     event["aggregate_kind"] == "project_source", event["aggregate_id"] == row["source_id"],
                     event["aggregate_version"] >= 1, event["event_type"] == "project.source_registered",
-                    event["schema_version"] == "p1-source-registration-event-r1",
+                    event["schema_version"] == SOURCE_REGISTRATION_EVENT_SCHEMA,
                     registration.operation_id == row["operation_id"],
                     payload.receipt.request_digest == row["request_digest"])):
             raise ValueError
@@ -334,7 +337,7 @@ def register_published_import(
     append_event(
         uow.connection, command_id=row["command_id"], project_id=row["project_id"],
         aggregate_kind="project_source", aggregate_id=row["source_id"], aggregate_version=aggregate_version,
-        event_type="project.source_registered", schema_version="p1-source-registration-event-r1",
+        event_type="project.source_registered", schema_version=SOURCE_REGISTRATION_EVENT_SCHEMA,
         event_id=_event_id(row["command_id"]),
         payload=_SourceImportedEvent(registration=registration, receipt=receipt),
     )

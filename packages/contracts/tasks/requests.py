@@ -11,7 +11,8 @@ from packages.contracts.projects.settings import CollaborationMode
 from packages.contracts.projects.sources import normalize_target_branch
 from packages.contracts.tasks.facts import WritableGlob
 
-TASK_API_SCHEMA_REVISION = "p1-task-api-r1"
+TASK_CREATE_SCHEMA = "task-create-r1"
+TASK_EVENT_SCHEMA = "task-event-r1"
 PublicTitle = Annotated[str, Field(min_length=1, max_length=160)]
 PublicGoal = Annotated[str, Field(min_length=1, max_length=4096)]
 BudgetAmount = Annotated[

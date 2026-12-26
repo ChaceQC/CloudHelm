@@ -12,7 +12,7 @@ from packages.contracts.tasks.control import OperationClosureFact
 from packages.contracts.tasks.work_items import WorkItemRunHandoff
 from packages.contracts.workspaces.candidates import candidate_freeze_digest
 from packages.contracts.workspaces.git import WorkspaceBinding
-from packages.contracts.workspaces.handoffs import WorkspaceHandoffRecord
+from packages.contracts.workspaces.handoffs import WORKSPACE_HANDOFF_SCHEMA, WorkspaceHandoffRecord
 
 
 def read_handoff(connection, handoff_id):
@@ -66,7 +66,7 @@ def pending_handoffs(connection, task_id):
         record = WorkspaceHandoffRecord.model_validate(raw)
         spec = record.return_spec or record.takeover_spec
         result.append(OperationClosureFact(operation_ref=EngineeringRef(
-            kind="operation", object_id=record.handoff_id, revision="p2-workspace-handoff-r1",
+            kind="operation", object_id=record.handoff_id, revision=WORKSPACE_HANDOFF_SCHEMA,
             authority="workspaces", digest=candidate_freeze_digest(spec), digest_algorithm="sha256"),
             owner_kind="task", owner_id=task_id, affects_completion=True, closure="unknown"))
     return tuple(result)

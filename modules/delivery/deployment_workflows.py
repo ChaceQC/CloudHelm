@@ -42,7 +42,7 @@ def _stage(operation_id: str):
         result = DeploymentStagedEvent(operation_id=operation_id, plan_id=row["plan_id"], blocking_code=code)
         append_event(uow.connection, command_id=row["command_id"], project_id=row["project_id"],
             aggregate_kind="deployment", aggregate_id=operation_id, aggregate_version=1, event_id=event_id,
-            event_type="deployment.staged", schema_version="p1-deployment-staged-r1", payload=result)
+            event_type="deployment.staged", schema_version="deployment-staged-r1", payload=result)
         return result.model_dump(mode="json")
 
 

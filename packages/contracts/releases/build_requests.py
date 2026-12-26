@@ -17,8 +17,8 @@ from packages.contracts.projects.descriptor import (
 from packages.contracts.releases.migrations import MigrationRevision, is_revision_script, order_migration_chain
 from packages.contracts.workspaces.git import content_digest, workspace_path
 
-BUILD_REQUEST_SCHEMA = "p1-build-request-r1"
-BUILD_DEFINITION_SCHEMA = "p1-build-definition-r6"
+BUILD_REQUEST_SCHEMA = "build-request-r1"
+BUILD_DEFINITION_SCHEMA = "build-definition-r6"
 BuildArtifactRole = ServiceKey
 BuildPlatform = Literal["linux/amd64", "linux/arm64"]
 BuildNetworkMode = Literal["online_cached", "strict_offline"]
@@ -38,7 +38,7 @@ class BuildFileInput(Contract):
 
 
 class BuildDefinition(Contract):
-    schema_revision: Literal["p1-build-definition-r6"] = BUILD_DEFINITION_SCHEMA
+    schema_revision: Literal["build-definition-r6"] = BUILD_DEFINITION_SCHEMA
     recipes: tuple[BuildFileInput, ...] = Field(default=(), max_length=16)
     locks: tuple[BuildFileInput, ...] = Field(default=(), max_length=32)
     toolchain_refs: tuple[EngineeringRef, ...] = Field(default=(), max_length=8)

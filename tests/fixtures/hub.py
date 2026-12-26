@@ -20,7 +20,7 @@ from tests.fixtures.database import database_fixture
 from tests.fixtures.target import register_target_pool
 
 ROOT = Path(__file__).resolve().parents[2]
-PROJECT = "p4-notes"
+PROJECT = "reference-notes"
 
 
 def guard(view):

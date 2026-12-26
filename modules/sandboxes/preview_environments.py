@@ -589,7 +589,7 @@ class PreviewEnvironmentApplication:
         self._enqueue(uow, record, context.envelope.command_id, "prepare", payload)
         append_event(uow.connection, command_id=context.envelope.command_id, project_id=record.project_id,
                      aggregate_kind="preview", aggregate_id=environment_id, aggregate_version=1,
-                     event_type="preview.requested", schema_version="p2-preview-r1", payload=record)
+                     event_type="preview.requested", schema_version="preview-r1", payload=record)
         return record
 
     def prepare_human(self, uow, context, session):
@@ -600,7 +600,7 @@ class PreviewEnvironmentApplication:
     def start(self, actor, task_id, request, *, idempotency_key, development=False):
         with UnitOfWork(self.engine) as uow:
             task, authorization = lock_task_access(uow, actor, task_id, "task.command")
-            intent = CommandIntent(request_schema_revision="p2-preview-r1", caller=actor.principal,
+            intent = CommandIntent(request_schema_revision="preview-r1", caller=actor.principal,
                 scope=task_resource(task).scope, target=task_resource(task).target_scope,
                 action="task.command", expected_resource_revision=request.expected_version)
             envelope = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex,
@@ -735,7 +735,7 @@ class PreviewEnvironmentApplication:
             task, authorization = lock_task_access(uow, actor, initial.task_id, "operation.stop")
             record = _environment(uow.connection, environment_id, lock=True)
             resource = task_resource(task)
-            intent = CommandIntent(request_schema_revision="p2-preview-stop-r1", caller=actor.principal,
+            intent = CommandIntent(request_schema_revision="preview-stop-r1", caller=actor.principal,
                 scope=resource.scope, target=resource.target_scope, action="operation.stop",
                 expected_resource_revision=request.expected_version)
             envelope = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex,
@@ -894,7 +894,7 @@ class PreviewEnvironmentApplication:
                       operation_id="preview-stop-" + hashlib.sha256(record.environment_id.encode()).hexdigest()[:32])
         append_event(uow.connection, command_id=command_id, project_id=record.project_id,
             aggregate_kind="preview", aggregate_id=record.environment_id, aggregate_version=record.revision,
-            event_type="preview.stop_requested", schema_version="p2-preview-r1", payload=self.view(uow, record))
+            event_type="preview.stop_requested", schema_version="preview-r1", payload=self.view(uow, record))
 
     def can_renew(self, uow, session):
         record = uow.connection.scalar(select(preview_environments.c.record_json).where(

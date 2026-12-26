@@ -12,7 +12,7 @@ from pydantic import Field, field_validator, model_validator
 from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.workspaces.git import workspace_path
 
-DESCRIPTOR_SCHEMA_REVISION = "p2-project-descriptor-r2"
+DESCRIPTOR_SCHEMA_REVISION = "project-descriptor-r2"
 DESCRIPTOR_FILENAME = "cloudhelm.project.json"
 MAX_DESCRIPTOR_BYTES = 32 * 1024
 
@@ -519,7 +519,7 @@ class ProjectBackupConfig(Contract):
 class ProjectDescriptor(Contract):
     """通用项目描述符，声明服务、开发环境、预览、验收、迁移、备份与可写范围。"""
 
-    schema_revision: Literal["p2-project-descriptor-r2"] = DESCRIPTOR_SCHEMA_REVISION
+    schema_revision: Literal["project-descriptor-r2"] = DESCRIPTOR_SCHEMA_REVISION
     project_kind: Identifier = "generic-web"
     compose_path: str = "compose.yaml"
     entry_service: ServiceKey | None = None
@@ -672,8 +672,8 @@ def diagnose_project_descriptor_bytes(raw: bytes) -> list[dict[str, str]]:
 
 
 PROJECT_DESCRIPTOR_SCHEMA_HINT = (
-    "ProjectDescriptor (p2-project-descriptor-r2) fields: "
-    "schema_revision='p2-project-descriptor-r2', project_kind, compose_path, entry_service?, "
+    "ProjectDescriptor (project-descriptor-r2) fields: "
+    "schema_revision='project-descriptor-r2', project_kind, compose_path, entry_service?, "
     "services{<name>:{build?{context,dockerfile,target?,args?},image?,ports[],healthcheck{kind('http'|'tcp'|'exec'|'none'),path?,port?,status_min?,status_max?,command?},depends_on[],volumes[],environment{},secrets[],config_files[]}}, "
     "dev_environment?{image?,dockerfile?,setup_commands[][],start_services[],test_commands[{id,command[],working_dir,service?,timeout_seconds}],lint_commands[],build_commands[],http_probe_services[{service,host,port,allowed_methods}],sandbox_exec_enabled,allowed_executables[]}, "
     "preview{mode('web_http'|'api_http'|'none'),entry_service?,container_port?,health_path?,docs_path?,entries?[],resources?{},default_resources?,env_binding_id?,parameters?{},seed_command?}, "

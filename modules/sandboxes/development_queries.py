@@ -29,10 +29,12 @@ from packages.contracts.sandboxes.development import (
     ResetWorkspaceDevelopmentData,
     ResumeWorkspaceDevelopmentEnvironment,
     SuspendWorkspaceDevelopmentEnvironment,
+    WORKSPACE_DEVELOPMENT_OPERATION_SCHEMA,
     WorkspaceDevelopmentEnvironmentObservation,
     WorkspaceDevelopmentEnvironmentOperationIntent,
     WorkspaceDevelopmentEnvironmentSpec,
     workspace_development_operation_digest,
+    workspace_development_request_schema,
 )
 from packages.contracts.sandboxes.development_requests import (
     DisposeWorkspaceDevelopmentRequest,
@@ -50,7 +52,7 @@ from packages.contracts.tasks.control import OperationClosureFact
 from packages.contracts.workspaces.git import WorkspaceBinding
 from packages.contracts.workspaces.records import workspace_metadata_digest
 
-DEVELOPMENT_OPERATION_SCHEMA = "p1-workspace-development-operation-r1"
+DEVELOPMENT_OPERATION_SCHEMA = WORKSPACE_DEVELOPMENT_OPERATION_SCHEMA
 DEVELOPMENT_OPERATION_EVENT = "workspace.development_operation_accepted"
 DEVELOPMENT_OPERATION_EVENT_PREFIX = "workspace-development-intent-"
 DEVELOPMENT_OPERATION_ACTION = "workspace.write"
@@ -191,7 +193,7 @@ def read_development_operation_record(connection: Connection, operation_id: str)
             result.version == client_request.expected_version + 1,
             result.control_revision == client_request.expected_control_revision,
             result.input_validity_revision == client_request.expected_input_validity_revision,
-            envelope.request_schema_revision == "p1-workspace-development-" + row["action"] + "-r1",
+            envelope.request_schema_revision == workspace_development_request_schema(row["action"]),
             envelope.expected_resource_revision == client_request.expected_version,
             envelope.request_digest == row["command_request_digest"] == development_command_digest(
                 envelope, client_request, workspace_id=row["workspace_id"],

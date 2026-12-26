@@ -9,6 +9,7 @@ from database.uow import UnitOfWork
 from modules.identity.errors import IdentityError
 from modules.identity.tables import audit_records
 from packages.contracts.identity.auth import AuthorizationEnvelope, Principal, ResourceScope
+from packages.contracts.tasks.requests import TASK_CREATE_SCHEMA
 
 
 _HTTP_PROOF = object()
@@ -157,7 +158,7 @@ def actor_for_command(
     scope, target = envelope.scope, envelope.target
     if created_task_id is not None:
         # 创建时按项目去重，绑定输入和启动只能使用这条命令实际创建的任务。
-        if (envelope.request_schema_revision != "p1-task-create-r1" or envelope.action != "task.command"
+        if (envelope.request_schema_revision != TASK_CREATE_SCHEMA or envelope.action != "task.command"
                 or command.status_code != 201 or command.result.get("task_id") != created_task_id):
             raise IdentityError("authorization_binding_mismatch")
         scope = target = ResourceScope(project_id=scope.project_id, resource_kind="task", resource_id=created_task_id)

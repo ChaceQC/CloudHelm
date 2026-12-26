@@ -378,7 +378,7 @@ def begin_deployment(context, plan_id, digest):
         aggregate_id=approval.operation_id,
         aggregate_version=revision,
         event_type="deployment.execution_registered",
-        schema_version="p1-deployment-event-r1",
+        schema_version="deployment-event-r1",
         payload=DeploymentRegisteredEvent(plan_id=plan_id, plan_digest=digest, environment_revision=revision),
     )
     return revision

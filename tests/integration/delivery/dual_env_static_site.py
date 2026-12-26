@@ -21,7 +21,7 @@ from packages.contracts.deployments.preauthorization import SetEnvironmentAuthor
 from packages.contracts.nodes.remote_channel import RemoteObservationRequest, RemotePoll
 from tests.integration.delivery.deployment_authorization import SITE_QUOTA, _plans, _project, _worker
 from tests.fixtures.task_project import PROJECT
-from tests.e2e import universal_compose_release as phase3
+from tests.e2e import universal_compose_release as compose_release
 from tests.fixtures.hub import isolated_hub, services
 
 
@@ -54,19 +54,19 @@ def _run_node(root, remote, staging, images, tags):
     deployment = received.deployment
     resources = SimpleNamespace(mount=root, parent="", verify=lambda req: {"available_bytes": req.disk_bytes},
                                 authorize_network=lambda network, namespace: None)
-    docker = phase3.remote_docker.Docker(root / "docker")
+    docker = compose_release.remote_docker.Docker(root / "docker")
     with ExitStack() as stack:
-        ledger = stack.enter_context(closing(phase3.remote_ledger.Ledger(
+        ledger = stack.enter_context(closing(compose_release.remote_ledger.Ledger(
             root / "state", target.installation_id, initialize=True,
         )))
-        backend = phase3.remote_backend.Backend(ledger, docker, resources, channel)
+        backend = compose_release.remote_backend.Backend(ledger, docker, resources, channel)
         agent = import_module("services.remote-agent.runtime").Agent(ledger, channel, ExecutorClock(), backend, target)
         stack.callback(backend.loopback.close)
         backend.sync_hub_time(remote.bindings(credential, poll).hub_time)
 
         def load_site(*args, **kwargs):
             # 镜像已在本机构建，省去归档传输。后续步骤仍会核对加载的镜像 ID。
-            phase3._tag_local_images_for_plan(deployment, images, tags)
+            compose_release._tag_local_images_for_plan(deployment, images, tags)
             return {"status": "succeeded", "image": images["site"][1]}
 
         with patch.object(backend, "_artifacts", load_site):
@@ -115,7 +115,7 @@ def main():
                     assert remote.poll(SecretStr(token), poll).status == "idle"
                     print("同一版本在另一环境仍待审批，节点没有领到操作。")
         finally:
-            print("本次清理", phase3._cleanup_docker_resources(namespaces, tags))
+            print("本次清理", compose_release._cleanup_docker_resources(namespaces, tags))
 
 
 if __name__ == "__main__":

@@ -29,6 +29,8 @@ from packages.contracts.identity.auth import ResourceScope
 from packages.contracts.tasks.control import OperationClosureFact
 from packages.contracts.tasks.facts import ResourcePolicyMetadata
 from packages.contracts.workspaces.git import (
+    WORKSPACE_FILE_OPERATION_SCHEMA,
+    WORKSPACE_OPERATION_SCHEMA,
     RegisteredGitSource,
     WorkspaceBinding,
     WorkspaceMutationSpec,
@@ -37,8 +39,8 @@ from packages.contracts.workspaces.git import (
 from packages.contracts.workspaces.records import workspace_metadata_digest
 from packages.contracts.workspaces.requests import WorkspaceCommandResult, WorkspaceRequest
 
-OPERATION_SCHEMA = "p1-workspace-operation-event-r2"
-REQUEST_SCHEMAS = {kind: "p1-workspace-" + kind + "-r1" for kind in ("create", "materialize", "mutate", "candidate")}
+OPERATION_SCHEMA = "workspace-operation-event-r2"
+REQUEST_SCHEMAS = {kind: "workspace-" + kind + "-r1" for kind in ("create", "materialize", "mutate", "candidate")}
 
 
 class WorkspaceError(TaskBoundaryError):
@@ -109,7 +111,7 @@ def operation_request_digest(intent):
 
         return candidate_freeze_digest(candidate_spec(intent))
     payload = {
-        "schema_revision": "p1-workspace-file-operation-r1", "binding": result.binding.model_dump(mode="json"),
+        "schema_revision": WORKSPACE_FILE_OPERATION_SCHEMA, "binding": result.binding.model_dump(mode="json"),
         "materialization_operation_id": intent.materialization_operation_id, "action": request.action,
         "path": request.path, "expected_manifest_digest": request.expected_manifest_digest,
         "expected_file": request.expected_file.model_dump() if request.expected_file else None,
@@ -314,7 +316,7 @@ def pending_workspace_operations(connection, task_id):
             if len(pending) == 128:
                 raise WorkspaceError("workspace_operation_scope_too_large")
             reference = EngineeringRef(
-                kind="operation", object_id=intent.result.operation_id, revision="p1-workspace-operation-r1",
+                kind="operation", object_id=intent.result.operation_id, revision=WORKSPACE_OPERATION_SCHEMA,
                 authority="workspaces", digest=intent.result.request_digest, digest_algorithm="sha256",
             )
             pending.append(OperationClosureFact(operation_ref=reference, owner_kind="task", owner_id=task_id,

@@ -86,7 +86,7 @@ def _prebuild_rework_details(reason: str, check) -> tuple[str, list[str]]:
         f"失败原因码：{reason}（合并尝试 {check.request.attempt_id}）",
     ]
     details.extend([
-        "CloudHelm 合并前构建要求仓库根目录具备有效的 cloudhelm.project.json（schema_revision 为 p2-project-descriptor-r2）、compose.yaml 和对应 Dockerfile。",
+        "CloudHelm 合并前构建要求仓库根目录具备有效的 cloudhelm.project.json（schema_revision 为 project-descriptor-r2）、compose.yaml 和对应 Dockerfile。",
         "请先调用 compose.validate（allow_build=true）获取完整 schema_hint 并校验配置；如果是多 Agent 分工任务，可先用 peer.diff 查看其他工作项产出文件，确保 Dockerfile 在集成合并后的完整源码目录中能直接构建成功（纯静态前端可用 nginx 等轻量镜像托管），不要改动其他工作项拥有的文件。",
         "确认 compose.validate 返回 valid=true 后，重新冻结并提交候选版本。",
     ])

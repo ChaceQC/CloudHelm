@@ -18,7 +18,7 @@ from modules.operations.repair_tables import incident_repairs
 from modules.operations.tables import incidents
 from modules.sync.events import append_event
 from packages.contracts.agent.runtime import ReadonlyRuntimeInput, RuntimeStartRequest
-from packages.contracts.agent.sessions import AgentRunEventPayload
+from packages.contracts.agent.sessions import AGENT_RUN_EVENT_SCHEMA, AgentRunEventPayload
 from .billing import minimum_reservation, model_request_cost
 from .billing_totals import readonly_totals
 from .context import ContextReadSpec, check_context_binding_in_uow
@@ -221,7 +221,7 @@ class RuntimeAdmission:
             append_event(uow.connection, command_id=run["source_command_id"], project_id=owner["project_id"],
                 aggregate_kind="agent_run", aggregate_id=self.run_id, aggregate_version=1 + next_count,
                 event_id="agent-run-req-" + record_id, event_type="agent_run.model_request_admitted",
-                schema_version="p2-agent-run-event-r1", payload=AgentRunEventPayload(
+                schema_version=AGENT_RUN_EVENT_SCHEMA, payload=AgentRunEventPayload(
                     run_id=self.run_id, session_id=request.runtime_input.session_id,
                     **request.owner_ids, state="running"))
         return record_id
@@ -264,7 +264,7 @@ class RuntimeAdmission:
                 append_event(uow.connection, command_id=run["source_command_id"], project_id=owner["project_id"],
                     aggregate_kind="agent_run", aggregate_id=self.run_id, aggregate_version=1,
                     event_id="agent-run-started-" + self.run_id, event_type="agent_run.started",
-                    schema_version="p2-agent-run-event-r1", payload=AgentRunEventPayload(
+                    schema_version=AGENT_RUN_EVENT_SCHEMA, payload=AgentRunEventPayload(
                         run_id=self.run_id, session_id=session["session_id"],
                         **request.owner_ids, state="running"))
             if isinstance(request.runtime_input, ReadonlyRuntimeInput):

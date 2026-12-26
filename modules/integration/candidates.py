@@ -255,7 +255,7 @@ class FixedCandidateApplication:
             manage_auth = authorize_current(uow, actor, resource, "project.manage")
             archive_auth = authorize_current(uow, actor, resource, "fact.archive")
             intent = CommandIntent(
-                request_schema_revision="p2-verification-env-register-r1", caller=actor.principal,
+                request_schema_revision="verification-env-register-r1", caller=actor.principal,
                 scope=resource.scope, target=resource.target_scope, action="fact.archive",
                 expected_resource_revision=archive_auth.envelope.resource_revision,
             )

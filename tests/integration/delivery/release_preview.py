@@ -21,7 +21,7 @@ from modules.sandboxes.preview_environments import PreviewEnvironmentApplication
 from modules.sandboxes.preview_profiles import describe_preview_profile
 from modules.sync.tables import event_log
 from modules.workflow.engineering_enqueuers import preview_environment_enqueuer
-from packages.contracts.execution.protocol import ExecutorReceipt
+from packages.contracts.execution.protocol import LIFECYCLE_PROTOCOL, ExecutorReceipt
 from packages.contracts.integration.human_tests import StartHumanTestRequest
 from packages.contracts.integration.verification import VerificationReport
 from packages.contracts.sandboxes.preview_policy import PreviewProxyIdentity
@@ -47,7 +47,7 @@ def validation_runner(fixture, hub):
 
         def accept(self, request, *, backend):
             self.request = request
-            receipts[request.identity.reservation_id] = ExecutorReceipt(protocol_revision="p1-resources-r2",
+            receipts[request.identity.reservation_id] = ExecutorReceipt(protocol_revision=LIFECYCLE_PROTOCOL,
                 identity=request.identity, request_digest=request.request_digest, sequence=1, state="accepted")
 
         def start(self, key, check):

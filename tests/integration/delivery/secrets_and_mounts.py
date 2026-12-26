@@ -117,7 +117,7 @@ configs:
       [app]
       mode=production
 x-cloudhelm:
-  contract: cloudhelm.p1.compose-r3
+  contract: cloudhelm.compose-r3
   parameters:
     LOG_LEVEL:
       services: [api]
@@ -155,7 +155,7 @@ x-cloudhelm:
 
     # 缺少 kind 或使用 compose-r1/r2 必须拒绝
     for bad_source, expected_code in (
-        (api_compose.replace("cloudhelm.p1.compose-r3", "cloudhelm.p1.compose-r2"), "compose_contract_revision_required"),
+        (api_compose.replace("cloudhelm.compose-r3", "cloudhelm.compose-r2"), "compose_contract_revision_required"),
         (api_compose.replace("      kind: env\n", ""), "secret_slot_kind_required"),
         (api_compose.replace("/etc/app/config.json", "/etc/app/certs/tls.pem"), "duplicate_mount_target"),
     ):
@@ -352,7 +352,7 @@ configs:
   nginx_conf:
     content: "worker_processes 1;\\n"
 x-cloudhelm:
-  contract: cloudhelm.p1.compose-r3
+  contract: cloudhelm.compose-r3
   parameters:
     LOG_LEVEL:
       services: [api]
@@ -461,8 +461,9 @@ x-cloudhelm:
                 ),
             )
             http = TestClient(app)
-            hdr = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r31"}
-            out_hdr = {"Authorization": f"Bearer {outsider_token}", "X-CloudHelm-Api-Schema": "p1-hub-api-r31"}
+            api_schema = import_module("services.hub-api.contracts").API_SCHEMA_REVISION
+            hdr = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": api_schema}
+            out_hdr = {"Authorization": f"Bearer {outsider_token}", "X-CloudHelm-Api-Schema": api_schema}
 
             # C3: 未配置 CLOUDHELM_DELIVERY_SECRET_KEY_FILE（即便配了 MODEL 密钥）必须报 delivery_secret_key_unconfigured
             r_unconf = http.post(

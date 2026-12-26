@@ -136,7 +136,7 @@ def _accept(context, request):
                      operation_id=operation_id, request_digest=physical_digest, build_input_digest=digest)
     append_event(connection, command_id=context.envelope.command_id, project_id=task["project_id"],
                  aggregate_kind="build", aggregate_id=build_run_id, aggregate_version=1,
-                 event_type="build.request_accepted", schema_version="p1-build-request-event-r1", payload=result)
+                 event_type="build.request_accepted", schema_version="build-request-event-r1", payload=result)
     return result
 
 

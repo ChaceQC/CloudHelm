@@ -22,8 +22,8 @@ from packages.contracts.execution.resources import (
 from packages.contracts.execution.storage import DevelopmentStorageRef
 from packages.contracts.releases.build_requests import BuildPlatform
 
-PROTOCOL = "p1-resources-r1"
-LIFECYCLE_PROTOCOL = "p1-resources-r2"
+PROTOCOL = "resources-r1"
+LIFECYCLE_PROTOCOL = "resources-r2"
 BACKEND = "linux-systemd-docker-scratch-r1"
 DEVELOPMENT_BACKEND = "linux-systemd-docker-development-r1"
 STORAGE_BACKEND = "linux-development-storage-r1"

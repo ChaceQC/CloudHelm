@@ -432,7 +432,7 @@ export function useHub() {
       const sentAt = performance.now();
       const next = await read<Snapshot>(generation, objectPath(id, "snapshot", "").replace(/\/$/, ""));
       if (!applies()) return;
-      if (next.schema_revision !== "p1-sync-r1" || next.project.project_id !== id) {
+      if (next.schema_revision !== "sync-r1" || next.project.project_id !== id) {
         clearScope();
         setConnection("incompatible");
         return;
@@ -550,7 +550,7 @@ export function useHub() {
     if (!value || notice.subscription_id !== value.subscriptionId || !generation) return;
     if (notice.kind === "batch") {
       const batch = notice.data;
-      if (!batch || batch.schema_revision !== "p1-sync-r1" || batch.stream_id !== value.streamId
+      if (!batch || batch.schema_revision !== "sync-r1" || batch.stream_id !== value.streamId
           || !Number.isSafeInteger(batch.cursor) || batch.cursor < value.consumedCursor
           || !Array.isArray(batch.events) || batch.events.length > 32 || batch.events.some((e, i) =>
             e.project_id !== value.projectId || e.cursor !== value.consumedCursor + i + 1
@@ -585,14 +585,14 @@ export function useHub() {
           needsSnapshot = true;
           return true;
         }
-        const queued = event.event_type === "task.agent_run_queued" && event.schema_version === "p2-task-agent-event-r1";
+        const queued = event.event_type === "task.agent_run_queued" && event.schema_version === "task-agent-event-r1";
         const sessionDeleted = event.event_type === "task.agent_session_deleted"
-          && event.schema_version === "p2-agent-session-event-r1";
+          && event.schema_version === "agent-session-event-r1";
         const task = value.taskChanges.get(id);
-        if (event.aggregate_kind === "task" && task && (queued || sessionDeleted || event.schema_version === "p1-task-event-r1"
-            || event.schema_version === "p2-work-item-accepted-event-r1"
-            || event.schema_version === "p2-workspace-handoff-input-r1"
-            || (event.schema_version === "p2-verification-r1" && event.event_type === "verification.accepted"))) {
+        if (event.aggregate_kind === "task" && task && (queued || sessionDeleted || event.schema_version === "task-event-r1"
+            || event.schema_version === "work-item-accepted-event-r1"
+            || event.schema_version === "workspace-handoff-input-r1"
+            || (event.schema_version === "verification-r2" && event.event_type === "verification.accepted"))) {
           if (queued || sessionDeleted || event.aggregate_version > task.version) {
             const change = { cursor: event.cursor, version: Math.max(task.version, event.aggregate_version) };
             value.taskChanges.set(id, change);

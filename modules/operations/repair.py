@@ -56,7 +56,7 @@ def _begin(uow, actor, project_id, incident_id, body, key):
     db = uow.connection
     context = delivery_context(uow, actor, project_id, "incident.request")
     auth = context.authorization.envelope
-    intent = CommandIntent(request_schema_revision="p5-incident-repair-r1", caller=actor.principal,
+    intent = CommandIntent(request_schema_revision="incident-repair-r1", caller=actor.principal,
         scope=auth.scope, target=auth.target, action=auth.action, expected_resource_revision=0)
     request = DeliveryCommandBody(target_id=incident_id, request=body.model_dump(mode="json"))
     context.envelope = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex, idempotency_key=key,
@@ -109,7 +109,7 @@ def _create(context, incident, source, criteria, *, budget=None, collaboration_m
         repository_id=source.repository_id, source_commit=source.source_commit, value_json=result.model_dump(mode="json")))
     append_event(db, command_id=envelope.command_id, project_id=project_id, aggregate_kind="incident_repair",
         aggregate_id=incident.incident_id, aggregate_version=1, event_type="incident.repair_created",
-        schema_version="p5-incident-repair-r1", payload=result)
+        schema_version="incident-repair-r1", payload=result)
     if dbos_client is not None:
         bound_task = read_task(db, created.task_id)
         started = start_task_in_uow(
@@ -149,7 +149,7 @@ def _begin_quick(uow, actor, project_id, incident_id, body, key):
     delivery_context(uow, actor, project_id, "fact.archive")
     context = delivery_context(uow, actor, project_id, "incident.request")
     auth = context.authorization.envelope
-    intent = CommandIntent(request_schema_revision="p5-incident-repair-quick-r1", caller=actor.principal,
+    intent = CommandIntent(request_schema_revision="incident-repair-quick-r1", caller=actor.principal,
         scope=auth.scope, target=auth.target, action=auth.action, expected_resource_revision=0)
     request = DeliveryCommandBody(target_id=incident_id, request=body.model_dump(mode="json"))
     context.envelope = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex, idempotency_key=key,

@@ -53,9 +53,9 @@ from packages.contracts.releases.compose import (
     EnvironmentConfigFileRef,
 )
 
-_PREPARE_SCHEMA = "p1-deployment-prepare-r1"
+DEPLOYMENT_PREPARE_SCHEMA = "deployment-prepare-r1"
 _READINESS_EVENT = "deployment.readiness_checked"
-_READINESS_SCHEMA = "p1-deployment-readiness-r1"
+_READINESS_SCHEMA = "deployment-readiness-r1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -386,7 +386,7 @@ def _prepare_envelope(context, binding_id: str, request: PrepareDeploymentReques
 
     resource = AuthoritativeResource(context.project_id, "project", context.project_id)
     intent = CommandIntent(
-        request_schema_revision=_PREPARE_SCHEMA,
+        request_schema_revision=DEPLOYMENT_PREPARE_SCHEMA,
         caller=context.actor.principal,
         scope=resource.scope,
         target=resource.target_scope,
@@ -473,7 +473,7 @@ def _append_config_needed_event(uow: UnitOfWork, project_id: str, binding_id: st
         aggregate_id=binding_id,
         aggregate_version=(current or 0) + 1,
         event_type="delivery.config_needed",
-        schema_version=_PREPARE_SCHEMA,
+        schema_version=DEPLOYMENT_PREPARE_SCHEMA,
         payload=result,
     )
 
@@ -483,7 +483,7 @@ def prepare_deployment(
     request: PrepareDeploymentRequest, *, idempotency_key: str,
 ) -> PrepareDeploymentHttpResult:
     """按 Hub 托管密钥/配置文件推导兼容配置，生成或复用部署计划并持久化预检。"""
-    from modules.delivery.deployment_application import delivery_context
+    from modules.delivery.deployment_application import DELIVERY_EVENT_SCHEMA, delivery_context
 
     if type(request) is not PrepareDeploymentRequest:
         raise TaskBoundaryError("delivery_request_invalid", status_code=422)
@@ -596,7 +596,7 @@ def prepare_deployment(
                             aggregate_id=plan_obj.object_id,
                             aggregate_version=1,
                             event_type="delivery.created",
-                            schema_version="p1-delivery-event-r1",
+                            schema_version=DELIVERY_EVENT_SCHEMA,
                             payload=event_payload,
                         )
                     readiness = review_readiness(context, plan_obj, checks)

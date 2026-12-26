@@ -52,6 +52,15 @@ WORKSPACE_DEVELOPMENT_PROFILE = "container-dev-r1"
 WORKSPACE_DEVELOPMENT_PROBE_REVISION = "generic-dev-probes-r1"
 
 
+WORKSPACE_DEVELOPMENT_ENVIRONMENT_SCHEMA = "workspace-development-environment-r1"
+WORKSPACE_DEVELOPMENT_OBSERVATION_SCHEMA = "workspace-development-observation-r1"
+WORKSPACE_DEVELOPMENT_OPERATION_SCHEMA = "workspace-development-operation-r1"
+
+
+def workspace_development_request_schema(action: str) -> str:
+    return f"workspace-development-{action}-r1"
+
+
 def workspace_development_operation_id(action: str, command_id: str) -> str:
     return f"workspace-dev-env-{action}-{command_id}"
 
@@ -71,8 +80,8 @@ class WorkspaceDevelopmentToolchain(Contract):
 class WorkspaceDevelopmentEnvironmentSpec(Contract):
     """Resolved service profile and inputs for one mutable Workspace environment."""
 
-    schema_revision: Literal["p1-workspace-development-environment-r1"] = (
-        "p1-workspace-development-environment-r1"
+    schema_revision: Literal["workspace-development-environment-r1"] = (
+        WORKSPACE_DEVELOPMENT_ENVIRONMENT_SCHEMA
     )
     environment_id: DevelopmentEnvironmentId
     binding: WorkspaceBinding
@@ -278,8 +287,8 @@ class WorkspaceDevelopmentStopFact(Contract):
 class WorkspaceDevelopmentEnvironmentObservation(Contract):
     """Authenticated Runner facts; never accepted as fields on a user request."""
 
-    schema_revision: Literal["p1-workspace-development-observation-r1"] = (
-        "p1-workspace-development-observation-r1"
+    schema_revision: Literal["workspace-development-observation-r1"] = (
+        WORKSPACE_DEVELOPMENT_OBSERVATION_SCHEMA
     )
     environment_id: DevelopmentEnvironmentId
     operation_id: DevelopmentOperationId

@@ -30,7 +30,7 @@ from packages.contracts.workspaces.git import content_digest
 
 from .toolchain import ProbeFailure
 
-JOURNAL_SCHEMA = "p1-workspace-development-journal-r1"
+JOURNAL_SCHEMA = "workspace-development-journal-r1"
 JOURNAL_DIRECTORY = "workspace-development-journal"
 MAX_RECORD_BYTES = 65536
 MAX_ENVIRONMENT_OPERATIONS = 128

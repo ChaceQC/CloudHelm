@@ -76,7 +76,7 @@ def consolidate_plan(context: TaskCommandContext, request: ConsolidatePlanReques
         # 每项单独存档，共享的接口说明再长也不会因多人重复而超出事件大小限制。
         append_event(connection, command_id=context.envelope.command_id, project_id=task["project_id"],
             aggregate_kind="task", aggregate_id=task["task_id"], aggregate_version=context.task["version"],
-            event_type="task.work_plan_assignment_archived", schema_version="p3-work-plan-assignment-archive-r1",
+            event_type="task.work_plan_assignment_archived", schema_version="work-plan-assignment-archive-r1",
             payload=_ArchivedAssignment(work_item_id=row.work_item_id, revision=row.revision, state=row.state,
                 goal=row.goal, owner_session_id=row.owner_session_id, assignment=requirements.assignment,
                 submitted_candidate_id=requirements.submitted_candidate_id,

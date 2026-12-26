@@ -10,7 +10,7 @@ from packages.contracts.identity.auth import Principal
 from packages.contracts.integration.composition import CompositionView
 from packages.contracts.workspaces.git import CandidateSnapshot, GitObjectId, RegisteredGitSource
 
-MERGE_SCHEMA = "p2-project-merge-r2"
+MERGE_SCHEMA = "project-merge-r2"
 MergeQueueState = Literal["queued", "preparing", "awaiting_evidence", "applying", "merged", "conflict", "withdrawn"]
 AcceptanceMode = Literal["none", "commands", "http_checks"]
 

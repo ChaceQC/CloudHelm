@@ -49,5 +49,5 @@ def create_backmerge(uow, actor, authorization, task, entry, source):
     append_event(db, command_id=envelope.command_id, project_id=entry.project_id,
         aggregate_kind="integration", aggregate_id=entry.entry_id, aggregate_version=entry.version,
         event_id="backmerge-" + created.task_id, event_type="integration.backmerge_created",
-        schema_version="p5-backmerge-r1", payload=link)
+        schema_version="backmerge-r1", payload=link)
     bind_task_inputs(uow, actor, authorization, envelope, entry.task_id, created, declaration)

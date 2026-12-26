@@ -11,7 +11,12 @@ from modules.sync.tables import event_log
 from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.deployments.requests import DeliveryCommandBody
 from packages.contracts.identity.auth import AuthorizationEnvelope, CommandEnvelope, request_digest
-from packages.contracts.maintenance.emergency import ApproveEmergencyHandback, EmergencyDecision, EmergencyReport
+from packages.contracts.maintenance.emergency import (
+    MAINTENANCE_APPROVE_SCHEMA,
+    ApproveEmergencyHandback,
+    EmergencyDecision,
+    EmergencyReport,
+)
 
 
 class HandbackApproval(Contract):
@@ -62,7 +67,7 @@ def approval_evidence(connection, project_id, state, record, report_id) -> Handb
         resource_scope=decision.resource_scope, recheck_id=record.recheck_id)
     body = DeliveryCommandBody(target_id=maintenance_id, request=request.model_dump(mode="json", exclude_none=True))
     scope = AuthoritativeResource(project_id, "project", project_id).scope
-    if (command.request_schema_revision != "p4-maintenance-approve-r1" or command.action != "project.manage"
+    if (command.request_schema_revision != MAINTENANCE_APPROVE_SCHEMA or command.action != "project.manage"
             or command.scope != scope or command.target != scope or command.caller.kind != "human"
             or command.caller.subject_id != confirmation.authority or command.request_digest != confirmation.digest
             or command.request_digest != request_digest(command, body)):

@@ -153,7 +153,7 @@ function ReportBody({ report }: { report: DeploymentRequirements }) {
   const { application_dirs, deployment_files, dependency_files, compose_path, services, issues, suggested_descriptor } = report;
   const [copied, setCopied] = useState(false);
   const descriptorDraft = suggested_descriptor ?? {
-    schema_revision: "p2-project-descriptor-r2",
+    schema_revision: "project-descriptor-r2",
     project_kind: "generic-web",
     compose_path: compose_path ?? "compose.yaml",
     preview: { mode: "none" },
@@ -242,7 +242,7 @@ function ReportBody({ report }: { report: DeploymentRequirements }) {
             <span>
               {suggested_descriptor
                 ? "以下内容根据当前仓库文件自动探测生成。核对服务、端口和验收配置后，保存为仓库根目录的 cloudhelm.project.json 并提交，登记新提交后再检查。"
-                : "在仓库根目录新建或更新 cloudhelm.project.json（使用 p2-project-descriptor-r2 格式），核对后随源码提交，登记新提交后再检查。"}
+                : "在仓库根目录新建或更新 cloudhelm.project.json（使用 project-descriptor-r2 格式），核对后随源码提交，登记新提交后再检查。"}
             </span>
             <div className="ch-btn-group">
               <ActionButton type="button" size="sm" onClick={copyDraft}>

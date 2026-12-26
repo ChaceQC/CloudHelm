@@ -19,6 +19,7 @@ from modules.sync.tables import outbox
 from modules.workflow.preflight import workflow_inventory
 from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.sandboxes.preview_access_tables import preview_authorizations, preview_environments
+from packages.contracts.workspaces.handoffs import WORKSPACE_HANDOFF_SCHEMA
 
 
 def _rows(connection, statement):
@@ -39,7 +40,7 @@ def _operations(connection):
         engineering = read_engineering_operation_blockers(connection, task["task_id"])
         for fact in (*facts, *engineering):
             ref = fact.operation_ref
-            if ref.revision == "p2-workspace-handoff-r1" and ref.object_id in human_owned:
+            if ref.revision == WORKSPACE_HANDOFF_SCHEMA and ref.object_id in human_owned:
                 continue
             if fact.closure not in SETTLED or not fact.effects_recorded or fact.closure_evidence_ref is None:
                 pending.append({"task_id": task["task_id"], "operation_id": ref.object_id, "state": fact.closure})

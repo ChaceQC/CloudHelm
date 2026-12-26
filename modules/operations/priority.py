@@ -42,7 +42,7 @@ def approve_priority(engine, actor, project_id, incident_id, body, key):
     with UnitOfWork(engine) as uow:
         auth = delivery_context(uow, actor, project_id, "incident.approve").authorization.envelope
         db = uow.connection
-        intent = CommandIntent(request_schema_revision="p5-priority-r1", caller=actor.principal, scope=auth.scope,
+        intent = CommandIntent(request_schema_revision="priority-r1", caller=actor.principal, scope=auth.scope,
             target=auth.target,
             action="incident.approve", expected_resource_revision=0)
         command = CommandEnvelope(**intent.model_dump(), idempotency_key=key, command_id=uuid4().hex,
@@ -63,7 +63,7 @@ def approve_priority(engine, actor, project_id, incident_id, body, key):
                                                 value_json=grant.model_dump(mode="json")))
         append_event(db, command_id=command.command_id, project_id=project_id, aggregate_kind="emergency_priority",
             aggregate_id=command.command_id, aggregate_version=1, event_type="incident.priority_approved",
-            schema_version="p5-priority-r1", payload=grant)
+            schema_version="priority-r1", payload=grant)
         save_result(db, command, grant, status_code=201, authorization=auth)
         return grant
 

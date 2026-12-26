@@ -16,6 +16,7 @@ from pathlib import Path
 
 from modules.platform_paths import runtime_gid, runtime_uid, state_path
 from packages.contracts.execution.storage import (
+    DEVELOPMENT_STORAGE_METHOD_R2,
     DevelopmentStorageRef,
     DevelopmentStorageRegistration,
     DevelopmentStorageSnapshot,
@@ -23,7 +24,7 @@ from packages.contracts.execution.storage import (
 )
 
 ROOT = state_path("development-storage")
-METHOD = "p1-development-storage-r2"
+METHOD = DEVELOPMENT_STORAGE_METHOD_R2
 FIXTURE_BYTES = 32 * 1024**2
 SAFETY_BYTES = 1024**2
 UID = runtime_uid()

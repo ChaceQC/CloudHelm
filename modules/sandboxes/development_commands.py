@@ -27,6 +27,7 @@ from packages.contracts.sandboxes.development import (
     WorkspaceDevelopmentEnvironmentSpec,
     workspace_development_operation_digest,
     workspace_development_operation_id,
+    workspace_development_request_schema,
 )
 from packages.contracts.sandboxes.development_requests import (
     DisposeWorkspaceDevelopmentRequest,
@@ -39,7 +40,7 @@ from packages.contracts.sandboxes.development_requests import (
 )
 from packages.contracts.workspaces.records import workspace_metadata_digest
 
-_REQUEST_SCHEMAS = {action: "p1-workspace-development-" + action + "-r1" for action in (
+_REQUEST_SCHEMAS = {action: workspace_development_request_schema(action) for action in (
     "prepare", "suspend", "resume", "reset_data", "dispose",
 )}
 _PUBLIC_TYPES = {

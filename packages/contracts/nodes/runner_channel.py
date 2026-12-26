@@ -23,7 +23,7 @@ from packages.contracts.execution.protocol import (
     storage_operation_id,
 )
 from packages.contracts.execution.resources import AllocationIdentity, ResourceAllocation
-from packages.contracts.releases.artifacts import ArtifactStorageId
+from packages.contracts.releases.artifacts import ARTIFACT_CONTENT_SCHEMA, ArtifactStorageId
 from packages.contracts.releases.build_records import (
     BuildArtifactRecord,
     BuildExecutionObservation,
@@ -31,7 +31,7 @@ from packages.contracts.releases.build_records import (
 )
 from packages.contracts.workspaces.git import WorkspaceFile, WorkspaceManifest, content_digest, manifest_bytes
 
-PROTOCOL = "p1-runner-channel-r3"
+PROTOCOL = "runner-channel-r3"
 MAX_MESSAGE_BYTES = 131072
 MAX_SOURCE_HEADER_BYTES = 8 * 1024**2
 EXECUTOR_HEADER = "X-CloudHelm-Executor"
@@ -156,7 +156,7 @@ class RunnerBuildInspection(RunnerBuildRef):
             raise ValueError("runner_archive_store_binding_mismatch")
         if self.node_artifacts and (
                 self.observation is None or not self.observation.matches_artifacts(self.node_artifacts)
-                or any(item.content_ref.revision != "p1-artifact-content-r1" for item in self.node_artifacts)):
+                or any(item.content_ref.revision != ARTIFACT_CONTENT_SCHEMA for item in self.node_artifacts)):
             raise ValueError("runner_artifact_identity_mismatch")
         return self
 

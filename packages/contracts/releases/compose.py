@@ -10,14 +10,14 @@ from pydantic import Field, field_validator, model_validator
 
 from packages.contracts.common.primitives import Contract, Digest, Identifier
 
-PARSER_REVISION = "p1-compose-parser-r3"
-COMPOSE_CONTRACT = "cloudhelm.p1.compose-r3"
+PARSER_REVISION = "compose-parser-r3"
+COMPOSE_CONTRACT = "cloudhelm.compose-r3"
 
 ParameterKind = Literal["enum", "string", "integer", "boolean", "url"]
 SecretSlotKind = Literal["env", "file"]
 NetworkEgressMode = Literal["restricted", "allowed"]
-ComposeContractVersion = Literal["cloudhelm.p1.compose-r3"]
-ComposeParserRevision = Literal["p1-compose-parser-r3"]
+ComposeContractVersion = Literal["cloudhelm.compose-r3"]
+ComposeParserRevision = Literal["compose-parser-r3"]
 
 _ENV_TARGET_RE = re.compile(r"^environment\.[A-Z][A-Z0-9_]{0,63}$")
 _CONTAINER_PATH_RE = re.compile(r"^/[A-Za-z0-9][A-Za-z0-9._/-]*$")
@@ -372,7 +372,7 @@ class RuntimeInput(Contract):
 
 
 class ComposeReleaseSpec(Contract):
-    schema_revision: Literal["p1-compose-release-r1"] = "p1-compose-release-r1"
+    schema_revision: Literal["compose-release-r1"] = "compose-release-r1"
     contract: ComposeContractVersion = COMPOSE_CONTRACT
     parser_revision: ComposeParserRevision = PARSER_REVISION
     release_id: Identifier
@@ -453,7 +453,7 @@ class ComposeEnvironmentConfig(Contract):
 
 
 class ComposeDeploymentPlan(Contract):
-    schema_revision: Literal["p1-compose-deployment-r1"] = "p1-compose-deployment-r1"
+    schema_revision: Literal["compose-deployment-r1"] = "compose-deployment-r1"
     contract: ComposeContractVersion = COMPOSE_CONTRACT
     parser_revision: ComposeParserRevision = PARSER_REVISION
     plan_id: Identifier

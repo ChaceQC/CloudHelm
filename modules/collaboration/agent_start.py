@@ -55,7 +55,7 @@ def start_agent_in_uow(access, request, key, starter, *, command_id=None, pendin
     uow, task = access.uow, access.task
     resource = task_resource(task)
     intent = CommandIntent(
-        request_schema_revision="p2-task-agent-start-r3", caller=access.actor.principal,
+        request_schema_revision="task-agent-start-r3", caller=access.actor.principal,
         scope=resource.scope, target=resource.target_scope, action="task.command",
         expected_resource_revision=request.expected_version,
     )

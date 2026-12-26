@@ -31,7 +31,7 @@ class WorkItemPrerequisite(Contract):
 class WorkItemRequirements(Contract):
     """Internal declaration; references alone do not attest that dependencies are met."""
 
-    schema_revision: Literal["p2-work-item-requirements-r1"] = "p2-work-item-requirements-r1"
+    schema_revision: Literal["work-item-requirements-r1"] = "work-item-requirements-r1"
     prerequisites: tuple[WorkItemPrerequisite, ...] = Field(default=(), max_length=32)
     formal_preview_required: StrictBool = False
     assignment: Assignment | None = None
@@ -54,7 +54,7 @@ class WorkItemRunHandoff(Contract):
 class WorkItemRunSpec(Contract):
     """Frozen WorkItem facts for one Run; the workspace snapshot grants no authority."""
 
-    schema_revision: Literal["p2-work-item-run-r1"] = "p2-work-item-run-r1"
+    schema_revision: Literal["work-item-run-r1"] = "work-item-run-r1"
     goal: str = Field(min_length=1, max_length=4096)
     acceptance_method_ref: EngineeringRef
     required_check_ids: tuple[Identifier, ...] = Field(min_length=1, max_length=64)

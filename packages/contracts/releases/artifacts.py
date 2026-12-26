@@ -44,8 +44,11 @@ class OciDescriptor(Contract):
     size_bytes: int = Field(strict=True, ge=0, le=MAX_ARCHIVE_BYTES)
 
 
+ARTIFACT_CONTENT_SCHEMA = "artifact-content-r1"
+
+
 class ArtifactContent(Contract):
-    schema_revision: Literal["p1-artifact-content-r1"] = "p1-artifact-content-r1"
+    schema_revision: Literal["artifact-content-r1"] = ARTIFACT_CONTENT_SCHEMA
     storage_id: ArtifactStorageId
     archive_digest: Digest
     archive_bytes: int = Field(strict=True, ge=1024, le=MAX_ARCHIVE_BYTES)

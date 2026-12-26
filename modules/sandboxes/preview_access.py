@@ -463,7 +463,7 @@ class PreviewAccessApplication:
             task, authorization = lock_task_access(uow, actor, initial.task_id, "resource.read")
             environment = _environment(uow.connection, environment_id, lock=True)
             resource = task_resource(task)
-            intent = CommandIntent(request_schema_revision="p2-preview-issue-r1", caller=actor.principal,
+            intent = CommandIntent(request_schema_revision="preview-issue-r1", caller=actor.principal,
                 scope=resource.scope, target=resource.target_scope, action="resource.read",
                 expected_resource_revision=request.expected_version)
             command = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex, idempotency_key=key,
@@ -504,7 +504,7 @@ class PreviewAccessApplication:
             save_result(uow.connection, command, record, status_code=201, authorization=authorization.envelope)
             append_event(uow.connection, command_id=command.command_id, project_id=task["project_id"],
                 aggregate_kind="preview_authorization", aggregate_id=record.binding.authorization_id,
-                aggregate_version=1, event_type="preview.authorization_issued", schema_version="p2-preview-access-r1",
+                aggregate_version=1, event_type="preview.authorization_issued", schema_version="preview-access-r1",
                 payload=record)
             return PreviewIssueResult(record, ticket)
 
@@ -579,7 +579,7 @@ class PreviewAccessApplication:
             if record.binding.subject_id != actor.principal.subject_id:
                 raise WorkspaceError("preview_authorization_not_found", status_code=404)
             resource = task_resource(task)
-            intent = CommandIntent(request_schema_revision="p2-preview-revoke-r1", caller=actor.principal,
+            intent = CommandIntent(request_schema_revision="preview-revoke-r1", caller=actor.principal,
                 scope=resource.scope, target=resource.target_scope, action="resource.read", expected_resource_revision=0)
             command = CommandEnvelope(**intent.model_dump(), command_id=uuid4().hex, idempotency_key=key,
                 request_digest=request_digest(intent, _Revoke(authorization_id=authorization_id)))
@@ -591,7 +591,7 @@ class PreviewAccessApplication:
                 _save(uow.connection, record)
                 append_event(uow.connection, command_id=command.command_id, project_id=task["project_id"],
                     aggregate_kind="preview_authorization", aggregate_id=authorization_id, aggregate_version=2,
-                    event_type="preview.revocation_requested", schema_version="p2-preview-access-r1", payload=record)
+                    event_type="preview.revocation_requested", schema_version="preview-access-r1", payload=record)
                 should_notify = True
             elif record.state == "revoking":
                 should_notify = True

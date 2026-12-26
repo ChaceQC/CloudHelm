@@ -1,26 +1,38 @@
 """在新目录重建 PRE-02 的两个 Git 仓库和隔离环境输入。"""
 
 import argparse
-import io
 import json
 import os
+import shutil
 import subprocess
-import tarfile
 from pathlib import Path
 
 import yaml
 
 HERE = Path(__file__).resolve().parent
-SOURCE = "830f893f00c9f9feda252f5dc96ce1839b56a355"
+REPO_ROOT = HERE.parents[2]
 
 
 def export(repo: Path, example: str, *paths: str) -> None:
-    # 只取指定提交里的文件，避免复制本机的依赖、私有配置或构建产物。
-    archive = subprocess.check_output(
-        ["git", "archive", f"{SOURCE}:examples/{example}", *paths], cwd=HERE.parents[2],
+    # 只复制 Git 已追踪的示例文件，既随当前工作树更新，又避免带入本机依赖、私有配置或构建产物。
+    base = f"examples/{example}"
+    specs = [f"{base}/{item}" for item in paths] if paths else [base]
+    listed = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", *specs], cwd=REPO_ROOT,
     )
-    with tarfile.open(fileobj=io.BytesIO(archive)) as files:
-        files.extractall(repo, filter="data")
+    prefix = base + "/"
+    for raw in listed.split(b"\0"):
+        if not raw:
+            continue
+        rel = raw.decode("utf-8")
+        if not rel.startswith(prefix):
+            continue
+        source = REPO_ROOT / rel
+        if not source.is_file():
+            continue
+        target = repo / rel.removeprefix(prefix)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
 
 
 def git(repo: Path, *args: str, minute: int = 0) -> str:

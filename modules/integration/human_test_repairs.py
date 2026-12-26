@@ -10,6 +10,7 @@ from modules.operations.repair_source import bind_task_inputs, linked_declaratio
 from modules.projects.tables import projects
 from modules.sync.events import append_event
 from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.integration.human_tests import HUMAN_TEST_SCHEMA
 from packages.contracts.tasks.requests import CreateTaskRequest
 
 
@@ -55,5 +56,5 @@ def create_human_test_repair(uow, context, session, feedback):
     append_event(uow.connection, command_id=context.envelope.command_id, project_id=session.project_id,
                  aggregate_kind="human_test", aggregate_id=session.session_id,
                  aggregate_version=session.revision + 1, event_type="human_test.repair_created",
-                 schema_version="p2-human-test-r1", payload=link)
+                 schema_version=HUMAN_TEST_SCHEMA, payload=link)
     return result.task_id

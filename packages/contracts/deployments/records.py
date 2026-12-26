@@ -26,7 +26,7 @@ DatabaseRevisionId = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:@/-]{1,128}$")
 
 
 class ReleaseManifest(Contract):
-    schema_revision: Literal["p1-release-manifest-r1"] = "p1-release-manifest-r1"
+    schema_revision: Literal["release-manifest-r1"] = "release-manifest-r1"
     release_id: Identifier
     project_id: Identifier
     task_id: Identifier
@@ -126,7 +126,7 @@ class TargetObservation(Contract):
 
 
 class EnvironmentConfigRevision(Contract):
-    schema_revision: Literal["p1-environment-config-r1"] = "p1-environment-config-r1"
+    schema_revision: Literal["environment-config-r1"] = "environment-config-r1"
     binding_id: Identifier
     revision: Revision = Field(ge=1)
     configuration: ComposeEnvironmentConfig
@@ -136,7 +136,7 @@ class EnvironmentConfigRevision(Contract):
 
 
 class DeploymentPlan(Contract):
-    schema_revision: Literal["p1-deployment-plan-r1"] = "p1-deployment-plan-r1"
+    schema_revision: Literal["deployment-plan-r1"] = "deployment-plan-r1"
     plan_id: Identifier
     project_id: Identifier
     release_id: Identifier

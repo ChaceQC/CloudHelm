@@ -27,8 +27,11 @@ class EngineeringRegistryError(ValueError):
     pass
 
 
+ENGINEERING_REGISTRATION_SCHEMA = "engineering-registration-r2"
+
+
 class EngineeringRegistration(Contract):
-    schema_revision: Literal["p1-engineering-registration-r2"] = "p1-engineering-registration-r2"
+    schema_revision: Literal["engineering-registration-r2"] = ENGINEERING_REGISTRATION_SCHEMA
     scope: Literal[SCOPE] = SCOPE
     storage: DevelopmentStorageRef
     resource_runner_id: Identifier | None = None

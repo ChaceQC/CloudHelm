@@ -63,7 +63,7 @@ class ExternalGitImportSpec(Contract):
 
 def external_git_import_digest(spec: ExternalGitImportSpec) -> str:
     return content_digest(rfc8785.dumps({
-        "schema_revision": "p1-git-url-import-r2",
+        "schema_revision": "git-url-import-r2",
         "kind": spec.kind,
         "source": spec.source.model_dump(mode="json"),
         "repository_url": spec.repository_url,
@@ -75,7 +75,7 @@ def external_git_import_digest(spec: ExternalGitImportSpec) -> str:
 class ExternalGitImportReceipt(Contract):
     """Git evidence with the complete file manifest bound by its digest."""
 
-    schema_revision: Literal["p1-git-url-import-r2"] = "p1-git-url-import-r2"
+    schema_revision: Literal["git-url-import-r2"] = "git-url-import-r2"
     kind: SourceOperationKind = "git_url"
     operation_id: Identifier
     request_digest: Digest

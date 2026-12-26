@@ -30,7 +30,7 @@ from packages.contracts.workspaces.git import (
 )
 from packages.contracts.workspaces.records import workspace_metadata_digest
 
-RECEIPT_SCHEMA = "p1-workspace-receipt-event-r1"
+RECEIPT_SCHEMA = "workspace-receipt-event-r1"
 _PHYSICAL_PROOF = object()
 Receipt = WorkspaceFiles | WorkspaceMutationReceipt | CandidateFreezeReceipt
 

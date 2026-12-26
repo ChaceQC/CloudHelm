@@ -150,7 +150,7 @@ def persist_incident(connection, incident: Incident, change: str, *, command_id=
             aggregate_id=incident.incident_id,
             aggregate_version=incident.revision,
             event_type="incident." + change,
-            schema_version="p5-incident-event-r1",
+            schema_version="incident-event-r1",
             payload=incident,
         )
 

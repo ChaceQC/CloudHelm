@@ -1,5 +1,5 @@
 {
-  "schema_revision": "p2-project-descriptor-r2",
+  "schema_revision": "project-descriptor-r2",
   "project_kind": "node-pair",
   "compose_path": "compose.yaml",
   "entry_service": "web",

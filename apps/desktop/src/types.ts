@@ -225,7 +225,7 @@ export interface ProjectAutomationSettings {
   default_human_test_skip_allowed: boolean;
 }
 export interface Project {
-  schema_revision: "p1-identity-r1";
+  schema_revision: "identity-r1";
   project_id: string; name: string; owner_user_id: string;
   revision: number; permission_revision: number; policy_revision: number;
   automation: ProjectAutomationSettings;
@@ -570,7 +570,7 @@ export interface ProjectPreviewConfig {
   seed_command?: ProjectCommandSpec | null;
 }
 export interface ProjectDescriptor {
-  schema_revision: "p2-project-descriptor-r2";
+  schema_revision: "project-descriptor-r2";
   project_kind: string;
   compose_path: string;
   entry_service?: string | null;
@@ -696,7 +696,7 @@ export interface ReleaseListView {
   items: ReleaseListItem[];
 }
 export interface Snapshot {
-  schema_revision: "p1-sync-r1"; stream_id: string; cursor: number; captured_at: string;
+  schema_revision: "sync-r1"; stream_id: string; cursor: number; captured_at: string;
   project: Project; tasks: Task[]; objects: DeliverySummaryItem[]; tombstones: string[];
   available_actions: string[];
 }
@@ -712,7 +712,7 @@ export interface DeploymentStepProgress {
   reason_code: string | null; observed_at: string | null;
 }
 export interface RemoteCloseoutReceipt {
-  schema_revision: "p1-archive-closeout-r2"; scope: "first_install_before_runtime" | "upgrade_before_runtime";
+  schema_revision: "archive-closeout-r2"; scope: "first_install_before_runtime" | "upgrade_before_runtime";
   operation_id: string; plan_digest: string; binding_id: string; target_id: string; installation_id: string;
   executor_instance: string; generation: number; environment_revision: number;
   fence_digest: string; ledger_facts_digest: string; physical_evidence_digest: string;
@@ -897,7 +897,7 @@ export interface EffectiveModelSelection {
 }
 
 export interface ModelConfigCatalogView {
-  schema_revision: "p2-model-config-r2";
+  schema_revision: "model-config-r2";
   project_id: string | null;
   can_manage_global: boolean;
   can_manage_project: boolean;
@@ -1067,7 +1067,7 @@ export type AgentRunStreamChunkKind =
   | "truncated";
 
 export interface AgentRunStreamChunk {
-  schema_revision: "p2-agent-stream-r1";
+  schema_revision: "agent-stream-r1";
   run_id: string;
   seq: number;
   kind: AgentRunStreamChunkKind;
@@ -1091,7 +1091,7 @@ export interface AgentRunStreamChunk {
 }
 
 export interface AgentRunStreamStatus {
-  schema_revision: "p2-agent-stream-r1";
+  schema_revision: "agent-stream-r1";
   run_id: string;
   state: "queued" | "running" | "succeeded" | "failed" | "interrupted";
   request_count: number;
@@ -1170,7 +1170,7 @@ export interface GitCredentialListView {
 }
 
 export interface RegisteredGitSourceView {
-  schema_revision?: "p1-workspace-git-r1";
+  schema_revision?: "workspace-git-r1";
   project_id: string;
   source_id: string;
   source_revision: number;

@@ -17,17 +17,22 @@ MIN_STORAGE_BYTES = 32 * 1024**2
 MAX_STORAGE_BYTES = 16 * 1024**3
 
 
+DEVELOPMENT_STORAGE_REF_SCHEMA = "development-storage-ref-r1"
+DEVELOPMENT_STORAGE_METHOD_R2 = "development-storage-r2"
+DEVELOPMENT_STORAGE_METHOD_R3 = "development-storage-r3"
+
+
 class DevelopmentStorageRef(Contract):
     """A pinned trusted registration reference; this is not a grant of authority."""
 
-    schema_revision: Literal["p1-development-storage-ref-r1"] = "p1-development-storage-ref-r1"
+    schema_revision: Literal["development-storage-ref-r1"] = DEVELOPMENT_STORAGE_REF_SCHEMA
     storage_id: StorageId
     instance_revision: InstanceRevision
     purpose: StoragePurpose
 
 
 class DevelopmentStorageRegistration(Contract):
-    method_revision: Literal["p1-development-storage-r2", "p1-development-storage-r3"] = "p1-development-storage-r2"
+    method_revision: Literal["development-storage-r2", "development-storage-r3"] = DEVELOPMENT_STORAGE_METHOD_R2
     storage_id: StorageId
     instance_revision: InstanceRevision
     filesystem_uuid: Annotated[str, Field(pattern=r"^[a-f0-9-]{36}$")]
@@ -48,7 +53,7 @@ class DevelopmentStorageRegistration(Contract):
         if len(set(self.allowed_purposes)) != len(self.allowed_purposes):
             raise ValueError("development_storage_duplicate_purpose")
         fixture = self.scope == "local_development_fixture_only"
-        if self.managed_docker and (fixture or self.method_revision != "p1-development-storage-r3"):
+        if self.managed_docker and (fixture or self.method_revision != DEVELOPMENT_STORAGE_METHOD_R3):
             raise ValueError("managed_docker_requires_controlled_storage_r3")
         if ((fixture and (self.backing_file_bytes != MIN_STORAGE_BYTES or self.allowed_purposes != ("fixture",)))
                 or (not fixture and "fixture" in self.allowed_purposes)):

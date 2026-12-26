@@ -199,6 +199,10 @@ def _envelope(actor, auth, schema: str, target_id: str, request, idempotency_key
     )
 
 
+BACKUP_EVENT_SCHEMA = "backup-event-r1"
+RESTORE_EVENT_SCHEMA = "restore-event-r1"
+
+
 def create_backup(
     engine,
     actor,
@@ -213,7 +217,7 @@ def create_backup(
     with UnitOfWork(engine) as uow:
         db = uow.connection
         auth = delivery_context(uow, actor, project_id, "project.manage").authorization.envelope
-        envelope = _envelope(actor, auth, "p4-backup-create-r1", binding_id, request, idempotency_key)
+        envelope = _envelope(actor, auth, "backup-create-r1", binding_id, request, idempotency_key)
         if replay := lock_and_get(db, envelope):
             return BackupOperationView.model_validate(replay.result)
 
@@ -299,7 +303,7 @@ def create_backup(
             aggregate_id=backup_id,
             aggregate_version=1,
             event_type="environment_backup.pending",
-            schema_version="p4-backup-event-r1",
+            schema_version=BACKUP_EVENT_SCHEMA,
             payload=view,
         )
         save_result(db, envelope, view, status_code=201, authorization=auth)
@@ -323,7 +327,7 @@ def approve_backup(
     with UnitOfWork(engine) as uow:
         db = uow.connection
         auth = delivery_context(uow, actor, project_id, "deployment.approve").authorization.envelope
-        envelope = _envelope(actor, auth, "p4-backup-approve-r1", backup_id, request, idempotency_key)
+        envelope = _envelope(actor, auth, "backup-approve-r1", backup_id, request, idempotency_key)
         if replay := lock_and_get(db, envelope):
             return BackupOperationView.model_validate(replay.result)
 
@@ -372,7 +376,7 @@ def approve_backup(
             aggregate_id=backup_id,
             aggregate_version=next_rev,
             event_type="environment_backup.approved",
-            schema_version="p4-backup-event-r1",
+            schema_version=BACKUP_EVENT_SCHEMA,
             payload=view,
         )
         save_result(db, envelope, view, status_code=200, authorization=auth)
@@ -423,7 +427,7 @@ def delete_backup(
     with UnitOfWork(engine) as uow:
         db = uow.connection
         auth = delivery_context(uow, actor, project_id, "project.manage").authorization.envelope
-        envelope = _envelope(actor, auth, "p4-backup-delete-r1", backup_id, request, idempotency_key)
+        envelope = _envelope(actor, auth, "backup-delete-r1", backup_id, request, idempotency_key)
         if replay := lock_and_get(db, envelope):
             return BackupOperationView.model_validate(replay.result)
 
@@ -472,7 +476,7 @@ def delete_backup(
             aggregate_id=backup_id,
             aggregate_version=next_rev,
             event_type="environment_backup.deleted",
-            schema_version="p4-backup-event-r1",
+            schema_version=BACKUP_EVENT_SCHEMA,
             payload=view,
         )
         save_result(db, envelope, view, status_code=200, authorization=auth)
@@ -494,7 +498,7 @@ def create_restore(
     with UnitOfWork(engine) as uow:
         db = uow.connection
         auth = delivery_context(uow, actor, project_id, "project.manage").authorization.envelope
-        envelope = _envelope(actor, auth, "p4-restore-create-r1", backup_id, request, idempotency_key)
+        envelope = _envelope(actor, auth, "restore-create-r1", backup_id, request, idempotency_key)
         if replay := lock_and_get(db, envelope):
             return RestoreOperationView.model_validate(replay.result)
 
@@ -578,7 +582,7 @@ def create_restore(
             aggregate_id=restore_id,
             aggregate_version=1,
             event_type="environment_restore.pending",
-            schema_version="p4-restore-event-r1",
+            schema_version=RESTORE_EVENT_SCHEMA,
             payload=view,
         )
         save_result(db, envelope, view, status_code=201, authorization=auth)
@@ -600,7 +604,7 @@ def approve_restore(
     with UnitOfWork(engine) as uow:
         db = uow.connection
         auth = delivery_context(uow, actor, project_id, "deployment.approve").authorization.envelope
-        envelope = _envelope(actor, auth, "p4-restore-approve-r1", restore_id, request, idempotency_key)
+        envelope = _envelope(actor, auth, "restore-approve-r1", restore_id, request, idempotency_key)
         if replay := lock_and_get(db, envelope):
             return RestoreOperationView.model_validate(replay.result)
 
@@ -660,7 +664,7 @@ def approve_restore(
             aggregate_id=restore_id,
             aggregate_version=next_rev,
             event_type="environment_restore.approved",
-            schema_version="p4-restore-event-r1",
+            schema_version=RESTORE_EVENT_SCHEMA,
             payload=view,
         )
         save_result(db, envelope, view, status_code=200, authorization=auth)
@@ -849,7 +853,7 @@ def record_backup_result(connection, target, result: RemoteBackupResult) -> dict
         aggregate_id=result.backup_id,
         aggregate_version=next_rev,
         event_type="environment_backup." + result.status,
-        schema_version="p4-backup-event-r1",
+        schema_version=BACKUP_EVENT_SCHEMA,
         payload=_backup_view(saved),
     )
     return response
@@ -905,7 +909,7 @@ def record_restore_result(connection, target, result: RemoteRestoreResult) -> di
         aggregate_id=result.restore_id,
         aggregate_version=next_rev,
         event_type="environment_restore." + result.status,
-        schema_version="p4-restore-event-r1",
+        schema_version=RESTORE_EVENT_SCHEMA,
         payload=_restore_view(saved),
     )
     return response

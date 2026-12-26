@@ -15,7 +15,7 @@ from packages.contracts.common.primitives import Contract, Identifier, Revision
 from packages.contracts.common.references import UtcTimestamp
 from packages.contracts.identity.auth import canonical_decimal
 
-MODEL_CONFIG_SCHEMA_REVISION = "p2-model-config-r2"
+MODEL_CONFIG_SCHEMA_REVISION = "model-config-r2"
 
 ScopeKind = Literal["global", "project"]
 ApiProtocol = Literal["openai_responses", "openai_chat_completions", "anthropic_messages"]
@@ -375,7 +375,7 @@ class EffectiveModelSelection(Contract):
 class ModelConfigCatalogView(Contract):
     """Global or project-effective catalog of model configurations and presets."""
 
-    schema_revision: Literal["p2-model-config-r2"] = MODEL_CONFIG_SCHEMA_REVISION
+    schema_revision: Literal["model-config-r2"] = MODEL_CONFIG_SCHEMA_REVISION
     project_id: Identifier | None = None
     can_manage_global: bool
     can_manage_project: bool = False

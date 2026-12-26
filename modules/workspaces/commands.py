@@ -142,7 +142,7 @@ def _create(context, request, registration, *, work_item=None):
     result = _result(context, request, "created", "workspace_created", workspace_id=binding.workspace_id, binding=binding)
     append_event(context.uow.connection, command_id=command.command_id, project_id=task["project_id"],
                  aggregate_kind="workspace", aggregate_id=binding.workspace_id, aggregate_version=1,
-                 event_type="workspace.created", schema_version="p1-workspace-created-event-r1", payload=result)
+                 event_type="workspace.created", schema_version="workspace-created-event-r1", payload=result)
     return result, 201
 
 

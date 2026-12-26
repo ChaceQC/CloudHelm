@@ -17,6 +17,7 @@ from modules.identity.actors import actor_for_command
 from modules.operations.priority import build_deadline
 from packages.contracts.execution.protocol import (
     DEVELOPMENT_BACKEND,
+    LIFECYCLE_PROTOCOL,
     ReserveResourcesRequest,
     STORAGE_BACKEND,
     canonical_digest,
@@ -143,7 +144,7 @@ class EngineeringResources:
         resource = ResourceRequest(identity=identity, request_digest="sha256:" + "0" * 64,
                                    request_vector=vector, accounted_vector=vector, hard_limits=vector)
         resource = ResourceRequest.model_validate(resource.model_dump() | {"request_digest": resource_request_digest(resource)})
-        return ReserveResourcesRequest(protocol_revision="p1-resources-r2",
+        return ReserveResourcesRequest(protocol_revision=LIFECYCLE_PROTOCOL,
             operation_request_digest=operation["request_digest"],
             expires_at_utc=deadline, resources=resource, backend=registration.backend)
 

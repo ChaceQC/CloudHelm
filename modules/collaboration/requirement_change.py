@@ -219,6 +219,6 @@ def revise_work_plan(context, request: ReviseWorkPlanRequest):
     append_event(
         connection, command_id=context.envelope.command_id, project_id=task["project_id"],
         aggregate_kind="task", aggregate_id=task["task_id"], aggregate_version=context.task["version"],
-        event_type="task.requirement_changed", schema_version="p3-requirement-change-r1", payload=change,
+        event_type="task.requirement_changed", schema_version="requirement-change-r1", payload=change,
     )
     return command_result(context, "input_bound", "task_requirement_changed"), 200

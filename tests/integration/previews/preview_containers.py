@@ -71,7 +71,7 @@ networks:
     internal: true
 """
         artifacts = {"catalog": image(stack, "catalog", {
-            "Dockerfile": b"""FROM cloudhelm-reference-backend:p0.2-r1
+            "Dockerfile": b"""FROM cloudhelm-reference-backend:r1
 WORKDIR /catalog
 COPY catalog.py .
 ENTRYPOINT ["python", "-m", "uvicorn", "catalog:app", "--host", "0.0.0.0", "--port", "8765"]

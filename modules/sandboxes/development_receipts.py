@@ -26,7 +26,7 @@ from modules.workspaces.operations import read_workspace_row
 from packages.contracts.sandboxes.development import WorkspaceDevelopmentEnvironmentObservation
 from packages.contracts.workspaces.records import workspace_metadata_digest
 
-OBSERVATION_SCHEMA = "p1-workspace-development-observation-event-r1"
+OBSERVATION_SCHEMA = "workspace-development-observation-event-r1"
 _VERIFIED = object()
 
 

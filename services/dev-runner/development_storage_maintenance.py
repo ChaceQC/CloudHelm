@@ -138,7 +138,7 @@ def create_instance(capacity_bytes: int, *, fixture: bool = False, purposes=DEVE
             os.fsync(image)
             state = os.fstat(image)
             registration = DevelopmentStorageRegistration(storage_id=storage_id,
-                method_revision="p1-development-storage-r3" if managed_docker else "p1-development-storage-r2",
+                method_revision="development-storage-r3" if managed_docker else "development-storage-r2",
                 managed_docker=managed_docker,
                 instance_revision=uuid.uuid4().hex, filesystem_uuid=filesystem_uuid,
                 owner_uid=storage.UID,

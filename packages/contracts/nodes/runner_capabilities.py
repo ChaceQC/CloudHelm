@@ -25,7 +25,7 @@ BoundedText = Annotated[str, Field(max_length=600)]
 
 
 class RunnerOperationSpec(Contract):
-    protocol_revision: Literal["p1-runner-probe-r1"] = "p1-runner-probe-r1"
+    protocol_revision: Literal["runner-probe-r1"] = "runner-probe-r1"
     action: Literal["probe_capabilities"] = "probe_capabilities"
     operation_id: Identifier
     request_digest: Digest
@@ -69,7 +69,7 @@ class CapabilityEvidence(Contract):
 
 
 class RunnerCapabilityReport(Contract):
-    method_revision: Literal["p1-runner-capabilities-r1"] = "p1-runner-capabilities-r1"
+    method_revision: Literal["runner-capabilities-r1"] = "runner-capabilities-r1"
     spec: RunnerOperationSpec
     started_at: UtcTimestamp
     finished_at: UtcTimestamp

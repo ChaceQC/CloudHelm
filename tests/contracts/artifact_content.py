@@ -23,7 +23,7 @@ from packages.contracts.releases.artifacts import (
     artifact_content_ref,
 )
 
-METHOD = "p1-artifact-content-r2"
+METHOD = "artifact-content-r2"
 
 
 def require(value: bool, code: str) -> None:

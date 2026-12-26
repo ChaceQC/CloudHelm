@@ -16,7 +16,7 @@ services:
     mem_limit: 256m
     cpus: 0.5
   backend:
-    image: cloudhelm-reference-backend:p0.2-r1
+    image: cloudhelm-reference-backend:r1
     build:
       context: ./backend
       args:
@@ -37,7 +37,7 @@ services:
     mem_limit: 512m
     cpus: 0.75
   frontend:
-    image: cloudhelm-reference-frontend:p0.2-r1
+    image: cloudhelm-reference-frontend:r1
     build:
       context: ./frontend
       args:

@@ -22,8 +22,8 @@ from packages.contracts.projects.sources import (
     SourceImportView,
 )
 
-GIT_SOURCE_IMPORT_SCHEMA = "p1-source-git-url-import-r1"
-GIT_SOURCE_FETCH_SCHEMA = "p1-source-git-fetch-r1"
+GIT_SOURCE_IMPORT_SCHEMA = "source-git-url-import-r1"
+GIT_SOURCE_FETCH_SCHEMA = "source-git-fetch-r1"
 
 
 class SourceImportError(ValueError):

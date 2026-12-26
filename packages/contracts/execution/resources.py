@@ -7,7 +7,14 @@ from typing import Annotated, Literal, Self
 
 from pydantic import AwareDatetime, Field, model_validator
 
-from packages.contracts.common.primitives import Contract, Digest, Identifier, ProtocolRevision, Revision
+from packages.contracts.common.primitives import (
+    Contract,
+    Digest,
+    Identifier,
+    PROTOCOL_REVISION,
+    ProtocolRevision,
+    Revision,
+)
 
 Quantity = Annotated[int, Field(strict=True, ge=0, le=9007199254740991)]
 
@@ -66,7 +73,7 @@ class AllocationIdentity(Contract):
 
 
 class HostResourcePool(Contract):
-    protocol_revision: ProtocolRevision = "p0-decisions-r1"
+    protocol_revision: ProtocolRevision = PROTOCOL_REVISION
     host_resource_pool_id: Identifier
     physical_host_id: Identifier
     executor_instance_ids: tuple[Identifier, ...] = Field(min_length=1, max_length=64)
@@ -88,7 +95,7 @@ class HostResourcePool(Contract):
 
 
 class ResourceRequest(ResourceLimits):
-    protocol_revision: ProtocolRevision = "p0-decisions-r1"
+    protocol_revision: ProtocolRevision = PROTOCOL_REVISION
     identity: AllocationIdentity
     request_digest: Digest
     request_vector: ResourceVector
@@ -119,7 +126,7 @@ class ResourceAllocation(ResourceLimits):
 
 
 class ResourceAdjustment(Contract):
-    protocol_revision: ProtocolRevision = "p0-decisions-r1"
+    protocol_revision: ProtocolRevision = PROTOCOL_REVISION
     resource_adjustment_id: Identifier
     request_digest: Digest
     identity: AllocationIdentity
@@ -152,7 +159,7 @@ class PendingAdjustmentAccounting(Contract):
 
 
 class DiskRetentionTransfer(Contract):
-    protocol_revision: ProtocolRevision = "p0-decisions-r1"
+    protocol_revision: ProtocolRevision = PROTOCOL_REVISION
     transfer_id: Identifier
     request_digest: Digest
     identity: AllocationIdentity

@@ -44,10 +44,10 @@ def _runtime_role(fixture: DatabaseFixture, role: str) -> dict[str, object]:
             with UnitOfWork(engine) as uow:
                 assert_runtime_ready(uow.connection, role=role)
         forbidden = [
-            "CREATE SCHEMA p1_forbidden",
-            "CREATE TABLE cloudhelm.p1_forbidden (value integer)",
-            "CREATE ROLE p1_forbidden",
-            "ALTER TABLE cloudhelm.tasks ADD COLUMN p1_forbidden boolean",
+            "CREATE SCHEMA role_forbidden",
+            "CREATE TABLE cloudhelm.role_forbidden (value integer)",
+            "CREATE ROLE role_forbidden",
+            "ALTER TABLE cloudhelm.tasks ADD COLUMN role_forbidden boolean",
             "UPDATE cloudhelm.commands SET status_code = status_code WHERE false",
             "DELETE FROM cloudhelm.audit_records WHERE false",
             "TRUNCATE TABLE cloudhelm.task_completion_reports CASCADE",
@@ -128,20 +128,20 @@ def _maintenance(fixture: DatabaseFixture) -> dict[str, object]:
 def main() -> int:
     started_at = datetime.now(timezone.utc).isoformat()
     load_business_metadata()
-    print(json.dumps({"status": "running", "method": "p1-database-r1", "started_at": started_at}), flush=True)
+    print(json.dumps({"status": "running", "method": "database-r1", "started_at": started_at}), flush=True)
     try:
         with database_fixture() as fixture:
             report = {"fixture_id": fixture.project_name, "baseline": asdict(fixture.baseline),
                       "maintenance": _maintenance(fixture),
                       "runtime_roles": [_runtime_role(fixture, role) for role in ("api", "worker")]}
-        print(json.dumps({"status": "passed", "method": "p1-database-r1", "started_at": started_at,
+        print(json.dumps({"status": "passed", "method": "database-r1", "started_at": started_at,
                           "finished_at": datetime.now(timezone.utc).isoformat(), "cleanup": "complete",
                           "scope": "WSL initialization and role checks; no worker or Task acceptance",
                           **report}, ensure_ascii=False, sort_keys=True))
         return 0
     except Exception as failure:
         safe = str(failure) if type(failure).__module__.startswith(("database.", "tests.")) else type(failure).__name__
-        print(json.dumps({"status": "failed", "method": "p1-database-r1", "reason": safe,
+        print(json.dumps({"status": "failed", "method": "database-r1", "reason": safe,
                           "diagnostic": getattr(failure, "public_diagnostic", None),
                           "finished_at": datetime.now(timezone.utc).isoformat()}))
         return 1

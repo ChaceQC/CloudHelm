@@ -196,7 +196,7 @@ def main():
         if key.startswith("PG"):
             del os.environ[key]
     started = time.monotonic()
-    with TemporaryDirectory(prefix="p4-drill-", dir="/tmp") as directory:
+    with TemporaryDirectory(prefix="backup-drill-", dir="/tmp") as directory:
         root = Path(directory)
         with _postgres(root / "source"):
             backups = _backups(root)

@@ -343,7 +343,7 @@ def _detect_manifests_and_dev(
 def suggest_project_descriptor(
     files: dict[str, GitFile], read_file: Callable[[GitFile], bytes],
 ) -> dict[str, object]:
-    """根据仓库现有文件只读生成合法的 p2-project-descriptor-r2 草稿。"""
+    """根据仓库现有文件只读生成合法的 project-descriptor-r2 草稿。"""
     compose_candidates = sorted(
         (path for path in files if _COMPOSE.fullmatch(PurePosixPath(path).name.casefold())),
         key=lambda item: (len(PurePosixPath(item).parts), item != "compose.yaml", item),

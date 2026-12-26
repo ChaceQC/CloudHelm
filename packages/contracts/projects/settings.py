@@ -99,7 +99,7 @@ class UpdateProjectAutomationRequest(Contract):
 
 
 class ProjectView(Contract):
-    schema_revision: Literal["p1-identity-r1"] = IDENTITY_SCHEMA_REVISION
+    schema_revision: Literal["identity-r1"] = IDENTITY_SCHEMA_REVISION
     project_id: Identifier
     name: str = Field(min_length=1, max_length=160)
     owner_user_id: Identifier

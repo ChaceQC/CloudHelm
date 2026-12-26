@@ -12,6 +12,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import task_resource
 from modules.collaboration.tables import tasks
 from modules.collaboration.task_stage import initial_permission_attention
+from modules.delivery.deployment_prepare import DEPLOYMENT_PREPARE_SCHEMA
 from modules.delivery.deployment_queries import project_deployment_status
 from modules.delivery.deployment_tables import (
     deployment_approvals, deployment_plans, environment_authorizations, environment_bindings, environment_revisions, releases,
@@ -184,7 +185,7 @@ def _deployments(connection, row):
         binding.label("binding_id"), c.result_json["outcome"].astext.label("outcome"),
         c.result_json["code"].astext.label("code"), c.created_at,
     ).where(c.project_id == row.project_id,
-            c.envelope_json["request_schema_revision"].astext == "p1-deployment-prepare-r1",
+            c.envelope_json["request_schema_revision"].astext == DEPLOYMENT_PREPARE_SCHEMA,
             c.result_json["release_id"].astext == row.release_id, binding.in_(row.binding_ids))
         .distinct(binding).order_by(binding, c.created_at.desc()))}
     b, p, a, e = environment_bindings.c, deployment_plans.c, deployment_approvals.c, event_log.c

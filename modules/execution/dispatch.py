@@ -5,7 +5,12 @@ from sqlalchemy import select, update
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
 from modules.sync.events import append_event
-from packages.contracts.execution.protocol import ExecutorReceipt, ReserveResourcesRequest, allocation_from_receipt
+from packages.contracts.execution.protocol import (
+    PROTOCOL as RESOURCE_PROTOCOL,
+    ExecutorReceipt,
+    ReserveResourcesRequest,
+    allocation_from_receipt,
+)
 from packages.contracts.execution.resources import ResourceAllocation
 from .application import read_reservation
 from .operation_index import engineering_operations
@@ -137,4 +142,4 @@ def _record_observation(uow, row, allocation):
     append_event(uow.connection, command_id=row["command_id"], project_id=project_id,
                  aggregate_kind="resource_reservation", aggregate_id=row["reservation_id"],
                  aggregate_version=allocation.allocation_revision, event_type="resource.observed",
-                 schema_version="p1-resources-r1", payload=allocation)
+                 schema_version=RESOURCE_PROTOCOL, payload=allocation)

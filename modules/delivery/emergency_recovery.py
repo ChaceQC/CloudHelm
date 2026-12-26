@@ -13,7 +13,7 @@ from modules.identity.authorization import authorize_current
 from modules.identity.tables import audit_records
 from packages.contracts.deployments.requests import DeliveryCommandBody
 from packages.contracts.identity.auth import CommandIntent, request_digest
-from packages.contracts.maintenance.emergency import ApproveEmergencyHandback
+from packages.contracts.maintenance.emergency import MAINTENANCE_APPROVE_SCHEMA, ApproveEmergencyHandback
 
 
 def restore_handback_approval(uow, record):
@@ -29,7 +29,7 @@ def restore_handback_approval(uow, record):
     request = ApproveEmergencyHandback(recovery_result_digest=current.recovery_result_digest,
         resource_scope=current.report.gate.resource_scope, recheck_id=current.recheck_id)
     body = DeliveryCommandBody(target_id=maintenance_id, request=request.model_dump(mode="json", exclude_none=True))
-    intent = CommandIntent(request_schema_revision="p4-maintenance-approve-r1", caller=grant.caller,
+    intent = CommandIntent(request_schema_revision=MAINTENANCE_APPROVE_SCHEMA, caller=grant.caller,
         scope=grant.scope, target=grant.target, action="project.manage", expected_resource_revision=1)
     if (command.model_dump(include=set(CommandIntent.model_fields)) != intent.model_dump()
             or command.request_digest != request_digest(intent, body) or lock_and_get(db, command) is not None):

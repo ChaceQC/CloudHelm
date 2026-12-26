@@ -12,7 +12,7 @@ from packages.contracts.projects.settings import CollaborationMode
 from packages.contracts.tasks.control import TaskState
 from packages.contracts.tasks.results import TaskAttention, TaskStage
 
-INBOX_SCHEMA = "p1-inbox-r1"
+INBOX_SCHEMA = "inbox-r1"
 
 
 class InboxPipelineItem(Contract):
@@ -109,7 +109,7 @@ class InboxHumanTest(Contract):
 
 
 class ProjectInbox(Contract):
-    schema_revision: Literal["p1-inbox-r1"] = INBOX_SCHEMA
+    schema_revision: Literal["inbox-r1"] = INBOX_SCHEMA
     project_id: Identifier
     captured_at: UtcTimestamp
     action_required_count: int = Field(strict=True, ge=0)

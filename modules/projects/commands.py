@@ -41,11 +41,12 @@ ProjectRequest = (
     | RevokeProjectRoleRequest
 )
 _SCHEMAS = {
-    RenameProjectRequest: "p1-project-rename-r1",
-    UpdateProjectAutomationRequest: "p1-project-automation-r1",
-    GrantProjectRoleRequest: "p1-project-role-grant-r1",
-    RevokeProjectRoleRequest: "p1-project-role-revoke-r1",
+    RenameProjectRequest: "project-rename-r1",
+    UpdateProjectAutomationRequest: "project-automation-r1",
+    GrantProjectRoleRequest: "project-role-grant-r1",
+    RevokeProjectRoleRequest: "project-role-revoke-r1",
 }
+PROJECT_EVENT_SCHEMA = "project-event-r1"
 
 
 def _automation_columns(settings: ProjectAutomationSettings) -> dict[str, object]:
@@ -167,7 +168,7 @@ class ProjectApplication:
             assert_schema_ready(uow.connection)
             scope = ResourceScope(project_id=request.project_id, resource_kind="project", resource_id=request.project_id)
             intent = CommandIntent(
-                request_schema_revision="p1-project-create-r1", caller=actor.principal,
+                request_schema_revision="project-create-r1", caller=actor.principal,
                 scope=scope, target=scope, action="project.manage", expected_resource_revision=1,
             )
             envelope = CommandEnvelope(
@@ -225,7 +226,7 @@ class ProjectApplication:
                 uow.connection, command_id=envelope.command_id, project_id=request.project_id,
                 aggregate_kind="project", aggregate_id=request.project_id,
                 aggregate_version=view.revision, event_type="project.created",
-                schema_version="p1-project-event-r1",
+                schema_version=PROJECT_EVENT_SCHEMA,
                 payload=ProjectChangedEvent(project=view, change="created", role_binding=binding),
             )
             save_result(uow.connection, envelope, result, status_code=201, authorization=authorization.envelope)
@@ -283,7 +284,7 @@ class ProjectApplication:
                 uow.connection, command_id=envelope.command_id, project_id=project["project_id"],
                 aggregate_kind="project", aggregate_id=project["project_id"],
                 aggregate_version=view.revision, event_type=f"project.{outcome}",
-                schema_version="p1-project-event-r1",
+                schema_version=PROJECT_EVENT_SCHEMA,
                 payload=ProjectChangedEvent(project=view, change=outcome, role_binding=binding),
             )
         return result, status

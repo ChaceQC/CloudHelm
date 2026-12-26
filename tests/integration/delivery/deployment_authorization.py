@@ -63,7 +63,7 @@ from packages.contracts.projects.settings import (
 )
 from packages.contracts.queries.delivery_progress import DeliveryProgress
 from tests.fixtures.task_project import PROJECT, task_project
-from tests.e2e import universal_compose_release as phase3
+from tests.e2e import universal_compose_release as compose_release
 from tests.fixtures.hub import isolated_hub, services
 from tests.fixtures.workspace import engineering
 
@@ -114,8 +114,8 @@ def _prepare(hub, delivery_id, tag, *, images=None):
         def manifest(**fields):
             return ReleaseManifest(**{**fields, "task_id": record.task_id, "source_commit": record.source_commit})
 
-        with patch.object(phase3, "ReleaseManifest", manifest):
-            release = phase3._seed_release(
+        with patch.object(compose_release, "ReleaseManifest", manifest):
+            release = compose_release._seed_release(
                 uow, project_id=PROJECT, actor=hub.actor, command_id=record.command_id,
                 compose_source=(repo / "compose.yaml").read_text(encoding="utf-8"),
                 descriptor=parse_project_descriptor_bytes((repo / "cloudhelm.project.json").read_bytes()),
@@ -145,7 +145,7 @@ def _environment(hub, app, remote, name):
     request = CreateEnvironmentRequest(environment_id=name, target_id=target.target_id,
                                        installation_id=target.installation_id)
     binding_id = app.command(hub.actor, PROJECT, request, idempotency_key=name).body.object_id
-    phase3._observe_and_send(remote, token, target, binding_id, EnvironmentState(environment_revision=0))
+    compose_release._observe_and_send(remote, token, target, binding_id, EnvironmentState(environment_revision=0))
     return binding_id, target, token
 
 
@@ -252,7 +252,7 @@ def _check(hub, app, remote, api, empty, delivery_id, scope, staging, production
     plan = received.deployment.plan
     first, second = plan.steps[:2]
     assert first.step_id == "artifact_prepare"
-    permit = phase3._issue_permit(remote, token, target, received.deployment, first.step_id, plan.expected_state, [])
+    permit = compose_release._issue_permit(remote, token, target, received.deployment, first.step_id, plan.expected_state, [])
     assert permit.grant.binding.operation_id == approved.operation_id and permit.environment_revision == 1
     change(grant.revision, None)
     # 允许已获许可的步骤回报，后续步骤必须再次核对预授权。
@@ -264,7 +264,7 @@ def _check(hub, app, remote, api, empty, delivery_id, scope, staging, production
     )
     assert remote.report(SecretStr(token), result)["status"] == "succeeded"
     with TestCase().assertRaisesRegex(TaskBoundaryError, "^deployment_policy_changed$"):
-        phase3._issue_permit(remote, token, target, received.deployment, second.step_id, result.state, [result])
+        compose_release._issue_permit(remote, token, target, received.deployment, second.step_id, result.state, [result])
     assert remote.poll(SecretStr(token), poll).code == "stop_requested"
     assert remote.poll(SecretStr(other_token), other_poll).status == "idle"
     assert progress(delivery_id).deployments[0].state == "cancel_requested"
@@ -347,7 +347,8 @@ def main():
             auth = import_module("services.hub-api.auth")
             server.dependency_overrides[auth.control_actor] = server.dependency_overrides[auth.normal_actor] = lambda: hub.actor
             with _worker(source[0], hub), ExitStack() as stack:
-                api = TestClient(server, headers={"X-CloudHelm-Api-Schema": "p1-hub-api-r31"})
+                api_schema = import_module("services.hub-api.contracts").API_SCHEMA_REVISION
+                api = TestClient(server, headers={"X-CloudHelm-Api-Schema": api_schema})
                 stack.callback(api.close)
                 _check(hub, app, remote, api, empty, delivery_id, scope, staging, production)
 

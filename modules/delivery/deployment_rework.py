@@ -44,7 +44,7 @@ from packages.contracts.deployments.requests import (
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.tasks.requests import TaskBudget
 
-REWORK_EVENT_SCHEMA = "p1-deployment-rework-r1"
+REWORK_EVENT_SCHEMA = "deployment-rework-r1"
 REWORK_EVENT_TYPE = "deployment.rework_created"
 _AUTO_REWORK_WINDOW_HOURS = 6
 _MAX_AUTO_REWORK_CHAIN = 3
