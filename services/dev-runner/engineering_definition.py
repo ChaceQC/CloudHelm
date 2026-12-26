@@ -14,26 +14,22 @@ import rfc8785
 from modules.agent_runtime.source_context import safe_context_text
 from modules.delivery.compose_compiler import validate_compose_source
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p1.build_requests import (
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.projects.descriptor import DESCRIPTOR_FILENAME, MAX_DESCRIPTOR_BYTES, ProjectDescriptor
+from packages.contracts.releases.build_requests import (
     BuildDefinition,
     BuildFileInput,
     BuildNetworkMode,
     BuildPlatform,
 )
-from packages.contracts.p1.compose_contracts import ComposeBuildSpec
-from packages.contracts.p1.migration_chain import (
+from packages.contracts.releases.compose import ComposeBuildSpec
+from packages.contracts.releases.migrations import (
     MigrationRevision,
     is_revision_script,
     order_migration_chain,
     read_migration_revision,
 )
-from packages.contracts.p1.project_descriptor import (
-    DESCRIPTOR_FILENAME,
-    MAX_DESCRIPTOR_BYTES,
-    ProjectDescriptor,
-)
-from packages.contracts.p1.workspace_git import content_digest, workspace_path
+from packages.contracts.workspaces.git import content_digest, workspace_path
 
 from .toolchain import TOOLCHAIN_DIGEST
 

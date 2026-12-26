@@ -21,9 +21,13 @@ from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, CONTROL_WORKFLOW, INITIAL_WORKFLOW, queue_for
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.task_internal import TaskAdvanceRequest, TaskChangedEvent, TaskWorkflowRecord
-from packages.contracts.p1.task_results import TaskCommandResult
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.tasks.results import (
+    TaskAdvanceRequest,
+    TaskChangedEvent,
+    TaskCommandResult,
+    TaskWorkflowRecord,
+)
 
 
 def _source(uow, command_id, workflow_name):

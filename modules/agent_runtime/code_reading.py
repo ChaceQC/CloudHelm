@@ -10,8 +10,8 @@ from contextlib import nullcontext
 from modules.agent_runtime.source_context import safe_context_text, secret_context_path
 from modules.workspaces.safe_paths import WorkspaceFileError, directory_at, read_regular
 from modules.workspaces.workspace_views import file_parent, observe
-from packages.contracts.p1.project_descriptor import match_workspace_glob
-from packages.contracts.p1.workspace_git import WorkspaceBinding, content_digest
+from packages.contracts.projects.descriptor import match_workspace_glob
+from packages.contracts.workspaces.git import WorkspaceBinding, content_digest
 
 
 _FILE_LIMIT = 256 * 1024

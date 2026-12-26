@@ -14,8 +14,7 @@ from modules.projects.deployment_adoption import create_project_task
 from modules.projects.tables import project_deliveries, projects
 from modules.workspaces.git_objects import managed_repository_slot
 from modules.workspaces.operations import current_engineering_input
-from packages.contracts.p1.task_requests import CreateTaskRequest
-from packages.contracts.p2.deployment_analysis import CreateProjectTask
+from packages.contracts.tasks.requests import CreateProjectTask, CreateTaskRequest
 from tests.fixtures.samples.__main__ import export, git, start
 from tests.integration.delivery.deployment_requirements import _import
 from tests.fixtures.hub import isolated_hub, services

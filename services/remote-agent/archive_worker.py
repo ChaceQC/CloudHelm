@@ -10,7 +10,7 @@ from .deadline import parent_death_signal
 
 def main():
     parent_death_signal(int(sys.argv[1]))
-    from packages.contracts.p1.remote_delivery import RemotePlan
+    from packages.contracts.nodes.remote_channel import RemotePlan
     from . import archive_receipts, archives
     from .channel import Channel, RemoteChannelError
     from .docker_io import Docker

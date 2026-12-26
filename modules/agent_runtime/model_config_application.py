@@ -25,10 +25,16 @@ from modules.identity.tables import role_bindings
 from modules.projects.tables import projects
 from modules.workflow.preflight import MODEL_PROBE_QUEUE, MODEL_PROBE_WORKFLOW
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION
-from packages.contracts.p2.model_configs import (
-    CreateModelSecretRequest, DeleteModelConfigRequest, ModelConfigCatalogView,
-    ModelConfigCommandResult, ModelConfigTestResult, ModelSecretReceipt,
-    SetDefaultModelConfigRequest, TestModelConfigRequest, UpsertModelConfigRequest,
+from packages.contracts.agent.model_configs import (
+    CreateModelSecretRequest,
+    DeleteModelConfigRequest,
+    ModelConfigCatalogView,
+    ModelConfigCommandResult,
+    ModelConfigTestResult,
+    ModelSecretReceipt,
+    SetDefaultModelConfigRequest,
+    TestModelConfigRequest,
+    UpsertModelConfigRequest,
     canonical_base_url_for_compare,
 )
 from .model_config_probe import probe_model_endpoint

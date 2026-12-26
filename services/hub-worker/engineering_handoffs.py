@@ -7,8 +7,8 @@ from modules.workspaces.candidate_store import CandidateStore
 from modules.workspaces.candidate_writers import process_start_ticks
 from modules.workspaces.safe_paths import WorkspaceFileError
 from modules.workspaces.workspace_views import observe
-from packages.contracts.p1.workspace_candidates import WorkspaceWriterScope
-from packages.contracts.p1.workspace_git import WorkspaceChange
+from packages.contracts.workspaces.candidates import WorkspaceWriterScope
+from packages.contracts.workspaces.git import WorkspaceChange
 
 
 def execute_handoff(runtime, operation_id):

@@ -13,11 +13,14 @@ from modules.workspaces.safe_paths import (
 )
 from modules.workspaces.workfiles import _read_receipt, _storage_id
 from modules.workspaces.workspace_views import observe
-from packages.contracts.p0.decision_common import Contract, Digest, Identifier
-from packages.contracts.p1.workspace_candidates import (
-    CandidateFreezeReceipt, CandidateFreezeSpec, CandidateFreezeStatus, candidate_freeze_digest,
+from packages.contracts.common.primitives import Contract, Digest, Identifier
+from packages.contracts.workspaces.candidates import (
+    CandidateFreezeReceipt,
+    CandidateFreezeSpec,
+    CandidateFreezeStatus,
+    candidate_freeze_digest,
 )
-from packages.contracts.p1.workspace_git import CandidateSnapshot, StorageId, content_digest, manifest_bytes
+from packages.contracts.workspaces.git import CandidateSnapshot, StorageId, content_digest, manifest_bytes
 
 _LIMIT = 256
 

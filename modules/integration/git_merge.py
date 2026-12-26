@@ -14,8 +14,11 @@ from modules.workspaces.git_objects import _object_id, _read_object, read_commit
 from modules.workspaces.git_process import run_git
 from modules.workspaces.git_store import _write_object
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p1.workspace_git import (
-    RegisteredGitSource, WorkspaceManifest, content_digest, workspace_path,
+from packages.contracts.workspaces.git import (
+    RegisteredGitSource,
+    WorkspaceManifest,
+    content_digest,
+    workspace_path,
 )
 
 _SECONDS = 60

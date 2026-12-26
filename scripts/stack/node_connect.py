@@ -34,10 +34,10 @@ from modules.execution.runner_auth import enroll_runner
 from modules.execution.tables import resource_pools
 from modules.identity.authentication import authenticate_current
 from modules.sync.events import append_event
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.remote_bootstrap import RemoteReconcileExecutorRequest
-from packages.contracts.p1.resource_protocol import engineering_reservation_id
-from packages.contracts.p1.runner_channel import RunnerBinding
+from packages.contracts.execution.protocol import engineering_reservation_id
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.nodes.remote_bootstrap import RemoteReconcileExecutorRequest
+from packages.contracts.nodes.runner_channel import RunnerBinding
 from scripts.stack.runtime_io import runner, wait_http_health
 
 
@@ -51,7 +51,7 @@ def package(ca, token):
     with tarfile.open(fileobj=output, mode="w:gz", compresslevel=1) as archive:
         for name in files.split("\0"):
             if (name.endswith(".py") or name == "pyproject.toml"
-                    or name.startswith(("examples/", "infra/", "docs/", "packages/contracts/p0/official-model-prices-"))):
+                    or name.startswith(("examples/", "infra/", "docs/", "packages/contracts/data/model_prices/"))):
                 archive.add(name, recursive=False)
         archive.add(ca, arcname="ca.crt")
         data = token.get_secret_value().encode("ascii")

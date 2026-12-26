@@ -1,9 +1,12 @@
 """Durable acceptance/start/stop protocol shared by independent Runner instances."""
 
-from packages.contracts.p0.resource_contracts import ResourceAllocation, ResourceRequest, validate_admission
-from packages.contracts.p1.resource_protocol import (
-    ExecutorReceipt, allocation_from_receipt, match_runner, resource_request_digest,
+from packages.contracts.execution.protocol import (
+    ExecutorReceipt,
+    allocation_from_receipt,
+    match_runner,
+    resource_request_digest,
 )
+from packages.contracts.execution.resources import ResourceAllocation, ResourceRequest, validate_admission
 from .resource_ledger import ResourceLedger
 
 

@@ -15,7 +15,7 @@ from uuid import uuid4
 from modules.artifacts.content_store import ArtifactStore
 from modules.artifacts.errors import ArtifactContentError
 from modules.artifacts.oci_archive import inspect_oci_archive
-from packages.contracts.p1.build_artifacts import (
+from packages.contracts.releases.artifacts import (
     ArtifactContent,
     ArtifactLimits,
     MAX_ARCHIVE_BYTES,

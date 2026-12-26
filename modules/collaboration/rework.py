@@ -19,12 +19,16 @@ from modules.integration.rework_resolution import verify_rework_resolution_in_uo
 from modules.integration.rework_sources import human_rework_composition, load_feedback_source, load_human_feedback_source
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p2.rework import (
-    REWORK_SCHEMA, ReceiveReworkRequest, ReworkIssue, ReworkReceipt,
-    ReworkResolutionEvent, ReworkResolutionReceipt,
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.tasks.rework import (
+    REWORK_SCHEMA,
+    ReceiveReworkRequest,
+    ReworkIssue,
+    ReworkReceipt,
+    ReworkResolutionEvent,
+    ReworkResolutionReceipt,
 )
-from packages.contracts.p2.work_item_run import WorkItemRequirements
+from packages.contracts.tasks.work_items import WorkItemRequirements
 
 
 def receive_feedback_in_uow(context, *, source_run_id=None, verification_report_id=None, human_session=None):

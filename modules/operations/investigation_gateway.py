@@ -6,9 +6,9 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.target_facts import latest_observation
 from modules.operations.evidence import read_window
 from modules.operations.sampling import probe_entries
-from packages.contracts.p1.delivery_records import EnvironmentBinding
-from packages.contracts.p1.incidents import Incident
-from packages.contracts.p1.investigation import DiagnosisReport
+from packages.contracts.deployments.records import EnvironmentBinding
+from packages.contracts.operations.incidents import Incident
+from packages.contracts.operations.investigation import DiagnosisReport
 
 
 def read_investigation_tool(db, row, route, arguments, now):

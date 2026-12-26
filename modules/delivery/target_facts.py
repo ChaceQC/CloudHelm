@@ -15,9 +15,9 @@ from modules.delivery.deployment_tables import deployment_plans, delivery_target
 from modules.delivery.emergency_store import maintenance_pending
 from modules.delivery.release_recipe import delivery_digest
 from modules.sync.tables import event_log
-from packages.contracts.p0.decision_common import Contract, Identifier, Revision
-from packages.contracts.p1.delivery_records import TargetObservation, TargetRegistration
-from packages.contracts.p1.remote_bootstrap import RemoteReconcileExecutorResult
+from packages.contracts.common.primitives import Contract, Identifier, Revision
+from packages.contracts.deployments.records import TargetObservation, TargetRegistration
+from packages.contracts.nodes.remote_bootstrap import RemoteReconcileExecutorResult
 
 _TARGET_PROOF = object()
 

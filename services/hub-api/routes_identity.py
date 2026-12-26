@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Request
 from database.uow import UnitOfWork
 from modules.identity.actors import AuthenticatedActor
 from modules.identity.authentication import current_identity
-from packages.contracts.p1.identity_contracts import CurrentIdentity
+from packages.contracts.identity.sessions import CurrentIdentity
 from .auth import control_actor, get_runtime
 
 router = APIRouter(prefix="/api/auth", tags=["identity"])

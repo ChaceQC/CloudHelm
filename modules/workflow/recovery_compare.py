@@ -16,10 +16,10 @@ from modules.integration.actions_tables import github_actions_operations
 from modules.integration.merge_tables import merge_queue
 from modules.sync.tables import event_log
 from modules.workflow.tables import workflow_bindings
-from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
-from packages.contracts.p0.task_control_contracts import TaskState
-from packages.contracts.p1.delivery_records import EnvironmentBinding, EnvironmentState
-from packages.contracts.p1.resource_protocol import canonical_digest
+from packages.contracts.common.primitives import Contract, Digest, Identifier, Revision
+from packages.contracts.deployments.records import EnvironmentBinding, EnvironmentState
+from packages.contracts.execution.protocol import canonical_digest
+from packages.contracts.tasks.control import TaskState
 
 
 class TaskHead(Contract):

@@ -6,9 +6,9 @@ from modules.collaboration.fact_reads import bounded_rows
 from modules.execution.tables import resource_reservations
 from modules.sandboxes.preview_access_tables import preview_authorizations, preview_environments
 from modules.sandboxes.preview_environment_tables import preview_environment_intents
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.task_control_contracts import OperationClosureFact
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.tasks.control import OperationClosureFact
 
 
 class SandboxOperation(OperationClosureFact):

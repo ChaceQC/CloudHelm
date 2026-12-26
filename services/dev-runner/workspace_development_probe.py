@@ -7,7 +7,7 @@ import socket
 from pathlib import Path
 
 from modules.workspaces.candidate_writers import process_start_ticks
-from packages.contracts.p1.workspace_git import content_digest
+from packages.contracts.workspaces.git import content_digest
 
 from .toolchain import DockerClient, ProbeFailure
 from .workspace_development_inputs import ResolvedDevService

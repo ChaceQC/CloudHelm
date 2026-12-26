@@ -11,11 +11,13 @@ from modules.workspaces.operations import WorkspaceError
 from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.safe_paths import WorkspaceFileError
 from modules.workspaces.workspace_views import FileObservation, observe
-from packages.contracts.p1.workspace_git import CandidateSnapshot, RegisteredGitSource, content_digest
-from packages.contracts.p1.workspace_requests import (
-    MaterializeWorkspaceRequest, MutateWorkspaceFileRequest, SubmitWorkspaceCandidateRequest,
+from packages.contracts.integration.composition import CompositionView
+from packages.contracts.workspaces.git import CandidateSnapshot, RegisteredGitSource, content_digest
+from packages.contracts.workspaces.requests import (
+    MaterializeWorkspaceRequest,
+    MutateWorkspaceFileRequest,
+    SubmitWorkspaceCandidateRequest,
 )
-from packages.contracts.p2.composition import CompositionView
 
 
 def _observe_workspace(engineering, plan: CompositionView) -> FileObservation:

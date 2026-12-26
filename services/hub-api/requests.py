@@ -2,8 +2,8 @@
 
 from fastapi import Body, Request
 
-from packages.contracts.p0.decision_common import Contract
-from packages.contracts.p0.identity_contracts import canonical_json
+from packages.contracts.common.primitives import Contract
+from packages.contracts.identity.auth import canonical_json
 from .errors import ApiRequestError
 
 MAX_BODY_BYTES = 65_536

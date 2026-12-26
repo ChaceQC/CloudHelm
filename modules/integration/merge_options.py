@@ -19,9 +19,9 @@ from modules.sync.tables import event_log
 from modules.workspaces.operations import read_workspace_operation
 from modules.workspaces.receipts import read_workspace_registration
 from modules.workspaces.tables import current_workspaces as workspaces, workspace_candidates
-from packages.contracts.p1.workspace_git import RegisteredGitSource
-from packages.contracts.p1.workspace_records import workspace_metadata_digest
-from packages.contracts.p2.merge_queue import MergeQueueEntry, TaskMergeQueueView
+from packages.contracts.integration.merge_queue import MergeQueueEntry, TaskMergeQueueView
+from packages.contracts.workspaces.git import RegisteredGitSource
+from packages.contracts.workspaces.records import workspace_metadata_digest
 
 __all__ = [
     "eligible_build_operation_ids",

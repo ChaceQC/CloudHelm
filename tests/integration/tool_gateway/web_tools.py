@@ -55,19 +55,21 @@ from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, DBOS_SCHEMA
 from modules.workspaces.git_url_import import ExternalGitSourceImporter
 from modules.workspaces.workflows import register_workspace_workflows
-from packages.contracts.p1.identity_requests import CreateProjectApiRequest
-from packages.contracts.p1.projects import ProjectAutomationSettings, UpdateProjectAutomationRequest
-from packages.contracts.p1.source_requests import ImportGitSourceRequest
-from packages.contracts.p1.task_requests import TaskBudget
-from packages.contracts.p2.deployment_analysis import CreateProjectTask
-from packages.contracts.p2.model_configs import TestModelConfigRequest, UpsertModelConfigRequest
-from packages.contracts.p2.task_agent import CancelAgentRunRequest, StartTaskAgentRequest
-from packages.contracts.p2.tool_protocol import (
+from packages.contracts.agent.model_configs import TestModelConfigRequest, UpsertModelConfigRequest
+from packages.contracts.agent.sessions import CancelAgentRunRequest, StartTaskAgentRequest
+from packages.contracts.agent.tool_protocol import (
     AgentToolProtocolRevision,
     NAMED_FULL_TOOL_PROTOCOL_REVISION,
     NAMED_TOOL_PROTOCOLS,
 )
-from packages.contracts.p2.web_tools import WebFetchRequest, WebSearchRequest
+from packages.contracts.agent.web_tools import WebFetchRequest, WebSearchRequest
+from packages.contracts.projects.settings import (
+    CreateProjectApiRequest,
+    ProjectAutomationSettings,
+    UpdateProjectAutomationRequest,
+)
+from packages.contracts.projects.sources import ImportGitSourceRequest
+from packages.contracts.tasks.requests import CreateProjectTask, TaskBudget
 from tests.fixtures.hub import PROJECT, ROOT, isolated_hub, services
 from tests.fixtures.workspace import TemporaryRegistry, runtime as eng_runtime_module
 from tests.fixtures.agent_mock import (

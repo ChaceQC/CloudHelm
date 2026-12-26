@@ -18,12 +18,16 @@ from modules.workspaces.commands import accept_workspace_command_in_uow
 from modules.workspaces.operations import REQUEST_SCHEMAS, read_workspace_row
 from modules.workspaces.queries import query_workspace_operation_in_uow, read_physical_candidate_in_uow
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p0.core_contracts import AcceptedReceipt
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p1.build_requests import BUILD_REQUEST_SCHEMA, BuildCommandResult, RequestBuildRequest
-from packages.contracts.p1.workspace_candidates import workspace_runtime_scope_id
-from packages.contracts.p1.workspace_requests import SubmitWorkspaceCandidateRequest, WorkspaceCommandResult
-from packages.contracts.p2.workspace_builds import BuildRequest, BuildResult, WorkspaceSubmitCandidate
+from packages.contracts.agent.turns import AcceptedReceipt
+from packages.contracts.agent.workspace_ops import BuildRequest, BuildResult, WorkspaceSubmitCandidate
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.releases.build_requests import (
+    BUILD_REQUEST_SCHEMA,
+    BuildCommandResult,
+    RequestBuildRequest,
+)
+from packages.contracts.workspaces.candidates import workspace_runtime_scope_id
+from packages.contracts.workspaces.requests import SubmitWorkspaceCandidateRequest, WorkspaceCommandResult
 from .admission import RunDisqualified, current_run
 from .operations import _digest, _identity, _receipt
 from .tables import agent_runs

@@ -17,10 +17,10 @@ from modules.delivery.release_recipe import delivery_digest, parameter_contract_
 from modules.delivery.remote_capacity import remaining_target_capacity
 from modules.delivery.target_build import check_target_archive
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
-from packages.contracts.p0.permit_contracts import PlanStep, STEP_LIMITS
-from packages.contracts.p0.resource_contracts import ResourceVector
-from packages.contracts.p1.delivery_records import DeploymentPlan
-from packages.contracts.p1.registry import RegistryImageSource
+from packages.contracts.deployments.permits import PlanStep, STEP_LIMITS
+from packages.contracts.deployments.records import DeploymentPlan
+from packages.contracts.execution.resources import ResourceVector
+from packages.contracts.releases.registry import RegistryImageSource
 
 STEP_KINDS = ("artifact_prepare", "runtime_input_check", "database_migrate", "service_update", "health_verify")
 SUPPORTED_STEPS = (*STEP_KINDS, "approved_compensation")

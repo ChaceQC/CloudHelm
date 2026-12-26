@@ -3,9 +3,12 @@
 from fastapi import APIRouter, Depends, Request
 
 from modules.operations.budget import change_budget, read_budgets
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.budget import (
-    EmergencyBudget, EmergencyBudgetDecision, EmergencyBudgetList, EmergencyBudgetRequest,
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.operations.controls import (
+    EmergencyBudget,
+    EmergencyBudgetDecision,
+    EmergencyBudgetList,
+    EmergencyBudgetRequest,
 )
 from .auth import get_runtime
 from .requests import strict_body

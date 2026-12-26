@@ -15,9 +15,13 @@ from database.uow import UnitOfWork
 from modules.delivery.deployment_tables import delivery_targets, environment_bindings, target_observations
 from modules.platform_paths import resource_control_socket, state_path
 from modules.projects.queries import list_projects
-from packages.contracts.p1.delivery_records import EnvironmentBinding
-from packages.contracts.p1.stack_health import (
-    StackDatabaseHealth, StackHealthView, StackRemoteChannelHealth, StackResourceHostHealth, StackWorkerHealth,
+from packages.contracts.deployments.records import EnvironmentBinding
+from packages.contracts.queries.stack_health import (
+    StackDatabaseHealth,
+    StackHealthView,
+    StackRemoteChannelHealth,
+    StackResourceHostHealth,
+    StackWorkerHealth,
 )
 
 

@@ -12,8 +12,8 @@ from pydantic import Field, UUID4
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.platform_paths import state_path
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p0.engineering_contracts import UtcTimestamp
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.common.references import UtcTimestamp
 
 
 class ReconnectTunnelRequest(Contract):

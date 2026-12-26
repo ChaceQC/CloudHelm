@@ -11,12 +11,12 @@ from datetime import UTC, datetime
 from time import monotonic_ns
 from urllib.parse import quote
 
-from packages.contracts.p1.evidence import (
-    LOG_INTERVAL,
-    MAX_EVIDENCE_LINE_CHARS,
+from packages.contracts.operations.evidence import (
     EvidenceLine,
+    LOG_INTERVAL,
     LogLevel,
     LogStream,
+    MAX_EVIDENCE_LINE_CHARS,
     Service,
     ServiceSample,
     log_end,

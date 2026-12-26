@@ -23,10 +23,16 @@ from modules.projects.source_operations import SourceImportError
 from modules.projects.source_receipts import latest_registered_import_row, read_source_registration
 from modules.projects.tables import projects
 from modules.sync.events import append_event
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.actions_operations import ActionsCommandResult, ActionsOperation, ActionsOverview
-from packages.contracts.p1.github_actions import ActionsResult, ActionsRunId, ActionsTarget
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.integration.actions import (
+    ActionsCommandResult,
+    ActionsOperation,
+    ActionsOverview,
+    ActionsResult,
+    ActionsRunId,
+    ActionsTarget,
+)
 
 
 class _ActionsCommand(Contract):

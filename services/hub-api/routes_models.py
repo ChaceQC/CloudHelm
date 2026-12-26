@@ -3,12 +3,19 @@
 from fastapi import APIRouter, Depends, Request
 from starlette.responses import JSONResponse
 
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p2.model_configs import (
-    ConfigId, CreateModelSecretRequest, DeleteModelConfigRequest, ModelConfigCatalogView,
-    ModelConfigCommandResult, ModelConfigTestResult, ModelSecretReceipt,
-    SetDefaultModelConfigRequest, TestModelConfigRequest, UpsertModelConfigRequest,
+from packages.contracts.agent.model_configs import (
+    ConfigId,
+    CreateModelSecretRequest,
+    DeleteModelConfigRequest,
+    ModelConfigCatalogView,
+    ModelConfigCommandResult,
+    ModelConfigTestResult,
+    ModelSecretReceipt,
+    SetDefaultModelConfigRequest,
+    TestModelConfigRequest,
+    UpsertModelConfigRequest,
 )
+from packages.contracts.common.primitives import Identifier
 from .auth import get_runtime
 from .contracts import ApiErrorResponse
 from .requests import strict_body

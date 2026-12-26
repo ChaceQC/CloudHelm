@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from modules.artifacts.content_files import _directory, regular_at
 from modules.artifacts.oci_archive import inspect_oci_archive
-from packages.contracts.p1.build_artifacts import ArtifactLimits, artifact_content_ref
+from packages.contracts.releases.artifacts import ArtifactLimits, artifact_content_ref
 from .ledger import RemoteError
 
 

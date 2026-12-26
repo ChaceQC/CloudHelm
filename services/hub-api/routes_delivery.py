@@ -8,36 +8,61 @@ from modules.delivery.emergency_application import approve_handback
 from modules.delivery.emergency_store import query_maintenance
 from modules.delivery.preauthorization import environment_authorization
 from modules.projects.delivery_progress import delivery_progress
-from packages.contracts.p1.delivery_progress import DeliveryProgress
-from packages.contracts.p1.preauthorization import EnvironmentAuthorization, SetEnvironmentAuthorization
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.cancel_contracts import CancelDeploymentRequest, DeploymentCancellation
-from packages.contracts.p1.deployment_readiness import DeploymentReadiness
-from packages.contracts.p1.emergency_contracts import EmergencyDecision
-from packages.contracts.p1.emergency_management import (
-    ApproveEmergencyHandback, EmergencyMaintenanceList, EmergencyMaintenanceView,
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.deployments.cancellation import CancelDeploymentRequest, DeploymentCancellation
+from packages.contracts.deployments.preauthorization import EnvironmentAuthorization, SetEnvironmentAuthorization
+from packages.contracts.deployments.prepare import PrepareDeploymentRequest, PrepareDeploymentResult
+from packages.contracts.deployments.readiness import DeploymentReadiness
+from packages.contracts.deployments.records import (
+    DeliveryObject,
+    DeploymentListView,
+    DeploymentPreflight,
+    DeploymentView,
+    EnvironmentListView,
+    EnvironmentView,
+    ReleaseListView,
+    ReleaseView,
 )
-from packages.contracts.p1.delivery_records import (
-    DeliveryObject, DeploymentListView, DeploymentPreflight, DeploymentView,
-    EnvironmentListView, EnvironmentView, ReleaseListView, ReleaseView,
+from packages.contracts.deployments.requests import (
+    ApproveDeploymentPlanRequest,
+    CheckDeploymentPlanRequest,
+    CloseDeploymentRequest,
+    CreateDeploymentPlanRequest,
+    CreateDeploymentReworkRequest,
+    CreateEnvironmentConfigRequest,
+    CreateEnvironmentRequest,
+    CreateReleaseRequest,
+    DeliveryCommandResult,
+    DeploymentReworkResult,
 )
-from packages.contracts.p1.delivery_requests import (
-    ApproveDeploymentPlanRequest, CheckDeploymentPlanRequest, CloseDeploymentRequest, CreateDeploymentPlanRequest,
-    CreateDeploymentReworkRequest, CreateEnvironmentConfigRequest, CreateEnvironmentRequest, CreateReleaseRequest,
-    DeliveryCommandResult, DeploymentReworkResult,
+from packages.contracts.deployments.secrets import (
+    CreateEnvironmentConfigFileRequest,
+    CreateEnvironmentSecretRequest,
+    EnvironmentConfigFileListView,
+    EnvironmentConfigFileView,
+    EnvironmentSecretListView,
+    EnvironmentSecretView,
 )
-from packages.contracts.p1.deployment_prepare import PrepareDeploymentRequest, PrepareDeploymentResult
-from packages.contracts.p1.environment_secrets import (
-    CreateEnvironmentConfigFileRequest, CreateEnvironmentSecretRequest,
-    EnvironmentConfigFileListView, EnvironmentConfigFileView,
-    EnvironmentSecretListView, EnvironmentSecretView,
+from packages.contracts.maintenance.emergency import (
+    ApproveEmergencyHandback,
+    EmergencyDecision,
+    EmergencyMaintenanceList,
+    EmergencyMaintenanceView,
 )
-from packages.contracts.p1.registry import (
-    CreateRegistryCredentialRequest, RegistryCredentialListView, RegistryCredentialView,
+from packages.contracts.nodes.remote_bootstrap import (
+    RemoteBootstrapRequest,
+    RemoteBootstrapResult,
+    RemoteReconcileExecutorRequest,
+    RemoteReconcileExecutorResult,
+    SshProbeRequest,
+    SshProbeResult,
+    TargetListView,
 )
-from packages.contracts.p1.remote_bootstrap import (
-    RemoteBootstrapRequest, RemoteBootstrapResult, RemoteReconcileExecutorRequest, RemoteReconcileExecutorResult,
-    SshProbeRequest, SshProbeResult, TargetListView,
+from packages.contracts.queries.delivery_progress import DeliveryProgress
+from packages.contracts.releases.registry import (
+    CreateRegistryCredentialRequest,
+    RegistryCredentialListView,
+    RegistryCredentialView,
 )
 from .auth import get_runtime
 from .requests import MAX_CONFIG_FILE_BODY_BYTES, MAX_SECRET_BODY_BYTES, strict_body

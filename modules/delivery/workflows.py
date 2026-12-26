@@ -3,9 +3,9 @@
 from dbos import DBOS, WorkflowSerializationFormat
 
 from modules.workflow.version import BUILD_WORKFLOW
-from packages.contracts.p1.build_records import BuildRunRecord
-from packages.contracts.p1.engineering_commands import EngineeringWorkflowDispatch, build_recovery_workflow_id
-from packages.contracts.p1.resource_protocol import canonical_digest
+from packages.contracts.execution.protocol import canonical_digest
+from packages.contracts.releases.build_records import BuildRunRecord
+from packages.contracts.workflow.commands import EngineeringWorkflowDispatch, build_recovery_workflow_id
 
 _execute = None
 _check = None

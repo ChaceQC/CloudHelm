@@ -11,9 +11,15 @@ from modules.workspaces.git_objects import (
     _OPERATION_SECONDS, GitObjectStore, GitTreeEntry, _object_id, _read_object, read_commit_entries,
 )
 from modules.workspaces.safe_paths import WorkspaceFileError, directory_at, exists_at, read_regular, write_new_file
-from packages.contracts.p1.workspace_git import (
-    MAX_FILE_BYTES, CandidateSnapshot, GitFile, RegisteredGitSource, WorkspaceFile, WorkspaceManifest,
-    content_digest, manifest_bytes,
+from packages.contracts.workspaces.git import (
+    CandidateSnapshot,
+    GitFile,
+    MAX_FILE_BYTES,
+    RegisteredGitSource,
+    WorkspaceFile,
+    WorkspaceManifest,
+    content_digest,
+    manifest_bytes,
 )
 
 _MANIFEST_DIRECTORY = "candidate-manifests"

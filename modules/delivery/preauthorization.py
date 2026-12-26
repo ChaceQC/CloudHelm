@@ -15,10 +15,10 @@ from modules.identity.authorization import authorize_current
 from modules.projects.source_tables import project_git_sources
 from modules.projects.tables import project_deliveries, projects
 from modules.sync.events import append_event
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p0.resource_contracts import ResourceVector
-from packages.contracts.p1.delivery_requests import DeliveryCommandBody
-from packages.contracts.p1.preauthorization import EnvironmentAuthorization
+from packages.contracts.deployments.preauthorization import EnvironmentAuthorization
+from packages.contracts.deployments.requests import DeliveryCommandBody
+from packages.contracts.execution.resources import ResourceVector
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
 
 
 def current_authorization(connection, project_id, binding_id):

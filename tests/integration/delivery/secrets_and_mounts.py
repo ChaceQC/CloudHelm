@@ -43,26 +43,31 @@ from modules.delivery.target_facts import collect_target_registration, register_
 from modules.identity.actors import _authenticated_actor
 from modules.identity.bootstrap import IdentityMaintenance
 from modules.projects.commands import ProjectApplication
-from packages.contracts.p0.engineering_contracts import EngineeringRef, InputSet, input_set_digest
-from packages.contracts.p0.resource_contracts import ResourceVector
-from packages.contracts.p1.build_records import BuildArtifactRecord
-from packages.contracts.p1.build_requests import BuildDefinition, BuildFileInput
-from packages.contracts.p1.compose_contracts import (
-    COMPOSE_CONTRACT, ComposeEnvironmentConfig, EnvironmentConfigFileRef,
+from packages.contracts.common.references import EngineeringRef, InputSet, input_set_digest
+from packages.contracts.deployments.readiness import DeploymentCheck
+from packages.contracts.deployments.records import (
+    COMPOSE_ARCHIVE_VARIANT,
+    DeploymentPlan,
+    EnvironmentBinding,
+    EnvironmentConfigRevision,
+    EnvironmentState,
+    ReleaseManifest,
+    TargetObservation,
+    TargetRegistration,
 )
-from packages.contracts.p1.delivery_records import (
-    COMPOSE_ARCHIVE_VARIANT, DeploymentPlan, EnvironmentBinding, EnvironmentConfigRevision,
-    EnvironmentState, ReleaseManifest, TargetObservation, TargetRegistration,
+from packages.contracts.deployments.requests import ApproveDeploymentPlanRequest, CreateEnvironmentRequest
+from packages.contracts.execution.resources import ResourceVector
+from packages.contracts.identity.sessions import CreateUserRequest, IssueSessionRequest
+from packages.contracts.projects.descriptor import ProjectAcceptanceConfig, ProjectHttpCheck, ProjectPreviewConfig
+from packages.contracts.projects.settings import CreateProjectApiRequest
+from packages.contracts.releases.build_records import BuildArtifactRecord
+from packages.contracts.releases.build_requests import BuildDefinition, BuildFileInput
+from packages.contracts.releases.compose import (
+    COMPOSE_CONTRACT,
+    ComposeEnvironmentConfig,
+    EnvironmentConfigFileRef,
 )
-from packages.contracts.p1.delivery_requests import (
-    ApproveDeploymentPlanRequest, CreateEnvironmentRequest,
-)
-from packages.contracts.p1.deployment_readiness import DeploymentCheck
-from packages.contracts.p1.identity_requests import CreateProjectApiRequest, CreateUserRequest, IssueSessionRequest
-from packages.contracts.p1.project_descriptor import (
-    ProjectAcceptanceConfig, ProjectHttpCheck, ProjectPreviewConfig,
-)
-from packages.contracts.p1.workspace_git import content_digest
+from packages.contracts.workspaces.git import content_digest
 from tests.fixtures.hub import PROJECT, isolated_hub, services
 
 remote_backend = import_module("services.remote-agent.backend")
@@ -500,7 +505,7 @@ x-cloudhelm:
                 executor_instance=reg_a.executor_instance, generation=reg_a.generation,
                 reconciled=True, state=EnvironmentState(environment_revision=0), observed_at=datetime.now(UTC),
             )
-            from packages.contracts.p1.remote_delivery import RemoteObservationRequest
+            from packages.contracts.nodes.remote_channel import RemoteObservationRequest
             remote_app.observe(SecretStr(remote_token), RemoteObservationRequest(observation=obs0))
 
             # C4: 未录入密钥和配置文件时 prepare-deployment 返回 config_needed 并列出缺失的 env/file 密钥和配置文件
@@ -654,7 +659,7 @@ x-cloudhelm:
                 assert r_no_permit.status_code == 403 and r_no_permit.json()["code"] == "remote_bundle_permit_invalid", r_no_permit.text
 
                 # 轮询拿到 RemotePlan 并按正常流程签发 artifact_prepare 步级许可
-                from packages.contracts.p1.remote_delivery import RemoteHello, RemotePermitRequest, RemotePoll
+                from packages.contracts.nodes.remote_channel import RemoteHello, RemotePermitRequest, RemotePoll
                 polled = remote_app.poll(SecretStr(remote_token), RemotePoll(executor_instance=reg_a.executor_instance, generation=1))
                 assert polled.status == "ready" and polled.deployment is not None
                 deployment = polled.deployment
@@ -664,8 +669,11 @@ x-cloudhelm:
                     mapping_epoch="m-epoch-1", clock_continuity_id="clk-1", sample_nonce="a" * 32,
                 )
                 sample = remote_app.sample(SecretStr(remote_token), hello)
-                from packages.contracts.p0.permit_contracts import (
-                    ONLINE_RATE_MARGIN_PPM, ONLINE_READ_ERROR_US, ONLINE_SAMPLE_ERROR_US, TimeMapping,
+                from packages.contracts.deployments.permits import (
+                    ONLINE_RATE_MARGIN_PPM,
+                    ONLINE_READ_ERROR_US,
+                    ONLINE_SAMPLE_ERROR_US,
+                    TimeMapping,
                 )
                 mapping = TimeMapping(
                     mapping_id="map-1",
@@ -706,7 +714,7 @@ x-cloudhelm:
                     },
                 )
                 assert r_bundle.status_code == 200, r_bundle.text
-                from packages.contracts.p1.remote_delivery import RemoteBundleInputs
+                from packages.contracts.nodes.remote_channel import RemoteBundleInputs
                 bundle_obj = RemoteBundleInputs.model_validate(r_bundle.json())
                 assert len(bundle_obj.secrets) == 2 and len(bundle_obj.config_files) == 1
 

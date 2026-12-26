@@ -20,8 +20,8 @@ from modules.operations.incident_store import persist_incident
 from modules.sync.application import SyncApplication
 from modules.workflow.autopilot import run_autopilot_job
 from modules.workflow.tables import autopilot_jobs
-from packages.contracts.p1.delivery_records import EnvironmentBinding
-from packages.contracts.p1.incidents import Incident
+from packages.contracts.deployments.records import EnvironmentBinding
+from packages.contracts.operations.incidents import Incident
 from tests.e2e.universal_compose_release import _seed_release
 from tests.fixtures.agent_mock import _sse_tool_call
 

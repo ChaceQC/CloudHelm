@@ -13,9 +13,9 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.node_runtime import verify_node_runtime
 from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.release_validation import validation_config_file_content
-from packages.contracts.p1.build_records import build_artifact_record
-from packages.contracts.p1.delivery_records import EnvironmentState, ObservedService
-from packages.contracts.p1.runner_checks import NodeRuntime
+from packages.contracts.deployments.records import EnvironmentState, ObservedService
+from packages.contracts.nodes.runner_checks import NodeRuntime
+from packages.contracts.releases.build_records import build_artifact_record
 
 from .artifact_environment_docker import engine
 from .candidate_preview_docker import CandidatePreviewDocker

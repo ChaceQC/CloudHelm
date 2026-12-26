@@ -20,26 +20,35 @@ from modules.sandboxes.development_tables import (
     workspace_development_environments as environment_table,
 )
 from modules.workspaces.operations import current_engineering_input, read_workspace_row
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.identity_contracts import request_digest
-from packages.contracts.p0.task_control_contracts import OperationClosureFact
-from packages.contracts.p1.development_environment import (
-    DisposeWorkspaceDevelopmentEnvironment, PrepareWorkspaceDevelopmentEnvironment,
-    ResetWorkspaceDevelopmentData, ResumeWorkspaceDevelopmentEnvironment,
-    SuspendWorkspaceDevelopmentEnvironment, WorkspaceDevelopmentEnvironmentOperationIntent,
-    WorkspaceDevelopmentEnvironmentObservation, WorkspaceDevelopmentEnvironmentSpec,
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.identity.auth import request_digest
+from packages.contracts.sandboxes.development import (
+    DisposeWorkspaceDevelopmentEnvironment,
+    PrepareWorkspaceDevelopmentEnvironment,
+    ResetWorkspaceDevelopmentData,
+    ResumeWorkspaceDevelopmentEnvironment,
+    SuspendWorkspaceDevelopmentEnvironment,
+    WorkspaceDevelopmentEnvironmentObservation,
+    WorkspaceDevelopmentEnvironmentOperationIntent,
+    WorkspaceDevelopmentEnvironmentSpec,
     workspace_development_operation_digest,
 )
-from packages.contracts.p1.workspace_development_requests import (
-    DisposeWorkspaceDevelopmentRequest, PrepareWorkspaceDevelopmentRequest,
-    ResetWorkspaceDevelopmentDataRequest, ResumeWorkspaceDevelopmentRequest,
-    SuspendWorkspaceDevelopmentRequest, WorkspaceDevelopmentCommandResult,
-    WorkspaceDevelopmentEnvironmentListView, WorkspaceDevelopmentEnvironmentView,
-    WorkspaceDevelopmentOperationView, WorkspaceDevelopmentRequest,
+from packages.contracts.sandboxes.development_requests import (
+    DisposeWorkspaceDevelopmentRequest,
+    PrepareWorkspaceDevelopmentRequest,
+    ResetWorkspaceDevelopmentDataRequest,
+    ResumeWorkspaceDevelopmentRequest,
+    SuspendWorkspaceDevelopmentRequest,
+    WorkspaceDevelopmentCommandResult,
+    WorkspaceDevelopmentEnvironmentListView,
+    WorkspaceDevelopmentEnvironmentView,
+    WorkspaceDevelopmentOperationView,
+    WorkspaceDevelopmentRequest,
 )
-from packages.contracts.p1.workspace_git import WorkspaceBinding
-from packages.contracts.p1.workspace_records import workspace_metadata_digest
+from packages.contracts.tasks.control import OperationClosureFact
+from packages.contracts.workspaces.git import WorkspaceBinding
+from packages.contracts.workspaces.records import workspace_metadata_digest
 
 DEVELOPMENT_OPERATION_SCHEMA = "p1-workspace-development-operation-r1"
 DEVELOPMENT_OPERATION_EVENT = "workspace.development_operation_accepted"

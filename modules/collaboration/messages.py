@@ -12,8 +12,8 @@ from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.message_tables import agent_inbox_deliveries, agent_messages
 from modules.collaboration.tables import tasks, work_items
-from packages.contracts.p2.messages import Message, MessageView, SendMessage
-from packages.contracts.p2.runtime import RuntimeStartRequest
+from packages.contracts.agent.runtime import RuntimeStartRequest
+from packages.contracts.tasks.messages import Message, MessageView, SendMessage
 
 
 _message = agent_messages.c

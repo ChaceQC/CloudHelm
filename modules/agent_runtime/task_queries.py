@@ -7,7 +7,7 @@ from pydantic_ai.messages import (
     ModelMessagesTypeAdapter, ModelRequest, RetryPromptPart, ToolCallPart, ToolReturnPart, UserPromptPart,
 )
 
-from packages.contracts.p2.tool_protocol import NAMED_TOOL_ACTIONS
+from packages.contracts.agent.tool_protocol import NAMED_TOOL_ACTIONS
 from .compaction import COMPACTION_MARKER
 
 

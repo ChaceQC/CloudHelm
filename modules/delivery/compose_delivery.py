@@ -3,8 +3,8 @@
 import json
 
 from modules.delivery.compose import ComposeParseError, SERVICE_FIELDS, parse_release_source
-from packages.contracts.p1.compose_contracts import ComposeReleaseSpec
-from packages.contracts.p1.project_descriptor import ProjectDescriptor
+from packages.contracts.projects.descriptor import ProjectDescriptor
+from packages.contracts.releases.compose import ComposeReleaseSpec
 
 DELIVERY_SUGGESTIONS = {
     "release_image_sources_mismatch": (

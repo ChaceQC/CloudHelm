@@ -2,7 +2,7 @@
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.records import read_fact_source, read_registered_reference
-from packages.contracts.p1.task_facts import HumanPolicyMetadata
+from packages.contracts.tasks.facts import HumanPolicyMetadata
 
 
 def check_release_human(connection, task, declaration, candidate_ref):
@@ -12,7 +12,7 @@ def check_release_human(connection, task, declaration, candidate_ref):
         raise TaskBoundaryError("release_human_policy_invalid")
     from sqlalchemy import select
     from modules.integration.human_test_tables import human_test_sessions
-    from packages.contracts.p2.human_tests import HumanTestSession
+    from packages.contracts.integration.human_tests import HumanTestSession
 
     latest = connection.scalar(select(human_test_sessions.c.record_json).where(
         human_test_sessions.c.task_id == task["task_id"],

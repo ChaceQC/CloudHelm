@@ -16,8 +16,8 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
 from modules.identity.errors import IdentityError
 from modules.operations.evidence import read_service_logs_batch, read_window, tail_service_logs
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.evidence import (
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.operations.evidence import (
     EvidenceWindow,
     LogLevel,
     LogStream,

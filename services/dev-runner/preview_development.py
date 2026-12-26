@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from ipaddress import IPv4Address, IPv4Network, ip_address, ip_interface
 
-from packages.contracts.p1.development_environment import (
-    WorkspaceDevelopmentEnvironmentObservation, WorkspaceDevelopmentEnvironmentSpec,
+from packages.contracts.sandboxes.development import (
+    WorkspaceDevelopmentEnvironmentObservation,
+    WorkspaceDevelopmentEnvironmentSpec,
 )
 
 from .artifact_environment_docker import engine

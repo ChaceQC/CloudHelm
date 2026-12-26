@@ -15,17 +15,17 @@ from modules.operations.drift import effective_plan_id
 from modules.operations.evidence_store import record_probe
 from modules.operations.tables import probe_policies, probe_samples, probe_trials
 from modules.sync.events import append_event
-from packages.contracts.p1.delivery_records import EnvironmentBinding, TargetObservation
-from packages.contracts.p1.probe_records import (
-    TRIAL_SECONDS,
+from packages.contracts.deployments.records import EnvironmentBinding, TargetObservation
+from packages.contracts.operations.probes import (
     ObservedState,
     ProbeEntry,
     ProbeJob,
     ProbePolicyRevision,
     ProbeReport,
+    ProbeSettings,
     ProbeTrial,
+    TRIAL_SECONDS,
 )
-from packages.contracts.p1.probes import ProbeSettings
 
 INTERNAL_PROBE_SOURCES = ("internal_http", "internal_tcp")
 EXTERNAL_PROBE_SOURCES = ("external_http", "external_tcp")

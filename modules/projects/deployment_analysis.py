@@ -22,13 +22,17 @@ from modules.projects.source_commands import current_project_access
 from modules.projects.source_producer import source_import_producer_id
 from modules.projects.source_receipts import latest_registered_import_row, read_source_registration
 from modules.sync.events import append_event
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.task_requests import TaskBudget
-from packages.contracts.p2.deployment_analysis import (
-    AnalysisDetail, AnalysisList, AnalysisStarted, AnalysisSummary, DeploymentAdoption,
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.projects.deployment_analysis import (
+    AnalysisDetail,
+    AnalysisList,
+    AnalysisStarted,
+    AnalysisSummary,
+    DeploymentAdoption,
 )
+from packages.contracts.tasks.requests import TaskBudget
 
 
 class _CancelAnalysis(Contract):

@@ -7,7 +7,7 @@ from modules.identity.errors import IdentityError
 from modules.workspaces.operations import read_workspace_row
 from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p2.workspace_tools import WorkspaceToolRequest
+from packages.contracts.agent.workspace_tools import WorkspaceToolRequest
 from .admission import RunDisqualified, current_run
 
 

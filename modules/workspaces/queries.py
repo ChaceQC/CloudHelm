@@ -12,11 +12,11 @@ from modules.workspaces.operations import (
     WorkspaceError, pending_workspace_operations, read_workspace_operation, read_workspace_row,
 )
 from modules.workspaces.receipts import WorkspaceOperationRegistration, read_workspace_registration
-from packages.contracts.p0.decision_common import Contract
-from packages.contracts.p0.engineering_contracts import UtcTimestamp
-from packages.contracts.p1.workspace_git import WorkspaceReadSpec
-from packages.contracts.p1.workspace_records import PhysicalCandidateRecord, WorkspaceRecord
-from packages.contracts.p1.workspace_requests import WorkspaceCommandResult, WorkspaceView
+from packages.contracts.common.primitives import Contract
+from packages.contracts.common.references import UtcTimestamp
+from packages.contracts.workspaces.git import WorkspaceReadSpec
+from packages.contracts.workspaces.records import PhysicalCandidateRecord, WorkspaceRecord
+from packages.contracts.workspaces.requests import WorkspaceCommandResult, WorkspaceView
 
 
 class WorkspaceOperationView(Contract):

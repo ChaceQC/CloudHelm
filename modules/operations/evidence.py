@@ -19,12 +19,12 @@ from modules.operations.evidence_store import (
 from modules.operations.evidence_tables import evidence_logs, evidence_metrics
 from modules.operations.tables import probe_policies
 from modules.sync.tables import event_log
-from packages.contracts.p1.evidence import (
-    LOG_INTERVAL,
+from packages.contracts.operations.evidence import (
     EvidenceEvent,
     EvidenceLine,
     EvidenceMetric,
     EvidenceWindow,
+    LOG_INTERVAL,
     LogLevel,
     LogStream,
     Service,

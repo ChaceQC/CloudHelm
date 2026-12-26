@@ -15,9 +15,9 @@ from modules.delivery.target_facts import (
 )
 from modules.execution.registry import read_runner
 from modules.execution.tables import resource_runners
-from packages.contracts.p1.build_requests import BuildPlatform
-from packages.contracts.p1.delivery_records import ReleaseManifest
-from packages.contracts.p1.resource_protocol import DEVELOPMENT_BACKEND
+from packages.contracts.deployments.records import ReleaseManifest
+from packages.contracts.execution.protocol import DEVELOPMENT_BACKEND
+from packages.contracts.releases.build_requests import BuildPlatform
 
 DESTINATION_ENV = "CLOUDHELM_BUILD_ARTIFACT_DESTINATION"
 ArtifactDestination = Literal["node", "hub"]

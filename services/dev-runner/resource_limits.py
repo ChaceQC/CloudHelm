@@ -8,7 +8,7 @@ Only /work and /dev/shm are writable, both bounded tmpfs charged to this group.
 import os
 from pathlib import Path
 
-from packages.contracts.p1.resource_protocol import BACKEND, canonical_digest
+from packages.contracts.execution.protocol import BACKEND, canonical_digest
 from .artifact_environment_docker import command, engine
 
 SHM_BYTES = 1024 * 1024

@@ -17,8 +17,8 @@ from modules.integration.merge_validity import (
     build_completion_projection, require_merged_build, require_merged_report, verified_final_build,
 )
 from modules.integration.validity import require_verification_evidence
-from packages.contracts.p1.delivery_records import ReleaseManifest
-from packages.contracts.p1.task_facts import AcceptanceMetadata, EvidenceMetadata
+from packages.contracts.deployments.records import ReleaseManifest
+from packages.contracts.tasks.facts import AcceptanceMetadata, EvidenceMetadata
 
 
 def _verification(connection, row, record, references, runtime_digest):

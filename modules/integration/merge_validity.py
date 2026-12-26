@@ -15,14 +15,18 @@ from modules.integration.composition import current_selection, latest_compositio
 from modules.integration.developer_candidate import read_developer_candidate
 from modules.integration.merge_records import IN_PROGRESS, entry_for_attempt, read_attempt, read_review
 from modules.integration.merge_tables import merge_queue
-from packages.contracts.p0.engineering_contracts import EngineeringRef, EvidenceRecord, InputSet, input_set_digest
-from packages.contracts.p1.build_records import BuildView, build_digest
-from packages.contracts.p1.task_facts import (
-    BUILD_VERIFIED_CHECK_ID, AcceptanceMetadata, EnvironmentMetadata, EvidenceMetadata,
-    RegisteredReference, SourceMetadata,
+from packages.contracts.common.references import EngineeringRef, EvidenceRecord, InputSet, input_set_digest
+from packages.contracts.integration.merge_queue import AcceptanceMode, MergeQueueEntry
+from packages.contracts.releases.build_records import BuildView, build_digest
+from packages.contracts.tasks.facts import (
+    AcceptanceMetadata,
+    BUILD_VERIFIED_CHECK_ID,
+    EnvironmentMetadata,
+    EvidenceMetadata,
+    RegisteredReference,
+    SourceMetadata,
 )
-from packages.contracts.p1.workspace_git import CandidateSnapshot
-from packages.contracts.p2.merge_queue import AcceptanceMode, MergeQueueEntry
+from packages.contracts.workspaces.git import CandidateSnapshot
 
 BUILD_VERIFIED_REVISION = "p2-build-verified-r1"
 
@@ -355,10 +359,10 @@ def latest_merged_build_entry(connection, task_id: str) -> MergeQueueEntry | Non
 
 
 def pending_merges(connection, task_id):
-    from packages.contracts.p0.engineering_contracts import EngineeringRef
-    from packages.contracts.p0.task_control_contracts import OperationClosureFact
-    from packages.contracts.p1.build_records import build_digest
-    from packages.contracts.p2.merge_queue import MERGE_SCHEMA
+    from packages.contracts.common.references import EngineeringRef
+    from packages.contracts.tasks.control import OperationClosureFact
+    from packages.contracts.releases.build_records import build_digest
+    from packages.contracts.integration.merge_queue import MERGE_SCHEMA
 
     statement = select(merge_queue.c.record_json).where(
         merge_queue.c.task_id == task_id,

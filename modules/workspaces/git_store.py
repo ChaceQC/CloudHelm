@@ -10,7 +10,7 @@ import zlib
 from modules.workspaces.safe_paths import (
     WorkspaceFileError, directory_at, exists_at, read_regular, write_new_file,
 )
-from packages.contracts.p1.workspace_git import RegisteredGitSource
+from packages.contracts.workspaces.git import RegisteredGitSource
 
 
 def sha256_digest(data: bytes) -> str:

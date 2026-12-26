@@ -10,7 +10,7 @@ from database.uow import UnitOfWork
 from modules.identity.actors import AuthenticatedActor, _authenticated_actor
 from modules.identity.errors import IdentityError
 from modules.identity.tables import device_sessions, users
-from packages.contracts.p1.identity_contracts import CurrentIdentity
+from packages.contracts.identity.sessions import CurrentIdentity
 
 
 TOKEN_PREFIX = "ch1_"

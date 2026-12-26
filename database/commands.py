@@ -16,9 +16,9 @@ from sqlalchemy.engine import Connection
 
 from database.metadata import BUSINESS_SCHEMA, metadata
 from database.uow import DatabaseFailure, require_transaction
-from packages.contracts.p0.decision_common import Contract
-from packages.contracts.p0.identity_contracts import AuthorizationEnvelope, CommandEnvelope
-from packages.contracts.p1.commands import PersistedCommand, contract_payload
+from packages.contracts.common.primitives import Contract
+from packages.contracts.identity.auth import AuthorizationEnvelope, CommandEnvelope
+from packages.contracts.workflow.commands import PersistedCommand, contract_payload
 
 commands = Table(
     "commands", metadata,

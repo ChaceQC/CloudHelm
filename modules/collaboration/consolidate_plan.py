@@ -10,11 +10,11 @@ from modules.collaboration.rework_records import unresolved_rework
 from modules.collaboration.tables import work_items
 from modules.collaboration.work_plan import _item_values
 from modules.sync.events import append_event
-from packages.contracts.p0.decision_common import Contract, Identifier, Revision
-from packages.contracts.p1.task_requests import PublicGoal
-from packages.contracts.p1.task_results import WorkItemState
-from packages.contracts.p2.work_item_run import WorkItemRequirements
-from packages.contracts.p2.work_plan import Assignment, AssignmentKey, ConsolidatePlanRequest
+from packages.contracts.common.primitives import Contract, Identifier, Revision
+from packages.contracts.tasks.requests import PublicGoal
+from packages.contracts.tasks.results import WorkItemState
+from packages.contracts.tasks.work_items import WorkItemRequirements
+from packages.contracts.tasks.work_plan import Assignment, AssignmentKey, ConsolidatePlanRequest
 
 
 class _ArchivedAssignment(Contract):

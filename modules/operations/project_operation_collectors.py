@@ -28,8 +28,8 @@ from modules.sandboxes.development_tables import (
     workspace_development_environments as dev_envs,
 )
 from modules.workspaces.operations import OPERATION_SCHEMA as WORKSPACE_OPERATION_SCHEMA
-from packages.contracts.p1.project_operations import ProjectOperationSummary
-from packages.contracts.p2.product_checks import ProductCheck
+from packages.contracts.integration.product_checks import ProductCheck
+from packages.contracts.queries.project_operations import ProjectOperationSummary
 
 
 def collect_build_operations(db, ctx: CollectorContext, records: OperationRecords) -> list[ProjectOperationSummary]:

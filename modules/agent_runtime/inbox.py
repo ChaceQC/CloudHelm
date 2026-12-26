@@ -11,8 +11,8 @@ from modules.collaboration import messages
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.message_tables import agent_messages
 from modules.collaboration.tables import task_wait_conditions, tasks, work_items
-from packages.contracts.p2.messages import SendMessage
-from packages.contracts.p2.runtime import RuntimeStartRequest
+from packages.contracts.agent.runtime import RuntimeStartRequest
+from packages.contracts.tasks.messages import SendMessage
 from .admission import current_run
 from .operation_tables import agent_operation_waits
 

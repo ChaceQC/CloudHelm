@@ -26,8 +26,13 @@ from modules.operations.tables import incidents
 from modules.projects.tables import project_deliveries
 from modules.sync.tables import event_log
 from modules.workflow.tables import autopilot_jobs
-from packages.contracts.p1.delivery_progress import DeliveryDeployment, DeliveryProgress, DeliveryRelation, DeliveryStep
-from packages.contracts.p1.projects import DeliveryPolicy
+from packages.contracts.projects.settings import DeliveryPolicy
+from packages.contracts.queries.delivery_progress import (
+    DeliveryDeployment,
+    DeliveryProgress,
+    DeliveryRelation,
+    DeliveryStep,
+)
 
 
 def _delivery(connection, project_id, delivery_id):

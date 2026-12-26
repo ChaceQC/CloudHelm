@@ -14,10 +14,17 @@ from modules.delivery.release_recipe import delivery_digest
 from modules.integration.reference_acceptance import collect_candidate_phase
 from modules.integration.verification import verification_phases, verification_spec
 from modules.workspaces.safe_paths import PrivateRoot, exists_at, read_regular
-from packages.contracts.p1.resource_protocol import engineering_group_id, engineering_reservation_id, match_runner
-from packages.contracts.p1.runner_channel import MAX_MESSAGE_BYTES
-from packages.contracts.p1.runner_checks import (
-    NodeCheckJob, NodeCheckReport, NodeClosed, NodeFailure, NodePhase, NodeReady, NodeRuntime, NodeSetup,
+from packages.contracts.execution.protocol import engineering_group_id, engineering_reservation_id, match_runner
+from packages.contracts.nodes.runner_channel import MAX_MESSAGE_BYTES
+from packages.contracts.nodes.runner_checks import (
+    NodeCheckJob,
+    NodeCheckReport,
+    NodeClosed,
+    NodeFailure,
+    NodePhase,
+    NodeReady,
+    NodeRuntime,
+    NodeSetup,
 )
 
 from .candidate_verification import CandidateVerification

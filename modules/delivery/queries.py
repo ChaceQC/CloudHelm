@@ -12,14 +12,22 @@ from modules.delivery.tables import build_runs
 from modules.execution.operation_index import engineering_operations
 from modules.execution.tables import resource_reservations
 from modules.sync.tables import event_log
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.identity_contracts import request_digest
-from packages.contracts.p0.task_control_contracts import OperationClosureFact
-from packages.contracts.p1.build_records import (
-    BuildContentRegistration, BuildFixedInputs, BuildObservationRegistration, BuildRunRecord, BuildView,
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.identity.auth import request_digest
+from packages.contracts.releases.build_records import (
+    BuildContentRegistration,
+    BuildFixedInputs,
+    BuildObservationRegistration,
+    BuildRunRecord,
+    BuildView,
 )
-from packages.contracts.p1.build_requests import BUILD_REQUEST_SCHEMA, BuildCommandResult, RequestBuildRequest
-from packages.contracts.p1.workspace_git import content_digest
+from packages.contracts.releases.build_requests import (
+    BUILD_REQUEST_SCHEMA,
+    BuildCommandResult,
+    RequestBuildRequest,
+)
+from packages.contracts.tasks.control import OperationClosureFact
+from packages.contracts.workspaces.git import content_digest
 
 SETTLED_BUILD_CLOSURES = {"closed_unstarted", "ended_reconciled", "safely_stopped"}
 

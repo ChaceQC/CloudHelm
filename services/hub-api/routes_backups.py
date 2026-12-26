@@ -13,8 +13,8 @@ from modules.operations.backups import (
     list_restores,
 )
 from modules.operations.rollback import create_rollback_plan
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.backups import (
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.maintenance.backups import (
     ApproveBackupRequest,
     ApproveRestoreRequest,
     BackupListView,

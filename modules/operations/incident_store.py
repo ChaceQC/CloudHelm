@@ -24,7 +24,7 @@ from modules.operations.tables import (
     notification_policies,
 )
 from modules.sync.events import append_event
-from packages.contracts.p1.incidents import Incident, NotificationPolicyRevision
+from packages.contracts.operations.incidents import Incident, NotificationPolicyRevision
 
 
 def current_policy(connection, binding_id: str) -> NotificationPolicyRevision | None:

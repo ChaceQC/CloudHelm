@@ -13,10 +13,10 @@ from uuid import uuid4
 
 from modules.execution.docker_endpoint import use_socket
 from modules.platform_paths import observed_host_id
-from packages.contracts.p0.resource_contracts import ResourceVector
-from packages.contracts.p1.development_storage import DevelopmentStorageRef
-from packages.contracts.p1.resource_protocol import STORAGE_BACKEND, ReserveResourcesRequest
-from packages.contracts.p1.runner_channel import RunnerBinding
+from packages.contracts.execution.protocol import ReserveResourcesRequest, STORAGE_BACKEND
+from packages.contracts.execution.resources import ResourceVector
+from packages.contracts.execution.storage import DevelopmentStorageRef
+from packages.contracts.nodes.runner_channel import RunnerBinding
 from scripts.stack.runtime_io import runner
 
 ROOT = Path.cwd()
@@ -45,10 +45,8 @@ def failure(error):
 
 def registration(install, ref, backing, *, prefix="p4", capacity_before=None, archive_store_id=None,
                  target_capacity=None):
-    from packages.contracts.p0.resource_contracts import HostResourcePool, vector_sum
-    from packages.contracts.p1.resource_protocol import (
-        DEVELOPMENT_BACKEND, PoolRegistration, RunnerRegistration,
-    )
+    from packages.contracts.execution.resources import HostResourcePool, vector_sum
+    from packages.contracts.execution.protocol import DEVELOPMENT_BACKEND, PoolRegistration, RunnerRegistration
     dev = runner("resource_development")
     budget = vector_sum((ResourceVector(disk_bytes=backing), dev.ENVELOPE))
     mem = next(line for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines()

@@ -9,11 +9,15 @@ from database.readiness import assert_schema_ready
 from database.uow import require_transaction
 from modules.delivery.remote_capacity import deployed_on_host
 from modules.sync.events import append_event
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p0.resource_contracts import ResourceAllocation, validate_admission, vector_sum
-from packages.contracts.p1.resource_protocol import (
-    PROTOCOL, STORAGE_BACKEND, ReservationResult, ReserveResourcesRequest, match_runner,
+from packages.contracts.execution.protocol import (
+    PROTOCOL,
+    ReservationResult,
+    ReserveResourcesRequest,
+    STORAGE_BACKEND,
+    match_runner,
 )
+from packages.contracts.execution.resources import ResourceAllocation, validate_admission, vector_sum
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
 from .operation_access import lock_resource_operation, require_resource_progress
 from .registry import lock_pool, read_runner
 from .tables import live_in_pool, resource_reservations, resource_runners

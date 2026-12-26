@@ -7,8 +7,8 @@ from sqlalchemy.engine import Connection
 
 from database.uow import require_transaction
 from modules.sync.tables import event_log, outbox
-from packages.contracts.p0.decision_common import Contract
-from packages.contracts.p1.commands import EventEnvelope, contract_payload
+from packages.contracts.common.primitives import Contract
+from packages.contracts.workflow.commands import EventEnvelope, contract_payload
 
 
 def append_event(

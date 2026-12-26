@@ -8,9 +8,14 @@ from modules.delivery.deployment_tables import (
 )
 from modules.delivery.release_recipe import delivery_digest
 from modules.execution.operation_index import register_operation
-from packages.contracts.p1.closeout_contracts import DeploymentCloseout
-from packages.contracts.p1.delivery_records import (
-    DeliveryObject, DeploymentApproval, DeploymentPlan, EnvironmentBinding, EnvironmentConfigRevision, ReleaseManifest,
+from packages.contracts.deployments.closeout import DeploymentCloseout
+from packages.contracts.deployments.records import (
+    DeliveryObject,
+    DeploymentApproval,
+    DeploymentPlan,
+    EnvironmentBinding,
+    EnvironmentConfigRevision,
+    ReleaseManifest,
 )
 
 OBJECTS = {

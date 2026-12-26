@@ -12,11 +12,15 @@ from database.readiness import require_maintenance_role
 from database.uow import UnitOfWork
 from modules.execution.registry import lock_pool, register_runner_in_uow
 from modules.execution.tables import resource_pools, resource_reservations, resource_runners
-from packages.contracts.p0.resource_contracts import ResourceAllocation, ResourceVector, vector_sum
-from packages.contracts.p1.resource_protocol import (
-    DEVELOPMENT_BACKEND, STORAGE_BACKEND, PoolRegistration, ReserveResourcesRequest, RunnerRegistration,
+from packages.contracts.execution.protocol import (
+    DEVELOPMENT_BACKEND,
+    PoolRegistration,
+    ReserveResourcesRequest,
+    RunnerRegistration,
+    STORAGE_BACKEND,
     storage_operation_id,
 )
+from packages.contracts.execution.resources import ResourceAllocation, ResourceVector, vector_sum
 
 from . import development_storage as storage, resource_ledger
 from .development_storage_pin import backing_pin

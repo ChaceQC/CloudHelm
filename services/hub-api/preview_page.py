@@ -8,9 +8,9 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse
 
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.project_descriptor import ServiceKey
-from packages.contracts.p2.previews import _origin
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.projects.descriptor import ServiceKey
+from packages.contracts.sandboxes.previews import _origin
 from .auth import get_runtime
 from .errors import ApiRequestError
 

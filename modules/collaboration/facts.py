@@ -22,14 +22,18 @@ from modules.collaboration.resource_facts import merge_resource_operation_blocke
 from modules.collaboration.tables import (
     task_completion_reports, task_declarations, task_run_links, task_wait_conditions,
 )
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.identity_contracts import Principal
-from packages.contracts.p0.task_control_contracts import (
-    CancellationIntent, CompletionBasis, OperationClosureFact, TaskCompletionReport, TaskControlFacts,
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.identity.auth import Principal
+from packages.contracts.tasks.control import (
+    CancellationIntent,
+    CompletionBasis,
+    OperationClosureFact,
+    TaskCompletionReport,
+    TaskControlFacts,
 )
-from packages.contracts.p1.task_facts import EvidenceMetadata
-from packages.contracts.p1.task_requests import TaskDeclaration
-from packages.contracts.p1.task_results import TaskBlocker
+from packages.contracts.tasks.facts import EvidenceMetadata
+from packages.contracts.tasks.requests import TaskDeclaration
+from packages.contracts.tasks.results import TaskBlocker
 
 
 @dataclass(frozen=True)

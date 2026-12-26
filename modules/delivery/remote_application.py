@@ -32,8 +32,8 @@ from modules.operations.evidence_store import record_services
 from modules.operations.sampling import next_remote_probes, record_remote_probes
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from packages.contracts.p0.permit_contracts import MAX_UNCERTAINTY_US
-from packages.contracts.p1.remote_delivery import RemoteBindings, RemotePollResult, RemoteTimeSample
+from packages.contracts.deployments.permits import MAX_UNCERTAINTY_US
+from packages.contracts.nodes.remote_channel import RemoteBindings, RemotePollResult, RemoteTimeSample
 
 
 class _ChannelProducer:
@@ -58,7 +58,7 @@ class RemoteApplication:
         self._reconciliation_turn = count()
 
     def bindings(self, token, request):
-        from packages.contracts.p1.delivery_records import EnvironmentBinding
+        from packages.contracts.deployments.records import EnvironmentBinding
 
         with UnitOfWork(self.engine) as uow:
             credential = authenticate_remote(uow, token)

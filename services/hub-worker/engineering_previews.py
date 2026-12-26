@@ -35,9 +35,9 @@ from modules.workflow.engineering_enqueuers import preview_environment_enqueuer
 from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION
 from modules.workspaces.operations import current_engineering_input
-from packages.contracts.p1.project_descriptor import ProjectPreviewResourceLimit
-from packages.contracts.p1.resource_protocol import canonical_digest
-from packages.contracts.p2.previews import PreviewEnvironmentRecord, PreviewUpstream
+from packages.contracts.execution.protocol import canonical_digest
+from packages.contracts.projects.descriptor import ProjectPreviewResourceLimit
+from packages.contracts.sandboxes.previews import PreviewEnvironmentRecord, PreviewUpstream
 
 
 def _load(runtime, operation_id):

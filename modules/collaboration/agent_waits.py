@@ -9,7 +9,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.tables import task_wait_conditions
 from modules.collaboration.wait_conditions import finish_wait
 from modules.identity.errors import IdentityError
-from packages.contracts.p2.runtime import RuntimeStartRequest
+from packages.contracts.agent.runtime import RuntimeStartRequest
 
 
 def has_open_agent_wait(connection, task_id: str, work_item_id: str | None = None) -> bool:

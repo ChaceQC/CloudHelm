@@ -24,8 +24,14 @@ from modules.operations.tables import (
     probe_samples,
 )
 from modules.operations.webhook import channel_view_from_row, channels_configured
-from packages.contracts.p1.incidents import Incident, IncidentDetail, IncidentList, NotificationOverview, NotificationView
-from packages.contracts.p1.probe_records import ObservedState, ProbeOverview, ProbePolicyRevision
+from packages.contracts.operations.incidents import (
+    Incident,
+    IncidentDetail,
+    IncidentList,
+    NotificationOverview,
+    NotificationView,
+)
+from packages.contracts.operations.probes import ObservedState, ProbeOverview, ProbePolicyRevision
 
 
 def environment_view(engine, actor, project_id, binding_id, *, notifications=False):

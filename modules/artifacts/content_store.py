@@ -15,8 +15,11 @@ from modules.artifacts.content_files import (
 )
 from modules.artifacts.errors import ArtifactContentError
 from modules.artifacts.oci_archive import inspect_oci_archive
-from packages.contracts.p1.build_artifacts import (
-    ArtifactContent, ArtifactLimits, MAX_RECEIPT_BYTES, artifact_content_bytes,
+from packages.contracts.releases.artifacts import (
+    ArtifactContent,
+    ArtifactLimits,
+    MAX_RECEIPT_BYTES,
+    artifact_content_bytes,
 )
 
 

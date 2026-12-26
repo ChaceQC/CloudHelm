@@ -5,8 +5,8 @@ from sqlalchemy import select, update
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
 from modules.sync.events import append_event
-from packages.contracts.p0.resource_contracts import ResourceAllocation
-from packages.contracts.p1.resource_protocol import ExecutorReceipt, ReserveResourcesRequest, allocation_from_receipt
+from packages.contracts.execution.protocol import ExecutorReceipt, ReserveResourcesRequest, allocation_from_receipt
+from packages.contracts.execution.resources import ResourceAllocation
 from .application import read_reservation
 from .operation_index import engineering_operations
 from .registry import lock_pool, read_runner

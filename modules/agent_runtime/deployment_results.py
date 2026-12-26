@@ -10,8 +10,8 @@ from modules.delivery.queries import build_view, read_build_intent
 from modules.delivery.tables import build_runs
 from modules.delivery.target_facts import latest_observation, read_target
 from modules.sync.tables import event_log
-from packages.contracts.p2.deployment import DeploymentReadTarget
-from packages.contracts.p2.verification import VerificationReport
+from packages.contracts.agent.deployment_agent import DeploymentReadTarget
+from packages.contracts.integration.verification import VerificationReport
 
 
 def _plan_id(db, project_id, ref):

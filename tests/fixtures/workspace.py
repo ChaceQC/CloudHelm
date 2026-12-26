@@ -9,9 +9,9 @@ from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from modules.workspaces.application import WorkspaceApplication
 from modules.workspaces.file_operations import WorkspaceFileService
 from modules.workspaces.handoffs import WorkspaceHandoffApplication
-from packages.contracts.p1.workspace_candidates import workspace_runtime_scope_id
-from packages.contracts.p1.workspace_git import WorkspaceFile
-from packages.contracts.p1.workspace_requests import MutateWorkspaceFileRequest
+from packages.contracts.workspaces.candidates import workspace_runtime_scope_id
+from packages.contracts.workspaces.git import WorkspaceFile
+from packages.contracts.workspaces.requests import MutateWorkspaceFileRequest
 from tests.fixtures.hub import guard
 
 runtime = import_module("services.hub-worker.engineering_runtime")

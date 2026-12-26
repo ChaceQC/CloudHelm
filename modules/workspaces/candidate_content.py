@@ -7,8 +7,8 @@ from modules.workspaces.safe_paths import (
     WorkspaceFileError, directory_at, read_regular, write_new_file,
 )
 from modules.workspaces.workspace_views import observe
-from packages.contracts.p1.workspace_candidates import CandidateFreezeReceipt, WorkspaceFreezeProof
-from packages.contracts.p1.workspace_git import WorkspaceManifest, content_digest, manifest_bytes
+from packages.contracts.workspaces.candidates import CandidateFreezeReceipt, WorkspaceFreezeProof
+from packages.contracts.workspaces.git import WorkspaceManifest, content_digest, manifest_bytes
 
 
 def copy_files(source, destination, manifest):

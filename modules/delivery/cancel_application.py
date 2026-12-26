@@ -17,9 +17,9 @@ from modules.identity.actors import AuthenticatedActor, AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, ResourceScope, request_digest
-from packages.contracts.p1.cancel_contracts import DeploymentCancellation, RemoteStopReceipt
-from packages.contracts.p1.delivery_requests import DeliveryCommandBody, DeliveryCommandResult
+from packages.contracts.deployments.cancellation import DeploymentCancellation, RemoteStopReceipt
+from packages.contracts.deployments.requests import DeliveryCommandBody, DeliveryCommandResult
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, ResourceScope, request_digest
 
 
 def cancellation_status(connection, operation_id):

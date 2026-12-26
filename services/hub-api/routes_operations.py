@@ -18,8 +18,8 @@ from modules.operations.application import (
 )
 from modules.operations.project_operations import get_project_operation, list_project_operations
 from modules.operations.queries import environment_view, incident_detail, list_incidents
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.incidents import (
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.operations.incidents import (
     CreateNotificationChannelRequest,
     IncidentAction,
     IncidentActionResult,
@@ -32,9 +32,8 @@ from packages.contracts.p1.incidents import (
     NotificationSettings,
     NotificationTestResult,
 )
-from packages.contracts.p1.probe_records import ProbeOverview, ProbePolicyRevision, ProbeTrial
-from packages.contracts.p1.probes import ProbeSettings
-from packages.contracts.p1.project_operations import (
+from packages.contracts.operations.probes import ProbeOverview, ProbePolicyRevision, ProbeSettings, ProbeTrial
+from packages.contracts.queries.project_operations import (
     ProjectOperationDetailView,
     ProjectOperationKind,
     ProjectOperationListView,

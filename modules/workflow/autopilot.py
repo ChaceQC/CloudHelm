@@ -18,7 +18,7 @@ from modules.workflow.tables import autopilot_jobs, workflow_bindings
 from modules.workflow.version import (
     APPLICATION_NAME, APPLICATION_VERSION, AUTOPILOT_QUEUE, AUTOPILOT_WORKFLOW,
 )
-from packages.contracts.p1.resource_protocol import canonical_digest
+from packages.contracts.execution.protocol import canonical_digest
 
 if TYPE_CHECKING:
     from modules.identity.actors import RecordedCommandActor

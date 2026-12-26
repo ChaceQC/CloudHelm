@@ -16,9 +16,9 @@ from modules.delivery.queries import read_build_intent
 from modules.integration.candidates import _current_input, _operation_access, _read
 from modules.integration.validity import verification_view
 from modules.workspaces.tables import current_workspaces as workspaces
-from packages.contracts.p0.core_contracts import TurnResult
-from packages.contracts.p2.review_agent import ReviewFinding
-from packages.contracts.p2.runtime import RuntimeStartRequest
+from packages.contracts.agent.review_agent import ReviewFinding
+from packages.contracts.agent.runtime import RuntimeStartRequest
+from packages.contracts.agent.turns import TurnResult
 
 _MAX_REASON_BYTES = 16 * 1024
 _MAX_REASON_CHARS = 16384

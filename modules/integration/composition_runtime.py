@@ -21,9 +21,9 @@ from modules.workspaces.commands import accept_workspace_command_in_uow
 from modules.workspaces.operations import read_workspace_operation, read_workspace_row
 from modules.workspaces.receipts import read_workspace_registration
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p1.engineering_commands import EngineeringWorkflowDispatch
-from packages.contracts.p1.workspace_candidates import workspace_runtime_scope_id
-from packages.contracts.p2.composition import CompositionView
+from packages.contracts.integration.composition import CompositionView
+from packages.contracts.workflow.commands import EngineeringWorkflowDispatch
+from packages.contracts.workspaces.candidates import workspace_runtime_scope_id
 from .combine_files import CombineFilesError, combine_files
 from .composition import SCHEMA, current_selection, latest_composition, record_composition
 from .composition_workspace import apply_files

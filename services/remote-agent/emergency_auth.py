@@ -17,9 +17,9 @@ from typing import Literal
 from pydantic import Field, model_validator
 
 from modules.delivery.release_recipe import delivery_digest
-from packages.contracts.p0.decision_common import Contract, Digest, Identifier
-from packages.contracts.p0.emergency_contracts import EmergencyAccessProfile
-from packages.contracts.p0.engineering_contracts import UtcTimestamp
+from packages.contracts.common.primitives import Contract, Digest, Identifier
+from packages.contracts.common.references import UtcTimestamp
+from packages.contracts.maintenance.emergency import EmergencyAccessProfile
 from .channel import read_private
 from .ledger import RemoteError
 

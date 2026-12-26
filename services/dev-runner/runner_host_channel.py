@@ -3,7 +3,7 @@
 import json
 import socket
 
-from packages.contracts.p1.resource_protocol import ExecutorReceipt
+from packages.contracts.execution.protocol import ExecutorReceipt
 
 from .resource_channel import MAX_MESSAGE, SOCKET
 

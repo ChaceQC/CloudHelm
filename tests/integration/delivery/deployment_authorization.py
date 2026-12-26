@@ -44,16 +44,24 @@ from modules.projects.tables import project_deliveries
 from modules.sync.application import SyncApplication
 from modules.sync.tables import event_log
 from modules.workflow.tables import workflow_bindings
-from packages.contracts.p0.resource_contracts import ResourceVector
-from packages.contracts.p1.delivery_records import EnvironmentState, ReleaseManifest, TargetRegistration
-from packages.contracts.p1.delivery_progress import DeliveryProgress
-from packages.contracts.p1.delivery_requests import CheckDeploymentPlanRequest, CreateEnvironmentRequest
-from packages.contracts.p1.deployment_readiness import DeploymentCheck
-from packages.contracts.p1.deployment_prepare import PrepareDeploymentRequest
-from packages.contracts.p1.preauthorization import EnvironmentAuthorization, EnvironmentScope, SetEnvironmentAuthorization
-from packages.contracts.p1.project_descriptor import parse_project_descriptor_bytes
-from packages.contracts.p1.projects import DeliveryPolicy, ProjectAutomationSettings, UpdateProjectAutomationRequest
-from packages.contracts.p1.remote_delivery import RemotePoll, RemoteStepResult
+from packages.contracts.deployments.preauthorization import (
+    EnvironmentAuthorization,
+    EnvironmentScope,
+    SetEnvironmentAuthorization,
+)
+from packages.contracts.deployments.prepare import PrepareDeploymentRequest
+from packages.contracts.deployments.readiness import DeploymentCheck
+from packages.contracts.deployments.records import EnvironmentState, ReleaseManifest, TargetRegistration
+from packages.contracts.deployments.requests import CheckDeploymentPlanRequest, CreateEnvironmentRequest
+from packages.contracts.execution.resources import ResourceVector
+from packages.contracts.nodes.remote_channel import RemotePoll, RemoteStepResult
+from packages.contracts.projects.descriptor import parse_project_descriptor_bytes
+from packages.contracts.projects.settings import (
+    DeliveryPolicy,
+    ProjectAutomationSettings,
+    UpdateProjectAutomationRequest,
+)
+from packages.contracts.queries.delivery_progress import DeliveryProgress
 from tests.fixtures.task_project import PROJECT, task_project
 from tests.e2e import universal_compose_release as phase3
 from tests.fixtures.hub import isolated_hub, services

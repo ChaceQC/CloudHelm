@@ -1,15 +1,12 @@
 """把构建定义里的源 Compose 和实测镜像归档编译成发布规格。"""
 
-import hashlib
-
-import rfc8785
-
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.compose_compiler import compile_source_compose_to_release
-from packages.contracts.p1.build_records import build_digest
-from packages.contracts.p1.delivery_records import COMPOSE_ARCHIVE_VARIANTS
-from packages.contracts.p1.project_descriptor import ProjectDescriptor
-from packages.contracts.p1.workspace_git import content_digest
+from packages.contracts.common.primitives import delivery_digest
+from packages.contracts.deployments.records import COMPOSE_ARCHIVE_VARIANTS
+from packages.contracts.projects.descriptor import ProjectDescriptor
+from packages.contracts.releases.build_records import build_digest
+from packages.contracts.workspaces.git import content_digest
 
 PARAMETER_CONTRACT_RECIPE = "compose-archive-r1"
 
@@ -59,12 +56,6 @@ def parameter_contract_digest(runtime, *, variant: str | None = None):
         "secrets": {key: slot.model_dump(mode="json") for key, slot in runtime.secret_reference_contract.items()},
         "config_files": {key: slot.model_dump(mode="json") for key, slot in runtime.config_file_contract.items()},
     })
-
-
-def delivery_digest(value):
-    if hasattr(value, "model_dump"):
-        value = value.model_dump(mode="json")
-    return "sha256:" + hashlib.sha256(rfc8785.dumps(value)).hexdigest()
 
 
 def variant_digest(record):

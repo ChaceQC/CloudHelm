@@ -3,9 +3,14 @@
 from fastapi import APIRouter, Depends, Request
 
 from modules.integration.actions_application import actions_overview, run_actions
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.actions_operations import ActionsCommandResult, ActionsOverview, ActionsRequest, LinkActionsRun
-from packages.contracts.p1.github_actions import ActionsTarget
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.integration.actions import (
+    ActionsCommandResult,
+    ActionsOverview,
+    ActionsRequest,
+    ActionsTarget,
+    LinkActionsRun,
+)
 from .auth import get_runtime
 from .requests import strict_body
 from .routes_resources import ControlActor, IdempotencyKey, NormalActor

@@ -20,18 +20,20 @@ from modules.identity.errors import IdentityError
 from modules.projects.source_operations import SourceImportError
 from modules.projects.source_receipts import latest_registered_import_row, read_source_registration
 from modules.sandboxes.preview_environments import PreviewInstallation
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.identity_contracts import Action
-from packages.contracts.p0.preview_contracts import check_client_route
-from packages.contracts.p0.resource_contracts import ResourceVector
-from packages.contracts.p1.development_storage import DevelopmentStorageRef
-from packages.contracts.p1.project_descriptor import ProjectDescriptor
-from packages.contracts.p1.resource_protocol import (
-    DEVELOPMENT_BACKEND, STORAGE_BACKEND, PoolRegistration, RunnerRegistration,
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.execution.protocol import (
+    DEVELOPMENT_BACKEND,
+    PoolRegistration,
+    RunnerRegistration,
+    STORAGE_BACKEND,
 )
-from packages.contracts.p1.task_facts import HumanPolicyMetadata, ResourcePolicyMetadata
-from packages.contracts.p2.work_item_capabilities import WorkItemCapabilities, WorkItemCapability
-from packages.contracts.p2.work_item_run import WorkItemRequirements
+from packages.contracts.execution.resources import ResourceVector
+from packages.contracts.execution.storage import DevelopmentStorageRef
+from packages.contracts.identity.auth import Action
+from packages.contracts.projects.descriptor import ProjectDescriptor
+from packages.contracts.sandboxes.preview_policy import check_client_route
+from packages.contracts.tasks.facts import HumanPolicyMetadata, ResourcePolicyMetadata
+from packages.contracts.tasks.work_items import WorkItemCapabilities, WorkItemCapability, WorkItemRequirements
 
 
 class _EngineeringRegistration(Protocol):

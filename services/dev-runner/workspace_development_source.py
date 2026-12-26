@@ -8,10 +8,13 @@ from pathlib import Path
 
 from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at, exists_at, read_regular
 from modules.workspaces.workspace_views import observe
-from packages.contracts.p1.migration_chain import (
-    MigrationRevision, is_revision_script, order_migration_chain, read_migration_revision,
+from packages.contracts.releases.migrations import (
+    MigrationRevision,
+    is_revision_script,
+    order_migration_chain,
+    read_migration_revision,
 )
-from packages.contracts.p1.workspace_git import MAX_FILE_BYTES, WorkspaceManifest
+from packages.contracts.workspaces.git import MAX_FILE_BYTES, WorkspaceManifest
 
 from .toolchain import ProbeFailure
 from .workspace_development_inputs import workspace_storage_id

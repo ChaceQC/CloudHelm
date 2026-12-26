@@ -21,11 +21,11 @@ from modules.sync.tables import event_log
 from modules.workspaces.git_url_import import (
     ExternalGitImportFailure, ExternalGitImportReceipt, ExternalGitImportSpec, ExternalGitSourceImporter,
 )
-from packages.contracts.p0.decision_common import Contract
-from packages.contracts.p1.source_records import SourceImportRegistration
-from packages.contracts.p1.task_facts import SourceMetadata
-from packages.contracts.p1.workspace_git import content_digest
-from packages.contracts.p1.workspace_records import GitSourceRecord, workspace_metadata_digest
+from packages.contracts.common.primitives import Contract
+from packages.contracts.projects.sources import SourceImportRegistration
+from packages.contracts.tasks.facts import SourceMetadata
+from packages.contracts.workspaces.git import content_digest
+from packages.contracts.workspaces.records import GitSourceRecord, workspace_metadata_digest
 
 _PUBLISHED_PROOF = object()
 _FAILURE_PROOF = object()

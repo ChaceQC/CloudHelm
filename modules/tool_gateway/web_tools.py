@@ -33,9 +33,9 @@ from modules.tool_gateway.web_search_providers import (
     is_web_fetch_enabled,
     is_web_search_configured,
 )
-from packages.contracts.p1.task_facts import ResourcePolicyMetadata, WEB_READ_CAPABILITY
-from packages.contracts.p2.tool_protocol import AgentToolProtocolRevision, NAMED_TOOL_PROTOCOLS
-from packages.contracts.p2.web_tools import WEB_TOOL_ACTIONS, WebFetchRequest, WebFetchResult, WebSearchRequest
+from packages.contracts.agent.tool_protocol import AgentToolProtocolRevision, NAMED_TOOL_PROTOCOLS
+from packages.contracts.agent.web_tools import WEB_TOOL_ACTIONS, WebFetchRequest, WebFetchResult, WebSearchRequest
+from packages.contracts.tasks.facts import ResourcePolicyMetadata, WEB_READ_CAPABILITY
 
 DEFAULT_MAX_SEARCH_CALLS_PER_RUN = 10
 DEFAULT_MAX_FETCH_CALLS_PER_RUN = 15

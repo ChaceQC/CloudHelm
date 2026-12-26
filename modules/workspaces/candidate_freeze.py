@@ -15,8 +15,8 @@ from modules.execution.docker_endpoint import socket_path
 from modules.workspaces.candidate_writers import overlaps, process_start_ticks, verify_kernel_reader
 from modules.workspaces.git_process import _collect
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p1.workspace_candidates import WorkspaceFreezeProof, WorkspaceWriterScope
-from packages.contracts.p1.workspace_git import content_digest
+from packages.contracts.workspaces.candidates import WorkspaceFreezeProof, WorkspaceWriterScope
+from packages.contracts.workspaces.git import content_digest
 
 _INSPECT = (
     '{"id":{{json .Id}},"status":{{json .State.Status}},"pid":{{json .State.Pid}},'

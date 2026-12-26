@@ -18,21 +18,36 @@ from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
 from modules.identity.locking import lock_current_subject, lock_project_policy
 from modules.sync.events import append_event
-from packages.contracts.p0.decision_common import Contract
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p0.task_control_contracts import TaskControlRequest
-from packages.contracts.p1.task_internal import (
-    BindInitialTaskInputRequest, InvalidateTaskInputRequest, RegisterTaskWriteIntentRequest,
-    TaskAdvanceRequest, TaskChangedEvent,
+from packages.contracts.common.primitives import Contract
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.integration.composition import ComposeCandidatesRequest
+from packages.contracts.tasks.control import TaskControlRequest
+from packages.contracts.tasks.requests import (
+    AcceptWorkItemResultRequest,
+    CancelTaskRequest,
+    CompleteTaskRequest,
+    DeleteTaskRequest,
+    PauseTaskRequest,
+    ReconcileTaskRequest,
+    ResumeTaskRequest,
+    StartTaskRequest,
 )
-from packages.contracts.p1.task_requests import (
-    AcceptWorkItemResultRequest, CancelTaskRequest, CompleteTaskRequest, DeleteTaskRequest,
-    PauseTaskRequest, ReconcileTaskRequest, ResumeTaskRequest, StartTaskRequest,
+from packages.contracts.tasks.results import (
+    BindInitialTaskInputRequest,
+    InvalidateTaskInputRequest,
+    RegisterTaskWriteIntentRequest,
+    TaskAdvanceRequest,
+    TaskBlocker,
+    TaskChangedEvent,
+    TaskCommandResult,
+    TaskHttpResult,
 )
-from packages.contracts.p1.task_results import TaskBlocker, TaskCommandResult, TaskHttpResult
-from packages.contracts.p2.composition import ComposeCandidatesRequest
-from packages.contracts.p2.work_plan import (
-    ConsolidatePlanRequest, ExpandPlanRequest, ReviseWorkPlanRequest, SetWorkPlanRequest, TransferPathRequest,
+from packages.contracts.tasks.work_plan import (
+    ConsolidatePlanRequest,
+    ExpandPlanRequest,
+    ReviseWorkPlanRequest,
+    SetWorkPlanRequest,
+    TransferPathRequest,
 )
 
 

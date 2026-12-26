@@ -14,9 +14,14 @@ from modules.collaboration.task_source import task_source
 from modules.integration.merge_records import read_attempt, read_entry
 from modules.projects.source_tables import project_git_sources
 from modules.sync.tables import event_log
-from packages.contracts.p1.workspace_git import CandidateSnapshot, RegisteredGitSource, WorkspaceBinding, content_digest
-from packages.contracts.p1.workspace_records import workspace_metadata_digest
-from packages.contracts.p2.merge_queue import IntegrationAttempt, MergeQueueEntry
+from packages.contracts.integration.merge_queue import IntegrationAttempt, MergeQueueEntry
+from packages.contracts.workspaces.git import (
+    CandidateSnapshot,
+    RegisteredGitSource,
+    WorkspaceBinding,
+    content_digest,
+)
+from packages.contracts.workspaces.records import workspace_metadata_digest
 
 
 def is_integration_build(record) -> bool:
@@ -139,7 +144,7 @@ def read_integration_bytes(runtime, storage, record):
 def read_snapshot_bytes(runtime, storage, entry, candidate):
     from modules.workspaces.git_objects import _OPERATION_SECONDS, _read_object, read_commit_files
     from modules.workspaces.safe_paths import WorkspaceFileError
-    from packages.contracts.p1.workspace_git import MAX_FILE_BYTES, WorkspaceManifest, manifest_bytes
+    from packages.contracts.workspaces.git import MAX_FILE_BYTES, WorkspaceManifest, manifest_bytes
 
     with runtime._git_for_source(storage, entry.source) as git:
         with git.integration_repository(entry.source) as metadata:

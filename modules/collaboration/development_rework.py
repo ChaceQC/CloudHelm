@@ -22,10 +22,10 @@ from modules.integration.autopilot_rework import integration_failure_sources, sh
 from modules.projects.tables import projects
 from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome
 from modules.workflow.tables import autopilot_jobs
-from packages.contracts.p2.composition import CompositionView
-from packages.contracts.p2.merge_queue import IntegrationAttempt, MergeQueueEntry
-from packages.contracts.p2.product_checks import ProductCheck
-from packages.contracts.p2.verification import VerificationReport
+from packages.contracts.integration.composition import CompositionView
+from packages.contracts.integration.merge_queue import IntegrationAttempt, MergeQueueEntry
+from packages.contracts.integration.product_checks import ProductCheck
+from packages.contracts.integration.verification import VerificationReport
 
 AUTO_REWORK_QUEUED_CODE = "auto_rework_queued"
 

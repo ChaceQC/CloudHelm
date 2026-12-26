@@ -17,8 +17,8 @@ from modules.operations.budget_tables import emergency_budgets
 from modules.operations.repair_tables import incident_repairs
 from modules.operations.tables import incidents
 from modules.sync.events import append_event
-from packages.contracts.p2.runtime import ReadonlyRuntimeInput, RuntimeStartRequest
-from packages.contracts.p2.task_agent import AgentRunEventPayload
+from packages.contracts.agent.runtime import ReadonlyRuntimeInput, RuntimeStartRequest
+from packages.contracts.agent.sessions import AgentRunEventPayload
 from .billing import minimum_reservation, model_request_cost
 from .billing_totals import readonly_totals
 from .context import ContextReadSpec, check_context_binding_in_uow
@@ -231,7 +231,7 @@ class RuntimeAdmission:
             read_project_web_policy_in_uow,
             task_has_web_read_capability_in_uow,
         )
-        from packages.contracts.p2.web_tools import WEB_TOOL_ACTIONS
+        from packages.contracts.agent.web_tools import WEB_TOOL_ACTIONS
 
         with UnitOfWork(self.engine) as uow:
             owner, _, _, request, _ = current_run(uow, self.run_id)

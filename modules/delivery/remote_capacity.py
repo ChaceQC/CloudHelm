@@ -8,9 +8,9 @@ from modules.delivery.deployment_tables import (
     delivery_targets, deployment_closeouts, environment_bindings, environment_revisions, target_observations,
 )
 from modules.execution.tables import live_in_pool, resource_pools, resource_reservations
-from packages.contracts.p0.resource_contracts import ResourceVector, vector_max, vector_sum, verified_host_capacity
-from packages.contracts.p1.delivery_records import TargetRegistration
-from packages.contracts.p1.resource_protocol import PoolRegistration
+from packages.contracts.deployments.records import TargetRegistration
+from packages.contracts.execution.protocol import PoolRegistration
+from packages.contracts.execution.resources import ResourceVector, vector_max, vector_sum, verified_host_capacity
 
 
 def _binding_occupied_resources(connection, row) -> ResourceVector:

@@ -29,15 +29,21 @@ from modules.integration.merge_validity import (
 )
 from modules.integration.validity import require_verified_report
 from modules.sync.events import append_event
-from packages.contracts.p0.decision_common import Digest, Identifier, Revision
-from packages.contracts.p0.engineering_contracts import EvidenceRecord
-from packages.contracts.p1.compose_contracts import (
-    ComposeEnvironmentConfig, ComposeParameterSlot, ComposeReleaseSpec, EnvironmentConfigFileRef,
+from packages.contracts.common.primitives import Digest, Identifier, Revision
+from packages.contracts.common.references import EvidenceRecord
+from packages.contracts.deployments.requests import CreateReleaseRequest
+from packages.contracts.nodes.runner_checks import NodeRuntime
+from packages.contracts.releases.compose import (
+    ComposeEnvironmentConfig,
+    ComposeParameterSlot,
+    ComposeReleaseSpec,
+    EnvironmentConfigFileRef,
 )
-from packages.contracts.p1.delivery_requests import CreateReleaseRequest
-from packages.contracts.p1.runner_checks import NodeRuntime
-from packages.contracts.p1.task_facts import (
-    BUILD_VERIFIED_CHECK_ID, EvidenceMetadata, MethodMetadata, TaskFactSource,
+from packages.contracts.tasks.facts import (
+    BUILD_VERIFIED_CHECK_ID,
+    EvidenceMetadata,
+    MethodMetadata,
+    TaskFactSource,
 )
 
 SCHEMA = "artifact-runtime-r1"

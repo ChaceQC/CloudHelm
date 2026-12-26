@@ -23,8 +23,12 @@ from modules.projects.source_commands import SourceImportApplication
 from modules.sync.tables import event_log
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from modules.workflow.tables import autopilot_jobs
-from packages.contracts.p1.projects import DeliveryPolicy, ProjectAutomationSettings, UpdateProjectAutomationRequest
-from packages.contracts.p1.source_requests import PushGitSourceRequest, UpdateGitPushConfigRequest
+from packages.contracts.projects.settings import (
+    DeliveryPolicy,
+    ProjectAutomationSettings,
+    UpdateProjectAutomationRequest,
+)
+from packages.contracts.projects.sources import PushGitSourceRequest, UpdateGitPushConfigRequest
 import tests.fixtures.task_project as task_fixture
 from tests.integration.collaboration.autopilot_development import PAGE, _human_test, _start_site, _wait, _worker
 from tests.fixtures.samples.__main__ import git

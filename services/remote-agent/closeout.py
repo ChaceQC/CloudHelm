@@ -4,11 +4,11 @@ import json
 from datetime import UTC, datetime
 
 from modules.delivery.release_recipe import delivery_digest
-from packages.contracts.p0.permit_contracts import GrantAcceptance
-from packages.contracts.p0.resource_contracts import ResourceVector
-from packages.contracts.p1.closeout_contracts import RemoteCloseoutReceipt, archive_closeout_scope
-from packages.contracts.p1.delivery_records import EnvironmentState
-from packages.contracts.p1.remote_delivery import RemotePlan, RemoteStepResult
+from packages.contracts.deployments.closeout import RemoteCloseoutReceipt, archive_closeout_scope
+from packages.contracts.deployments.permits import GrantAcceptance
+from packages.contracts.deployments.records import EnvironmentState
+from packages.contracts.execution.resources import ResourceVector
+from packages.contracts.nodes.remote_channel import RemotePlan, RemoteStepResult
 from . import closeout_facts
 from .backend import Backend
 from .docker_io import Docker

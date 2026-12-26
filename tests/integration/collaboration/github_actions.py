@@ -8,7 +8,7 @@ import httpx
 from pydantic import SecretStr, ValidationError
 
 from modules.integration import github_actions as actions
-from packages.contracts.p1.github_actions import API_VERSION, MAX_LOOKUPS, MAX_RUNS, ActionsTarget
+from packages.contracts.integration.actions import API_VERSION, ActionsTarget, MAX_LOOKUPS, MAX_RUNS
 
 
 def _check_contract_validation() -> None:

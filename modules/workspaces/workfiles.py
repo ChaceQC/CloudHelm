@@ -12,9 +12,14 @@ from modules.workspaces.safe_paths import (
     PrivateRoot, WorkspaceFileError, directory_at, exists_at, read_regular,
     remove_staging, write_new_file,
 )
-from packages.contracts.p1.workspace_git import (
-    WorkspaceBinding, WorkspaceFiles, WorkspaceManifest, content_digest, manifest_bytes,
-    safe_symlink_target, workspace_path,
+from packages.contracts.workspaces.git import (
+    WorkspaceBinding,
+    WorkspaceFiles,
+    WorkspaceManifest,
+    content_digest,
+    manifest_bytes,
+    safe_symlink_target,
+    workspace_path,
 )
 
 

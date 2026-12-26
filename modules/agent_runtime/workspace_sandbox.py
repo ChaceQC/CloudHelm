@@ -13,11 +13,14 @@ from modules.sandboxes.development_tables import workspace_development_environme
 from modules.workspaces.operations import pending_workspace_operations, read_workspace_operation, read_workspace_row
 from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p1.project_descriptor import (
-    DESCRIPTOR_FILENAME, MAX_DESCRIPTOR_BYTES, ProjectDescriptor, parse_project_descriptor_bytes,
+from packages.contracts.agent.workspace_sandbox import validate_sandbox_argv
+from packages.contracts.agent.workspace_tools import WorkspaceReadFile
+from packages.contracts.projects.descriptor import (
+    DESCRIPTOR_FILENAME,
+    MAX_DESCRIPTOR_BYTES,
+    ProjectDescriptor,
+    parse_project_descriptor_bytes,
 )
-from packages.contracts.p2.workspace_sandbox import validate_sandbox_argv
-from packages.contracts.p2.workspace_tools import WorkspaceReadFile
 from .admission import RunDisqualified, current_run
 
 

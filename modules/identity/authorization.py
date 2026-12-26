@@ -19,7 +19,7 @@ from modules.identity.policy import (
 )
 from modules.identity.tables import delegations, role_bindings
 from modules.projects.tables import projects
-from packages.contracts.p0.identity_contracts import Action, AuthorizationEnvelope, Role
+from packages.contracts.identity.auth import Action, AuthorizationEnvelope, Role
 
 
 def _current_role(

@@ -13,7 +13,7 @@ from modules.identity.errors import IdentityError
 from modules.identity.locking import lock_current_subject, lock_project_policy
 from modules.identity.tables import project_policies
 from modules.workflow.autopilot import AutopilotOutcome
-from packages.contracts.p0.identity_contracts import Action
+from packages.contracts.identity.auth import Action
 
 
 def source_permission_revision(

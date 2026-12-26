@@ -13,9 +13,9 @@ from modules.collaboration.tables import work_items
 from modules.collaboration.task_stage import derive_task_stage
 from modules.collaboration.work_dependencies import current_submissions, waiting_for
 from modules.sync.tables import event_log
-from packages.contracts.p0.task_control_contracts import cancellation_readiness
-from packages.contracts.p1.task_results import TaskView, WorkItemView
-from packages.contracts.p2.work_item_run import WorkItemRequirements
+from packages.contracts.tasks.control import cancellation_readiness
+from packages.contracts.tasks.results import TaskView, WorkItemView
+from packages.contracts.tasks.work_items import WorkItemRequirements
 
 
 def _control_blockers(context, declaration, head):

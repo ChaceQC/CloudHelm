@@ -82,7 +82,7 @@ jobs:
           import ast
           import json
           import pathlib
-          from packages.contracts.p0.runtime_contracts import P0RuntimeContracts
+          from packages.contracts.agent.turns import AcceptedReceipt, RuntimeInput, TurnResult
 
           for directory in ("database", "modules", "services", "packages/contracts", "scripts", "tests", "examples/standalone-project/backend/app", "examples/standalone-project/backend/migrations", "docs/acceptance/reference/r1"):
               for path in pathlib.Path(directory).rglob("*.py"):
@@ -117,9 +117,14 @@ jobs:
                               broken.append(f"{path}:{getattr(node, 'lineno', 0)} -> {target}")
           if broken:
               raise SystemExit("存在损坏的内部导入:\n" + "\n".join(broken))
-          schema = P0RuntimeContracts.model_json_schema()
-          assert {"RuntimeInput", "TurnResult", "AcceptedReceipt"}.issubset(schema["$defs"])
-          for path in pathlib.Path("packages/contracts/p0").glob("*.json"):
+          for model in (RuntimeInput, TurnResult, AcceptedReceipt):
+              assert model.model_json_schema().get("title") == model.__name__
+          json_files = [
+              *pathlib.Path("packages/contracts/data/model_prices").glob("*.json"),
+              *pathlib.Path("packages/contracts/openapi").glob("*.json"),
+          ]
+          assert json_files, "未找到待校验的契约 JSON 文件"
+          for path in json_files:
               json.loads(path.read_text(encoding="utf-8"))
           import sys
           sys.path.insert(0, "examples/standalone-project/backend")

@@ -35,13 +35,16 @@ from modules.operations.priority import build_deadline
 from modules.workflow.engineering import engineering_binding_matches
 from modules.workspaces.safe_paths import WorkspaceFileError
 from modules.workspaces.workspace_views import observe
-from packages.contracts.p0.resource_contracts import ResourceAllocation
-from packages.contracts.p1.build_records import BuildArtifactLocator
-from packages.contracts.p1.resource_protocol import (
-    DEVELOPMENT_BACKEND, STORAGE_BACKEND, ReserveResourcesRequest, RunnerRegistration,
+from packages.contracts.execution.protocol import (
+    DEVELOPMENT_BACKEND,
+    ReserveResourcesRequest,
+    RunnerRegistration,
+    STORAGE_BACKEND,
 )
-from packages.contracts.p1.runner_channel import RunnerBuildStop, RunnerBuildSubmission, source_frame
-from packages.contracts.p1.workspace_git import content_digest, manifest_bytes
+from packages.contracts.execution.resources import ResourceAllocation
+from packages.contracts.nodes.runner_channel import RunnerBuildStop, RunnerBuildSubmission, source_frame
+from packages.contracts.releases.build_records import BuildArtifactLocator
+from packages.contracts.workspaces.git import content_digest, manifest_bytes
 
 from .engineering_build import _candidate_bytes
 from .engineering_resources import _reservation_id, _scoped_conflict_key

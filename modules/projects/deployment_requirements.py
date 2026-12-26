@@ -17,11 +17,13 @@ from modules.projects.source_producer import source_import_producer_id
 from modules.projects.source_receipts import read_source_registration_event
 from modules.workspaces.git_objects import GitObjectStore
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p1.deployment_requirements import (
-    DeploymentIssue, DeploymentRequirements, DeploymentRequirementsRequest,
+from packages.contracts.projects.deployment_requirements import (
+    DeploymentIssue,
+    DeploymentRequirements,
+    DeploymentRequirementsRequest,
 )
-from packages.contracts.p1.project_descriptor import DESCRIPTOR_FILENAME
-from packages.contracts.p1.task_facts import SourceMetadata
+from packages.contracts.projects.descriptor import DESCRIPTOR_FILENAME
+from packages.contracts.tasks.facts import SourceMetadata
 
 
 def _registered_source(uow, actor, project_id, operation_id, commit):

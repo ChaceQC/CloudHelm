@@ -22,10 +22,10 @@ from modules.operations.repair_tables import incident_repairs
 from modules.projects.deliveries import record_delivery
 from modules.projects.tables import projects
 from modules.sync.events import append_event
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.delivery_requests import DeliveryCommandBody
-from packages.contracts.p1.repair import IncidentRepair
-from packages.contracts.p1.task_requests import CreateTaskRequest, StartTaskRequest, TaskBudget
+from packages.contracts.deployments.requests import DeliveryCommandBody
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.operations.repair import IncidentRepair
+from packages.contracts.tasks.requests import CreateTaskRequest, StartTaskRequest, TaskBudget
 
 
 def _existing(db, project_id, incident_id):

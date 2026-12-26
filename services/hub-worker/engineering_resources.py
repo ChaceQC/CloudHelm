@@ -15,12 +15,24 @@ from modules.execution.registry import read_runner
 from modules.execution.tables import resource_reservations
 from modules.identity.actors import actor_for_command
 from modules.operations.priority import build_deadline
-from packages.contracts.p0.resource_contracts import AllocationIdentity, ResourceAllocation, ResourceRequest, ResourceVector
-from packages.contracts.p1.development_environment import workspace_development_operation_id
-from packages.contracts.p1.resource_protocol import (
-    DEVELOPMENT_BACKEND, STORAGE_BACKEND, ReserveResourcesRequest, canonical_digest, match_runner,
-    engineering_group_id, engineering_reservation_id as _reservation_id, resource_request_digest, storage_operation_id,
+from packages.contracts.execution.protocol import (
+    DEVELOPMENT_BACKEND,
+    ReserveResourcesRequest,
+    STORAGE_BACKEND,
+    canonical_digest,
+    engineering_group_id,
+    engineering_reservation_id as _reservation_id,
+    match_runner,
+    resource_request_digest,
+    storage_operation_id,
 )
+from packages.contracts.execution.resources import (
+    AllocationIdentity,
+    ResourceAllocation,
+    ResourceRequest,
+    ResourceVector,
+)
+from packages.contracts.sandboxes.development import workspace_development_operation_id
 
 runner_module = "services.dev-runner."
 

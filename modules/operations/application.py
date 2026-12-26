@@ -39,9 +39,9 @@ from modules.operations.webhook import (
 )
 from modules.sync.events import append_event
 from modules.tool_gateway.url_safety import UrlSafetyError
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.incidents import (
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.operations.incidents import (
     CreateNotificationChannelRequest,
     Incident,
     IncidentAction,
@@ -52,8 +52,7 @@ from packages.contracts.p1.incidents import (
     NotificationSettings,
     NotificationTestResult,
 )
-from packages.contracts.p1.probe_records import ProbePolicyRevision, ProbeTrial
-from packages.contracts.p1.probes import ProbeSettings
+from packages.contracts.operations.probes import ProbePolicyRevision, ProbeSettings, ProbeTrial
 
 
 class DeleteProbeRequest(Contract):

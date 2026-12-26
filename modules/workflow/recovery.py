@@ -18,7 +18,7 @@ from modules.sync.tables import streams
 from modules.workflow.recovery_compare import compare_targets, compare_tasks, task_inventory
 from modules.workflow.recovery_inventory import inspect_execution
 from modules.workflow.tables import workflow_bindings
-from packages.contracts.p1.resource_protocol import canonical_digest
+from packages.contracts.execution.protocol import canonical_digest
 
 
 def _audit(connection, recovery_id, action, installation_id, scope):

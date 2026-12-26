@@ -8,13 +8,19 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.writable_paths import project_writable_paths
 from modules.delivery.deployment_requirements import inspect_compose
 from modules.projects.deployment_inventory import _COMPOSE, _discover, restricted_path, suggest_project_descriptor
-from packages.contracts.p1.project_descriptor import (
-    DESCRIPTOR_FILENAME, diagnose_project_descriptor_bytes, parse_project_descriptor_bytes,
+from packages.contracts.agent.deployment_agent import (
+    DeploymentCheckSpec,
+    DeploymentHandoff,
+    DeploymentReadSource,
+    VerifiedDeploymentChange,
+    VerifiedDeploymentHandoff,
 )
-from packages.contracts.p1.workspace_git import RegisteredGitSource
-from packages.contracts.p2.deployment import (
-    DeploymentCheckSpec, DeploymentHandoff, DeploymentReadSource, VerifiedDeploymentChange, VerifiedDeploymentHandoff,
+from packages.contracts.projects.descriptor import (
+    DESCRIPTOR_FILENAME,
+    diagnose_project_descriptor_bytes,
+    parse_project_descriptor_bytes,
 )
+from packages.contracts.workspaces.git import RegisteredGitSource
 from .source_context import safe_context_text, secret_context_path
 
 

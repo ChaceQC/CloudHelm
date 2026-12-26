@@ -37,16 +37,27 @@ from modules.workspaces.git_url_import import (
     ExternalGitImportSpec, ExternalGitSourceImporter, external_git_import_digest,
 )
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.source_records import SourceImportRegistration
-from packages.contracts.p1.source_requests import (
-    CreateGitCredentialRequest, FetchGitSourceRequest, GitCredentialListView, GitCredentialView,
-    GitPushConfigView, ImportGitSourceRequest, PushGitSourceRequest, SourceCommitSummary,
-    SourceImportCommandResult, SourceImportHttpResult, SourceImportListView, SourceImportView,
-    SourcePushHttpResult, SourcePushListView, UpdateGitPushConfigRequest,
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.projects.sources import (
+    CreateGitCredentialRequest,
+    FetchGitSourceRequest,
+    GitCredentialListView,
+    GitCredentialView,
+    GitPushConfigView,
+    ImportGitSourceRequest,
+    PushGitSourceRequest,
+    SourceCommitSummary,
+    SourceImportCommandResult,
+    SourceImportHttpResult,
+    SourceImportListView,
+    SourceImportRegistration,
+    SourceImportView,
+    SourcePushHttpResult,
+    SourcePushListView,
+    UpdateGitPushConfigRequest,
 )
-from packages.contracts.p1.workspace_git import RegisteredGitSource
+from packages.contracts.workspaces.git import RegisteredGitSource
 
 MAX_REVISION = 9007199254740991
 

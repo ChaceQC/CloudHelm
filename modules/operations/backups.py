@@ -23,8 +23,10 @@ from modules.operations.backup_tables import environment_backups, environment_re
 from modules.operations.drift import effective_plan_id
 from modules.operations.restart_tables import restart_unconfirmed
 from modules.sync.events import append_event
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.backups import (
+from packages.contracts.deployments.records import EnvironmentBinding
+from packages.contracts.deployments.requests import DeliveryCommandBody
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.maintenance.backups import (
     ApproveBackupRequest,
     ApproveRestoreRequest,
     BackupArtifactEntry,
@@ -40,8 +42,6 @@ from packages.contracts.p1.backups import (
     RestoreListView,
     RestoreOperationView,
 )
-from packages.contracts.p1.delivery_records import EnvironmentBinding
-from packages.contracts.p1.delivery_requests import DeliveryCommandBody
 
 _APPROVAL_TTL = timedelta(minutes=30)
 _PG_DUMP_CMD = ("sh", "-c", 'pg_dump -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}"')

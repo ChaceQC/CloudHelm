@@ -8,7 +8,7 @@ from sqlalchemy import select
 from database.uow import UnitOfWork
 from modules.identity.errors import IdentityError
 from modules.identity.tables import audit_records
-from packages.contracts.p0.identity_contracts import AuthorizationEnvelope, Principal, ResourceScope
+from packages.contracts.identity.auth import AuthorizationEnvelope, Principal, ResourceScope
 
 
 _HTTP_PROOF = object()

@@ -118,36 +118,38 @@ from modules.workspaces.commands import _create as ws_create, _guard as ws_guard
 from modules.workspaces.file_operations import WorkspaceFileService
 from modules.workspaces.git_objects import GitObjectStore
 from modules.workspaces.git_url_import import ExternalGitSourceImporter
-from packages.contracts.p0.emergency_contracts import EmergencyAccessProfile
-from packages.contracts.p0.engineering_contracts import EngineeringRef, InputSet, input_set_digest
-from packages.contracts.p0.permit_contracts import (
+from packages.contracts.common.references import EngineeringRef, InputSet, input_set_digest
+from packages.contracts.deployments.permits import (
     ONLINE_RATE_MARGIN_PPM,
     ONLINE_READ_ERROR_US,
     ONLINE_SAMPLE_ERROR_US,
     TimeMapping,
 )
-from packages.contracts.p0.resource_contracts import ResourceVector
-from packages.contracts.p1.build_records import BuildArtifactRecord
-from packages.contracts.p1.build_requests import BuildDefinition, BuildFileInput, RequestBuildRequest
-from packages.contracts.p1.delivery_records import (
+from packages.contracts.deployments.readiness import DeploymentCheck
+from packages.contracts.deployments.records import (
     COMPOSE_ARCHIVE_VARIANTS,
     EnvironmentState,
     ReleaseManifest,
     TargetObservation,
     TargetRegistration,
 )
-from packages.contracts.p1.delivery_requests import CreateEnvironmentRequest
-from packages.contracts.p1.deployment_readiness import DeploymentCheck
-from packages.contracts.p1.development_storage import (
+from packages.contracts.deployments.requests import CreateEnvironmentRequest
+from packages.contracts.execution.resources import ResourceVector
+from packages.contracts.execution.storage import (
     DevelopmentStorageRef,
     DevelopmentStorageRegistration,
     DevelopmentStorageSnapshot,
 )
-from packages.contracts.p1.emergency_contracts import RecoveryAction
-from packages.contracts.p1.evidence import LOG_INTERVAL, ServiceLogTailResponse, log_end
-from packages.contracts.p1.identity_requests import CreateProjectApiRequest
-from packages.contracts.p1.migration_chain import MigrationRevision
-from packages.contracts.p1.project_descriptor import (
+from packages.contracts.maintenance.emergency import EmergencyAccessProfile, RecoveryAction
+from packages.contracts.nodes.remote_channel import (
+    RemoteHello,
+    RemoteObservationRequest,
+    RemotePermitRequest,
+    RemotePoll,
+    RemoteStepResult,
+)
+from packages.contracts.operations.evidence import LOG_INTERVAL, ServiceLogTailResponse, log_end
+from packages.contracts.projects.descriptor import (
     ProjectAcceptanceConfig,
     ProjectDescriptor,
     ProjectHttpCheck,
@@ -158,23 +160,20 @@ from packages.contracts.p1.project_descriptor import (
     ProjectServiceHealthcheck,
     ProjectServiceSpec,
 )
-from packages.contracts.p1.remote_delivery import (
-    RemoteHello,
-    RemoteObservationRequest,
-    RemotePermitRequest,
-    RemotePoll,
-    RemoteStepResult,
-)
-from packages.contracts.p1.source_requests import ImportGitSourceRequest
-from packages.contracts.p1.workspace_candidates import workspace_runtime_scope_id
-from packages.contracts.p1.workspace_git import WorkspaceFile, content_digest
-from packages.contracts.p1.workspace_requests import (
+from packages.contracts.projects.settings import CreateProjectApiRequest
+from packages.contracts.projects.sources import ImportGitSourceRequest
+from packages.contracts.releases.build_records import BuildArtifactRecord
+from packages.contracts.releases.build_requests import BuildDefinition, BuildFileInput, RequestBuildRequest
+from packages.contracts.releases.migrations import MigrationRevision
+from packages.contracts.tasks.requests import CreateProjectTask
+from packages.contracts.workspaces.candidates import workspace_runtime_scope_id
+from packages.contracts.workspaces.git import WorkspaceFile, content_digest
+from packages.contracts.workspaces.requests import (
     CreateWorkspaceRequest,
     MaterializeWorkspaceRequest,
     MutateWorkspaceFileRequest,
     SubmitWorkspaceCandidateRequest,
 )
-from packages.contracts.p2.deployment_analysis import CreateProjectTask
 from tests.fixtures.hub import guard, isolated_hub, services
 
 remote_backend = import_module("services.remote-agent.backend")

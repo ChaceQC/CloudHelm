@@ -22,10 +22,10 @@ from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION
 from modules.workspaces.handoff_gates import active_handoff
 from modules.workspaces.tables import current_workspaces as workspaces
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p1.workspace_git import WorkspaceBinding
-from packages.contracts.p2.runtime import ReadonlyRuntimeInput, RuntimeStartRequest
-from packages.contracts.p2.task_agent import AgentRunEventPayload, TaskAgentCommandResult
+from packages.contracts.agent.runtime import ReadonlyRuntimeInput, RuntimeStartRequest
+from packages.contracts.agent.sessions import AgentRunEventPayload, TaskAgentCommandResult
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.workspaces.git import WorkspaceBinding
 from .admission import check_new_run_budget
 from .compaction import epoch_family
 from .input_scope import request_for_current_input

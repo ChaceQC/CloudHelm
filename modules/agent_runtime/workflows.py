@@ -9,7 +9,7 @@ from sqlalchemy import select
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.workflow.preflight import MODEL_PROBE_QUEUE, MODEL_PROBE_WORKFLOW
-from packages.contracts.p2.model_configs import (
+from packages.contracts.agent.model_configs import (
     ModelConfigTestResult,
     ModelRequestOptions,
     TestModelConfigRequest,

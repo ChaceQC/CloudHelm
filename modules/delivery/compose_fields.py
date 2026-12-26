@@ -10,7 +10,7 @@ from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
 
-from packages.contracts.p1.compose_contracts import (
+from packages.contracts.releases.compose import (
     ComposeConfigMount,
     ComposeConfigObject,
     ComposeDependsOn,

@@ -10,7 +10,7 @@ from modules.collaboration.tables import work_items
 from modules.collaboration.work_dependencies import submit_work_item_candidate
 from modules.workspaces.operations import read_workspace_operation, read_workspace_row
 from modules.workspaces.tables import current_workspaces as workspaces, workspace_candidates
-from packages.contracts.p1.workspace_git import CandidateSnapshot, WorkspaceBinding
+from packages.contracts.workspaces.git import CandidateSnapshot, WorkspaceBinding
 from .operations import _digest, _result_in_uow
 from .source_context import safe_context_text
 

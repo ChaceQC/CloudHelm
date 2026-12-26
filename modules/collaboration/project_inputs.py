@@ -21,14 +21,12 @@ from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.integration.verification import acceptance_bundle_digest
 from modules.projects.tables import projects
-from packages.contracts.p0.engineering_contracts import EngineeringRef, InputSet, input_set_digest
-from packages.contracts.p1.engineering_commands import ProjectTaskResult
-from packages.contracts.p1.project_descriptor import ProjectAcceptanceConfig, ProjectDescriptor
-from packages.contracts.p1.task_facts import (
+from packages.contracts.common.references import EngineeringRef, InputSet, input_set_digest
+from packages.contracts.projects.descriptor import ProjectAcceptanceConfig, ProjectDescriptor
+from packages.contracts.tasks.facts import (
+    AcceptanceMetadata,
     BUILD_VERIFIED_CHECK_ID,
     DEFAULT_PROTECTED_GLOBS,
-    WEB_READ_CAPABILITY,
-    AcceptanceMetadata,
     HumanPolicyMetadata,
     InputSetMetadata,
     MethodMetadata,
@@ -36,9 +34,11 @@ from packages.contracts.p1.task_facts import (
     RequirementMetadata,
     ResourcePolicyMetadata,
     TaskFactSource,
+    WEB_READ_CAPABILITY,
 )
-from packages.contracts.p1.task_internal import BindInitialTaskInputRequest
-from packages.contracts.p1.task_requests import CreateTaskRequest, StartTaskRequest, TaskDeclaration
+from packages.contracts.tasks.requests import CreateTaskRequest, StartTaskRequest, TaskDeclaration
+from packages.contracts.tasks.results import BindInitialTaskInputRequest
+from packages.contracts.workflow.commands import ProjectTaskResult
 
 REQUIRED_CAPABILITIES = ("workspace.write", "candidate.submit", "operation.request")
 AcceptanceMode = Literal["none", "commands", "http_checks"]

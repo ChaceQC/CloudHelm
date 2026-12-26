@@ -7,8 +7,8 @@ from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
 from modules.collaboration.command_support import lock_task_access
 from modules.identity.actors import actor_for_command
-from packages.contracts.p0.resource_contracts import ResourceAllocation
-from packages.contracts.p1.resource_protocol import ReserveResourcesRequest, ResourceReservationView, match_runner
+from packages.contracts.execution.protocol import ReserveResourcesRequest, ResourceReservationView, match_runner
+from packages.contracts.execution.resources import ResourceAllocation
 from .commands import reserve_in_uow
 from .errors import ResourceError
 from .operation_access import authorize_operation, lock_resource_operation, require_resource_progress

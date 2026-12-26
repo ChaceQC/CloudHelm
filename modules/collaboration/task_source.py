@@ -8,8 +8,8 @@ from modules.collaboration.tables import task_declarations, task_inputs, task_re
 from modules.operations.repair_tables import incident_repairs
 from modules.projects.source_tables import project_git_sources
 from modules.sync.tables import event_log
-from packages.contracts.p1.task_requests import TaskDeclaration
-from packages.contracts.p1.workspace_git import RegisteredGitSource
+from packages.contracts.tasks.requests import TaskDeclaration
+from packages.contracts.workspaces.git import RegisteredGitSource
 
 
 def bind_task_source(db, project, declaration: TaskDeclaration) -> TaskDeclaration:

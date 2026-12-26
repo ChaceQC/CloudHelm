@@ -13,8 +13,8 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 
 from modules.delivery.release_recipe import delivery_digest
-from packages.contracts.p0.emergency_contracts import EmergencyAccessProfile
-from packages.contracts.p1.delivery_records import TargetRegistration
+from packages.contracts.deployments.records import TargetRegistration
+from packages.contracts.maintenance.emergency import EmergencyAccessProfile
 from . import emergency_ledger
 from .backend import Backend
 from .channel import Channel, read_private

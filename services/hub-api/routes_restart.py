@@ -3,9 +3,13 @@
 from fastapi import APIRouter, Depends, Request
 
 from modules.operations.restart import change_restart, quick_approve_restart, read_restarts
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.restart import (
-    QuickApproveRestartRequest, RestartApproval, RestartList, RestartOperation, RestartRequest,
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.maintenance.restart import (
+    QuickApproveRestartRequest,
+    RestartApproval,
+    RestartList,
+    RestartOperation,
+    RestartRequest,
 )
 from .auth import get_runtime
 from .requests import strict_body

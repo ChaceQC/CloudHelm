@@ -11,9 +11,9 @@ from modules.identity.errors import IdentityError
 from modules.sandboxes.cleanup import SandboxOperation, pending_preview_operations
 from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import CONTROL_WORKFLOW
-from packages.contracts.p0.task_control_contracts import cancellation_readiness
-from packages.contracts.p1.task_requests import ReconcileTaskRequest
-from packages.contracts.p1.task_results import TaskBlocker
+from packages.contracts.tasks.control import cancellation_readiness
+from packages.contracts.tasks.requests import ReconcileTaskRequest
+from packages.contracts.tasks.results import TaskBlocker
 
 
 def operation_blocker(operation, code):

@@ -28,10 +28,10 @@ from modules.integration.verification_cleanup import latest_final_checks
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from modules.workflow.engineering_enqueuers import build_enqueuer
-from packages.contracts.p1.build_requests import RequestBuildRequest
-from packages.contracts.p1.delivery_requests import CreateReleaseRequest
-from packages.contracts.p2.product_checks import CandidateConfiguration, FinalCheckRequest
-from packages.contracts.p2.verification import FinalizeVerificationRequest
+from packages.contracts.deployments.requests import CreateReleaseRequest
+from packages.contracts.integration.product_checks import CandidateConfiguration, FinalCheckRequest
+from packages.contracts.integration.verification import FinalizeVerificationRequest
+from packages.contracts.releases.build_requests import RequestBuildRequest
 
 
 def _submit_build(runtime, run, actor):

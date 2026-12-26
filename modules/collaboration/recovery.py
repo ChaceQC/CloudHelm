@@ -22,12 +22,11 @@ from modules.integration.validity import selected_verification
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from modules.workspaces.git_objects import GitObjectStore
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p0.identity_contracts import AuthorizationEnvelope
-from packages.contracts.p0.task_control_contracts import TaskCompletionReport, decide_completion
-from packages.contracts.p1.task_internal import TaskChangedEvent
-from packages.contracts.p1.task_requests import CompleteTaskRequest
-from packages.contracts.p1.task_results import TaskCommandResult
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.identity.auth import AuthorizationEnvelope
+from packages.contracts.tasks.control import TaskCompletionReport, decide_completion
+from packages.contracts.tasks.requests import CompleteTaskRequest
+from packages.contracts.tasks.results import TaskChangedEvent, TaskCommandResult
 
 
 class CompletionRecord(Contract):

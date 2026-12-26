@@ -11,8 +11,10 @@ from urllib.parse import quote
 
 from modules.platform_paths import runtime_gid, runtime_uid
 from modules.workspaces.candidate_writers import process_start_ticks
-from packages.contracts.p1.project_descriptor import (
-    DESCRIPTOR_FILENAME, MAX_DESCRIPTOR_BYTES, parse_project_descriptor_bytes,
+from packages.contracts.projects.descriptor import (
+    DESCRIPTOR_FILENAME,
+    MAX_DESCRIPTOR_BYTES,
+    parse_project_descriptor_bytes,
 )
 
 from .artifact_environment_docker import engine

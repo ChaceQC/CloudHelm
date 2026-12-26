@@ -18,7 +18,7 @@ from urllib.parse import quote
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.secret_box import open_envelope, seal_envelope
-from packages.contracts.p1.backups import (
+from packages.contracts.maintenance.backups import (
     BackupArtifactEntry,
     RemoteBackupJob,
     RemoteBackupResult,

@@ -24,13 +24,18 @@ from modules.integration.merge_builds import (
 )
 from modules.sync.events import append_event
 from modules.workspaces.tables import workspace_candidates
-from packages.contracts.p0.engineering_contracts import InputSet, input_set_digest
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.build_records import BuildFixedInputs, build_digest, build_input_references
-from packages.contracts.p1.build_requests import BUILD_REQUEST_SCHEMA, BuildCommandResult, BuildHttpResult, RequestBuildRequest
-from packages.contracts.p1.task_facts import InputSetMetadata
-from packages.contracts.p1.workspace_git import CandidateSnapshot
-from packages.contracts.p1.workspace_records import workspace_metadata_digest
+from packages.contracts.common.references import InputSet, input_set_digest
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.releases.build_records import BuildFixedInputs, build_digest, build_input_references
+from packages.contracts.releases.build_requests import (
+    BUILD_REQUEST_SCHEMA,
+    BuildCommandResult,
+    BuildHttpResult,
+    RequestBuildRequest,
+)
+from packages.contracts.tasks.facts import InputSetMetadata
+from packages.contracts.workspaces.git import CandidateSnapshot
+from packages.contracts.workspaces.records import workspace_metadata_digest
 
 
 def _candidate(connection, task, candidate_id):

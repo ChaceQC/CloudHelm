@@ -14,9 +14,9 @@ from modules.integration.human_test_tables import human_test_sessions
 from modules.integration.merge_records import active_task_entries
 from modules.sandboxes.development_tables import workspace_development_environments
 from modules.sandboxes.preview_access_tables import preview_environments
-from packages.contracts.p0.task_control_contracts import _settled
-from packages.contracts.p1.task_requests import DeleteTaskRequest
-from packages.contracts.p1.task_results import TaskBlocker
+from packages.contracts.tasks.control import _settled
+from packages.contracts.tasks.requests import DeleteTaskRequest
+from packages.contracts.tasks.results import TaskBlocker
 
 
 def _deletion_blockers(context: TaskCommandContext) -> tuple[str, tuple[TaskBlocker, ...]] | None:

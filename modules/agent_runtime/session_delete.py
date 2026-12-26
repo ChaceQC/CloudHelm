@@ -14,9 +14,9 @@ from modules.collaboration.tables import task_wait_conditions
 from modules.collaboration.work_item_mutations import release_session_work
 from modules.identity.actors import validate_actor
 from modules.sync.events import append_event
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p2.task_agent import DeleteAgentSessionRequest, DeleteAgentSessionResult
+from packages.contracts.agent.sessions import DeleteAgentSessionRequest, DeleteAgentSessionResult
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
 from .operation_tables import agent_operation_waits
 from .tables import agent_runs, agent_sessions
 

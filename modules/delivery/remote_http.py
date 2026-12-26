@@ -11,16 +11,28 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import SecretStr
 
 from modules.collaboration.errors import TaskBoundaryError
-from packages.contracts.p1.backups import RemoteBackupResult, RemoteRestoreResult
-from packages.contracts.p1.cancel_contracts import RemoteStopQuery, RemoteStopReceipt
-from packages.contracts.p1.closeout_contracts import RemoteCloseoutReceipt
-from packages.contracts.p1.emergency_contracts import EmergencyDecision, EmergencyReceipt, EmergencyReport
-from packages.contracts.p1.emergency_management import EmergencyDecisionQuery
-from packages.contracts.p1.restart import RestartPermit, RestartPermitRequest, RestartResult
-from packages.contracts.p1.remote_delivery import (
-    RemoteBindings, RemoteBundleInputs, RemoteBundleInputsRequest, RemoteHello,
-    RemoteObservationRequest, RemotePermit, RemotePermitRequest, RemotePoll,
-    RemotePollResult, RemoteStepResult, RemoteTimeSample,
+from packages.contracts.deployments.cancellation import RemoteStopQuery, RemoteStopReceipt
+from packages.contracts.deployments.closeout import RemoteCloseoutReceipt
+from packages.contracts.maintenance.backups import RemoteBackupResult, RemoteRestoreResult
+from packages.contracts.maintenance.emergency import (
+    EmergencyDecision,
+    EmergencyDecisionQuery,
+    EmergencyReceipt,
+    EmergencyReport,
+)
+from packages.contracts.maintenance.restart import RestartPermit, RestartPermitRequest, RestartResult
+from packages.contracts.nodes.remote_channel import (
+    RemoteBindings,
+    RemoteBundleInputs,
+    RemoteBundleInputsRequest,
+    RemoteHello,
+    RemoteObservationRequest,
+    RemotePermit,
+    RemotePermitRequest,
+    RemotePoll,
+    RemotePollResult,
+    RemoteStepResult,
+    RemoteTimeSample,
 )
 
 BUNDLE_RESPONSE_LIMIT = 4 * 1024 * 1024

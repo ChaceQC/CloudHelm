@@ -19,9 +19,9 @@ from modules.workspaces.operations import WorkspaceError, require_assigned_path
 from modules.workspaces.queries import lock_workspace_read, workspace_record
 from modules.workspaces.safe_paths import WorkspaceFileError, read_regular
 from modules.workspaces.workspace_views import observe
-from packages.contracts.p1.workspace_git import WorkspaceReadSpec, content_digest
-from packages.contracts.p1.workspace_uploads import MAX_UPLOAD_BYTES
-from packages.contracts.p2.handoffs import WorkspaceEditorRequest, WorkspaceEditorView
+from packages.contracts.workspaces.git import WorkspaceReadSpec, content_digest
+from packages.contracts.workspaces.handoffs import WorkspaceEditorRequest, WorkspaceEditorView
+from packages.contracts.workspaces.requests import MAX_UPLOAD_BYTES
 
 
 def _editor_access(engine, actor, workspace_id, path):

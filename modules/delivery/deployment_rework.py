@@ -36,13 +36,13 @@ from modules.projects.deliveries import record_delivery
 from modules.projects.tables import project_deliveries, projects
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.delivery_requests import (
+from packages.contracts.deployments.requests import (
     CreateDeploymentReworkRequest,
     DeliveryCommandBody,
     DeploymentReworkResult,
 )
-from packages.contracts.p1.task_requests import TaskBudget
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.tasks.requests import TaskBudget
 
 REWORK_EVENT_SCHEMA = "p1-deployment-rework-r1"
 REWORK_EVENT_TYPE = "deployment.rework_created"
@@ -252,7 +252,7 @@ def _inherit_task_policy(
             decl = read_declaration(connection, orig_task)
             budget = decl.budget
             from modules.collaboration.records import read_registered_reference
-            from packages.contracts.p1.task_facts import HumanPolicyMetadata
+            from packages.contracts.tasks.facts import HumanPolicyMetadata
 
             ref = read_registered_reference(connection, orig_task["project_id"], decl.human_test_policy_ref)
             if isinstance(ref.metadata, HumanPolicyMetadata):

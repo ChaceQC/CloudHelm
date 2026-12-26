@@ -38,12 +38,16 @@ from modules.sandboxes.preview_profiles import describe_preview_profile
 from modules.sync.tables import event_log
 from modules.workflow.tables import autopilot_jobs
 from modules.workspaces.git_objects import managed_repository_slot
-from packages.contracts.p1.compose_contracts import COMPOSE_CONTRACT
-from packages.contracts.p1.projects import DeliveryPolicy, ProjectAutomationSettings, UpdateProjectAutomationRequest
-from packages.contracts.p1.task_requests import CompleteTaskRequest
-from packages.contracts.p1.workspace_git import RegisteredGitSource
-from packages.contracts.p2.human_tests import HumanTestConclusionRequest, StartHumanTestRequest
-from packages.contracts.p2.verification import VerificationReport
+from packages.contracts.integration.human_tests import HumanTestConclusionRequest, StartHumanTestRequest
+from packages.contracts.integration.verification import VerificationReport
+from packages.contracts.projects.settings import (
+    DeliveryPolicy,
+    ProjectAutomationSettings,
+    UpdateProjectAutomationRequest,
+)
+from packages.contracts.releases.compose import COMPOSE_CONTRACT
+from packages.contracts.tasks.requests import CompleteTaskRequest
+from packages.contracts.workspaces.git import RegisteredGitSource
 import tests.fixtures.task_project as task_fixture
 from tests.fixtures.samples.__main__ import git, start
 from tests.fixtures.task_project import PROJECT, task_project

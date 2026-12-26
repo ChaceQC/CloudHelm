@@ -15,8 +15,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from modules.platform_paths import runtime_gid, runtime_uid, state_path
-from packages.contracts.p1.development_storage import (
-    DevelopmentStorageRef, DevelopmentStorageRegistration, DevelopmentStorageSnapshot, StoragePurpose,
+from packages.contracts.execution.storage import (
+    DevelopmentStorageRef,
+    DevelopmentStorageRegistration,
+    DevelopmentStorageSnapshot,
+    StoragePurpose,
 )
 
 ROOT = state_path("development-storage")

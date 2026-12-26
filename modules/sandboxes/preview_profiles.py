@@ -7,15 +7,15 @@ from typing import Literal
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.queries import read_build_intent
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p1.project_descriptor import (
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.execution.protocol import canonical_digest
+from packages.contracts.projects.descriptor import (
     PreviewMode,
     ProjectCommandSpec,
     ProjectMigrationConfig,
     ProjectPreviewEntry,
     ProjectPreviewResourceLimit,
 )
-from packages.contracts.p1.resource_protocol import canonical_digest
 
 ARTIFACT_REVIEW_DATASET = {
     "profile": "artifact-review-r1",

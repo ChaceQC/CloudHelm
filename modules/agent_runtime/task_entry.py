@@ -23,16 +23,17 @@ from modules.workspaces.commands import _create
 from modules.workspaces.operations import current_engineering_input
 from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.tables import current_workspaces as workspaces
-from packages.contracts.p0.core_contracts import RuntimeInput
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p1.workspace_requests import CreateWorkspaceRequest
-from packages.contracts.p2.runtime import ContextPackage, ReadonlyRuntimeInput, RunPolicy, RuntimeStartRequest
-from packages.contracts.p2.task_agent import AgentRunEventPayload, TaskAgentCommandResult
-from packages.contracts.p2.tool_protocol import (
+from packages.contracts.agent.runtime import ContextPackage, ReadonlyRuntimeInput, RunPolicy, RuntimeStartRequest
+from packages.contracts.agent.sessions import AgentRunEventPayload, TaskAgentCommandResult
+from packages.contracts.agent.tool_protocol import (
     DEPLOYMENT_TOOL_PROTOCOL_REVISION,
     NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION,
-    NAMED_FULL_TOOL_PROTOCOL_REVISION, OPERATOR_TOOL_PROTOCOL_REVISION,
+    NAMED_FULL_TOOL_PROTOCOL_REVISION,
+    OPERATOR_TOOL_PROTOCOL_REVISION,
 )
+from packages.contracts.agent.turns import RuntimeInput
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.workspaces.requests import CreateWorkspaceRequest
 from .admission import check_new_run_budget, check_readonly_budget
 from .model_config_store import load_binding_for_policy, resolve_effective_run_options, resolve_selection_in_uow
 from .registration import active_work_item_run, enqueue_prepared_run_in_uow, lock_run_work_item, read_agent_workspace

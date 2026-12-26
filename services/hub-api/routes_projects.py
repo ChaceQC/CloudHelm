@@ -9,13 +9,17 @@ from database.uow import UnitOfWork
 from modules.identity.actors import AuthenticatedActor
 from modules.identity.grants import list_project_roles
 from modules.projects.queries import get_project, get_project_automation, list_projects
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.identity_contracts import ProjectPage, ProjectView, RoleBindingPage
-from packages.contracts.p1.identity_requests import (
-    CreateProjectApiRequest, GrantProjectRoleRequest, RenameProjectRequest, RevokeProjectRoleRequest,
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.identity.sessions import GrantProjectRoleRequest, RevokeProjectRoleRequest, RoleBindingPage
+from packages.contracts.projects.settings import (
+    CreateProjectApiRequest,
+    ProjectAutomationSettingsView,
+    ProjectCommandResult,
+    ProjectPage,
+    ProjectView,
+    RenameProjectRequest,
+    UpdateProjectAutomationRequest,
 )
-from packages.contracts.p1.identity_results import ProjectCommandResult
-from packages.contracts.p1.projects import ProjectAutomationSettingsView, UpdateProjectAutomationRequest
 from .auth import control_actor, get_runtime, normal_actor
 from .contracts import ApiErrorResponse
 from .requests import strict_body

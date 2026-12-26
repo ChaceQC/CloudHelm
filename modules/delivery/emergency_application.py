@@ -18,10 +18,10 @@ from modules.delivery.target_facts import lock_target_execution, read_target, ta
 from modules.identity.actors import AuthenticatedActor
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.delivery_requests import DeliveryCommandBody, DeliveryCommandResult
-from packages.contracts.p1.emergency_contracts import EmergencyDecision
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.deployments.requests import DeliveryCommandBody, DeliveryCommandResult
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.maintenance.emergency import EmergencyDecision
 
 
 def _check_scope(credential, report):

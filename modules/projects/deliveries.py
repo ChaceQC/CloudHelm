@@ -5,7 +5,7 @@ from uuid import uuid4
 from sqlalchemy import insert, select
 
 from modules.projects.tables import project_deliveries, projects
-from packages.contracts.p1.projects import DeliveryPolicy
+from packages.contracts.projects.settings import DeliveryPolicy
 
 
 def record_delivery(connection, project_id, command_id, task_id, origin, source, target_branch, *, binding_id=None):

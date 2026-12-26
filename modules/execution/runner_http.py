@@ -18,14 +18,28 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.execution.errors import ResourceError
 from modules.execution.runner_auth import RunnerChannelError
 from modules.identity.errors import IdentityError
-from packages.contracts.p1.build_artifacts import MAX_ARCHIVE_BYTES
-from packages.contracts.p1.runner_channel import (
-    EXECUTOR_HEADER, GENERATION_HEADER, MAX_MESSAGE_BYTES, RunnerAcceptanceResult, RunnerArtifactRef,
-    RunnerArtifactStatus, RunnerBinding, RunnerBuildAcceptance, RunnerBuildInspection, RunnerBuildRef,
-    RunnerEnrollment, RunnerGateResult, RunnerInspectionResult, RunnerPoll, RunnerPollResult, RunnerReceiptReport,
-    RunnerReceiptResult, RunnerReservationRef,
+from packages.contracts.nodes.runner_channel import (
+    EXECUTOR_HEADER,
+    GENERATION_HEADER,
+    MAX_MESSAGE_BYTES,
+    RunnerAcceptanceResult,
+    RunnerArtifactRef,
+    RunnerArtifactStatus,
+    RunnerBinding,
+    RunnerBuildAcceptance,
+    RunnerBuildInspection,
+    RunnerBuildRef,
+    RunnerEnrollment,
+    RunnerGateResult,
+    RunnerInspectionResult,
+    RunnerPoll,
+    RunnerPollResult,
+    RunnerReceiptReport,
+    RunnerReceiptResult,
+    RunnerReservationRef,
 )
-from packages.contracts.p1.runner_checks import NodeCheckPoll, NodeCheckReport
+from packages.contracts.nodes.runner_checks import NodeCheckPoll, NodeCheckReport
+from packages.contracts.releases.artifacts import MAX_ARCHIVE_BYTES
 
 # The only diagnostics that leave the process, each with one fixed status.
 STATUS = {

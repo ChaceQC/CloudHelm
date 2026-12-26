@@ -12,7 +12,7 @@ from modules.delivery.deployment_tables import deployment_approvals
 from modules.identity.actors import actor_for_command
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from packages.contracts.p1.delivery_records import DeploymentStagedEvent
+from packages.contracts.deployments.records import DeploymentStagedEvent
 
 _engine = None
 

@@ -19,19 +19,25 @@ from modules.identity.actors import validate_actor
 from modules.identity.authorization import authorize_current
 from modules.sync.events import append_event
 from modules.tool_gateway.web_tools import filter_protocol_tools_in_uow
-from packages.contracts.p0.core_contracts import RuntimeInput, TurnResult
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p2.review_agent import ReviewContext
-from packages.contracts.p2.runtime import ContextPackage, RunPolicy, RuntimeStartRequest
-from packages.contracts.p2.task_agent import (
-    AgentRunEventPayload, CancelAgentRunRequest, CancelAgentRunResult,
-    StartReviewAgentRequest, StartVerificationAgentRequest, TaskAgentCommandResult,
+from packages.contracts.agent.review_agent import ReviewContext
+from packages.contracts.agent.runtime import ContextPackage, RunPolicy, RuntimeStartRequest
+from packages.contracts.agent.sessions import (
+    AgentRunEventPayload,
+    CancelAgentRunRequest,
+    CancelAgentRunResult,
+    StartReviewAgentRequest,
+    StartVerificationAgentRequest,
+    TaskAgentCommandResult,
 )
-from packages.contracts.p2.tool_protocol import (
-    NAMED_REVIEW_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOLS, NAMED_VERIFY_TOOL_PROTOCOL_REVISION,
+from packages.contracts.agent.tool_protocol import (
+    NAMED_REVIEW_TOOL_PROTOCOL_REVISION,
+    NAMED_TOOL_PROTOCOLS,
+    NAMED_VERIFY_TOOL_PROTOCOL_REVISION,
 )
-from packages.contracts.p2.verification_agent import VerificationContext
+from packages.contracts.agent.turns import RuntimeInput, TurnResult
+from packages.contracts.agent.verification_agent import VerificationContext
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
 from .admission import check_new_run_budget
 from .model_config_store import load_binding_for_policy, resolve_effective_run_options, resolve_selection_in_uow
 from .registration import enqueue_prepared_run_in_uow, lock_run_work_item

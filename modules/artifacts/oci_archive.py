@@ -10,11 +10,16 @@ from dataclasses import dataclass
 from typing import BinaryIO
 
 from modules.artifacts.errors import ArtifactContentError
-from packages.contracts.p1.build_artifacts import (
-    ArtifactContent, ArtifactLimits, OciDescriptor,
-    OCI_CONFIG, OCI_LAYER, OCI_LAYER_GZIP, OCI_MANIFEST,
+from packages.contracts.releases.artifacts import (
+    ArtifactContent,
+    ArtifactLimits,
+    OCI_CONFIG,
+    OCI_LAYER,
+    OCI_LAYER_GZIP,
+    OCI_MANIFEST,
+    OciDescriptor,
 )
-from packages.contracts.p1.build_requests import BuildPlatform
+from packages.contracts.releases.build_requests import BuildPlatform
 
 _BLOB = re.compile(r"blobs/sha256/([0-9a-f]{64})\Z")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")

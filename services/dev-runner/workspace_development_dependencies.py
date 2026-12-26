@@ -7,7 +7,7 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from packages.contracts.p1.workspace_git import WorkspaceBinding
+from packages.contracts.workspaces.git import WorkspaceBinding
 
 from .toolchain import DockerClient, ProbeFailure, private_directory
 from .workspace_development_inputs import WorkspaceDevelopmentPlan

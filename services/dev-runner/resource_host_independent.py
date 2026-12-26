@@ -10,8 +10,8 @@ from typing import Self
 from pydantic import model_validator
 
 from modules.platform_paths import resource_control_socket, runtime_gid, runtime_uid
-from packages.contracts.p0.resource_contracts import ResourceRequest
-from packages.contracts.p1.resource_protocol import DEVELOPMENT_BACKEND, Backend
+from packages.contracts.execution.protocol import Backend, DEVELOPMENT_BACKEND
+from packages.contracts.execution.resources import ResourceRequest
 
 from .resource_channel import MAX_MESSAGE
 from .resource_host import HostRequest, _host_lock, local_runners

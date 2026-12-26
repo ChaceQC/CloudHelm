@@ -7,12 +7,12 @@ from sqlalchemy.engine import Connection
 from modules.collaboration.errors import TaskBoundaryError
 from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.workspaces.operations import WorkspaceError
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.task_control_contracts import OperationClosureFact
-from packages.contracts.p1.workspace_candidates import candidate_freeze_digest
-from packages.contracts.p1.workspace_git import WorkspaceBinding
-from packages.contracts.p2.handoffs import WorkspaceHandoffRecord
-from packages.contracts.p2.work_item_run import WorkItemRunHandoff
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.tasks.control import OperationClosureFact
+from packages.contracts.tasks.work_items import WorkItemRunHandoff
+from packages.contracts.workspaces.candidates import candidate_freeze_digest
+from packages.contracts.workspaces.git import WorkspaceBinding
+from packages.contracts.workspaces.handoffs import WorkspaceHandoffRecord
 
 
 def read_handoff(connection, handoff_id):

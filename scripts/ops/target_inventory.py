@@ -9,8 +9,8 @@ import sys
 from modules.delivery.release_recipe import delivery_digest
 from modules.identity.cli import SafeArgumentParser
 from modules.workflow.recovery_compare import TargetInventory, TargetRequest
-from packages.contracts.p1.delivery_records import TargetRegistration
-from packages.contracts.p1.emergency_contracts import EmergencyReport
+from packages.contracts.deployments.records import TargetRegistration
+from packages.contracts.maintenance.emergency import EmergencyReport
 
 
 def inventory(request, config):

@@ -23,13 +23,21 @@ from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.workspaces.operations import WorkspaceError, current_engineering_input, pending_workspace_operations, read_workspace_row
 from modules.workspaces.queries import lock_workspace_read
 from modules.workspaces.tables import workspaces
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.workspace_candidates import CandidateFreezeSpec, candidate_freeze_digest, workspace_runtime_scope_id
-from packages.contracts.p1.workspace_git import RegisteredGitSource, WorkspaceBinding
-from packages.contracts.p1.workspace_records import workspace_metadata_digest
-from packages.contracts.p2.handoffs import WorkspaceHandoffRecord, WorkspaceHandoffRequest, WorkspaceHandoffResult
-from packages.contracts.p2.work_item_run import WorkItemRunHandoff
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.tasks.work_items import WorkItemRunHandoff
+from packages.contracts.workspaces.candidates import (
+    CandidateFreezeSpec,
+    candidate_freeze_digest,
+    workspace_runtime_scope_id,
+)
+from packages.contracts.workspaces.git import RegisteredGitSource, WorkspaceBinding
+from packages.contracts.workspaces.handoffs import (
+    WorkspaceHandoffRecord,
+    WorkspaceHandoffRequest,
+    WorkspaceHandoffResult,
+)
+from packages.contracts.workspaces.records import workspace_metadata_digest
 
 
 class _ScopedHandoff(Contract):

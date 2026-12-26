@@ -18,10 +18,10 @@ from modules.delivery.deployment_tables import deployment_approvals
 from modules.delivery.remote_capacity import remaining_target_capacity
 from modules.delivery.ssh_https import channel_available
 from modules.delivery.target_build import check_target_archive, target_build_required
-from packages.contracts.p1.build_records import build_artifact_record
-from packages.contracts.p1.delivery_records import ReleaseManifest
-from packages.contracts.p1.deployment_readiness import DeploymentCheck, DeploymentReadiness
-from packages.contracts.p1.registry import RegistryImageSource
+from packages.contracts.deployments.readiness import DeploymentCheck, DeploymentReadiness
+from packages.contracts.deployments.records import ReleaseManifest
+from packages.contracts.releases.build_records import build_artifact_record
+from packages.contracts.releases.registry import RegistryImageSource
 
 _MAX_INDIVIDUAL_ARCHIVE_CHECKS = 11
 

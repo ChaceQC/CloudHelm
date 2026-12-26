@@ -14,8 +14,8 @@ from modules.workspaces.commands import accept_workspace_command_in_uow
 from modules.workspaces.operations import read_workspace_operation, read_workspace_row
 from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p1.workspace_requests import MutateWorkspaceFileRequest, WorkspaceCommandResult
-from packages.contracts.p2.workspace_edits import WorkspaceApplyPatch, WorkspaceCreateFile, WorkspaceDeleteFile
+from packages.contracts.agent.workspace_edits import WorkspaceApplyPatch, WorkspaceCreateFile, WorkspaceDeleteFile
+from packages.contracts.workspaces.requests import MutateWorkspaceFileRequest, WorkspaceCommandResult
 from .admission import RunDisqualified, current_run
 from .operations import _digest, _identity, _receipt
 

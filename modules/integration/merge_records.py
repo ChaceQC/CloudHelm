@@ -5,8 +5,11 @@ from sqlalchemy import func, select, update
 from modules.collaboration.errors import TaskBoundaryError
 from modules.integration.merge_tables import merge_queue
 from modules.sync.tables import event_log
-from packages.contracts.p2.merge_queue import (
-    IntegrationAttempt, IntegrationReview, MergeQueueEntry, MergeQueuePage,
+from packages.contracts.integration.merge_queue import (
+    IntegrationAttempt,
+    IntegrationReview,
+    MergeQueueEntry,
+    MergeQueuePage,
 )
 
 IN_PROGRESS = ("preparing", "applying")

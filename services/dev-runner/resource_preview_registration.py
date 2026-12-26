@@ -10,10 +10,13 @@ from sqlalchemy import select, update
 from database.readiness import require_maintenance_role
 from database.uow import UnitOfWork
 from modules.execution.tables import resource_pools, resource_reservations, resource_runners
-from packages.contracts.p0.resource_contracts import ResourceAllocation, ResourceRequest, ResourceVector, vector_sum
-from packages.contracts.p1.resource_protocol import (
-    DEVELOPMENT_BACKEND, ExecutorReceipt, ReserveResourcesRequest, allocation_from_receipt,
+from packages.contracts.execution.protocol import (
+    DEVELOPMENT_BACKEND,
+    ExecutorReceipt,
+    ReserveResourcesRequest,
+    allocation_from_receipt,
 )
+from packages.contracts.execution.resources import ResourceAllocation, ResourceRequest, ResourceVector, vector_sum
 
 from . import resource_ledger
 from .preview_network import _proxy_cgroup
@@ -142,7 +145,7 @@ def enable_preview_slot(engine, original, target):
             db.execute("PRAGMA synchronous=FULL")
             db.execute("BEGIN IMMEDIATE")
             values = dict(db.execute("SELECT key, value FROM configuration"))
-            from packages.contracts.p1.resource_protocol import PoolRegistration, RunnerRegistration
+            from packages.contracts.execution.protocol import PoolRegistration, RunnerRegistration
 
             local_pool = PoolRegistration.model_validate_json(values["pool"])
             local_runners = {key: RunnerRegistration.model_validate_json(values["runner:" + key]) for key in before}

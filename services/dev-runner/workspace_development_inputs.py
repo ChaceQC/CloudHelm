@@ -16,11 +16,14 @@ import yaml
 
 from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at, exists_at, read_regular
 from modules.workspaces.workspace_views import observe
-from packages.contracts.p1.project_descriptor import (
-    DESCRIPTOR_FILENAME, MAX_DESCRIPTOR_BYTES, ProjectDescriptor, ProjectServiceSpec,
+from packages.contracts.projects.descriptor import (
+    DESCRIPTOR_FILENAME,
+    MAX_DESCRIPTOR_BYTES,
+    ProjectDescriptor,
+    ProjectServiceSpec,
     parse_project_descriptor_bytes,
 )
-from packages.contracts.p1.workspace_git import WorkspaceBinding, content_digest
+from packages.contracts.workspaces.git import WorkspaceBinding, content_digest
 
 from .toolchain import ProbeFailure
 from .workspace_development_recipe import (

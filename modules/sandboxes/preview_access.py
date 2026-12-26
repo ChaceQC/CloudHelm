@@ -37,17 +37,28 @@ from modules.sync.events import append_event
 from modules.workspaces.operations import WorkspaceError, read_workspace_row
 from modules.sandboxes.preview_access_tables import preview_authorizations, preview_environments
 from modules.sandboxes.preview_timing import PreviewClock, preview_clock
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p0.preview_contracts import (
-    PreviewBinding, PreviewProxyClosure, PreviewRevocation, REVOKE_TIMEOUT_MS, all_preview_proxies_closed,
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.integration.human_tests import HumanTestSession
+from packages.contracts.sandboxes.preview_policy import (
+    PreviewBinding,
+    PreviewProxyClosure,
+    PreviewRevocation,
+    REVOKE_TIMEOUT_MS,
+    all_preview_proxies_closed,
     check_client_route,
 )
-from packages.contracts.p2.human_tests import HumanTestSession
-from packages.contracts.p2.preview_environments import PreviewRevocationResult
-from packages.contracts.p2.previews import (
-    PreviewAccessRequest, PreviewAuthenticated, PreviewAuthorizationRecord, PreviewEnvironmentRecord,
-    PreviewIssueResult, PreviewLocalClosure, PreviewRedeemResult, is_local_dev_host, normalize_preview_origin,
+from packages.contracts.sandboxes.previews import (
+    PreviewAccessRequest,
+    PreviewAuthenticated,
+    PreviewAuthorizationRecord,
+    PreviewEnvironmentRecord,
+    PreviewIssueResult,
+    PreviewLocalClosure,
+    PreviewRedeemResult,
+    PreviewRevocationResult,
+    is_local_dev_host,
+    normalize_preview_origin,
 )
 
 ACTIVITY_THROTTLE_SECONDS = 30.0

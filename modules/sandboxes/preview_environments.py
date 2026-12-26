@@ -35,21 +35,27 @@ from modules.sandboxes.preview_access_tables import preview_authorizations, prev
 from modules.sandboxes.preview_environment_tables import preview_environment_intents as intents
 from modules.sandboxes.preview_profiles import PreviewProfile, resolve_preview_profile
 from modules.sandboxes.preview_timing import PreviewClock, preview_clock
-from packages.contracts.p0.decision_common import Contract
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p0.preview_contracts import PreviewClientRoute, check_client_route, revocation_status
-from packages.contracts.p0.resource_contracts import ResourceAllocation
-from packages.contracts.p1.project_descriptor import ProjectPreviewEntry
-from packages.contracts.p1.resource_protocol import ReserveResourcesRequest, canonical_digest
-from packages.contracts.p1.task_facts import EnvironmentMetadata, RegisteredReference
-from packages.contracts.p1.workspace_git import WorkspaceReadSpec
-from packages.contracts.p2.human_tests import HUMAN_TEST_INITIAL_DURATION, HUMAN_TEST_MAX_DURATION
-from packages.contracts.p2.preview_environments import PreviewEnvironmentResult, PreviewEnvironmentView
-from packages.contracts.p2.previews import (
-    PreviewAuthorizationRecord, PreviewEntryEndpoint, PreviewEnvironmentRecord, PreviewUpstream,
-    _origin, is_local_dev_host, normalize_preview_origin,
+from packages.contracts.common.primitives import Contract
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.execution.protocol import ReserveResourcesRequest, canonical_digest
+from packages.contracts.execution.resources import ResourceAllocation
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.integration.human_tests import HUMAN_TEST_INITIAL_DURATION, HUMAN_TEST_MAX_DURATION
+from packages.contracts.projects.descriptor import ProjectPreviewEntry
+from packages.contracts.sandboxes.preview_policy import PreviewClientRoute, check_client_route, revocation_status
+from packages.contracts.sandboxes.previews import (
+    PreviewAuthorizationRecord,
+    PreviewEntryEndpoint,
+    PreviewEnvironmentRecord,
+    PreviewEnvironmentResult,
+    PreviewEnvironmentView,
+    PreviewUpstream,
+    _origin,
+    is_local_dev_host,
+    normalize_preview_origin,
 )
+from packages.contracts.tasks.facts import EnvironmentMetadata, RegisteredReference
+from packages.contracts.workspaces.git import WorkspaceReadSpec
 
 _INTENT_DIGEST_KEYS = (
     "environment_id", "purpose", "candidate_id", "session_id",
@@ -367,7 +373,7 @@ def _resolve_human_test_source_id(connection, task, session, record) -> str:
     from modules.collaboration.tables import task_fact_sources
     from modules.integration.merge_tables import merge_queue
     from modules.integration.validity import selected_verification
-    from packages.contracts.p2.merge_queue import MergeQueueEntry
+    from packages.contracts.integration.merge_queue import MergeQueueEntry
 
     selected = selected_verification(connection, task)
     if selected is not None and selected.usable:

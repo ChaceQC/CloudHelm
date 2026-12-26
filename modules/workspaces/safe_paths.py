@@ -7,7 +7,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import PurePosixPath
 
-from packages.contracts.p1.workspace_git import workspace_path
+from packages.contracts.workspaces.git import workspace_path
 
 
 class WorkspaceFileError(ValueError):

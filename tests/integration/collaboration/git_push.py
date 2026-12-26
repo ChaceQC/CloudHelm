@@ -17,7 +17,7 @@ from modules.projects.source_push import enqueue_auto_push_after_merge_in_uow, e
 from modules.projects.workflows import reconcile_pending_push
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from modules.workspaces.git_objects import GitObjectStore, managed_repository_slot
-from packages.contracts.p1.source_requests import PushGitSourceRequest, UpdateGitPushConfigRequest
+from packages.contracts.projects.sources import PushGitSourceRequest, UpdateGitPushConfigRequest
 from tests.fixtures.samples.__main__ import export, git, start
 from tests.integration.delivery.deployment_requirements import _import
 from tests.fixtures.hub import isolated_hub, services

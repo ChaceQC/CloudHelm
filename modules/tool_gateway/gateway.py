@@ -7,8 +7,10 @@ from pydantic_ai import RunContext, Tool
 from pydantic_ai.exceptions import CallDeferred, ModelRetry
 from pydantic_ai.messages import ModelResponse
 
-from packages.contracts.p2.tool_protocol import (
-    AgentToolProtocolRevision, NAMED_TOOL_PROTOCOLS, NamedToolDeclaration,
+from packages.contracts.agent.tool_protocol import (
+    AgentToolProtocolRevision,
+    NAMED_TOOL_PROTOCOLS,
+    NamedToolDeclaration,
 )
 
 

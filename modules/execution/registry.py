@@ -6,7 +6,7 @@ from sqlalchemy.dialects.postgresql import insert
 from database.readiness import require_maintenance_role
 from database.uow import require_transaction
 from modules.delivery.deployment_tables import delivery_archive_stores
-from packages.contracts.p1.resource_protocol import PoolRegistration, RunnerRegistration
+from packages.contracts.execution.protocol import PoolRegistration, RunnerRegistration
 from .tables import resource_pools, resource_runners
 
 

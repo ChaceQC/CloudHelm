@@ -19,7 +19,7 @@ from modules.integration.merge_validity import (
     build_completion_projection, current_merge_candidates, verified_final, verified_final_build,
 )
 from modules.integration.rework_sources import _run_source, feedback_work_item, load_feedback_source
-from packages.contracts.p1.task_facts import BUILD_VERIFIED_CHECK_ID
+from packages.contracts.tasks.facts import BUILD_VERIFIED_CHECK_ID
 
 
 def _current_entry(connection, task):

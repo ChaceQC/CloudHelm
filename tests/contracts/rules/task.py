@@ -1,12 +1,23 @@
 """Task completion eligibility and cancellation ownership projections."""
 
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.identity_contracts import (
-    CommandEnvelope, CommandIntent, Principal, ResourceScope, request_digest,
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.identity.auth import (
+    CommandEnvelope,
+    CommandIntent,
+    Principal,
+    ResourceScope,
+    request_digest,
 )
-from packages.contracts.p0.task_control_contracts import (
-    CancellationTarget, CompletionBasis, CurrentTaskAccess, HumanTestCompletionFact,
-    TaskControlCommand, TaskControlFacts, TaskControlRequest, cancellation_route, decide_completion,
+from packages.contracts.tasks.control import (
+    CancellationTarget,
+    CompletionBasis,
+    CurrentTaskAccess,
+    HumanTestCompletionFact,
+    TaskControlCommand,
+    TaskControlFacts,
+    TaskControlRequest,
+    cancellation_route,
+    decide_completion,
 )
 
 DIGEST = "sha256:" + "a" * 64

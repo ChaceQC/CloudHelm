@@ -3,8 +3,13 @@
 from importlib import import_module
 
 from modules.execution.cli import LocalRunnerConfiguration
-from packages.contracts.p0.resource_contracts import AllocationIdentity, HostResourcePool, ResourceRequest, ResourceVector
-from packages.contracts.p1.resource_protocol import PoolRegistration, RunnerRegistration, resource_request_digest
+from packages.contracts.execution.protocol import PoolRegistration, RunnerRegistration, resource_request_digest
+from packages.contracts.execution.resources import (
+    AllocationIdentity,
+    HostResourcePool,
+    ResourceRequest,
+    ResourceVector,
+)
 
 host = import_module("services.dev-runner.resource_host")
 limits = import_module("services.dev-runner.resource_limits")

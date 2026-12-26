@@ -9,7 +9,7 @@ from uuid import uuid4
 from modules.delivery.permit_clock import ExecutorClock
 from modules.delivery.release_recipe import delivery_digest
 from modules.platform_paths import observed_host_id
-from packages.contracts.p1.delivery_records import TargetRegistration
+from packages.contracts.deployments.records import TargetRegistration
 from .backend import Backend
 from .channel import CHANNEL_ERROR_ACTIONS, Channel, RemoteChannelError, read_private
 from .closeout import closeout

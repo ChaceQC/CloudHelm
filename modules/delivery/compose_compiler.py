@@ -23,15 +23,15 @@ from modules.delivery.compose import (
     is_valid_env_interpolation,
 )
 from modules.delivery.compose_delivery import DELIVERY_SUGGESTIONS, compile_runtime_spec
-from packages.contracts.p1.compose_contracts import (
+from packages.contracts.projects.descriptor import ProjectDescriptor
+from packages.contracts.releases.compose import (
     COMPOSE_CONTRACT,
-    PARSER_REVISION,
     ComposeBuildSpec,
     ComposeCompileResult,
     ComposeDiagnostic,
     ComposeValidationReport,
+    PARSER_REVISION,
 )
-from packages.contracts.p1.project_descriptor import ProjectDescriptor
 
 
 _SUGGESTIONS: dict[str, tuple[str, str]] = {

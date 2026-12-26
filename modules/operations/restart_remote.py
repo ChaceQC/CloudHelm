@@ -15,8 +15,8 @@ from modules.identity.errors import IdentityError
 from modules.identity.tables import device_sessions
 from modules.operations.restart import current_plan, save_restart
 from modules.operations.restart_tables import incident_restarts
-from packages.contracts.p0.permit_contracts import GRANT_LIFETIME_US, ONLINE_TIME_DOMAIN, StepPermit
-from packages.contracts.p1.restart import RestartJob, RestartOperation, RestartPermit
+from packages.contracts.deployments.permits import GRANT_LIFETIME_US, ONLINE_TIME_DOMAIN, StepPermit
+from packages.contracts.maintenance.restart import RestartJob, RestartOperation, RestartPermit
 
 
 def _scope(credential):

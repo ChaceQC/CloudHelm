@@ -10,8 +10,8 @@ from modules.integration.candidate_read import CandidateReadSpec
 from modules.workspaces.candidate_view import open_candidate_view
 from modules.workspaces.safe_paths import WorkspaceFileError
 from modules.workspaces.workspace_views import diff_result
-from packages.contracts.p1.workspace_git import content_digest
-from packages.contracts.p1.workspace_records import workspace_metadata_digest
+from packages.contracts.workspaces.git import content_digest
+from packages.contracts.workspaces.records import workspace_metadata_digest
 
 
 def _page_cursor(spec: CandidateReadSpec, name: str, query, offset: int) -> str:

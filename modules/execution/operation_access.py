@@ -12,7 +12,7 @@ from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
 from modules.projects.tables import projects
-from packages.contracts.p1.resource_protocol import DEVELOPMENT_BACKEND, STORAGE_BACKEND
+from packages.contracts.execution.protocol import DEVELOPMENT_BACKEND, STORAGE_BACKEND
 from .operation_index import read_operation
 
 

@@ -12,8 +12,8 @@ from typing import Literal
 
 from pydantic import model_validator
 
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p1.development_storage import DevelopmentStorageRef
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.execution.storage import DevelopmentStorageRef
 
 from .development_storage import DevelopmentStorage, DevelopmentStorageError
 from .development_storage_pin import pin_reference

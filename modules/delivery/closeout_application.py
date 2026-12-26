@@ -10,7 +10,11 @@ from modules.delivery.deployment_tables import (
 from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.remote_tables import remote_closeouts, remote_grants
 from modules.identity.actors import AuthenticatedActor
-from packages.contracts.p1.closeout_contracts import DeploymentCloseout, RemoteCloseoutReceipt, archive_closeout_scope
+from packages.contracts.deployments.closeout import (
+    DeploymentCloseout,
+    RemoteCloseoutReceipt,
+    archive_closeout_scope,
+)
 
 
 def original_deployment(connection, project_id, operation_id):

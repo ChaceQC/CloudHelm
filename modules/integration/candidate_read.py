@@ -9,9 +9,9 @@ from sqlalchemy.engine import Connection
 from database.uow import require_transaction
 from modules.collaboration.errors import TaskBoundaryError
 from modules.integration.merge_builds import read_current_integration_snapshot
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p1.build_records import BuildFixedInputs
-from packages.contracts.p1.workspace_git import CandidateSnapshot, RegisteredGitSource
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.releases.build_records import BuildFixedInputs
+from packages.contracts.workspaces.git import CandidateSnapshot, RegisteredGitSource
 
 
 @dataclass(frozen=True, slots=True)

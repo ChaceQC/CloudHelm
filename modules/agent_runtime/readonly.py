@@ -7,9 +7,11 @@ import rfc8785
 
 from database.uow import UnitOfWork
 from modules.identity.actors import actor_for_command
-from packages.contracts.p2.runtime import ReadonlyContext
-from packages.contracts.p2.tool_protocol import (
-    DEPLOYMENT_TOOL_PROTOCOL_REVISION, NAMED_TOOL_PROTOCOLS, OPERATOR_TOOL_PROTOCOL_REVISION,
+from packages.contracts.agent.runtime import ReadonlyContext
+from packages.contracts.agent.tool_protocol import (
+    DEPLOYMENT_TOOL_PROTOCOL_REVISION,
+    NAMED_TOOL_PROTOCOLS,
+    OPERATOR_TOOL_PROTOCOL_REVISION,
 )
 from .context import safe_context_value
 

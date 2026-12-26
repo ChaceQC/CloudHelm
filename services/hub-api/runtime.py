@@ -25,7 +25,7 @@ from modules.integration.human_test_wiring import human_test_application
 from modules.sandboxes.preview_access import PreviewAccessApplication
 from modules.sandboxes.preview_environments import PreviewEnvironmentApplication
 from modules.sandboxes.preview_timing import PreviewClock
-from packages.contracts.p0.preview_contracts import PreviewProxyIdentity
+from packages.contracts.sandboxes.preview_policy import PreviewProxyIdentity
 from modules.delivery.deployment_application import DeliveryApplication
 from modules.delivery.ssh_bootstrap import RemoteBootstrapApplication
 from modules.workflow.version import APPLICATION_NAME, DBOS_SCHEMA
@@ -108,7 +108,7 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
         from modules.workflow.engineering_enqueuers import development_environment_enqueuer
         from modules.workspaces.application import WorkspaceApplication
         from modules.sandboxes.development_application import WorkspaceDevelopmentApplication
-        from packages.contracts.p1.workspace_candidates import workspace_runtime_scope_id
+        from packages.contracts.workspaces.candidates import workspace_runtime_scope_id
         from importlib import import_module
 
         development_registry = import_module("services.dev-runner.workspace_development_registry")

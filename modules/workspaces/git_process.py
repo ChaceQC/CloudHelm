@@ -12,7 +12,7 @@ import time
 from modules.workspaces.safe_paths import (
     WorkspaceFileError, _trusted, directory_at, read_regular,
 )
-from packages.contracts.p1.workspace_git import git_branch_ref
+from packages.contracts.workspaces.git import git_branch_ref
 
 _ENVIRONMENT = {
     "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",

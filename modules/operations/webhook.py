@@ -33,13 +33,13 @@ from modules.tool_gateway.url_safety import (
     sanitize_url_for_display,
     validate_outbound_url,
 )
-from packages.contracts.p1.incidents import (
+from packages.contracts.agent.model_configs import is_forbidden_endpoint_ip, is_private_or_loopback_ip
+from packages.contracts.operations.incidents import (
     MAX_NOTIFICATION_SECRET_BYTES,
     NotificationChannelType,
     NotificationChannelView,
     NotificationSigningMode,
 )
-from packages.contracts.p2.model_configs import is_forbidden_endpoint_ip, is_private_or_loopback_ip
 
 NOTIFICATION_SECRET_KEY_ENVS = (
     "CLOUDHELM_NOTIFICATION_SECRET_KEY_FILE",

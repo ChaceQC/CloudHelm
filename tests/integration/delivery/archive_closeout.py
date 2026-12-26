@@ -9,9 +9,9 @@ from unittest.mock import patch
 
 from modules.delivery.closeout_application import closeout_matches_results
 from modules.delivery.release_recipe import delivery_digest
-from packages.contracts.p0.permit_contracts import GrantAcceptance
-from packages.contracts.p0.resource_contracts import ResourceVector
-from packages.contracts.p1.delivery_records import EnvironmentState
+from packages.contracts.deployments.permits import GrantAcceptance
+from packages.contracts.deployments.records import EnvironmentState
+from packages.contracts.execution.resources import ResourceVector
 
 remote = import_module("services.remote-agent.closeout")
 ledger_module = import_module("services.remote-agent.ledger")

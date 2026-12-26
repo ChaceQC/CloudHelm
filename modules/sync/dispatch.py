@@ -7,7 +7,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.sync.tables import dispatch_events, event_log, outbox, streams
-from packages.contracts.p1.sync import SyncBatch, SyncEvent
+from packages.contracts.queries.sync import SyncBatch, SyncEvent
 
 
 def stream_head(connection, project_id, *, lock=False):

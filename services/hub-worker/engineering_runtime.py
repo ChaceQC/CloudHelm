@@ -25,11 +25,11 @@ from modules.workspaces.handoffs import WorkspaceHandoffApplication
 from modules.workspaces.operations import resolve_workspace_operation_in_uow
 from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, exists_at
 from modules.workspaces.workfiles import WorkfileStore, _storage_id
-from packages.contracts.p1.workspace_candidates import WorkspaceWriterScope, workspace_runtime_scope_id
-from packages.contracts.p1.workspace_git import MAX_SOURCE_BYTES, RegisteredGitSource
-from packages.contracts.p1.workspace_records import workspace_metadata_digest
-from packages.contracts.p2.runtime import ContextSourceRead
-from packages.contracts.p2.work_item_run import WorkItemRunHandoff
+from packages.contracts.agent.runtime import ContextSourceRead
+from packages.contracts.tasks.work_items import WorkItemRunHandoff
+from packages.contracts.workspaces.candidates import WorkspaceWriterScope, workspace_runtime_scope_id
+from packages.contracts.workspaces.git import MAX_SOURCE_BYTES, RegisteredGitSource
+from packages.contracts.workspaces.records import workspace_metadata_digest
 
 from .engineering_development import EngineeringDevelopmentRuntime
 
@@ -295,8 +295,8 @@ class EngineeringRuntime:
         from modules.agent_runtime.code_reading import read_workspace_code
         from modules.agent_runtime.code_editing import prepare_workspace_edit
         from modules.agent_runtime.compose_tools import inspect_workspace_tool
-        from packages.contracts.p2.workspace_edits import WORKSPACE_EDIT_SCHEMAS
-        from packages.contracts.p2.workspace_sandbox import WORKSPACE_INSPECT_SCHEMAS
+        from packages.contracts.agent.workspace_edits import WORKSPACE_EDIT_SCHEMAS
+        from packages.contracts.agent.workspace_sandbox import WORKSPACE_INSPECT_SCHEMAS
 
         if name == "workspace.diff":
             from .engineering_context import read_workspace_diff

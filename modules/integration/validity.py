@@ -17,11 +17,15 @@ from modules.integration.candidates import _current_input, _read
 from modules.integration.tables import verification_dependencies
 from modules.integration.verification import _append, _event, report_evidence_ref
 from modules.sync.tables import event_log
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.task_facts import AcceptanceMetadata, EvidenceMetadata
-from packages.contracts.p2.verification import (
-    VERIFICATION_SCHEMA, DependencyImpactResult, VerificationReport, VerificationSelection, VerificationView,
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.integration.verification import (
+    DependencyImpactResult,
+    VERIFICATION_SCHEMA,
+    VerificationReport,
+    VerificationSelection,
+    VerificationView,
 )
+from packages.contracts.tasks.facts import AcceptanceMetadata, EvidenceMetadata
 
 _INVALIDATION_BATCH_SIZE = 128
 

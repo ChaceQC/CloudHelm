@@ -18,8 +18,9 @@ from modules.operations.repair_source import register_task_commit
 from modules.projects.commands import ProjectApplication
 from modules.projects.source_commands import SourceImportApplication
 from modules.workspaces.git_url_import import ExternalGitSourceImporter
-from packages.contracts.p1.identity_requests import CreateProjectApiRequest, CreateUserRequest, IssueSessionRequest
-from packages.contracts.p1.source_requests import ImportGitSourceRequest
+from packages.contracts.identity.sessions import CreateUserRequest, IssueSessionRequest
+from packages.contracts.projects.settings import CreateProjectApiRequest
+from packages.contracts.projects.sources import ImportGitSourceRequest
 from tests.fixtures.hub import isolated_hub, services
 from tests.fixtures.samples.static_site import prepare
 

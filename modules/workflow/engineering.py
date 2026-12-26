@@ -7,7 +7,7 @@ from sqlalchemy.engine import Connection
 from database.uow import require_transaction
 from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, queue_for
-from packages.contracts.p1.engineering_commands import EngineeringWorkflowDispatch
+from packages.contracts.workflow.commands import EngineeringWorkflowDispatch
 
 
 def _binding(dispatch: EngineeringWorkflowDispatch) -> dict:

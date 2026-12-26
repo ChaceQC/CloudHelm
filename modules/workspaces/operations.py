@@ -23,14 +23,19 @@ from modules.identity.actors import actor_for_command
 from modules.projects.source_receipts import latest_registered_import_row, read_source_registration
 from modules.sync.tables import event_log
 from modules.workspaces.tables import workspaces
-from packages.contracts.p0.decision_common import Contract, Identifier, Revision
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.identity_contracts import ResourceScope
-from packages.contracts.p0.task_control_contracts import OperationClosureFact
-from packages.contracts.p1.task_facts import ResourcePolicyMetadata
-from packages.contracts.p1.workspace_git import RegisteredGitSource, WorkspaceBinding, WorkspaceMutationSpec, content_digest
-from packages.contracts.p1.workspace_records import workspace_metadata_digest
-from packages.contracts.p1.workspace_requests import WorkspaceCommandResult, WorkspaceRequest
+from packages.contracts.common.primitives import Contract, Identifier, Revision
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.identity.auth import ResourceScope
+from packages.contracts.tasks.control import OperationClosureFact
+from packages.contracts.tasks.facts import ResourcePolicyMetadata
+from packages.contracts.workspaces.git import (
+    RegisteredGitSource,
+    WorkspaceBinding,
+    WorkspaceMutationSpec,
+    content_digest,
+)
+from packages.contracts.workspaces.records import workspace_metadata_digest
+from packages.contracts.workspaces.requests import WorkspaceCommandResult, WorkspaceRequest
 
 OPERATION_SCHEMA = "p1-workspace-operation-event-r2"
 REQUEST_SCHEMAS = {kind: "p1-workspace-" + kind + "-r1" for kind in ("create", "materialize", "mutate", "candidate")}
@@ -86,7 +91,7 @@ def mutation_spec(intent, content):
 
 
 def candidate_spec(intent):
-    from packages.contracts.p1.workspace_candidates import CandidateFreezeSpec
+    from packages.contracts.workspaces.candidates import CandidateFreezeSpec
 
     return CandidateFreezeSpec(
         binding=intent.result.binding, materialization_operation_id=intent.materialization_operation_id,
@@ -100,7 +105,7 @@ def operation_request_digest(intent):
     if result.kind == "materialize":
         return workspace_metadata_digest(result.binding)
     if result.kind == "candidate":
-        from packages.contracts.p1.workspace_candidates import candidate_freeze_digest
+        from packages.contracts.workspaces.candidates import candidate_freeze_digest
 
         return candidate_freeze_digest(candidate_spec(intent))
     payload = {

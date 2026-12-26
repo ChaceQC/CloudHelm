@@ -26,11 +26,11 @@ from pydantic import SecretStr
 
 from modules.artifacts.errors import ArtifactContentError
 from modules.artifacts.oci_archive import inspect_oci_archive
-from packages.contracts.p1.build_artifacts import ArtifactContent, ArtifactLimits, OCI_MANIFEST, OciDescriptor
-from packages.contracts.p1.build_records import BuildArtifactRecord, build_artifact_record
-from packages.contracts.p1.registry import RegistryImageSource
-from packages.contracts.p1.remote_delivery import RemoteRegistryCredentialItem
-from packages.contracts.p1.workspace_git import content_digest
+from packages.contracts.nodes.remote_channel import RemoteRegistryCredentialItem
+from packages.contracts.releases.artifacts import ArtifactContent, ArtifactLimits, OCI_MANIFEST, OciDescriptor
+from packages.contracts.releases.build_records import BuildArtifactRecord, build_artifact_record
+from packages.contracts.releases.registry import RegistryImageSource
+from packages.contracts.workspaces.git import content_digest
 
 _LIMITS = ArtifactLimits()
 _MAX_LAYOUT = 1024 * 1024

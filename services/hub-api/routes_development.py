@@ -2,12 +2,16 @@
 
 from fastapi import APIRouter, Depends, Request
 
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.workspace_development_requests import (
-    DisposeWorkspaceDevelopmentRequest, PrepareWorkspaceDevelopmentRequest,
-    ResetWorkspaceDevelopmentDataRequest, ResumeWorkspaceDevelopmentRequest,
-    SuspendWorkspaceDevelopmentRequest, WorkspaceDevelopmentCommandResult,
-    WorkspaceDevelopmentEnvironmentListView, WorkspaceDevelopmentEnvironmentView,
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.sandboxes.development_requests import (
+    DisposeWorkspaceDevelopmentRequest,
+    PrepareWorkspaceDevelopmentRequest,
+    ResetWorkspaceDevelopmentDataRequest,
+    ResumeWorkspaceDevelopmentRequest,
+    SuspendWorkspaceDevelopmentRequest,
+    WorkspaceDevelopmentCommandResult,
+    WorkspaceDevelopmentEnvironmentListView,
+    WorkspaceDevelopmentEnvironmentView,
     WorkspaceDevelopmentOperationView,
 )
 from .auth import get_runtime

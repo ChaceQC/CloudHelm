@@ -5,9 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from modules.delivery.release_recipe import delivery_digest
-from packages.contracts.p0.decision_common import Contract
-from packages.contracts.p0.permit_contracts import accept_grant, check_start
-from packages.contracts.p1.restart import RestartJob, RestartPermitRequest, RestartResult
+from packages.contracts.common.primitives import Contract
+from packages.contracts.deployments.permits import accept_grant, check_start
+from packages.contracts.maintenance.restart import RestartJob, RestartPermitRequest, RestartResult
 from . import containers, emergency_ledger, observations
 from .ledger import RemoteError
 

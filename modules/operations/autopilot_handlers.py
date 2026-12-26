@@ -12,8 +12,8 @@ from modules.operations.autopilot import admit_incident
 from modules.operations.investigation import queue_investigation
 from modules.projects.tables import projects
 from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome, register_autopilot_handler
-from packages.contracts.p1.investigation import InvestigationRequest
-from packages.contracts.p1.task_requests import TaskBudget
+from packages.contracts.operations.investigation import InvestigationRequest
+from packages.contracts.tasks.requests import TaskBudget
 
 
 def handle_incident_auto_investigate(ctx: AutopilotContext) -> AutopilotOutcome:

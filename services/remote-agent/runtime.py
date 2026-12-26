@@ -11,12 +11,16 @@ from typing import get_args
 from uuid import uuid4
 
 from modules.delivery.release_recipe import delivery_digest
-from packages.contracts.p0.permit_contracts import PermitGate, accept_grant, check_start
-from packages.contracts.p1.cancel_contracts import RemoteStopReceipt
-from packages.contracts.p1.delivery_records import TargetObservation
-from packages.contracts.p1.probe_records import ProbeJob, ProbeReport
-from packages.contracts.p1.probes import ProbeResult, ProbeSettings
-from packages.contracts.p1.remote_delivery import RemotePermitRequest, RemotePlan, RemoteStepReason, RemoteStepResult
+from packages.contracts.deployments.cancellation import RemoteStopReceipt
+from packages.contracts.deployments.permits import PermitGate, accept_grant, check_start
+from packages.contracts.deployments.records import TargetObservation
+from packages.contracts.nodes.remote_channel import (
+    RemotePermitRequest,
+    RemotePlan,
+    RemoteStepReason,
+    RemoteStepResult,
+)
+from packages.contracts.operations.probes import ProbeJob, ProbeReport, ProbeResult, ProbeSettings
 from . import backups, restart
 from .channel import RemoteChannelError
 from .ledger import RemoteError

@@ -6,16 +6,27 @@ from fastapi import APIRouter, Depends, Header, Request
 from starlette.responses import JSONResponse
 
 from modules.identity.actors import AuthenticatedActor
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p0.task_control_contracts import TaskCompletionReport
-from packages.contracts.p1.task_requests import (
-    AcceptWorkItemResultRequest, CancelTaskRequest, CompleteTaskRequest, CreateTaskRequest,
-    DeleteTaskRequest, PauseTaskRequest, ReconcileTaskRequest, ResumeTaskRequest, StartTaskRequest,
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.integration.composition import ComposeCandidatesRequest
+from packages.contracts.tasks.control import TaskCompletionReport
+from packages.contracts.tasks.requests import (
+    AcceptWorkItemResultRequest,
+    CancelTaskRequest,
+    CompleteTaskRequest,
+    CreateTaskRequest,
+    DeleteTaskRequest,
+    PauseTaskRequest,
+    ReconcileTaskRequest,
+    ResumeTaskRequest,
+    StartTaskRequest,
 )
-from packages.contracts.p1.task_results import TaskCommandResult, TaskCreateRejection, TaskView
-from packages.contracts.p2.composition import ComposeCandidatesRequest
-from packages.contracts.p2.work_plan import (
-    ConsolidatePlanRequest, ExpandPlanRequest, ReviseWorkPlanRequest, SetWorkPlanRequest, TransferPathRequest,
+from packages.contracts.tasks.results import TaskCommandResult, TaskCreateRejection, TaskView
+from packages.contracts.tasks.work_plan import (
+    ConsolidatePlanRequest,
+    ExpandPlanRequest,
+    ReviseWorkPlanRequest,
+    SetWorkPlanRequest,
+    TransferPathRequest,
 )
 from .auth import control_actor, get_runtime, normal_actor
 from .contracts import ApiErrorResponse

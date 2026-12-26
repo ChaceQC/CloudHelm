@@ -1,7 +1,7 @@
 """Application adapters for the shared transactional DBOS handoff."""
 
 from modules.workflow.engineering import enqueue_engineering
-from packages.contracts.p1.engineering_commands import EngineeringWorkflowDispatch
+from packages.contracts.workflow.commands import EngineeringWorkflowDispatch
 
 
 def engineering_enqueuer(client, business_kind):

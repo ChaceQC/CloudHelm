@@ -12,8 +12,8 @@ from modules.workspaces.git_objects import (
 )
 from modules.workspaces.git_store import _write_object, _write_tree
 from modules.workspaces.safe_paths import WorkspaceFileError, directory_at, exists_at, read_regular, write_new_file
-from packages.contracts.p1.workspace_candidates import candidate_freeze_digest
-from packages.contracts.p1.workspace_git import GitFile, content_digest, manifest_bytes
+from packages.contracts.workspaces.candidates import candidate_freeze_digest
+from packages.contracts.workspaces.git import GitFile, content_digest, manifest_bytes
 
 
 def _parse_raw_tree(directory: int, oid: str, deadline: float) -> list[tuple[bytes, bytes, bytes]]:

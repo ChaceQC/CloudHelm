@@ -12,8 +12,8 @@ import time
 from pydantic import Field
 
 from modules.execution.cli import read_registration_file
-from packages.contracts.p0.decision_common import Contract
-from packages.contracts.p1.resource_protocol import DEVELOPMENT_BACKEND, STORAGE_BACKEND
+from packages.contracts.common.primitives import Contract
+from packages.contracts.execution.protocol import DEVELOPMENT_BACKEND, STORAGE_BACKEND
 
 from .engineering_registry import EngineeringRegistration, EngineeringRegistry
 from .resource_host import HostConfiguration

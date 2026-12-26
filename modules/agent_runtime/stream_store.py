@@ -15,7 +15,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import read_task, task_resource
 from modules.identity.actors import validate_actor
 from modules.identity.authorization import authorize_current
-from packages.contracts.p2.task_agent import AgentRunStreamChunk, AgentRunStreamStatus
+from packages.contracts.agent.sessions import AgentRunStreamChunk, AgentRunStreamStatus
 from .source_context import safe_context_text
 from .tables import agent_run_stream_chunks, agent_runs, agent_sessions
 

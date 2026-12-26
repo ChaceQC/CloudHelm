@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from modules.execution.docker_endpoint import use_socket
-from packages.contracts.p1.resource_protocol import BACKEND, DEVELOPMENT_BACKEND, STORAGE_BACKEND
+from packages.contracts.execution.protocol import BACKEND, DEVELOPMENT_BACKEND, STORAGE_BACKEND
 
 from . import development_storage
 from .artifact_environment_docker import engine

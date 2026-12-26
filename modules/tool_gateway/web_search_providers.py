@@ -18,8 +18,8 @@ from modules.tool_gateway.url_safety import (
     domain_matches,
     validate_outbound_url,
 )
-from packages.contracts.p2.model_configs import is_forbidden_endpoint_ip, is_private_or_loopback_ip
-from packages.contracts.p2.web_tools import WebSearchHit, WebSearchRequest
+from packages.contracts.agent.model_configs import is_forbidden_endpoint_ip, is_private_or_loopback_ip
+from packages.contracts.agent.web_tools import WebSearchHit, WebSearchRequest
 
 DEFAULT_SEARXNG_BASE_URL = "http://127.0.0.1:18080"
 DEFAULT_SEARXNG_ENGINES = "google,bing,duckduckgo"

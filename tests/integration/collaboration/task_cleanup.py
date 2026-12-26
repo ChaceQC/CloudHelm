@@ -23,12 +23,12 @@ from modules.sandboxes.preview_environments import PreviewEnvironmentApplication
 from modules.workflow.engineering_enqueuers import preview_environment_enqueuer
 from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import CONTROL_WORKFLOW
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.preview_contracts import PreviewBinding, PreviewProxyIdentity
-from packages.contracts.p1.task_requests import CancelTaskRequest, CompleteTaskRequest
-from packages.contracts.p1.workspace_requests import CreateWorkspaceRequest, MaterializeWorkspaceRequest
-from packages.contracts.p2.previews import PreviewAuthorizationRecord, PreviewEnvironmentRecord
-from packages.contracts.p2.product_checks import FinalCheckRequest, ProductCheck
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.integration.product_checks import FinalCheckRequest, ProductCheck
+from packages.contracts.sandboxes.preview_policy import PreviewBinding, PreviewProxyIdentity
+from packages.contracts.sandboxes.previews import PreviewAuthorizationRecord, PreviewEnvironmentRecord
+from packages.contracts.tasks.requests import CancelTaskRequest, CompleteTaskRequest
+from packages.contracts.workspaces.requests import CreateWorkspaceRequest, MaterializeWorkspaceRequest
 from tests.fixtures.task_project import PROJECT, task_project
 from tests.fixtures.hub import guard, isolated_hub, services
 from tests.fixtures.workspace import edit, engineering, execute, status, workspace_guard

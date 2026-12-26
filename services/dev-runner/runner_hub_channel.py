@@ -14,12 +14,25 @@ from urllib.parse import quote, urlsplit
 import httpx
 from pydantic import SecretStr, ValidationError
 
-from packages.contracts.p1.runner_channel import (
-    EXECUTOR_HEADER, GENERATION_HEADER, MAX_MESSAGE_BYTES, RunnerAcceptanceResult, RunnerArtifactRef,
-    RunnerArtifactStatus, RunnerBinding, RunnerEnrollment, RunnerGateResult, RunnerInspectionResult, RunnerPoll,
-    RunnerPollResult, RunnerReceiptReport, RunnerReceiptResult, RunnerReservationRef, read_source_frame,
+from packages.contracts.nodes.runner_channel import (
+    EXECUTOR_HEADER,
+    GENERATION_HEADER,
+    MAX_MESSAGE_BYTES,
+    RunnerAcceptanceResult,
+    RunnerArtifactRef,
+    RunnerArtifactStatus,
+    RunnerBinding,
+    RunnerEnrollment,
+    RunnerGateResult,
+    RunnerInspectionResult,
+    RunnerPoll,
+    RunnerPollResult,
+    RunnerReceiptReport,
+    RunnerReceiptResult,
+    RunnerReservationRef,
+    read_source_frame,
 )
-from packages.contracts.p1.runner_checks import NodeCheckJob, NodeCheckPoll, NodeCheckReport
+from packages.contracts.nodes.runner_checks import NodeCheckJob, NodeCheckPoll, NodeCheckReport
 
 _RETRY_MAX_ATTEMPTS = 3
 _RETRY_BASE_DELAY_SECONDS = 0.5

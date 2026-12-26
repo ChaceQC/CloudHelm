@@ -26,7 +26,7 @@ from modules.operations.project_operation_support import (
 from modules.operations.restart_tables import incident_restarts
 from modules.operations.tables import incidents
 from modules.sync.tables import event_log
-from packages.contracts.p1.project_operations import ProjectOperationSummary
+from packages.contracts.queries.project_operations import ProjectOperationSummary
 
 
 def _deployment_runtime_maps(

@@ -8,9 +8,9 @@ from modules.collaboration.project_inputs import RegisteredTaskInputs, _archive,
 from modules.collaboration.records import register_fact_source, validate_declaration_references
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
-from packages.contracts.p0.engineering_contracts import InputSet, input_set_digest
-from packages.contracts.p1.task_facts import InputSetMetadata, RequirementMetadata, TaskFactSource
-from packages.contracts.p2.work_plan import RequirementRevision
+from packages.contracts.common.references import InputSet, input_set_digest
+from packages.contracts.tasks.facts import InputSetMetadata, RequirementMetadata, TaskFactSource
+from packages.contracts.tasks.work_plan import RequirementRevision
 
 
 def register_revision_inputs(

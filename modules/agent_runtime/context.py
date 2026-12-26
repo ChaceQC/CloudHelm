@@ -25,18 +25,21 @@ from modules.projects.source_tables import project_git_sources
 from modules.workspaces.handoff_gates import read_returned_handoff_spec
 from modules.workspaces.safe_paths import WorkspaceFileError
 from modules.workspaces.tables import current_workspaces as workspaces
-from packages.contracts.p1.build_records import BuildFixedInputs
-from packages.contracts.p1.project_descriptor import (
-    DESCRIPTOR_FILENAME, MAX_DESCRIPTOR_BYTES, ProjectDescriptor, parse_project_descriptor_bytes,
+from packages.contracts.agent.runtime import ContextSourceRead, RuntimeStartRequest
+from packages.contracts.agent.tool_protocol import NAMED_FULL_DEVELOPER_TOOLS, NAMED_TOOL_PROTOCOLS
+from packages.contracts.agent.verification_agent import CandidateListDirectory, CandidateReadFile
+from packages.contracts.agent.workspace_tools import CodeReadFile
+from packages.contracts.projects.descriptor import (
+    DESCRIPTOR_FILENAME,
+    MAX_DESCRIPTOR_BYTES,
+    ProjectDescriptor,
+    parse_project_descriptor_bytes,
 )
-from packages.contracts.p1.task_facts import RegisteredReference
-from packages.contracts.p1.workspace_git import RegisteredGitSource, WorkspaceBinding
-from packages.contracts.p1.workspace_records import workspace_metadata_digest
-from packages.contracts.p2.runtime import ContextSourceRead, RuntimeStartRequest
-from packages.contracts.p2.tool_protocol import NAMED_FULL_DEVELOPER_TOOLS, NAMED_TOOL_PROTOCOLS
-from packages.contracts.p2.verification_agent import CandidateListDirectory, CandidateReadFile
-from packages.contracts.p2.work_item_run import WorkItemRunHandoff
-from packages.contracts.p2.workspace_tools import CodeReadFile
+from packages.contracts.releases.build_records import BuildFixedInputs
+from packages.contracts.tasks.facts import RegisteredReference
+from packages.contracts.tasks.work_items import WorkItemRunHandoff
+from packages.contracts.workspaces.git import RegisteredGitSource, WorkspaceBinding
+from packages.contracts.workspaces.records import workspace_metadata_digest
 from .coordinator import COORDINATOR_INSTRUCTIONS, read_coordinator_source, read_work_plan
 from .source_context import safe_context_text
 

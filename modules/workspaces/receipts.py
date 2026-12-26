@@ -20,10 +20,15 @@ from modules.workspaces.operations import (
 )
 from modules.workspaces.tables import workspace_candidates, workspaces
 from modules.workspaces.workfiles import WorkfileStore
-from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
-from packages.contracts.p1.workspace_candidates import CandidateFreezeReceipt
-from packages.contracts.p1.workspace_git import WorkspaceBinding, WorkspaceFiles, WorkspaceMutationReceipt, content_digest
-from packages.contracts.p1.workspace_records import workspace_metadata_digest
+from packages.contracts.common.primitives import Contract, Digest, Identifier, Revision
+from packages.contracts.workspaces.candidates import CandidateFreezeReceipt
+from packages.contracts.workspaces.git import (
+    WorkspaceBinding,
+    WorkspaceFiles,
+    WorkspaceMutationReceipt,
+    content_digest,
+)
+from packages.contracts.workspaces.records import workspace_metadata_digest
 
 RECEIPT_SCHEMA = "p1-workspace-receipt-event-r1"
 _PHYSICAL_PROOF = object()

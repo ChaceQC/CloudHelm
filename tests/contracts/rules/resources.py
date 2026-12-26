@@ -2,10 +2,19 @@
 
 from pydantic import ValidationError
 
-from packages.contracts.p0.resource_contracts import (
-    AllocationIdentity, HostResourcePool, PendingAdjustmentAccounting, ResourceAdjustment,
-    ResourceAllocation, ResourceLimits, ResourceReleaseEvidence, ResourceRequest, ResourceVector,
-    project_release, validate_admission, vector_max,
+from packages.contracts.execution.resources import (
+    AllocationIdentity,
+    HostResourcePool,
+    PendingAdjustmentAccounting,
+    ResourceAdjustment,
+    ResourceAllocation,
+    ResourceLimits,
+    ResourceReleaseEvidence,
+    ResourceRequest,
+    ResourceVector,
+    project_release,
+    validate_admission,
+    vector_max,
 )
 
 DIGEST = "sha256:" + "a" * 64

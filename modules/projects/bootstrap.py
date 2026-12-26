@@ -6,7 +6,7 @@ from database.readiness import require_maintenance_role
 from database.uow import UnitOfWork
 from modules.identity.bootstrap_support import MaintenanceError, initialize_project_policy, require_active_user
 from modules.projects.tables import projects
-from packages.contracts.p1.identity_requests import CreateProjectRequest
+from packages.contracts.projects.settings import CreateProjectRequest
 
 
 def create_project(uow: UnitOfWork, request: CreateProjectRequest) -> tuple[int, bool]:

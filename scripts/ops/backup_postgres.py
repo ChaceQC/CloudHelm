@@ -19,8 +19,8 @@ from modules.projects.source_tables import project_git_sources
 from modules.sync.tables import event_log
 from modules.workflow.recovery import confirm_restored_hub, isolate_restored_hub
 from modules.workspaces.git_objects import GitObjectStore
-from packages.contracts.p1.build_records import BuildContentRegistration, build_artifact_record
-from packages.contracts.p1.workspace_git import RegisteredGitSource
+from packages.contracts.releases.build_records import BuildContentRegistration, build_artifact_record
+from packages.contracts.workspaces.git import RegisteredGitSource
 
 
 class BackupError(RuntimeError):

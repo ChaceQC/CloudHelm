@@ -4,9 +4,9 @@ from sqlalchemy.engine import Connection
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.records import read_registered_reference, reference_key
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p1.task_facts import RegisteredReference
-from packages.contracts.p1.task_results import TaskBlocker
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.tasks.facts import RegisteredReference
+from packages.contracts.tasks.results import TaskBlocker
 
 
 def bounded_rows(connection: Connection, statement, code: str):

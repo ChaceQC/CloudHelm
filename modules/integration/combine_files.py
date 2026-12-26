@@ -7,8 +7,12 @@ from modules.collaboration.writable_paths import DEFAULT_PROTECTED_GLOBS, is_pat
 from modules.workspaces.candidate_view import open_candidate_view
 from modules.workspaces.git_objects import GitObjectStore, GitTreeEntry
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p1.workspace_git import (
-    CandidateSnapshot, GitFile, RegisteredGitSource, WorkspaceFile, WorkspaceManifest,
+from packages.contracts.workspaces.git import (
+    CandidateSnapshot,
+    GitFile,
+    RegisteredGitSource,
+    WorkspaceFile,
+    WorkspaceManifest,
 )
 
 

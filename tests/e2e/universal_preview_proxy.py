@@ -118,45 +118,62 @@ from modules.sandboxes.preview_environments import PreviewEnvironmentApplication
 from modules.sandboxes.preview_profiles import describe_preview_profile, resolve_preview_profile
 from modules.sandboxes.preview_timing import PreviewClock
 from modules.workspaces.tables import workspaces
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.preview_contracts import (
-    EVIDENCE_GROUPS, PreviewClientRoute, PreviewEvidence, PreviewProxyIdentity,
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.deployments.records import TargetRegistration
+from packages.contracts.deployments.requests import CreateEnvironmentRequest
+from packages.contracts.deployments.secrets import CreateEnvironmentSecretRequest
+from packages.contracts.execution.resources import AllocationIdentity, ResourceVector
+from packages.contracts.execution.storage import (
+    DevelopmentStorageRef,
+    DevelopmentStorageRegistration,
+    DevelopmentStorageSnapshot,
 )
-from packages.contracts.p0.resource_contracts import AllocationIdentity, ResourceVector
-from packages.contracts.p1.build_records import (
-    BuildArtifactRecord, BuildExecutionArtifact, BuildExecutionObservation,
+from packages.contracts.integration.candidates import FixCandidateRequest
+from packages.contracts.integration.composition import CompositionSource, CompositionView
+from packages.contracts.integration.human_tests import HumanTestConclusionRequest, StartHumanTestRequest
+from packages.contracts.integration.merge_queue import (
+    AdvanceMergeRequest,
+    EnqueueMergeRequest,
+    MergeQueueEntry,
+    ReviewMergeRequest,
 )
-from packages.contracts.p1.build_requests import RequestBuildRequest
-from packages.contracts.p1.delivery_records import TargetRegistration
-from packages.contracts.p1.delivery_requests import CreateEnvironmentRequest
-from packages.contracts.p1.development_storage import (
-    DevelopmentStorageRef, DevelopmentStorageRegistration, DevelopmentStorageSnapshot,
+from packages.contracts.integration.product_checks import FinalCheckRequest, ProductCheck
+from packages.contracts.integration.verification import DependencyImpactRequest
+from packages.contracts.projects.descriptor import ProjectDescriptor
+from packages.contracts.projects.settings import CreateProjectApiRequest
+from packages.contracts.projects.sources import ImportGitSourceRequest
+from packages.contracts.releases.build_records import (
+    BuildArtifactRecord,
+    BuildExecutionArtifact,
+    BuildExecutionObservation,
 )
-from packages.contracts.p1.environment_secrets import CreateEnvironmentSecretRequest
-from packages.contracts.p1.identity_requests import CreateProjectApiRequest
-from packages.contracts.p1.project_descriptor import ProjectDescriptor
-from packages.contracts.p1.source_requests import ImportGitSourceRequest
-from packages.contracts.p1.task_facts import (
-    BUILD_VERIFIED_CHECK_ID, EnvironmentMetadata, MethodMetadata, TaskFactSource,
+from packages.contracts.releases.build_requests import RequestBuildRequest
+from packages.contracts.sandboxes.preview_policy import (
+    EVIDENCE_GROUPS,
+    PreviewClientRoute,
+    PreviewEvidence,
+    PreviewProxyIdentity,
 )
-from packages.contracts.p1.task_requests import AcceptWorkItemResultRequest, CompleteTaskRequest
-from packages.contracts.p1.workspace_candidates import workspace_runtime_scope_id
-from packages.contracts.p1.workspace_git import RegisteredGitSource, WorkspaceFile
-from packages.contracts.p1.workspace_requests import (
-    MaterializeWorkspaceRequest, MutateWorkspaceFileRequest, SubmitWorkspaceCandidateRequest,
+from packages.contracts.sandboxes.previews import (
+    PreviewAccessRequest,
+    PreviewEnvironmentRecord,
+    StartCandidatePreviewRequest,
 )
-from packages.contracts.p2.candidates import FixCandidateRequest
-from packages.contracts.p2.composition import CompositionSource, CompositionView
-from packages.contracts.p2.deployment_analysis import CreateProjectTask
-from packages.contracts.p2.human_tests import HumanTestConclusionRequest, StartHumanTestRequest
-from packages.contracts.p2.merge_queue import (
-    AdvanceMergeRequest, EnqueueMergeRequest, MergeQueueEntry, ReviewMergeRequest,
+from packages.contracts.tasks.facts import (
+    BUILD_VERIFIED_CHECK_ID,
+    EnvironmentMetadata,
+    MethodMetadata,
+    TaskFactSource,
 )
-from packages.contracts.p2.preview_environments import StartCandidatePreviewRequest
-from packages.contracts.p2.previews import PreviewAccessRequest, PreviewEnvironmentRecord
-from packages.contracts.p2.product_checks import FinalCheckRequest, ProductCheck
-from packages.contracts.p2.verification import DependencyImpactRequest
-from packages.contracts.p2.work_plan import ReviseWorkPlanRequest, WorkItemChange
+from packages.contracts.tasks.requests import AcceptWorkItemResultRequest, CompleteTaskRequest, CreateProjectTask
+from packages.contracts.tasks.work_plan import ReviseWorkPlanRequest, WorkItemChange
+from packages.contracts.workspaces.candidates import workspace_runtime_scope_id
+from packages.contracts.workspaces.git import RegisteredGitSource, WorkspaceFile
+from packages.contracts.workspaces.requests import (
+    MaterializeWorkspaceRequest,
+    MutateWorkspaceFileRequest,
+    SubmitWorkspaceCandidateRequest,
+)
 from tests.fixtures.hub import ROOT, guard, isolated_hub, services
 
 _ENG_REGISTRY_MOD = importlib.import_module("services.dev-runner.engineering_registry")
@@ -1162,7 +1179,7 @@ def _materialize_and_edit_candidate(
     if workspace_id is None:
         from database.commands import save_result
         from modules.workspaces.commands import _create, _guard, _prepare
-        from packages.contracts.p1.workspace_requests import CreateWorkspaceRequest
+        from packages.contracts.workspaces.requests import CreateWorkspaceRequest
 
         create_req = CreateWorkspaceRequest(
             **guard(hub.tasks.query(hub.actor, task_id)),
@@ -1326,7 +1343,7 @@ def _real_build_integration_snapshot(
             for loaded_info in result_json["loaded"].values():
                 cleaner.track_loaded_digest(loaded_info["actual_image_id"])
 
-            from packages.contracts.p1.build_records import build_artifact_record
+            from packages.contracts.releases.build_records import build_artifact_record
 
             exec_artifacts = _BUILD_OBS_MOD.verify_build_artifacts(
                 runner.root.fd, result_json, runner.store, prepared.definition,
@@ -1390,9 +1407,9 @@ def _run_real_candidate_verification(
     """锁定候选并启动真实隔离 CandidateVerification 容器栈，执行全部通用验收阶段与报告归档。"""
     from modules.delivery.release_recipe import delivery_digest
     from modules.integration.merge_builds import read_snapshot_bytes
-    from packages.contracts.p0.engineering_contracts import EvidenceRecord
-    from packages.contracts.p1.task_facts import EvidenceMetadata
-    from packages.contracts.p2.verification import FinalizeVerificationRequest, VerificationPhaseRequest
+    from packages.contracts.common.references import EvidenceRecord
+    from packages.contracts.tasks.facts import EvidenceMetadata
+    from packages.contracts.integration.verification import FinalizeVerificationRequest, VerificationPhaseRequest
 
     record = bview.record
     definition = record.fixed_inputs.definition
@@ -2352,7 +2369,7 @@ def _run_part1(hub, worker, registry: _Phase2Registry, cleaner: _Phase2DockerCle
     )
 
     # 确认 ProjectPreviewConfig 支持直接传入 ProjectPreviewEntry 模型实例构造（Bug 5 回归断言）
-    from packages.contracts.p1.project_descriptor import ProjectPreviewConfig, ProjectPreviewEntry
+    from packages.contracts.projects.descriptor import ProjectPreviewConfig, ProjectPreviewEntry
     cfg_from_obj = ProjectPreviewConfig(
         mode="web_http",
         entries=(ProjectPreviewEntry(name="web", service="web", container_port=8080, mode="web_http"),),

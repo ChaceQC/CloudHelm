@@ -6,10 +6,13 @@ import shlex
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.ssh_https import channel_available
 from modules.delivery.ssh_transport import SshSession
-from packages.contracts.p1.build_requests import BuildPlatform
-from packages.contracts.p1.remote_bootstrap import (
-    RemoteBootstrapRequest, SshInstallCheck, SshProbeRequest, SshSystemProbe,
+from packages.contracts.nodes.remote_bootstrap import (
+    RemoteBootstrapRequest,
+    SshInstallCheck,
+    SshProbeRequest,
+    SshSystemProbe,
 )
+from packages.contracts.releases.build_requests import BuildPlatform
 
 _LINUX_ARCH_TO_PLATFORM: dict[str, BuildPlatform] = {
     "x86_64": "linux/amd64",

@@ -15,9 +15,18 @@ import rfc8785
 from modules.agent_runtime.source_context import safe_context_text
 from modules.workspaces.git_process import run_git, validate_bare_metadata
 from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at, read_regular
-from packages.contracts.p1.workspace_git import (
-    MAX_FILE_BYTES, MAX_FILES, MAX_SOURCE_BYTES, GitFile, RegisteredGitSource,
-    SourceTree, content_digest, git_branch_ref, manifest_bytes, safe_symlink_target, workspace_path,
+from packages.contracts.workspaces.git import (
+    GitFile,
+    MAX_FILES,
+    MAX_FILE_BYTES,
+    MAX_SOURCE_BYTES,
+    RegisteredGitSource,
+    SourceTree,
+    content_digest,
+    git_branch_ref,
+    manifest_bytes,
+    safe_symlink_target,
+    workspace_path,
 )
 
 logger = logging.getLogger(__name__)

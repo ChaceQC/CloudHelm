@@ -9,8 +9,8 @@ from modules.collaboration.rework import ReworkApplication
 from modules.collaboration.rework_records import unresolved_rework
 from modules.integration.rework_resolution import current_retest
 from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome
-from packages.contracts.p2.merge_queue import MergeQueueEntry
-from packages.contracts.p2.rework import ResolveReworkRequest
+from packages.contracts.integration.merge_queue import MergeQueueEntry
+from packages.contracts.tasks.rework import ResolveReworkRequest
 
 
 def resolve_after_merge(ctx: AutopilotContext, entry: MergeQueueEntry) -> AutopilotOutcome | None:

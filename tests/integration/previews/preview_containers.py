@@ -20,9 +20,9 @@ import httpx
 import uvicorn
 
 from modules.delivery.release_recipe import compile_release_runtime
-from packages.contracts.p0.preview_contracts import PreviewProxyIdentity
-from packages.contracts.p1.project_descriptor import ProjectDescriptor, ProjectPreviewConfig, ProjectPreviewEntry
-from packages.contracts.p2.previews import PreviewEntryEndpoint, PreviewUpstream
+from packages.contracts.projects.descriptor import ProjectDescriptor, ProjectPreviewConfig, ProjectPreviewEntry
+from packages.contracts.sandboxes.preview_policy import PreviewProxyIdentity
+from packages.contracts.sandboxes.previews import PreviewEntryEndpoint, PreviewUpstream
 from tests.integration.previews.preview_modes_and_review import _make_preview_env
 
 ROOT = Path(__file__).resolve().parents[3] / "examples"

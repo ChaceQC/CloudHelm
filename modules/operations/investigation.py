@@ -19,11 +19,10 @@ from modules.identity.errors import IdentityError
 from modules.operations.investigation_tables import incident_investigations
 from modules.operations.tables import incidents
 from modules.sync.events import append_event
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.delivery_requests import DeliveryCommandBody
-from packages.contracts.p1.investigation import InvestigationStarted
-from packages.contracts.p1.task_requests import TaskBudget
-from packages.contracts.p2.investigation import InvestigationView
+from packages.contracts.deployments.requests import DeliveryCommandBody
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.operations.investigation import InvestigationStarted, InvestigationView
+from packages.contracts.tasks.requests import TaskBudget
 
 
 def _investigation(db, project_id, incident_id, *, lock):

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from packages.contracts.p1.development_environment import WorkspaceDevelopmentEnvironmentSpec
+from packages.contracts.sandboxes.development import WorkspaceDevelopmentEnvironmentSpec
 
 from .engineering_registry import EngineeringRegistry, EngineeringRegistryError, load_registration
 from .toolchain import ProbeFailure

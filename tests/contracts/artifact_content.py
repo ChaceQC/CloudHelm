@@ -13,9 +13,14 @@ from pathlib import Path
 
 from modules.artifacts.content_store import ArtifactStore
 from modules.artifacts.errors import ArtifactContentError
-from packages.contracts.p1.build_artifacts import (
-    ArtifactLimits, OCI_CONFIG, OCI_LAYER, OCI_LAYER_GZIP, OCI_MANIFEST,
-    artifact_content_bytes, artifact_content_ref,
+from packages.contracts.releases.artifacts import (
+    ArtifactLimits,
+    OCI_CONFIG,
+    OCI_LAYER,
+    OCI_LAYER_GZIP,
+    OCI_MANIFEST,
+    artifact_content_bytes,
+    artifact_content_ref,
 )
 
 METHOD = "p1-artifact-content-r2"

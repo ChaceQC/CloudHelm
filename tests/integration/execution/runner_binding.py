@@ -15,10 +15,10 @@ from modules.delivery.target_build import check_target_archive, register_build_b
 from modules.delivery.target_facts import collect_target_registration, register_target
 from modules.execution.registry import register_pool_in_uow, register_runner_in_uow
 from modules.projects.commands import ProjectApplication
-from packages.contracts.p1.delivery_records import TargetRegistration
-from packages.contracts.p1.development_storage import DevelopmentStorageRef
-from packages.contracts.p1.identity_requests import CreateProjectApiRequest
-from packages.contracts.p1.resource_protocol import DEVELOPMENT_BACKEND, LIFECYCLE_PROTOCOL, RunnerRegistration
+from packages.contracts.deployments.records import TargetRegistration
+from packages.contracts.execution.protocol import DEVELOPMENT_BACKEND, LIFECYCLE_PROTOCOL, RunnerRegistration
+from packages.contracts.execution.storage import DevelopmentStorageRef
+from packages.contracts.projects.settings import CreateProjectApiRequest
 from tests.fixtures.runner import configuration
 from tests.fixtures.hub import isolated_hub, services
 

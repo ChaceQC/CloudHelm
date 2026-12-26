@@ -14,9 +14,9 @@ from modules.workspaces.git_objects import GitObjectStore, managed_repository_sl
 from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at, read_regular, write_new_file
 from modules.workspaces.workfiles import WorkfileStore
 from modules.workspaces.workspace_views import observe
-from packages.contracts.p1.workspace_candidates import CandidateFreezeSpec, workspace_runtime_scope_id
-from packages.contracts.p1.workspace_git import RegisteredGitSource, WorkspaceBinding
-from packages.contracts.p2.runtime import ContextSourceRead
+from packages.contracts.agent.runtime import ContextSourceRead
+from packages.contracts.workspaces.candidates import CandidateFreezeSpec, workspace_runtime_scope_id
+from packages.contracts.workspaces.git import RegisteredGitSource, WorkspaceBinding
 
 _FIXTURE_ENV = {
     "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",

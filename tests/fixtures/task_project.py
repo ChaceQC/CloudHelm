@@ -8,8 +8,8 @@ from sqlalchemy import select
 
 from modules.agent_runtime.model_config_application import ModelConfigApplication
 from modules.projects.tables import projects
-from packages.contracts.p2.deployment_analysis import CreateProjectTask
-from packages.contracts.p2.model_configs import UpsertModelConfigRequest
+from packages.contracts.agent.model_configs import UpsertModelConfigRequest
+from packages.contracts.tasks.requests import CreateProjectTask
 from tests.fixtures.samples.__main__ import export, git, start
 from tests.fixtures.workspace import engineering
 from tests.integration.delivery.deployment_requirements import _import

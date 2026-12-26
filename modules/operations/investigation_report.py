@@ -11,7 +11,7 @@ from modules.operations.drift import effective_plan_id
 from modules.operations.investigation_tables import incident_investigations
 from modules.operations.restart_tables import incident_restarts
 from modules.operations.sampling import probe_entries
-from packages.contracts.p1.investigation import DiagnosisReport
+from packages.contracts.operations.investigation import DiagnosisReport
 
 _PROBE_LABELS = {
     "internal_http": "机内 HTTP",

@@ -12,10 +12,10 @@ import stat
 from pathlib import Path
 
 from modules.artifacts.content_store import ArtifactStore
-from packages.contracts.p1.build_records import BuildView, build_artifact_record, build_digest
-from packages.contracts.p1.workspace_git import content_digest
-from packages.contracts.p2.candidates import FixedCandidateRecord
-from packages.contracts.p2.human_tests import HumanTestSession
+from packages.contracts.integration.candidates import FixedCandidateRecord
+from packages.contracts.integration.human_tests import HumanTestSession
+from packages.contracts.releases.build_records import BuildView, build_artifact_record, build_digest
+from packages.contracts.workspaces.git import content_digest
 
 from .candidate_preview_journal import read, write
 from .development_storage import StorageAdmission

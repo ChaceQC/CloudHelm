@@ -7,11 +7,17 @@ from uuid import uuid4
 from pydantic import model_validator
 
 from modules.delivery.release_recipe import delivery_digest
-from packages.contracts.p0.decision_common import Contract, Digest, Identifier
-from packages.contracts.p0.emergency_contracts import MaintenanceGate, MaintenanceHandback
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p1.emergency_contracts import EmergencyReceipt, EmergencyReport, RecoveryAction, RecoveryPlan
-from packages.contracts.p1.remote_delivery import RemoteStepResult
+from packages.contracts.common.primitives import Contract, Digest, Identifier
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.maintenance.emergency import (
+    EmergencyReceipt,
+    EmergencyReport,
+    MaintenanceGate,
+    MaintenanceHandback,
+    RecoveryAction,
+    RecoveryPlan,
+)
+from packages.contracts.nodes.remote_channel import RemoteStepResult
 from . import emergency_ledger
 from .ledger import RemoteError
 

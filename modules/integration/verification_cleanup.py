@@ -7,8 +7,8 @@ from modules.execution.operation_index import engineering_operations
 from modules.execution.tables import resource_reservations
 from modules.sandboxes.cleanup import SandboxOperation, release_pending
 from modules.sync.tables import event_log
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p2.product_checks import ProductCheck
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.integration.product_checks import ProductCheck
 
 
 def latest_final_checks(*filters):

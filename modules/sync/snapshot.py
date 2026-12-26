@@ -19,7 +19,7 @@ from modules.identity.authorization import authorize_current
 from modules.identity.policy import OWNER_ACTIONS, validate_role_actions
 from modules.identity.tables import role_bindings
 from modules.projects.tables import project_deliveries
-from packages.contracts.p1.sync import SyncObject, SyncSnapshot
+from packages.contracts.queries.sync import SyncObject, SyncSnapshot
 
 
 def _utc_timestamp(value: datetime | None) -> datetime | None:

@@ -17,10 +17,10 @@ from modules.collaboration.work_item_mutations import update_work_item
 from modules.integration.composition_runtime import execute_composition
 from modules.integration.merge_validity import merge_composition
 from modules.projects.deployment_adoption import create_project_task
-from packages.contracts.p1.workspace_requests import MaterializeWorkspaceRequest, SubmitWorkspaceCandidateRequest
-from packages.contracts.p2.composition import ComposeCandidatesRequest
-from packages.contracts.p2.task_agent import CancelAgentRunRequest, StartTaskAgentRequest
-from packages.contracts.p2.work_plan import SetWorkPlanRequest
+from packages.contracts.agent.sessions import CancelAgentRunRequest, StartTaskAgentRequest
+from packages.contracts.integration.composition import ComposeCandidatesRequest
+from packages.contracts.tasks.work_plan import SetWorkPlanRequest
+from packages.contracts.workspaces.requests import MaterializeWorkspaceRequest, SubmitWorkspaceCandidateRequest
 from tests.fixtures.task_project import PROJECT, task_project
 from tests.fixtures.hub import guard, isolated_hub, services
 from tests.fixtures.workspace import edit, engineering, execute, status, workspace_guard

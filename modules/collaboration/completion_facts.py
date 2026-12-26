@@ -8,14 +8,19 @@ from sqlalchemy import select
 
 from modules.collaboration.fact_reads import FactReader, bounded_rows
 from modules.collaboration.tables import task_evidence_links, task_inputs, task_reference_records, work_items
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p1.task_facts import (
-    BUILD_VERIFIED_CHECK_ID, AcceptanceMetadata, CandidateMetadata, EvidenceMetadata,
-    InputSetMetadata, RegisteredReference, SourceMetadata,
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.integration.merge_queue import MergeQueueEntry
+from packages.contracts.integration.verification import VerificationView
+from packages.contracts.tasks.facts import (
+    AcceptanceMetadata,
+    BUILD_VERIFIED_CHECK_ID,
+    CandidateMetadata,
+    EvidenceMetadata,
+    InputSetMetadata,
+    RegisteredReference,
+    SourceMetadata,
 )
-from packages.contracts.p1.task_requests import TaskDeclaration
-from packages.contracts.p2.merge_queue import MergeQueueEntry
-from packages.contracts.p2.verification import VerificationView
+from packages.contracts.tasks.requests import TaskDeclaration
 
 
 @dataclass(frozen=True)

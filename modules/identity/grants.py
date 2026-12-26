@@ -12,8 +12,12 @@ from modules.identity.errors import IdentityError, ManagementRejection
 from modules.identity.locking import lock_project_policy
 from modules.identity.policy import validate_role_actions
 from modules.identity.tables import project_policies, role_bindings, users
-from packages.contracts.p1.identity_contracts import RoleBindingPage, RoleBindingView
-from packages.contracts.p1.identity_requests import GrantProjectRoleRequest, RevokeProjectRoleRequest
+from packages.contracts.identity.sessions import (
+    GrantProjectRoleRequest,
+    RevokeProjectRoleRequest,
+    RoleBindingPage,
+    RoleBindingView,
+)
 
 MAX_REVISION = 9007199254740991
 

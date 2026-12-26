@@ -28,21 +28,30 @@ from modules.delivery.target_facts import fresh_target, target_reconciliation_pe
 from modules.projects.tables import projects
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p0.resource_contracts import ResourceVector
-from packages.contracts.p1.compose_contracts import (
-    ComposeEnvironmentConfig, ComposeParameterSlot, EnvironmentConfigFileRef,
+from packages.contracts.deployments.prepare import (
+    MissingConfigFileSlot,
+    MissingParameterSlot,
+    MissingSecretSlot,
+    PrepareDeploymentHttpResult,
+    PrepareDeploymentRequest,
+    PrepareDeploymentResult,
 )
-from packages.contracts.p1.delivery_records import EnvironmentConfigRevision, ReleaseManifest
-from packages.contracts.p1.delivery_requests import (
-    CreateDeploymentPlanRequest, CreateEnvironmentConfigRequest, DeliveryCommandBody, DeliveryCommandResult,
+from packages.contracts.deployments.readiness import DeploymentReadiness
+from packages.contracts.deployments.records import EnvironmentConfigRevision, ReleaseManifest
+from packages.contracts.deployments.requests import (
+    CreateDeploymentPlanRequest,
+    CreateEnvironmentConfigRequest,
+    DeliveryCommandBody,
+    DeliveryCommandResult,
 )
-from packages.contracts.p1.deployment_prepare import (
-    MissingConfigFileSlot, MissingParameterSlot, MissingSecretSlot,
-    PrepareDeploymentHttpResult, PrepareDeploymentRequest, PrepareDeploymentResult,
+from packages.contracts.deployments.secrets import EnvironmentConfigFileView, EnvironmentSecretView
+from packages.contracts.execution.resources import ResourceVector
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.releases.compose import (
+    ComposeEnvironmentConfig,
+    ComposeParameterSlot,
+    EnvironmentConfigFileRef,
 )
-from packages.contracts.p1.deployment_readiness import DeploymentReadiness
-from packages.contracts.p1.environment_secrets import EnvironmentConfigFileView, EnvironmentSecretView
 
 _PREPARE_SCHEMA = "p1-deployment-prepare-r1"
 _READINESS_EVENT = "deployment.readiness_checked"

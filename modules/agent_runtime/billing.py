@@ -13,10 +13,12 @@ from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.operations.investigation_tables import incident_investigations
 from modules.projects.deployment_tables import deployment_analyses
-from packages.contracts.p2.model_configs import (
-    CustomModelPricing, CustomModelSpec, normalize_pricing_service_tier,
+from packages.contracts.agent.model_configs import (
+    CustomModelPricing,
+    CustomModelSpec,
+    normalize_pricing_service_tier,
 )
-from packages.contracts.p2.model_usage import ModelUsageResult, ModelUsageScope, SafeIdentifier
+from packages.contracts.agent.model_usage import ModelUsageResult, ModelUsageScope, SafeIdentifier
 from .billing_tables import agent_model_request_results
 from .model_config_store import effective_request_options, load_binding_for_policy
 from .tables import agent_model_requests, agent_runs, agent_sessions

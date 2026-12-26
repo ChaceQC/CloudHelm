@@ -20,7 +20,7 @@ from modules.operations.drift import effective_plan_id
 from modules.operations.restart_tables import restart_unconfirmed
 from modules.workspaces.git_objects import GitObjectStore
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p1.repair import RepairSource
+from packages.contracts.operations.repair import RepairSource
 
 
 def _current_downtime_services(db, project_id, binding_id, environment_revision):

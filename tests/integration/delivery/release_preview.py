@@ -21,10 +21,10 @@ from modules.sandboxes.preview_environments import PreviewEnvironmentApplication
 from modules.sandboxes.preview_profiles import describe_preview_profile
 from modules.sync.tables import event_log
 from modules.workflow.engineering_enqueuers import preview_environment_enqueuer
-from packages.contracts.p0.preview_contracts import PreviewProxyIdentity
-from packages.contracts.p1.resource_protocol import ExecutorReceipt
-from packages.contracts.p2.human_tests import StartHumanTestRequest
-from packages.contracts.p2.verification import VerificationReport
+from packages.contracts.execution.protocol import ExecutorReceipt
+from packages.contracts.integration.human_tests import StartHumanTestRequest
+from packages.contracts.integration.verification import VerificationReport
+from packages.contracts.sandboxes.preview_policy import PreviewProxyIdentity
 from tests.e2e.universal_preview_proxy import _verified_client_route
 from tests.integration.execution.resource_access import register_host
 from tests.fixtures.runner import configuration

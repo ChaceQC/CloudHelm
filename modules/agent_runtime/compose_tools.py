@@ -12,14 +12,14 @@ from modules.workspaces.operations import read_workspace_row
 from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.safe_paths import WorkspaceFileError, read_regular
 from modules.workspaces.workspace_views import file_parent, observe
-from packages.contracts.p1.project_descriptor import (
+from packages.contracts.agent.workspace_sandbox import ComposeValidate, WorkspaceDependencyPlan
+from packages.contracts.projects.descriptor import (
     DESCRIPTOR_FILENAME,
     PROJECT_DESCRIPTOR_SCHEMA_HINT,
     diagnose_project_descriptor_bytes,
     parse_project_descriptor_bytes,
 )
-from packages.contracts.p1.workspace_git import WorkspaceBinding, content_digest
-from packages.contracts.p2.workspace_sandbox import ComposeValidate, WorkspaceDependencyPlan
+from packages.contracts.workspaces.git import WorkspaceBinding, content_digest
 from .admission import RunDisqualified, current_run
 
 

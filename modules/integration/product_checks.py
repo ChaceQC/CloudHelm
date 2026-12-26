@@ -23,8 +23,13 @@ from modules.integration.validity import require_verified_report
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p2.product_checks import CheckStatus, FinalCheckRequest, ProductCheck, ReleaseCheckRequest
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.integration.product_checks import (
+    CheckStatus,
+    FinalCheckRequest,
+    ProductCheck,
+    ReleaseCheckRequest,
+)
 
 SCHEMA = "product-check-r2"
 

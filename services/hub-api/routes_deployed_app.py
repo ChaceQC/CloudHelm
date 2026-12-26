@@ -24,8 +24,8 @@ from modules.delivery.deployment_queries import project_deployment_status
 from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.ssh_tunnel import start_application_forward
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.delivery_records import EnvironmentBinding
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.deployments.records import EnvironmentBinding
 from .auth import get_runtime
 from .routes_resources import NormalActor
 

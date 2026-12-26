@@ -45,19 +45,34 @@ from modules.identity.errors import IdentityError
 from modules.identity.locking import lock_current_subject
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.deployment_readiness import DeploymentCheck, DeploymentReadiness
-from packages.contracts.p1.delivery_records import (
-    DeploymentListView, DeploymentView, EnvironmentBinding, EnvironmentListView,
-    EnvironmentView, ProbeCoverage, ReleaseListView, TargetRegistration,
+from packages.contracts.deployments.readiness import DeploymentCheck, DeploymentReadiness
+from packages.contracts.deployments.records import (
+    DeploymentListView,
+    DeploymentView,
+    EnvironmentBinding,
+    EnvironmentListView,
+    EnvironmentView,
+    ProbeCoverage,
+    ReleaseListView,
+    TargetRegistration,
 )
-from packages.contracts.p1.registry import (
-    CreateRegistryCredentialRequest, RegistryCredentialListView, RegistryCredentialView,
+from packages.contracts.deployments.requests import (
+    ApproveDeploymentPlanRequest,
+    CloseDeploymentRequest,
+    CreateDeploymentPlanRequest,
+    CreateEnvironmentConfigRequest,
+    CreateEnvironmentRequest,
+    CreateReleaseRequest,
+    DeliveryCommandBody,
+    DeliveryCommandResult,
+    DeliveryHttpResult,
 )
-from packages.contracts.p1.remote_bootstrap import TargetListItemView, TargetListView
-from packages.contracts.p1.delivery_requests import (
-    ApproveDeploymentPlanRequest, CloseDeploymentRequest, CreateDeploymentPlanRequest, CreateEnvironmentConfigRequest,
-    CreateEnvironmentRequest, CreateReleaseRequest, DeliveryCommandBody, DeliveryCommandResult, DeliveryHttpResult,
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.nodes.remote_bootstrap import TargetListItemView, TargetListView
+from packages.contracts.releases.registry import (
+    CreateRegistryCredentialRequest,
+    RegistryCredentialListView,
+    RegistryCredentialView,
 )
 
 

@@ -19,9 +19,14 @@ from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from packages.contracts.p1.build_records import (
-    BuildArtifactLocator, BuildArtifactRecord, BuildContentRegistration, BuildExecutionObservation,
-    BuildObservationRegistration, BuildRunRecord, build_artifact_record,
+from packages.contracts.releases.build_records import (
+    BuildArtifactLocator,
+    BuildArtifactRecord,
+    BuildContentRegistration,
+    BuildExecutionObservation,
+    BuildObservationRegistration,
+    BuildRunRecord,
+    build_artifact_record,
 )
 
 _CONTENT_PROOF, _EXECUTION_PROOF = object(), object()

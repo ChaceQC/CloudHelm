@@ -14,10 +14,10 @@ from modules.collaboration.records import (
     _authorization, contract_digest, read_fact_source, read_registered_reference,
 )
 from modules.collaboration.tables import task_operation_links, task_operation_observations
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.identity_contracts import AuthorizationEnvelope
-from packages.contracts.p0.task_control_contracts import OperationClosureFact
-from packages.contracts.p1.task_facts import EvidenceMetadata, OperationObservation, operation_assertion_digest
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.identity.auth import AuthorizationEnvelope
+from packages.contracts.tasks.control import OperationClosureFact
+from packages.contracts.tasks.facts import EvidenceMetadata, OperationObservation, operation_assertion_digest
 
 SETTLED = {"closed_unstarted", "ended_reconciled", "safely_stopped"}
 

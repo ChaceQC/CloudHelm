@@ -9,10 +9,15 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from modules.platform_paths import observed_host_id, runtime_gid, runtime_uid, state_path
-from packages.contracts.p0.resource_contracts import ResourceRequest
-from packages.contracts.p1.resource_protocol import (
-    STORAGE_BACKEND, ExecutorReceipt, PoolRegistration, RunnerRegistration, match_runner, resource_request_digest,
+from packages.contracts.execution.protocol import (
+    ExecutorReceipt,
+    PoolRegistration,
+    RunnerRegistration,
+    STORAGE_BACKEND,
+    match_runner,
+    resource_request_digest,
 )
+from packages.contracts.execution.resources import ResourceRequest
 from .resource_limits import process_binding
 
 ROOT = state_path("resources")

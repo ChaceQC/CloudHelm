@@ -23,11 +23,16 @@ from modules.workspaces.git_store import _write_object, _write_tree, initialize_
 from modules.workspaces.safe_paths import (
     PrivateRoot, WorkspaceFileError, directory_at, exists_at, read_regular, remove_staging, write_new_file,
 )
-from packages.contracts.p0.decision_common import Contract, Digest, Identifier
-from packages.contracts.p0.engineering_contracts import UtcTimestamp
-from packages.contracts.p1.source_requests import GitRepositoryUrl, SourceOperationKind
-from packages.contracts.p1.workspace_git import (
-    GitObjectId, RegisteredGitSource, SourceTree, content_digest, manifest_bytes, workspace_path,
+from packages.contracts.common.primitives import Contract, Digest, Identifier
+from packages.contracts.common.references import UtcTimestamp
+from packages.contracts.projects.sources import GitRepositoryUrl, SourceOperationKind
+from packages.contracts.workspaces.git import (
+    GitObjectId,
+    RegisteredGitSource,
+    SourceTree,
+    content_digest,
+    manifest_bytes,
+    workspace_path,
 )
 
 if TYPE_CHECKING:

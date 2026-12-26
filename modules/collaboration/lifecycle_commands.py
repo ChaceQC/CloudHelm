@@ -25,11 +25,16 @@ from modules.projects.tables import projects
 from modules.sync.events import append_event
 from modules.workflow.dispatch import bind_and_enqueue
 from modules.workflow.version import INITIAL_WORKFLOW
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.commands import WorkflowDispatch
-from packages.contracts.p1.task_internal import TaskChangedEvent
-from packages.contracts.p1.task_requests import StartTaskRequest
-from packages.contracts.p1.task_results import TaskBlocker, TaskCommandResult, TaskCreateRejection, TaskHttpResult
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.tasks.requests import StartTaskRequest
+from packages.contracts.tasks.results import (
+    TaskBlocker,
+    TaskChangedEvent,
+    TaskCommandResult,
+    TaskCreateRejection,
+    TaskHttpResult,
+)
+from packages.contracts.workflow.commands import WorkflowDispatch
 
 
 def _create_context(uow, actor, project_id, request, key):

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
-from packages.contracts.p1.delivery_records import EnvironmentState, ObservedService
-from packages.contracts.p1.emergency_contracts import RecoveryPlan
+from packages.contracts.deployments.records import EnvironmentState, ObservedService
+from packages.contracts.maintenance.emergency import RecoveryPlan
 from . import archive_receipts, containers, emergency_ledger, observations
 from .ledger import RemoteError
 from .loopback import entry_endpoints

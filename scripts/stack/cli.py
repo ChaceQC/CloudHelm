@@ -26,9 +26,8 @@ from modules.identity.grants import list_project_roles
 from modules.identity.policy import ROLE_ACTIONS
 from modules.projects.commands import ProjectApplication
 from modules.projects.queries import get_project
-from packages.contracts.p1.identity_requests import (
-    CreateProjectRequest, CreateUserRequest, GrantProjectRoleRequest, IssueSessionRequest,
-)
+from packages.contracts.identity.sessions import CreateUserRequest, GrantProjectRoleRequest, IssueSessionRequest
+from packages.contracts.projects.settings import CreateProjectRequest
 from scripts.stack.runtime_io import (
     ROOT, StackConfig, detect_host_ipv4, ensure_remote_tls, load_stack_config,
     materialize_secrets, pid_alive, read_pid, socket_reachable, tcp_port_in_use, wait_http_health, write_private_file,

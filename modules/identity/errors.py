@@ -1,7 +1,6 @@
 """Stable errors containing no submitted input or database diagnostics."""
 
-from packages.contracts.p1.identity_contracts import IdentityErrorCode, IdentityErrorResponse
-from packages.contracts.p1.identity_results import ManagementRejectionCode
+from packages.contracts.identity.sessions import IdentityErrorCode, IdentityErrorResponse, ManagementRejectionCode
 
 
 _STATUS_CODES: dict[str, int] = {

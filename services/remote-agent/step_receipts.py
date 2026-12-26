@@ -9,8 +9,8 @@ from pydantic import Field
 from modules.artifacts.content_files import new_file, regular_at
 from modules.artifacts.errors import ArtifactContentError
 from modules.delivery.release_recipe import delivery_digest
-from packages.contracts.p0.decision_common import Contract
-from packages.contracts.p0.engineering_contracts import UtcTimestamp
+from packages.contracts.common.primitives import Contract
+from packages.contracts.common.references import UtcTimestamp
 from .archive_receipts import operation_directory
 from .ledger import RemoteError
 

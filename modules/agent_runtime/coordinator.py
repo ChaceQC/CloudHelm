@@ -10,7 +10,7 @@ from modules.collaboration.tables import work_items
 from modules.collaboration.work_dependencies import current_submissions, waiting_for
 from modules.collaboration.writable_paths import read_writable_paths
 from modules.workspaces.tables import current_workspaces as workspaces
-from packages.contracts.p2.work_item_run import WorkItemRequirements
+from packages.contracts.tasks.work_items import WorkItemRequirements
 
 
 COORDINATOR_INSTRUCTIONS = (

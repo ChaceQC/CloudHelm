@@ -13,9 +13,9 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.identity.actors import AuthenticatedActor
 from modules.identity.errors import IdentityError
 from modules.sync.application import SyncApplication
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.inbox import ProjectInbox
-from packages.contracts.p1.sync import SyncSnapshot
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.queries.inbox import ProjectInbox
+from packages.contracts.queries.sync import SyncSnapshot
 from .auth import control_actor, get_runtime
 
 router = APIRouter(prefix="/api/projects/{project_id}", tags=["sync"])

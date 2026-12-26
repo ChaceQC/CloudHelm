@@ -6,7 +6,11 @@ from dataclasses import dataclass
 from urllib.parse import quote
 
 from modules.agent_runtime.source_context import safe_context_text
-from packages.contracts.p2.verification import VerificationCheckResult, VerificationPhase, VerificationView
+from packages.contracts.integration.verification import (
+    VerificationCheckResult,
+    VerificationPhase,
+    VerificationView,
+)
 
 _RESULT = {"passed": "通过", "failed": "未通过", "unknown": "证据不完整，无法判定通过", "not_run": "未执行"}
 _CHECK_STATUS = {"passed": "通过", "failed": "失败", "skipped": "跳过", "error": "异常"}

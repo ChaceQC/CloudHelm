@@ -10,9 +10,14 @@ from modules.workspaces.workfiles import _read_receipt, _storage_id
 from modules.workspaces.workspace_views import (
     diff_result, file_parent, file_state, observe, project_change, status_result,
 )
-from packages.contracts.p1.workspace_git import (
-    WorkspaceManifest, WorkspaceMutationSpec, WorkspaceMutationStatus, WorkspaceReadSpec,
-    content_digest, workspace_mutation_digest, workspace_path,
+from packages.contracts.workspaces.git import (
+    WorkspaceManifest,
+    WorkspaceMutationSpec,
+    WorkspaceMutationStatus,
+    WorkspaceReadSpec,
+    content_digest,
+    workspace_mutation_digest,
+    workspace_path,
 )
 
 

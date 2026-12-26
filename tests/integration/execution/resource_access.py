@@ -23,13 +23,18 @@ from modules.identity.authentication import TOKEN_PREFIX, _token_digest
 from modules.identity.bootstrap import IdentityMaintenance
 from modules.identity.tables import audit_records, device_sessions
 from modules.projects.deployment_adoption import create_project_task
-from packages.contracts.p0.resource_contracts import ResourceVector, vector_sum
-from packages.contracts.p1.development_storage import DevelopmentStorageRef
-from packages.contracts.p1.identity_requests import CreateUserRequest
-from packages.contracts.p1.resource_protocol import (
-    DEVELOPMENT_BACKEND, STORAGE_BACKEND, ExecutorReceipt, ReserveResourcesRequest, RunnerRegistration,
-    canonical_digest, storage_operation_id,
+from packages.contracts.execution.protocol import (
+    DEVELOPMENT_BACKEND,
+    ExecutorReceipt,
+    ReserveResourcesRequest,
+    RunnerRegistration,
+    STORAGE_BACKEND,
+    canonical_digest,
+    storage_operation_id,
 )
+from packages.contracts.execution.resources import ResourceVector, vector_sum
+from packages.contracts.execution.storage import DevelopmentStorageRef
+from packages.contracts.identity.sessions import CreateUserRequest
 from tests.fixtures.task_project import PROJECT, task_project
 from tests.fixtures.runner import configuration, request
 from tests.fixtures.hub import isolated_hub, services

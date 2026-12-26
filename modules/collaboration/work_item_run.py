@@ -18,11 +18,11 @@ from modules.collaboration.writable_paths import (
 )
 from modules.workspaces.handoff_gates import read_returned_handoff_spec
 from modules.sandboxes.preview_environments import work_item_environment_ready
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p1.task_facts import AcceptanceMetadata, EvidenceMetadata, InputSetMetadata
-from packages.contracts.p1.task_requests import TaskDeclaration
-from packages.contracts.p1.workspace_git import WorkspaceBinding
-from packages.contracts.p2.work_item_run import WorkItemRequirements, WorkItemRunSpec
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.tasks.facts import AcceptanceMetadata, EvidenceMetadata, InputSetMetadata
+from packages.contracts.tasks.requests import TaskDeclaration
+from packages.contracts.tasks.work_items import WorkItemRequirements, WorkItemRunSpec
+from packages.contracts.workspaces.git import WorkspaceBinding
 
 
 @dataclass(frozen=True, slots=True)

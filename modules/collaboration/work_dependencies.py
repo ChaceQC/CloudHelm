@@ -10,8 +10,8 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import read_task
 from modules.collaboration.tables import work_items
 from modules.collaboration.work_item_mutations import update_work_item
-from packages.contracts.p1.workspace_git import CandidateSnapshot
-from packages.contracts.p2.work_item_run import WorkItemRequirements
+from packages.contracts.tasks.work_items import WorkItemRequirements
+from packages.contracts.workspaces.git import CandidateSnapshot
 
 
 def waiting_for(requirements: WorkItemRequirements, submitted: Mapping[str, str]) -> tuple[str, ...]:

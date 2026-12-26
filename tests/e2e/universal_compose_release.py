@@ -70,35 +70,50 @@ from modules.delivery.remote_http import create_app as create_remote_app
 from modules.delivery.secret_tables import environment_secret_payloads, registry_credential_payloads
 from modules.delivery.target_facts import collect_target_registration, register_target
 from modules.projects.commands import ProjectApplication
-from packages.contracts.p0.engineering_contracts import EngineeringRef, InputSet, input_set_digest
-from packages.contracts.p0.permit_contracts import (
-    ONLINE_RATE_MARGIN_PPM, ONLINE_READ_ERROR_US, ONLINE_SAMPLE_ERROR_US, TimeMapping,
+from packages.contracts.common.references import EngineeringRef, InputSet, input_set_digest
+from packages.contracts.deployments.cancellation import CancelDeploymentRequest, RemoteStopReceipt
+from packages.contracts.deployments.permits import (
+    ONLINE_RATE_MARGIN_PPM,
+    ONLINE_READ_ERROR_US,
+    ONLINE_SAMPLE_ERROR_US,
+    TimeMapping,
 )
-from packages.contracts.p0.resource_contracts import ResourceVector
-from packages.contracts.p1.build_records import BuildArtifactRecord
-from packages.contracts.p1.build_requests import BuildDefinition, BuildFileInput
-from packages.contracts.p1.cancel_contracts import CancelDeploymentRequest, RemoteStopReceipt
-from packages.contracts.p1.compose_contracts import COMPOSE_CONTRACT
-from packages.contracts.p1.delivery_records import (
-    COMPOSE_ARCHIVE_VARIANTS, EnvironmentState, ReleaseManifest, TargetObservation, TargetRegistration,
+from packages.contracts.deployments.readiness import DeploymentCheck
+from packages.contracts.deployments.records import (
+    COMPOSE_ARCHIVE_VARIANTS,
+    EnvironmentState,
+    ReleaseManifest,
+    TargetObservation,
+    TargetRegistration,
 )
-from packages.contracts.p1.delivery_requests import (
-    CreateDeploymentPlanRequest, CreateEnvironmentRequest,
-)
-from packages.contracts.p1.deployment_readiness import DeploymentCheck
-from packages.contracts.p1.evidence import EvidenceLine, ServiceSample, log_end
-from packages.contracts.p1.identity_requests import CreateProjectApiRequest
-from packages.contracts.p1.migration_chain import MigrationRevision
-from packages.contracts.p1.project_descriptor import (
-    ProjectAcceptanceConfig, ProjectDescriptor, ProjectHttpCheck, ProjectMigrationConfig,
-    ProjectPreviewConfig, ProjectPreviewEntry, ProjectServiceBuild, ProjectServiceHealthcheck,
-    ProjectServiceSpec,
-)
-from packages.contracts.p1.remote_delivery import (
-    RemoteBundleInputs, RemoteHello, RemoteObservationRequest, RemotePermitRequest, RemotePoll,
+from packages.contracts.deployments.requests import CreateDeploymentPlanRequest, CreateEnvironmentRequest
+from packages.contracts.execution.resources import ResourceVector
+from packages.contracts.nodes.remote_channel import (
+    RemoteBundleInputs,
+    RemoteHello,
+    RemoteObservationRequest,
+    RemotePermitRequest,
+    RemotePoll,
     RemoteStepResult,
 )
-from packages.contracts.p1.workspace_git import content_digest
+from packages.contracts.operations.evidence import EvidenceLine, ServiceSample, log_end
+from packages.contracts.projects.descriptor import (
+    ProjectAcceptanceConfig,
+    ProjectDescriptor,
+    ProjectHttpCheck,
+    ProjectMigrationConfig,
+    ProjectPreviewConfig,
+    ProjectPreviewEntry,
+    ProjectServiceBuild,
+    ProjectServiceHealthcheck,
+    ProjectServiceSpec,
+)
+from packages.contracts.projects.settings import CreateProjectApiRequest
+from packages.contracts.releases.build_records import BuildArtifactRecord
+from packages.contracts.releases.build_requests import BuildDefinition, BuildFileInput
+from packages.contracts.releases.compose import COMPOSE_CONTRACT
+from packages.contracts.releases.migrations import MigrationRevision
+from packages.contracts.workspaces.git import content_digest
 from tests.fixtures.hub import isolated_hub, services
 
 remote_archive_receipts = import_module("services.remote-agent.archive_receipts")

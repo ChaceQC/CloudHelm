@@ -22,9 +22,8 @@ from modules.delivery.secret_tables import (
     registry_credentials,
 )
 from modules.secret_box import open_envelope, read_master_key, seal_envelope
-from packages.contracts.p1.compose_contracts import ComposeEnvironmentConfig, ComposeReleaseSpec
-from packages.contracts.p1.delivery_records import DeploymentPlan, EnvironmentBinding
-from packages.contracts.p1.environment_secrets import (
+from packages.contracts.deployments.records import DeploymentPlan, EnvironmentBinding
+from packages.contracts.deployments.secrets import (
     CreateEnvironmentConfigFileRequest,
     CreateEnvironmentSecretRequest,
     EnvironmentConfigFileListView,
@@ -34,17 +33,18 @@ from packages.contracts.p1.environment_secrets import (
     MAX_CONFIG_FILE_BYTES,
     MAX_SECRET_BYTES,
 )
-from packages.contracts.p1.registry import (
-    CreateRegistryCredentialRequest,
-    MAX_REGISTRY_CREDENTIAL_SECRET_BYTES,
-    RegistryCredentialListView,
-    RegistryCredentialView,
-)
-from packages.contracts.p1.remote_delivery import (
+from packages.contracts.nodes.remote_channel import (
     RemoteBundleInputs,
     RemoteConfigFileBundleItem,
     RemoteRegistryCredentialItem,
     RemoteSecretBundleItem,
+)
+from packages.contracts.releases.compose import ComposeEnvironmentConfig, ComposeReleaseSpec
+from packages.contracts.releases.registry import (
+    CreateRegistryCredentialRequest,
+    MAX_REGISTRY_CREDENTIAL_SECRET_BYTES,
+    RegistryCredentialListView,
+    RegistryCredentialView,
 )
 
 DELIVERY_SECRET_KEY_ENV = "CLOUDHELM_DELIVERY_SECRET_KEY_FILE"

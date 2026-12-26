@@ -58,11 +58,16 @@ class BoundGroup:
         from database.uow import UnitOfWork
         from modules.execution.application import read_reservation
         from modules.sandboxes.development_queries import read_development_environment
-        from packages.contracts.p0.resource_contracts import ResourceAllocation
-        from packages.contracts.p1.development_environment import workspace_development_operation_id
-        from packages.contracts.p1.resource_protocol import (
-            DEVELOPMENT_BACKEND, ExecutorReceipt, ReserveResourcesRequest,
-            allocation_from_receipt, engineering_group_id, engineering_reservation_id, match_runner,
+        from packages.contracts.execution.resources import ResourceAllocation
+        from packages.contracts.sandboxes.development import workspace_development_operation_id
+        from packages.contracts.execution.protocol import (
+            DEVELOPMENT_BACKEND,
+            ExecutorReceipt,
+            ReserveResourcesRequest,
+            allocation_from_receipt,
+            engineering_group_id,
+            engineering_reservation_id,
+            match_runner,
         )
 
         resource, registration = self.request.resources, self.registration

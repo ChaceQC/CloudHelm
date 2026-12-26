@@ -9,8 +9,8 @@ from modules.delivery.deployment_tables import environment_bindings
 from modules.delivery.environment_secrets import validate_binding_references
 from modules.delivery.release_recipe import delivery_digest, parameter_contract_digest
 from modules.delivery.target_facts import read_target
-from packages.contracts.p1.compose_contracts import ComposeDeploymentPlan, ComposeReleaseSpec
-from packages.contracts.p1.delivery_records import DeliveryObject, EnvironmentBinding, EnvironmentConfigRevision
+from packages.contracts.deployments.records import DeliveryObject, EnvironmentBinding, EnvironmentConfigRevision
+from packages.contracts.releases.compose import ComposeDeploymentPlan, ComposeReleaseSpec
 
 
 def create_environment(context, request):

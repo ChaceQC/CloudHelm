@@ -11,10 +11,10 @@ from pathlib import Path
 
 from modules.artifacts.content_store import ArtifactStore
 from modules.workspaces.safe_paths import PrivateRoot, exists_at, read_regular, write_new_file
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p1.build_artifacts import ArtifactContent
-from packages.contracts.p1.build_records import BuildExecutionObservation, BuildRunRecord
-from packages.contracts.p1.workspace_git import content_digest
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.releases.artifacts import ArtifactContent
+from packages.contracts.releases.build_records import BuildExecutionObservation, BuildRunRecord
+from packages.contracts.workspaces.git import content_digest
 
 from .artifact_environment_docker import engine
 from .buildkit_container import build_service_image

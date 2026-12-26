@@ -22,9 +22,8 @@ from modules.projects.commands import ProjectApplication
 from modules.sync.application import SyncApplication
 from modules.sync.dispatch import dispatch_pending, stream_head
 from modules.sync.tables import dispatch_events, outbox
-from packages.contracts.p1.identity_requests import (
-    CreateProjectRequest, CreateUserRequest, DisableUserRequest, IssueSessionRequest, RenameProjectRequest,
-)
+from packages.contracts.identity.sessions import CreateUserRequest, DisableUserRequest, IssueSessionRequest
+from packages.contracts.projects.settings import CreateProjectRequest, RenameProjectRequest
 from tests.fixtures.database import database_fixture
 
 

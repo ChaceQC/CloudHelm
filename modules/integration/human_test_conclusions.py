@@ -11,11 +11,15 @@ from modules.collaboration.tables import task_inputs
 from modules.collaboration.wait_conditions import finish_wait
 from modules.integration.candidates import _ref
 from modules.integration.merge_validity import BuildEvidenceProjection
-from packages.contracts.p0.engineering_contracts import EvidenceRecord
-from packages.contracts.p1.task_facts import (
-    EnvironmentMetadata, EvidenceMetadata, HumanConclusionMetadata, MethodMetadata, RegisteredReference,
+from packages.contracts.common.references import EvidenceRecord
+from packages.contracts.integration.human_tests import HUMAN_TEST_SCHEMA
+from packages.contracts.tasks.facts import (
+    EnvironmentMetadata,
+    EvidenceMetadata,
+    HumanConclusionMetadata,
+    MethodMetadata,
+    RegisteredReference,
 )
-from packages.contracts.p2.human_tests import HUMAN_TEST_SCHEMA
 
 
 def _archive(uow, task, source_id, authorization, identity, metadata, at):

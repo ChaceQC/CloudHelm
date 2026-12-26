@@ -20,9 +20,9 @@ from modules.integration.merge_builds import is_integration_build, read_integrat
 from modules.agent_runtime.source_context import safe_context_text
 from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at, exists_at, read_regular
 from modules.workspaces.workspace_views import observe
-from packages.contracts.p1.build_records import BuildArtifactLocator
-from packages.contracts.p1.task_results import TaskCommandResult
-from packages.contracts.p1.workspace_git import MAX_FILE_BYTES, content_digest
+from packages.contracts.releases.build_records import BuildArtifactLocator
+from packages.contracts.tasks.results import TaskCommandResult
+from packages.contracts.workspaces.git import MAX_FILE_BYTES, content_digest
 
 
 def _record(runtime, operation_id, *, control_command_id=None, stop=False):

@@ -12,7 +12,7 @@ from modules.identity.actors import (
 )
 from modules.identity.errors import IdentityError
 from modules.identity.tables import audit_records
-from packages.contracts.p0.identity_contracts import Action, AuthorizationEnvelope
+from packages.contracts.identity.auth import Action, AuthorizationEnvelope
 
 
 def _actor_fields(actor: Actor) -> dict[str, object]:

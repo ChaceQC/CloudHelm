@@ -16,15 +16,21 @@ from sqlalchemy.engine import Connection
 from database.uow import require_transaction
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.tables import task_fact_sources, task_reference_records
-from packages.contracts.p0.decision_common import Contract
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.identity_contracts import AuthorizationEnvelope, parse_request
-from packages.contracts.p1.task_facts import (
-    BUILD_VERIFIED_CHECK_ID, EnvironmentMetadata, EvidenceMetadata, HumanConclusionMetadata,
-    InputSetMetadata, MethodMetadata, RegisteredReference, TaskFactSource,
+from packages.contracts.common.primitives import Contract
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.identity.auth import AuthorizationEnvelope, parse_request
+from packages.contracts.integration.verification import VerificationView
+from packages.contracts.tasks.facts import (
+    BUILD_VERIFIED_CHECK_ID,
+    EnvironmentMetadata,
+    EvidenceMetadata,
+    HumanConclusionMetadata,
+    InputSetMetadata,
+    MethodMetadata,
+    RegisteredReference,
+    TaskFactSource,
 )
-from packages.contracts.p1.task_requests import TaskDeclaration
-from packages.contracts.p2.verification import VerificationView
+from packages.contracts.tasks.requests import TaskDeclaration
 
 
 def contract_digest(value: Contract) -> str:

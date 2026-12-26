@@ -14,42 +14,80 @@ from modules.integration.product_checks import query_checks, query_release_check
 from modules.projects.deployment_requirements import read_deployment_requirements
 from modules.projects.deployment_analysis import analyses, analysis_detail, cancel_analysis, start_analysis
 from modules.projects.deployment_adoption import adopt_analysis, create_project_task
-from packages.contracts.p2.deployment_analysis import (
-    AdoptDeployment, AnalysisDetail, AnalysisList, AnalysisStarted, AnalyzeDeployment, CreateProjectTask, DeploymentAdoption,
+from packages.contracts.integration.product_checks import (
+    CheckStatus,
+    FinalCheckRequest,
+    ProductCheck,
+    ReleaseCheckRequest,
 )
-from packages.contracts.p2.product_checks import CheckStatus, FinalCheckRequest, ProductCheck, ReleaseCheckRequest
+from packages.contracts.projects.deployment_analysis import (
+    AdoptDeployment,
+    AnalysisDetail,
+    AnalysisList,
+    AnalysisStarted,
+    AnalyzeDeployment,
+    DeploymentAdoption,
+)
+from packages.contracts.tasks.requests import CreateProjectTask
 from modules.workspaces.handoff_editor import read_workspace_editor
 from modules.workspaces.queries import WorkspaceOperationView
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.build_records import BuildView
-from packages.contracts.p1.build_requests import BuildCommandResult, RequestBuildRequest
-from packages.contracts.p1.deployment_requirements import DeploymentRequirements, DeploymentRequirementsRequest
-from packages.contracts.p1.engineering_commands import ProjectTaskResult
-from packages.contracts.p1.source_requests import (
-    CreateGitCredentialRequest, FetchGitSourceRequest, GitCredentialListView, GitCredentialView,
-    GitPushConfigView, ImportGitSourceRequest, PushGitSourceRequest, SourceImportCommandResult,
-    SourceImportListView, SourceImportView, SourcePushCommandResult, SourcePushListView,
+from packages.contracts.agent.sessions import TaskAgentDiff
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.integration.candidates import (
+    FixCandidateCommandResult,
+    FixCandidateRequest,
+    FixedCandidateView,
+    RegisterVerificationEnvironmentRequest,
+    VerificationEnvironmentListView,
+    VerificationEnvironmentView,
+)
+from packages.contracts.integration.verification import (
+    AcceptVerificationRequest,
+    DependencyImpactRequest,
+    DependencyImpactResult,
+    VerificationListView,
+    VerificationSelection,
+    VerificationView,
+)
+from packages.contracts.projects.deployment_requirements import (
+    DeploymentRequirements,
+    DeploymentRequirementsRequest,
+)
+from packages.contracts.projects.sources import (
+    CreateGitCredentialRequest,
+    FetchGitSourceRequest,
+    GitCredentialListView,
+    GitCredentialView,
+    GitPushConfigView,
+    ImportGitSourceRequest,
+    PushGitSourceRequest,
+    SourceImportCommandResult,
+    SourceImportListView,
+    SourceImportView,
+    SourcePushCommandResult,
+    SourcePushListView,
     UpdateGitPushConfigRequest,
 )
-from packages.contracts.p1.workspace_records import PhysicalCandidateRecord
-from packages.contracts.p1.workspace_uploads import WorkspaceMutationUpload
-from packages.contracts.p1.workspace_requests import (
-    CreateWorkspaceRequest, MaterializeWorkspaceRequest, SubmitWorkspaceCandidateRequest,
-    WorkspaceCommandResult, WorkspaceView,
+from packages.contracts.releases.build_records import BuildView
+from packages.contracts.releases.build_requests import BuildCommandResult, RequestBuildRequest
+from packages.contracts.workflow.commands import ProjectTaskResult
+from packages.contracts.workspaces.handoffs import (
+    WorkspaceEditorRequest,
+    WorkspaceEditorView,
+    WorkspaceHandoffInputConfirmationRequest,
+    WorkspaceHandoffInputConfirmationResult,
+    WorkspaceHandoffRecord,
+    WorkspaceHandoffRequest,
+    WorkspaceHandoffResult,
 )
-from packages.contracts.p2.candidates import (
-    FixCandidateCommandResult, FixCandidateRequest, FixedCandidateView,
-    RegisterVerificationEnvironmentRequest, VerificationEnvironmentListView, VerificationEnvironmentView,
-)
-from packages.contracts.p2.task_agent import TaskAgentDiff
-from packages.contracts.p2.verification import (
-    AcceptVerificationRequest, DependencyImpactRequest, DependencyImpactResult,
-    VerificationListView, VerificationSelection, VerificationView,
-)
-from packages.contracts.p2.handoffs import (
-    WorkspaceEditorRequest, WorkspaceEditorView,
-    WorkspaceHandoffInputConfirmationRequest, WorkspaceHandoffInputConfirmationResult,
-    WorkspaceHandoffRecord, WorkspaceHandoffRequest, WorkspaceHandoffResult,
+from packages.contracts.workspaces.records import PhysicalCandidateRecord
+from packages.contracts.workspaces.requests import (
+    CreateWorkspaceRequest,
+    MaterializeWorkspaceRequest,
+    SubmitWorkspaceCandidateRequest,
+    WorkspaceCommandResult,
+    WorkspaceMutationUpload,
+    WorkspaceView,
 )
 from .auth import control_actor, get_runtime, normal_actor
 from .contracts import ApiErrorResponse

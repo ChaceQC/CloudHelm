@@ -29,22 +29,28 @@ from modules.tool_gateway.web_tools import WebToolGateway
 from modules.workspaces.safe_paths import WorkspaceFileError
 from modules.workspaces.tables import current_workspaces as workspaces
 from pydantic_ai.tools import DeferredToolResults
-from packages.contracts.p0.core_contracts import TurnResult
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p2.runtime import ReadonlyRuntimeInput, RuntimeStartRequest
-from packages.contracts.p2.task_agent import AgentRunEventPayload
-from packages.contracts.p2.tool_protocol import (
+from packages.contracts.agent.review_agent import REVIEW_TOOL_SCHEMAS
+from packages.contracts.agent.runtime import ReadonlyRuntimeInput, RuntimeStartRequest
+from packages.contracts.agent.sessions import AgentRunEventPayload
+from packages.contracts.agent.tool_protocol import (
     DEPLOYMENT_TOOL_PROTOCOL_REVISION,
-    NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION, OPERATOR_TOOL_PROTOCOL_REVISION,
-    NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_REVIEW_TOOL_PROTOCOL_REVISION,
+    NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION,
+    NAMED_FULL_TOOL_PROTOCOL_REVISION,
+    NAMED_REVIEW_TOOL_PROTOCOL_REVISION,
+    OPERATOR_TOOL_PROTOCOL_REVISION,
 )
-from packages.contracts.p2.workspace_tools import CODE_TOOL_SCHEMAS, WORKSPACE_TOOL_SCHEMAS
-from packages.contracts.p2.workspace_edits import WORKSPACE_EDIT_SCHEMAS
-from packages.contracts.p2.workspace_environment import WORKSPACE_ENVIRONMENT_SCHEMAS, WORKSPACE_ENVIRONMENT_WRITES
-from packages.contracts.p2.workspace_builds import WORKSPACE_BUILD_SCHEMAS, WORKSPACE_BUILD_WRITES
-from packages.contracts.p2.workspace_sandbox import WORKSPACE_INSPECT_SCHEMAS, WORKSPACE_SANDBOX_SCHEMAS
-from packages.contracts.p2.verification_agent import VERIFICATION_TOOL_SCHEMAS
-from packages.contracts.p2.review_agent import REVIEW_TOOL_SCHEMAS
+from packages.contracts.agent.turns import TurnResult
+from packages.contracts.agent.verification_agent import VERIFICATION_TOOL_SCHEMAS
+from packages.contracts.agent.workspace_edits import WORKSPACE_EDIT_SCHEMAS
+from packages.contracts.agent.workspace_ops import (
+    WORKSPACE_BUILD_SCHEMAS,
+    WORKSPACE_BUILD_WRITES,
+    WORKSPACE_ENVIRONMENT_SCHEMAS,
+    WORKSPACE_ENVIRONMENT_WRITES,
+)
+from packages.contracts.agent.workspace_sandbox import WORKSPACE_INSPECT_SCHEMAS, WORKSPACE_SANDBOX_SCHEMAS
+from packages.contracts.agent.workspace_tools import CODE_TOOL_SCHEMAS, WORKSPACE_TOOL_SCHEMAS
+from packages.contracts.common.references import EngineeringRef
 from .admission import RuntimeAdmission, current_run
 from .billing import RuntimeBilling
 from .compaction import HISTORY_HARD_LIMIT_BYTES, compact_history_if_needed
@@ -654,7 +660,7 @@ class AgentRuntimeApplication:
                 except (TaskBoundaryError, IdentityError):
                     candidate_state_restored = False
             if candidate_state_restored and authorized:
-                from packages.contracts.p1.task_internal import TaskChangedEvent
+                from packages.contracts.tasks.results import TaskChangedEvent
 
                 envelope = get_by_id(uow.connection, stored["source_command_id"]).envelope
                 task_ctx = TaskCommandContext(uow, actor, task, authorization, envelope)

@@ -25,11 +25,11 @@ from modules.projects.tables import projects
 from modules.sync.events import append_event
 from modules.workspaces.git_objects import GitObjectStore
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p1.engineering_commands import ProjectTaskResult
-from packages.contracts.p1.project_descriptor import DESCRIPTOR_FILENAME, ProjectDescriptor
-from packages.contracts.p1.source_requests import normalize_target_branch
-from packages.contracts.p2.deployment_analysis import AdoptDeployment, DeploymentAdoption
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.projects.deployment_analysis import AdoptDeployment, DeploymentAdoption
+from packages.contracts.projects.descriptor import DESCRIPTOR_FILENAME, ProjectDescriptor
+from packages.contracts.projects.sources import normalize_target_branch
+from packages.contracts.workflow.commands import ProjectTaskResult
 
 
 class _AdoptionCommand(Contract):

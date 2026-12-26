@@ -3,8 +3,8 @@
 from fastapi import APIRouter, Depends, Request
 
 from modules.operations.repair import quick_start_repair, read_repair, read_repair_source, request_repair
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.repair import IncidentRepair, QuickRepairRequest, RepairSource, RequestRepair
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.operations.repair import IncidentRepair, QuickRepairRequest, RepairSource, RequestRepair
 from .auth import get_runtime
 from .requests import strict_body
 from .routes_resources import ControlActor, IdempotencyKey, NormalActor

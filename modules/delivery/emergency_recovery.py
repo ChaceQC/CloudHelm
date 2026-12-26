@@ -11,9 +11,9 @@ from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.audit import record_restored_authorization
 from modules.identity.authorization import authorize_current
 from modules.identity.tables import audit_records
-from packages.contracts.p0.identity_contracts import CommandIntent, request_digest
-from packages.contracts.p1.delivery_requests import DeliveryCommandBody
-from packages.contracts.p1.emergency_management import ApproveEmergencyHandback
+from packages.contracts.deployments.requests import DeliveryCommandBody
+from packages.contracts.identity.auth import CommandIntent, request_digest
+from packages.contracts.maintenance.emergency import ApproveEmergencyHandback
 
 
 def restore_handback_approval(uow, record):

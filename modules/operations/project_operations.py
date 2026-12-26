@@ -50,8 +50,8 @@ from modules.operations.project_operation_support import (
     fetch_task_titles,
     to_utc,
 )
-from packages.contracts.p0.identity_contracts import ResourceScope
-from packages.contracts.p1.project_operations import (
+from packages.contracts.identity.auth import ResourceScope
+from packages.contracts.queries.project_operations import (
     ProjectOperationDetailView,
     ProjectOperationKind,
     ProjectOperationListView,

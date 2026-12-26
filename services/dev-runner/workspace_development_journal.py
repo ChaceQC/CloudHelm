@@ -16,13 +16,17 @@ import rfc8785
 from modules.workspaces.safe_paths import (
     PrivateRoot, WorkspaceFileError, exists_at, read_regular,
 )
-from packages.contracts.p1.development_environment import (
-    DisposeWorkspaceDevelopmentEnvironment, PrepareWorkspaceDevelopmentEnvironment,
-    ResetWorkspaceDevelopmentData, ResumeWorkspaceDevelopmentEnvironment,
-    SuspendWorkspaceDevelopmentEnvironment, WorkspaceDevelopmentEnvironmentObservation,
-    WorkspaceDevelopmentEnvironmentOperationIntent, workspace_development_operation_digest,
+from packages.contracts.sandboxes.development import (
+    DisposeWorkspaceDevelopmentEnvironment,
+    PrepareWorkspaceDevelopmentEnvironment,
+    ResetWorkspaceDevelopmentData,
+    ResumeWorkspaceDevelopmentEnvironment,
+    SuspendWorkspaceDevelopmentEnvironment,
+    WorkspaceDevelopmentEnvironmentObservation,
+    WorkspaceDevelopmentEnvironmentOperationIntent,
+    workspace_development_operation_digest,
 )
-from packages.contracts.p1.workspace_git import content_digest
+from packages.contracts.workspaces.git import content_digest
 
 from .toolchain import ProbeFailure
 

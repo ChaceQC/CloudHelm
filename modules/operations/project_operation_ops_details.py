@@ -10,8 +10,8 @@ from modules.operations.backups import _backup_view, _restore_view
 from modules.operations.project_operation_support import clean_text, latest_utc, operation_fields, to_utc
 from modules.operations.restart_tables import incident_restarts
 from modules.operations.tables import incidents
-from packages.contracts.p1.project_operations import ProjectOperationDetailView, ProjectOperationSummary
-from packages.contracts.p1.restart import RestartOperation
+from packages.contracts.maintenance.restart import RestartOperation
+from packages.contracts.queries.project_operations import ProjectOperationDetailView, ProjectOperationSummary
 
 
 def detail_deployment(db, operation) -> ProjectOperationDetailView:

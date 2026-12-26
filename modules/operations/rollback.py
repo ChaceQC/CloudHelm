@@ -39,14 +39,14 @@ from modules.delivery.target_facts import fresh_target, target_reconciliation_pe
 from modules.operations.backup_tables import environment_backups
 from modules.operations.restart_tables import restart_unconfirmed
 from modules.sync.events import append_event
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.backups import CreateRollbackPlanRequest, RollbackPlanResult
-from packages.contracts.p1.delivery_records import DeploymentPlan
-from packages.contracts.p1.delivery_requests import (
+from packages.contracts.deployments.records import DeploymentPlan
+from packages.contracts.deployments.requests import (
     CreateDeploymentPlanRequest,
     DeliveryCommandBody,
     DeliveryCommandResult,
 )
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.maintenance.backups import CreateRollbackPlanRequest, RollbackPlanResult
 
 _ROLLBACK_SCHEMA = "p4-rollback-plan-r1"
 

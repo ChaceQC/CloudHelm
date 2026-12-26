@@ -10,9 +10,9 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.records import contract_digest
 from modules.projects.deployment_tables import deployment_analyses
 from modules.sync.events import append_event
-from packages.contracts.p0.core_contracts import TurnResult
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p2.task_agent import AgentRunEventPayload
+from packages.contracts.agent.sessions import AgentRunEventPayload
+from packages.contracts.agent.turns import TurnResult
+from packages.contracts.common.references import EngineeringRef
 from .admission import RunDisqualified, check_readonly_budget, current_run
 from .operations import _digest
 from .tables import agent_histories, agent_model_requests, agent_runs, agent_sessions

@@ -21,7 +21,7 @@ from uuid import uuid4
 
 from modules.artifacts.errors import ArtifactContentError
 from modules.execution.docker_endpoint import socket_path, use_socket
-from packages.contracts.p1.runner_contracts import CapabilityEvidence
+from packages.contracts.nodes.runner_capabilities import CapabilityEvidence
 
 from .artifact_environment_docker import engine
 from .build_logs import retain_build_output

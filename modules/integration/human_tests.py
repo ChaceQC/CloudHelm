@@ -30,12 +30,17 @@ from modules.integration.merge_validity import (
 )
 from modules.integration.validity import selected_verification
 from modules.projects.tables import projects
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, Principal, request_digest
-from packages.contracts.p1.task_facts import BUILD_VERIFIED_CHECK_ID, HumanPolicyMetadata
-from packages.contracts.p2.human_tests import (
-    HUMAN_TEST_IDLE_DURATION, HUMAN_TEST_IDLE_GRACE, HUMAN_TEST_INITIAL_DURATION, HUMAN_TEST_MAX_DURATION,
-    HUMAN_TEST_SCHEMA, HumanTestCommandResult, HumanTestSession,
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, Principal, request_digest
+from packages.contracts.integration.human_tests import (
+    HUMAN_TEST_IDLE_DURATION,
+    HUMAN_TEST_IDLE_GRACE,
+    HUMAN_TEST_INITIAL_DURATION,
+    HUMAN_TEST_MAX_DURATION,
+    HUMAN_TEST_SCHEMA,
+    HumanTestCommandResult,
+    HumanTestSession,
 )
+from packages.contracts.tasks.facts import BUILD_VERIFIED_CHECK_ID, HumanPolicyMetadata
 
 
 def _command(uow, actor, resource, action, request, key, suffix):

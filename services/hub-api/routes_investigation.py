@@ -3,9 +3,12 @@
 from fastapi import APIRouter, Depends, Request
 
 from modules.operations.investigation import investigation_view, start_investigation
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.investigation import InvestigationRequest, InvestigationStarted
-from packages.contracts.p2.investigation import InvestigationView
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.operations.investigation import (
+    InvestigationRequest,
+    InvestigationStarted,
+    InvestigationView,
+)
 from .auth import get_runtime
 from .requests import strict_body
 from .routes_resources import ControlActor, IdempotencyKey, NormalActor

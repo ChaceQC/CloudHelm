@@ -16,9 +16,13 @@ from modules.sandboxes.preview_profiles import describe_preview_profile
 from modules.sync.tables import event_log
 from modules.workflow.tables import autopilot_jobs
 from modules.workspaces.tables import workspaces
-from packages.contracts.p2.human_tests import HumanTestConclusionRequest, HumanTestFeedback, StartHumanTestRequest
-from packages.contracts.p2.merge_queue import MergeQueueEntry
-from packages.contracts.p2.verification import VerificationReport
+from packages.contracts.integration.human_tests import (
+    HumanTestConclusionRequest,
+    HumanTestFeedback,
+    StartHumanTestRequest,
+)
+from packages.contracts.integration.merge_queue import MergeQueueEntry
+from packages.contracts.integration.verification import VerificationReport
 from tests.integration.collaboration import autopilot_development as development_check
 from tests.integration.collaboration.autopilot_development import LOCATION, PAGE, _submit, _wait, _worker
 from tests.fixtures.samples.__main__ import git

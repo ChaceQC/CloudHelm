@@ -20,11 +20,14 @@ from modules.projects.commands import ProjectApplication
 from modules.projects.deployment_adoption import create_project_task
 from modules.workflow.autopilot import AutopilotRuntime, run_autopilot_job
 from modules.workflow.tables import autopilot_jobs
-from packages.contracts.p1.projects import ProjectAutomationSettings, UpdateProjectAutomationRequest
-from packages.contracts.p1.task_requests import CancelTaskRequest, PauseTaskRequest, ResumeTaskRequest
-from packages.contracts.p2.handoffs import WorkspaceHandoffInputConfirmationRequest, WorkspaceHandoffRequest
-from packages.contracts.p2.model_configs import DeleteModelConfigRequest
-from packages.contracts.p2.task_agent import StartTaskAgentRequest
+from packages.contracts.agent.model_configs import DeleteModelConfigRequest
+from packages.contracts.agent.sessions import StartTaskAgentRequest
+from packages.contracts.projects.settings import ProjectAutomationSettings, UpdateProjectAutomationRequest
+from packages.contracts.tasks.requests import CancelTaskRequest, PauseTaskRequest, ResumeTaskRequest
+from packages.contracts.workspaces.handoffs import (
+    WorkspaceHandoffInputConfirmationRequest,
+    WorkspaceHandoffRequest,
+)
 from tests.fixtures.task_project import PROJECT, task_project
 from tests.fixtures.hub import guard, isolated_hub, services
 from tests.fixtures.workspace import edit, engineering, status, workspace_guard

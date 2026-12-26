@@ -3,7 +3,7 @@
 from modules.workspaces.safe_paths import (
     PrivateRoot, WorkspaceFileError, directory_at, exists_at, read_regular, write_new_file,
 )
-from packages.contracts.p1.workspace_git import MAX_FILE_BYTES, content_digest
+from packages.contracts.workspaces.git import MAX_FILE_BYTES, content_digest
 
 
 def stage_mutation_content(registry, content: bytes) -> str:

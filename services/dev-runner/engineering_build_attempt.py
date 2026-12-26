@@ -10,13 +10,17 @@ from uuid import uuid4
 from pydantic import model_validator
 
 from modules.workspaces.safe_paths import exists_at, read_regular, write_new_file
-from packages.contracts.p0.decision_common import Contract, Digest, Identifier
-from packages.contracts.p0.engineering_contracts import UtcTimestamp
-from packages.contracts.p0.resource_contracts import AllocationIdentity
-from packages.contracts.p1.build_records import BuildExecutionObservation, BuildRunRecord
-from packages.contracts.p1.resource_protocol import (
-    DEVELOPMENT_BACKEND, ExecutorReceipt, engineering_group_id, engineering_reservation_id, match_runner,
+from packages.contracts.common.primitives import Contract, Digest, Identifier
+from packages.contracts.common.references import UtcTimestamp
+from packages.contracts.execution.protocol import (
+    DEVELOPMENT_BACKEND,
+    ExecutorReceipt,
+    engineering_group_id,
+    engineering_reservation_id,
+    match_runner,
 )
+from packages.contracts.execution.resources import AllocationIdentity
+from packages.contracts.releases.build_records import BuildExecutionObservation, BuildRunRecord
 
 from .toolchain import ProbeFailure
 

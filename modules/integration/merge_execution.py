@@ -32,9 +32,9 @@ from modules.sync.tables import event_log
 from modules.workspaces.candidate_view import retain_candidate_manifest
 from modules.workspaces.git_objects import GitTreeEntry, read_commit_entries, read_commit_files
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p1.workspace_git import CandidateSnapshot, MAX_SOURCE_BYTES, content_digest
-from packages.contracts.p2.merge_queue import IntegrationAttempt
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.integration.merge_queue import IntegrationAttempt
+from packages.contracts.workspaces.git import CandidateSnapshot, MAX_SOURCE_BYTES, content_digest
 
 
 _CLOSE_APPLY_ON = {

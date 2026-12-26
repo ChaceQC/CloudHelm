@@ -15,15 +15,20 @@ from modules.sandboxes.development_queries import (
 from modules.sandboxes.development_tables import workspace_development_environments as environments
 from modules.workspaces.operations import read_workspace_row
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p0.core_contracts import AcceptedReceipt
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p1.workspace_development_requests import (
-    DisposeWorkspaceDevelopmentRequest, PrepareWorkspaceDevelopmentRequest,
-    ResumeWorkspaceDevelopmentRequest, SuspendWorkspaceDevelopmentRequest,
-    WorkspaceDevelopmentCommandResult,
+from packages.contracts.agent.turns import AcceptedReceipt
+from packages.contracts.agent.workspace_ops import (
+    WorkspaceControlEnvironment,
+    WorkspaceEnvironmentLogs,
+    WorkspaceEnvironmentStatus,
+    WorkspacePrepareEnvironment,
 )
-from packages.contracts.p2.workspace_environment import (
-    WorkspaceControlEnvironment, WorkspaceEnvironmentLogs, WorkspaceEnvironmentStatus, WorkspacePrepareEnvironment,
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.sandboxes.development_requests import (
+    DisposeWorkspaceDevelopmentRequest,
+    PrepareWorkspaceDevelopmentRequest,
+    ResumeWorkspaceDevelopmentRequest,
+    SuspendWorkspaceDevelopmentRequest,
+    WorkspaceDevelopmentCommandResult,
 )
 from .admission import RunDisqualified, current_run
 from .operations import _digest, _identity

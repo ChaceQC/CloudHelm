@@ -4,7 +4,7 @@ import json
 import socket
 
 from modules.platform_paths import resource_control_socket
-from packages.contracts.p1.resource_protocol import ExecutorReceipt
+from packages.contracts.execution.protocol import ExecutorReceipt
 
 SOCKET = resource_control_socket()
 MAX_MESSAGE = 65536

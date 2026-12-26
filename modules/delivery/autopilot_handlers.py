@@ -29,11 +29,11 @@ from modules.projects.deliveries import delivery_targets
 from modules.projects.tables import project_deliveries, projects
 from modules.sync.tables import event_log
 from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome, register_autopilot_handler
-from packages.contracts.p1.delivery_records import EnvironmentBinding
-from packages.contracts.p1.delivery_requests import CreateDeploymentReworkRequest
-from packages.contracts.p1.deployment_prepare import PrepareDeploymentRequest
-from packages.contracts.p2.merge_queue import MergeQueueEntry
-from packages.contracts.p2.product_checks import ReleaseCheckRequest
+from packages.contracts.deployments.prepare import PrepareDeploymentRequest
+from packages.contracts.deployments.records import EnvironmentBinding
+from packages.contracts.deployments.requests import CreateDeploymentReworkRequest
+from packages.contracts.integration.merge_queue import MergeQueueEntry
+from packages.contracts.integration.product_checks import ReleaseCheckRequest
 
 
 def _short_hash(value: str) -> str:

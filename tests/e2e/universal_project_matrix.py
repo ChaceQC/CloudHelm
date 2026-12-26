@@ -137,46 +137,47 @@ from modules.sandboxes.preview_environment_tables import preview_environment_int
 from modules.sandboxes.preview_environments import PreviewEnvironmentApplication, PreviewInstallation
 from modules.sandboxes.preview_profiles import resolve_preview_profile
 from modules.sandboxes.preview_timing import PreviewClock
-from packages.contracts.p0.engineering_contracts import EngineeringRef, EvidenceRecord, InputSet, input_set_digest
-from packages.contracts.p0.permit_contracts import (
+from packages.contracts.agent.workspace_sandbox import WorkspaceRunLint, WorkspaceRunTest
+from packages.contracts.common.references import EngineeringRef, EvidenceRecord, InputSet, input_set_digest
+from packages.contracts.deployments.permits import (
     ONLINE_RATE_MARGIN_PPM,
     ONLINE_READ_ERROR_US,
     ONLINE_SAMPLE_ERROR_US,
     TimeMapping,
 )
-from packages.contracts.p0.preview_contracts import (
-    EVIDENCE_GROUPS,
-    PreviewClientRoute,
-    PreviewEvidence,
-    PreviewProxyIdentity,
-)
-from packages.contracts.p0.resource_contracts import AllocationIdentity, ResourceVector
-from packages.contracts.p1.build_records import (
-    BuildArtifactRecord,
-    BuildExecutionArtifact,
-    BuildExecutionObservation,
-    build_artifact_record,
-)
-from packages.contracts.p1.build_requests import BuildDefinition, BuildFileInput, RequestBuildRequest
-from packages.contracts.p1.compose_contracts import COMPOSE_CONTRACT
-from packages.contracts.p1.delivery_records import (
+from packages.contracts.deployments.readiness import DeploymentCheck
+from packages.contracts.deployments.records import (
     COMPOSE_ARCHIVE_VARIANTS,
     EnvironmentState,
     ReleaseManifest,
     TargetObservation,
     TargetRegistration,
 )
-from packages.contracts.p1.delivery_requests import CreateEnvironmentRequest
-from packages.contracts.p1.deployment_readiness import DeploymentCheck
-from packages.contracts.p1.development_storage import (
+from packages.contracts.deployments.requests import CreateEnvironmentRequest
+from packages.contracts.execution.resources import AllocationIdentity, ResourceVector
+from packages.contracts.execution.storage import (
     DevelopmentStorageRef,
     DevelopmentStorageRegistration,
     DevelopmentStorageSnapshot,
 )
-from packages.contracts.p1.evidence import EvidenceLine, LOG_INTERVAL, ServiceSample, log_end
-from packages.contracts.p1.identity_requests import CreateProjectApiRequest
-from packages.contracts.p1.migration_chain import MigrationRevision
-from packages.contracts.p1.project_descriptor import (
+from packages.contracts.integration.candidates import FixCandidateRequest
+from packages.contracts.integration.merge_queue import (
+    AdvanceMergeRequest,
+    EnqueueMergeRequest,
+    MergeQueueEntry,
+    ReviewMergeRequest,
+)
+from packages.contracts.integration.verification import FinalizeVerificationRequest, VerificationPhaseRequest
+from packages.contracts.maintenance.restart import RestartRequest
+from packages.contracts.nodes.remote_channel import (
+    RemoteHello,
+    RemoteObservationRequest,
+    RemotePermitRequest,
+    RemotePoll,
+    RemoteStepResult,
+)
+from packages.contracts.operations.evidence import EvidenceLine, LOG_INTERVAL, ServiceSample, log_end
+from packages.contracts.projects.descriptor import (
     ProjectAcceptanceConfig,
     ProjectDescriptor,
     ProjectHttpCheck,
@@ -187,40 +188,42 @@ from packages.contracts.p1.project_descriptor import (
     ProjectServiceHealthcheck,
     ProjectServiceSpec,
 )
-from packages.contracts.p1.remote_delivery import (
-    RemoteHello,
-    RemoteObservationRequest,
-    RemotePermitRequest,
-    RemotePoll,
-    RemoteStepResult,
+from packages.contracts.projects.settings import CreateProjectApiRequest
+from packages.contracts.projects.sources import ImportGitSourceRequest
+from packages.contracts.releases.build_records import (
+    BuildArtifactRecord,
+    BuildExecutionArtifact,
+    BuildExecutionObservation,
+    build_artifact_record,
 )
-from packages.contracts.p1.restart import RestartRequest
-from packages.contracts.p1.source_requests import ImportGitSourceRequest
-from packages.contracts.p1.task_facts import EnvironmentMetadata, EvidenceMetadata, MethodMetadata, TaskFactSource
-from packages.contracts.p1.workspace_candidates import workspace_runtime_scope_id
-from packages.contracts.p1.workspace_development_requests import (
+from packages.contracts.releases.build_requests import BuildDefinition, BuildFileInput, RequestBuildRequest
+from packages.contracts.releases.compose import COMPOSE_CONTRACT
+from packages.contracts.releases.migrations import MigrationRevision
+from packages.contracts.sandboxes.development_requests import (
     DisposeWorkspaceDevelopmentRequest,
     PrepareWorkspaceDevelopmentRequest,
 )
-from packages.contracts.p1.workspace_git import WorkspaceFile, content_digest
-from packages.contracts.p1.workspace_requests import (
+from packages.contracts.sandboxes.preview_policy import (
+    EVIDENCE_GROUPS,
+    PreviewClientRoute,
+    PreviewEvidence,
+    PreviewProxyIdentity,
+)
+from packages.contracts.sandboxes.previews import (
+    PreviewAccessRequest,
+    PreviewEnvironmentRecord,
+    StartCandidatePreviewRequest,
+)
+from packages.contracts.tasks.facts import EnvironmentMetadata, EvidenceMetadata, MethodMetadata, TaskFactSource
+from packages.contracts.tasks.requests import CreateProjectTask
+from packages.contracts.workspaces.candidates import workspace_runtime_scope_id
+from packages.contracts.workspaces.git import WorkspaceFile, content_digest
+from packages.contracts.workspaces.requests import (
     CreateWorkspaceRequest,
     MaterializeWorkspaceRequest,
     MutateWorkspaceFileRequest,
     SubmitWorkspaceCandidateRequest,
 )
-from packages.contracts.p2.candidates import FixCandidateRequest
-from packages.contracts.p2.deployment_analysis import CreateProjectTask
-from packages.contracts.p2.merge_queue import (
-    AdvanceMergeRequest,
-    EnqueueMergeRequest,
-    MergeQueueEntry,
-    ReviewMergeRequest,
-)
-from packages.contracts.p2.preview_environments import StartCandidatePreviewRequest
-from packages.contracts.p2.previews import PreviewAccessRequest, PreviewEnvironmentRecord
-from packages.contracts.p2.verification import FinalizeVerificationRequest, VerificationPhaseRequest
-from packages.contracts.p2.workspace_sandbox import WorkspaceRunLint, WorkspaceRunTest
 from tests.fixtures.hub import ROOT, guard, isolated_hub, services
 
 _ENG_REGISTRY_MOD = import_module("services.dev-runner.engineering_registry")

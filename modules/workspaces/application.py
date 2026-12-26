@@ -12,8 +12,11 @@ from modules.workspaces.queries import (
 from modules.workspaces.receipts import (
     register_workspace_receipt_in_uow, verify_candidate, verify_materialization, verify_mutation,
 )
-from packages.contracts.p1.workspace_requests import (
-    CreateWorkspaceRequest, MaterializeWorkspaceRequest, MutateWorkspaceFileRequest, SubmitWorkspaceCandidateRequest,
+from packages.contracts.workspaces.requests import (
+    CreateWorkspaceRequest,
+    MaterializeWorkspaceRequest,
+    MutateWorkspaceFileRequest,
+    SubmitWorkspaceCandidateRequest,
     WorkspaceRequest,
 )
 

@@ -28,13 +28,18 @@ from modules.sync.snapshot import task_views
 from modules.sync.tables import event_log
 from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.workspaces.tables import current_workspaces as workspaces
-from packages.contracts.p1.delivery_records import EnvironmentBinding, ReleaseManifest
-from packages.contracts.p1.inbox import (
-    InboxConfigNeeded, InboxHumanTest, InboxIncidentAction, InboxPendingApproval,
-    InboxPipelineItem, InboxTaskAttention, ProjectInbox,
+from packages.contracts.deployments.records import EnvironmentBinding, ReleaseManifest
+from packages.contracts.operations.incidents import Incident
+from packages.contracts.operations.investigation import DiagnosisReport
+from packages.contracts.queries.inbox import (
+    InboxConfigNeeded,
+    InboxHumanTest,
+    InboxIncidentAction,
+    InboxPendingApproval,
+    InboxPipelineItem,
+    InboxTaskAttention,
+    ProjectInbox,
 )
-from packages.contracts.p1.incidents import Incident
-from packages.contracts.p1.investigation import DiagnosisReport
 
 _RUNNING_STAGE_META: dict[str, tuple[int, str]] = {
     "starting": (1, "正在初始化任务与工作区"),

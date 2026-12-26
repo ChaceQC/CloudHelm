@@ -16,7 +16,7 @@ from modules.integration.merge_validity import (
 )
 from modules.integration.validity import selected_verification
 from modules.sync.events import append_event
-from packages.contracts.p2.human_tests import HUMAN_TEST_SCHEMA, HumanTestSession
+from packages.contracts.integration.human_tests import HUMAN_TEST_SCHEMA, HumanTestSession
 
 
 def now_utc(connection):

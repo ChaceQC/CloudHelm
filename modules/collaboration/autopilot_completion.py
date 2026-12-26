@@ -29,10 +29,10 @@ from modules.integration.rework_sources import human_rework_composition
 from modules.integration.validity import selected_verification
 from modules.integration.verification import VerificationApplication
 from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome
-from packages.contracts.p0.task_control_contracts import _human_gate_problem
-from packages.contracts.p1.task_requests import AcceptWorkItemResultRequest, CompleteTaskRequest
-from packages.contracts.p2.merge_queue import AdvanceMergeRequest, MergeQueueEntry
-from packages.contracts.p2.verification import AcceptVerificationRequest
+from packages.contracts.integration.merge_queue import AdvanceMergeRequest, MergeQueueEntry
+from packages.contracts.integration.verification import AcceptVerificationRequest
+from packages.contracts.tasks.control import _human_gate_problem
+from packages.contracts.tasks.requests import AcceptWorkItemResultRequest, CompleteTaskRequest
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 

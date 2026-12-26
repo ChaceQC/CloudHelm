@@ -53,9 +53,8 @@ from modules.delivery.compose_fields import (
     safe_container_path,
     validate_parameter_value,
 )
-from packages.contracts.p1.compose_contracts import (
+from packages.contracts.releases.compose import (
     COMPOSE_CONTRACT,
-    PARSER_REVISION,
     ComposeConfigObject,
     ComposeDeploymentPlan,
     ComposeEnvConfigFileMount,
@@ -71,6 +70,7 @@ from packages.contracts.p1.compose_contracts import (
     ComposeService,
     ComposeVolume,
     ComposeVolumeMount,
+    PARSER_REVISION,
 )
 
 

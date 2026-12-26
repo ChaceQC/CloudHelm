@@ -64,25 +64,26 @@ from modules.workspaces.file_operations import WorkspaceFileService
 from modules.workspaces.git_url_import import ExternalGitSourceImporter
 from modules.workspaces.operations import pending_workspace_operations
 from modules.workspaces.tables import workspaces
-from packages.contracts.p0.resource_contracts import AllocationIdentity
-from packages.contracts.p1.build_artifacts import ArtifactLimits, MAX_ARCHIVE_BYTES
-from packages.contracts.p1.build_requests import RequestBuildRequest
-from packages.contracts.p1.deployment_requirements import DeploymentRequirementsRequest
-from packages.contracts.p1.development_storage import DevelopmentStorageRef
-from packages.contracts.p1.identity_requests import CreateProjectApiRequest
-from packages.contracts.p1.project_descriptor import ProjectDescriptor
-from packages.contracts.p1.source_requests import FetchGitSourceRequest, ImportGitSourceRequest
-from packages.contracts.p1.workspace_candidates import workspace_runtime_scope_id
-from packages.contracts.p1.workspace_development_requests import (
+from packages.contracts.agent.model_configs import UpsertModelConfigRequest
+from packages.contracts.agent.sessions import StartTaskAgentRequest
+from packages.contracts.agent.workspace_sandbox import SandboxExec, WorkspaceRunLint, WorkspaceRunTest
+from packages.contracts.agent.workspace_tools import CodeRepoMap
+from packages.contracts.execution.resources import AllocationIdentity
+from packages.contracts.execution.storage import DevelopmentStorageRef
+from packages.contracts.projects.deployment_analysis import AnalyzeDeployment
+from packages.contracts.projects.deployment_requirements import DeploymentRequirementsRequest
+from packages.contracts.projects.descriptor import ProjectDescriptor
+from packages.contracts.projects.settings import CreateProjectApiRequest
+from packages.contracts.projects.sources import FetchGitSourceRequest, ImportGitSourceRequest
+from packages.contracts.releases.artifacts import ArtifactLimits, MAX_ARCHIVE_BYTES
+from packages.contracts.releases.build_requests import RequestBuildRequest
+from packages.contracts.sandboxes.development_requests import (
     DisposeWorkspaceDevelopmentRequest,
     PrepareWorkspaceDevelopmentRequest,
 )
-from packages.contracts.p1.workspace_git import content_digest
-from packages.contracts.p2.deployment_analysis import AnalyzeDeployment, CreateProjectTask
-from packages.contracts.p2.model_configs import UpsertModelConfigRequest
-from packages.contracts.p2.task_agent import StartTaskAgentRequest
-from packages.contracts.p2.workspace_sandbox import SandboxExec, WorkspaceRunLint, WorkspaceRunTest
-from packages.contracts.p2.workspace_tools import CodeRepoMap
+from packages.contracts.tasks.requests import CreateProjectTask
+from packages.contracts.workspaces.candidates import workspace_runtime_scope_id
+from packages.contracts.workspaces.git import content_digest
 from tests.fixtures.hub import guard, isolated_hub, services
 from tests.fixtures.agent_mock import _sse_tool_call
 

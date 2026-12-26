@@ -68,22 +68,27 @@ from modules.sandboxes.preview_environments import PreviewEnvironmentApplication
 from modules.sandboxes.preview_profiles import describe_preview_profile, resolve_preview_profile
 from modules.sandboxes.preview_timing import PreviewClock
 from modules.workspaces.workflows import register_workspace_workflows
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.preview_contracts import PreviewClientRoute, PreviewProxyIdentity
-from packages.contracts.p1.build_records import (
-    BuildArtifactRecord, BuildExecutionArtifact, BuildExecutionObservation,
+from packages.contracts.agent.model_configs import UpsertModelConfigRequest
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.integration.candidates import FixCandidateRequest
+from packages.contracts.integration.human_tests import HumanTestSession
+from packages.contracts.integration.verification import FinalizeVerificationRequest, VerificationPhase
+from packages.contracts.projects.descriptor import (
+    ProjectDescriptor,
+    ProjectMigrationConfig,
+    ProjectPreviewConfig,
+    ProjectPreviewEntry,
 )
-from packages.contracts.p1.identity_requests import CreateProjectApiRequest
-from packages.contracts.p1.project_descriptor import (
-    ProjectDescriptor, ProjectMigrationConfig, ProjectPreviewConfig, ProjectPreviewEntry,
+from packages.contracts.projects.settings import CreateProjectApiRequest
+from packages.contracts.projects.sources import ImportGitSourceRequest
+from packages.contracts.releases.build_records import (
+    BuildArtifactRecord,
+    BuildExecutionArtifact,
+    BuildExecutionObservation,
 )
-from packages.contracts.p1.source_requests import ImportGitSourceRequest
-from packages.contracts.p1.task_facts import EnvironmentMetadata, MethodMetadata, TaskFactSource
-from packages.contracts.p2.candidates import FixCandidateRequest
-from packages.contracts.p2.human_tests import HumanTestSession
-from packages.contracts.p2.model_configs import UpsertModelConfigRequest
-from packages.contracts.p2.previews import PreviewEnvironmentRecord, PreviewUpstream
-from packages.contracts.p2.verification import FinalizeVerificationRequest, VerificationPhase
+from packages.contracts.sandboxes.preview_policy import PreviewClientRoute, PreviewProxyIdentity
+from packages.contracts.sandboxes.previews import PreviewEnvironmentRecord, PreviewUpstream
+from packages.contracts.tasks.facts import EnvironmentMetadata, MethodMetadata, TaskFactSource
 from tests.fixtures.hub import ROOT, guard, isolated_hub, services
 from tests.fixtures.workspace import TemporaryRegistry, runtime as eng_runtime_module
 

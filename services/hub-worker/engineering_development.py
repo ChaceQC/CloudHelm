@@ -17,12 +17,10 @@ from modules.sandboxes.development_tables import (
 )
 from modules.sandboxes.development_queries import WorkspaceDevelopmentError
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p1.development_environment import (
-    WorkspaceDevelopmentEnvironmentObservation,
-)
-from packages.contracts.p1.development_storage import DevelopmentStorageRef
-from packages.contracts.p1.workspace_candidates import RegisteredWorkspaceReader
-from packages.contracts.p1.workspace_git import WorkspaceBinding
+from packages.contracts.execution.storage import DevelopmentStorageRef
+from packages.contracts.sandboxes.development import WorkspaceDevelopmentEnvironmentObservation
+from packages.contracts.workspaces.candidates import RegisteredWorkspaceReader
+from packages.contracts.workspaces.git import WorkspaceBinding
 
 
 _QUERY_NOT_FOUND = "workspace_development_operation_not_found"

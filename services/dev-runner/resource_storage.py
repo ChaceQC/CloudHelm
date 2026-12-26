@@ -2,10 +2,8 @@
 
 import os
 
-from packages.contracts.p0.resource_contracts import ResourceAllocation
-from packages.contracts.p1.resource_protocol import (
-    STORAGE_BACKEND, allocation_from_receipt, canonical_digest,
-)
+from packages.contracts.execution.protocol import STORAGE_BACKEND, allocation_from_receipt, canonical_digest
+from packages.contracts.execution.resources import ResourceAllocation
 from . import development_storage as storage
 from .development_storage_pin import assert_no_container_mounts, backing_pin
 

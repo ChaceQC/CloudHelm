@@ -8,14 +8,10 @@ from sqlalchemy.engine import Connection
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.records import read_registered_reference
-from packages.contracts.p1.project_descriptor import ProjectDescriptor, match_workspace_glob
-from packages.contracts.p1.task_facts import (
-    DEFAULT_PROTECTED_GLOBS,
-    ResourcePolicyMetadata,
-    validate_writable_glob,
-)
-from packages.contracts.p1.task_requests import TaskDeclaration
-from packages.contracts.p2.work_plan import Assignment
+from packages.contracts.projects.descriptor import ProjectDescriptor, match_workspace_glob
+from packages.contracts.tasks.facts import DEFAULT_PROTECTED_GLOBS, ResourcePolicyMetadata, validate_writable_glob
+from packages.contracts.tasks.requests import TaskDeclaration
+from packages.contracts.tasks.work_plan import Assignment
 
 _ALLOWED_ENV_TEMPLATES = frozenset({".env.example", ".env.sample", ".env.template"})
 _FORBIDDEN_PATH_SEGMENTS = frozenset({".git", ".gitmodules", ".lfsconfig"})

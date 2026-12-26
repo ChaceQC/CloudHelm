@@ -11,8 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from modules.artifacts.content_files import source_archive
 from modules.artifacts.content_store import ArtifactStore
-from packages.contracts.p0.decision_common import Digest
-from packages.contracts.p1.build_artifacts import ArtifactContent
+from packages.contracts.common.primitives import Digest
+from packages.contracts.releases.artifacts import ArtifactContent
 
 
 class _Member(BaseModel):

@@ -23,8 +23,8 @@ from modules.sandboxes.development_tables import (
     workspace_development_environments as environment_table,
 )
 from modules.workspaces.operations import read_workspace_row
-from packages.contracts.p1.development_environment import WorkspaceDevelopmentEnvironmentObservation
-from packages.contracts.p1.workspace_records import workspace_metadata_digest
+from packages.contracts.sandboxes.development import WorkspaceDevelopmentEnvironmentObservation
+from packages.contracts.workspaces.records import workspace_metadata_digest
 
 OBSERVATION_SCHEMA = "p1-workspace-development-observation-event-r1"
 _VERIFIED = object()

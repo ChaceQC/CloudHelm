@@ -11,12 +11,15 @@ from modules.identity.authorization import authorize_current
 from modules.projects.source_import_tables import project_source_imports
 from modules.projects.source_producer import source_import_producer_id
 from modules.workspaces.git_url_import import ExternalGitImportSpec, external_git_import_digest
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.identity_contracts import CommandIntent, ResourceScope, request_digest
-from packages.contracts.p1.source_records import SourceImportRegistration
-from packages.contracts.p1.source_requests import (
-    FetchGitSourceRequest, ImportGitSourceRequest, SourceCommitSummary,
-    SourceImportCommandResult, SourceImportView,
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.identity.auth import CommandIntent, ResourceScope, request_digest
+from packages.contracts.projects.sources import (
+    FetchGitSourceRequest,
+    ImportGitSourceRequest,
+    SourceCommitSummary,
+    SourceImportCommandResult,
+    SourceImportRegistration,
+    SourceImportView,
 )
 
 GIT_SOURCE_IMPORT_SCHEMA = "p1-source-git-url-import-r1"

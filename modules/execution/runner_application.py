@@ -22,9 +22,14 @@ from modules.execution.operation_index import read_operation
 from modules.execution.runner_auth import RegisteredRunner, RunnerChannelError, authenticate_runner, read_enrollment
 from modules.execution.runner_check_dispatch import check_authority, poll_check, record_report
 from modules.identity.errors import IdentityError
-from packages.contracts.p1.runner_channel import (
-    RunnerAcceptanceResult, RunnerArtifactStatus, RunnerEnrollment, RunnerGateResult, RunnerInspectionResult,
-    RunnerPollResult, RunnerReceiptResult,
+from packages.contracts.nodes.runner_channel import (
+    RunnerAcceptanceResult,
+    RunnerArtifactStatus,
+    RunnerEnrollment,
+    RunnerGateResult,
+    RunnerInspectionResult,
+    RunnerPollResult,
+    RunnerReceiptResult,
 )
 
 _REFUSALS = (ValueError, IdentityError, ResourceError)

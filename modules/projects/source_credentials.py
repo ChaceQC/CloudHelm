@@ -21,9 +21,12 @@ from modules.projects.source_import_tables import (
 )
 from modules.projects.tables import projects
 from modules.secret_box import open_envelope, read_master_key, seal_envelope
-from packages.contracts.p1.source_requests import (
-    CreateGitCredentialRequest, GitCredentialListView, GitCredentialView,
-    MAX_GIT_CREDENTIAL_BYTES, is_ssh_repository_url,
+from packages.contracts.projects.sources import (
+    CreateGitCredentialRequest,
+    GitCredentialListView,
+    GitCredentialView,
+    MAX_GIT_CREDENTIAL_BYTES,
+    is_ssh_repository_url,
 )
 
 GIT_SECRET_KEY_ENVS = (

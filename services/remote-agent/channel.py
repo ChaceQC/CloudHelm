@@ -14,14 +14,19 @@ import httpx
 from pydantic import SecretStr, ValidationError
 
 from modules.delivery.release_recipe import delivery_digest
-from packages.contracts.p1.backups import RemoteBackupResult, RemoteRestoreResult
-from packages.contracts.p1.cancel_contracts import RemoteStopQuery
-from packages.contracts.p1.emergency_contracts import EmergencyDecision
-from packages.contracts.p1.emergency_management import EmergencyDecisionQuery
-from packages.contracts.p1.restart import RestartPermit
-from packages.contracts.p1.remote_delivery import (
-    RemoteBindings, RemoteBundleInputs, RemoteBundleInputsRequest, RemoteObservationRequest,
-    RemotePermit, RemotePoll, RemotePollResult, RemoteTimeSample,
+from packages.contracts.deployments.cancellation import RemoteStopQuery
+from packages.contracts.maintenance.backups import RemoteBackupResult, RemoteRestoreResult
+from packages.contracts.maintenance.emergency import EmergencyDecision, EmergencyDecisionQuery
+from packages.contracts.maintenance.restart import RestartPermit
+from packages.contracts.nodes.remote_channel import (
+    RemoteBindings,
+    RemoteBundleInputs,
+    RemoteBundleInputsRequest,
+    RemoteObservationRequest,
+    RemotePermit,
+    RemotePoll,
+    RemotePollResult,
+    RemoteTimeSample,
 )
 from .ledger import RemoteError
 

@@ -12,8 +12,12 @@ from modules.identity.errors import IdentityError
 from modules.identity.locking import lock_current_subject
 from modules.identity.tables import role_bindings
 from modules.projects.tables import projects
-from packages.contracts.p1.identity_contracts import ProjectPage, ProjectView
-from packages.contracts.p1.projects import ProjectAutomationSettings, ProjectAutomationSettingsView
+from packages.contracts.projects.settings import (
+    ProjectAutomationSettings,
+    ProjectAutomationSettingsView,
+    ProjectPage,
+    ProjectView,
+)
 
 
 def project_automation_from_row(row: Mapping[str, Any]) -> ProjectAutomationSettings:

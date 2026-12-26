@@ -16,11 +16,15 @@ from modules.identity.grants import MAX_REVISION
 from modules.identity.maintenance_audit import record_maintenance
 from modules.identity.tables import device_sessions, users
 from modules.projects.bootstrap import create_project
-from packages.contracts.p1.identity_requests import (
-    CreateProjectRequest, CreateUserRequest, DisableUserRequest, IssueSessionRequest,
-    MaintenanceResource, RevokeSessionRequest,
+from packages.contracts.identity.sessions import (
+    CreateUserRequest,
+    DisableUserRequest,
+    IssueSessionRequest,
+    MaintenanceResource,
+    MaintenanceResult,
+    RevokeSessionRequest,
 )
-from packages.contracts.p1.identity_results import MaintenanceResult
+from packages.contracts.projects.settings import CreateProjectRequest
 
 
 def _validated(request, schema):

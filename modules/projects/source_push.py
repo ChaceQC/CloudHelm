@@ -29,9 +29,9 @@ from modules.sync.tables import event_log
 from modules.workflow.tables import workflow_bindings
 from modules.workspaces.git_objects import GitObjectStore
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.source_requests import (
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.projects.sources import (
     GitPushConfigView,
     PushGitSourceRequest,
     SourcePushCommandResult,
@@ -40,7 +40,7 @@ from packages.contracts.p1.source_requests import (
     SourcePushView,
     UpdateGitPushConfigRequest,
 )
-from packages.contracts.p1.workspace_git import GitObjectId, RegisteredGitSource, content_digest
+from packages.contracts.workspaces.git import GitObjectId, RegisteredGitSource, content_digest
 
 GIT_SOURCE_PUSH_SCHEMA = "p1-source-git-push-r2"
 GIT_PUSH_CONFIG_SCHEMA = "p1-source-git-push-config-r1"

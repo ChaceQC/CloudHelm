@@ -13,9 +13,13 @@ from database.uow import DatabaseFailure
 from modules.identity.bootstrap import IdentityMaintenance
 from modules.identity.bootstrap_support import MaintenanceError
 from modules.identity.credential_files import CredentialFileError, validate_destination
-from packages.contracts.p1.identity_requests import (
-    CreateProjectRequest, CreateUserRequest, DisableUserRequest, IssueSessionRequest, RevokeSessionRequest,
+from packages.contracts.identity.sessions import (
+    CreateUserRequest,
+    DisableUserRequest,
+    IssueSessionRequest,
+    RevokeSessionRequest,
 )
+from packages.contracts.projects.settings import CreateProjectRequest
 
 
 class SafeArgumentParser(argparse.ArgumentParser):

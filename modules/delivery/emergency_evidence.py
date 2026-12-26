@@ -8,11 +8,10 @@ from modules.delivery.emergency_store import maintenance_record
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.tables import audit_records
 from modules.sync.tables import event_log
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p0.identity_contracts import AuthorizationEnvelope, CommandEnvelope, request_digest
-from packages.contracts.p1.delivery_requests import DeliveryCommandBody
-from packages.contracts.p1.emergency_contracts import EmergencyDecision, EmergencyReport
-from packages.contracts.p1.emergency_management import ApproveEmergencyHandback
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.deployments.requests import DeliveryCommandBody
+from packages.contracts.identity.auth import AuthorizationEnvelope, CommandEnvelope, request_digest
+from packages.contracts.maintenance.emergency import ApproveEmergencyHandback, EmergencyDecision, EmergencyReport
 
 
 class HandbackApproval(Contract):

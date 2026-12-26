@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 from modules.agent_runtime.deployment import DeploymentMaterials
 from modules.collaboration.errors import TaskBoundaryError
-from packages.contracts.p1.workspace_git import GitFile, RegisteredGitSource, content_digest, manifest_bytes
-from packages.contracts.p2.deployment import DeploymentCheckSpec, DeploymentHandoff, DeploymentReadSource
+from packages.contracts.agent.deployment_agent import DeploymentCheckSpec, DeploymentHandoff, DeploymentReadSource
+from packages.contracts.workspaces.git import GitFile, RegisteredGitSource, content_digest, manifest_bytes
 
 
 def check_materials():

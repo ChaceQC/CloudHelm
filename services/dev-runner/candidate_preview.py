@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from modules.artifacts.content_store import ArtifactStore
 from modules.delivery.release_recipe import build_runtime
-from packages.contracts.p1.build_records import BuildView
-from packages.contracts.p1.project_descriptor import ProjectPreviewEntry
-from packages.contracts.p2.candidates import FixedCandidateRecord
-from packages.contracts.p2.human_tests import HumanTestSession
+from packages.contracts.integration.candidates import FixedCandidateRecord
+from packages.contracts.integration.human_tests import HumanTestSession
+from packages.contracts.projects.descriptor import ProjectPreviewEntry
+from packages.contracts.releases.build_records import BuildView
 
 from .candidate_preview_docker import CandidatePreviewDocker
 from .candidate_stack import CandidateStackLifecycle

@@ -3,8 +3,8 @@
 from modules.agent_runtime.source_context import has_high_entropy_secret, secret_context_path
 from modules.workspaces.safe_paths import WorkspaceFileError, exists_at, read_regular
 from modules.workspaces.workspace_views import file_parent, observe
-from packages.contracts.p1.workspace_git import WorkspaceBinding, WorkspaceFile, content_digest
-from packages.contracts.p2.workspace_edits import WorkspaceApplyPatch, WorkspaceCreateFile, WorkspaceDeleteFile
+from packages.contracts.agent.workspace_edits import WorkspaceApplyPatch, WorkspaceCreateFile, WorkspaceDeleteFile
+from packages.contracts.workspaces.git import WorkspaceBinding, WorkspaceFile, content_digest
 
 
 def prepare_workspace_edit(

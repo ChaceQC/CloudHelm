@@ -29,10 +29,10 @@ from modules.sandboxes.development_tables import (
 from modules.workspaces.operations import read_workspace_operation
 from modules.workspaces.queries import WorkspaceOperationView
 from modules.workspaces.receipts import read_workspace_registration
-from packages.contracts.p1.actions_operations import ActionsOperation
-from packages.contracts.p1.development_environment import WorkspaceDevelopmentEnvironmentObservation
-from packages.contracts.p1.project_operations import ProjectOperationDetailView, ProjectOperationSummary
-from packages.contracts.p1.workspace_development_requests import WorkspaceDevelopmentOperationView
+from packages.contracts.integration.actions import ActionsOperation
+from packages.contracts.queries.project_operations import ProjectOperationDetailView, ProjectOperationSummary
+from packages.contracts.sandboxes.development import WorkspaceDevelopmentEnvironmentObservation
+from packages.contracts.sandboxes.development_requests import WorkspaceDevelopmentOperationView
 
 
 def detail_build(db, operation) -> ProjectOperationDetailView:

@@ -20,10 +20,10 @@ from modules.workflow.tables import autopilot_jobs
 from modules.sandboxes.development_tables import (
     workspace_development_environment_operations as dev_operations,
 )
-from packages.contracts.p1.task_results import TaskAttention, TaskBlocker, TaskStage, WorkItemView
-from packages.contracts.p2.composition import CompositionView
-from packages.contracts.p2.merge_queue import MergeQueueEntry
-from packages.contracts.p2.product_checks import FinalCheckRequest, ProductCheck
+from packages.contracts.integration.composition import CompositionView
+from packages.contracts.integration.merge_queue import MergeQueueEntry
+from packages.contracts.integration.product_checks import FinalCheckRequest, ProductCheck
+from packages.contracts.tasks.results import TaskAttention, TaskBlocker, TaskStage, WorkItemView
 
 _BUDGET_CODES = frozenset({
     "agent_budget_exceeded",

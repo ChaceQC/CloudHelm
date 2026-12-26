@@ -12,16 +12,27 @@ from database.uow import DatabaseFailure
 from modules.agent_runtime.stream_store import MAX_STREAM_CHUNKS, STREAM_READ_BATCH_LIMIT
 from modules.collaboration.errors import TaskBoundaryError
 from modules.identity.errors import IdentityError
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p2.rework import (
-    ReceiveReworkRequest, ResolveReworkRequest, ReworkIssueView,
-    ReworkReceipt, ReworkResolutionReceipt, TaskReworkView,
+from packages.contracts.agent.sessions import (
+    CancelAgentRunRequest,
+    CancelAgentRunResult,
+    DeleteAgentSessionRequest,
+    DeleteAgentSessionResult,
+    StartReviewAgentRequest,
+    StartTaskAgentRequest,
+    StartVerificationAgentRequest,
+    TaskAgentCommandResult,
+    TaskAgentDiff,
+    TaskAgentRunDetail,
+    TaskAgentSummary,
 )
-from packages.contracts.p2.task_agent import (
-    CancelAgentRunRequest, CancelAgentRunResult, DeleteAgentSessionRequest,
-    DeleteAgentSessionResult, StartReviewAgentRequest, StartTaskAgentRequest,
-    StartVerificationAgentRequest, TaskAgentCommandResult, TaskAgentDiff,
-    TaskAgentRunDetail, TaskAgentSummary,
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.tasks.rework import (
+    ReceiveReworkRequest,
+    ResolveReworkRequest,
+    ReworkIssueView,
+    ReworkReceipt,
+    ReworkResolutionReceipt,
+    TaskReworkView,
 )
 from .auth import get_runtime
 from .contracts import ApiErrorResponse

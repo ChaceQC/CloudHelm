@@ -24,11 +24,11 @@ from modules.collaboration.writable_paths import (
     read_writable_policy,
 )
 from modules.sync.events import append_event
-from packages.contracts.p0.task_control_contracts import _settled
-from packages.contracts.p1.commands import MAX_RESULT_BYTES
-from packages.contracts.p1.task_results import TaskBlocker
-from packages.contracts.p2.work_item_run import WorkItemRequirements
-from packages.contracts.p2.work_plan import RequirementChange, ReviseWorkPlanRequest
+from packages.contracts.tasks.control import _settled
+from packages.contracts.tasks.results import TaskBlocker
+from packages.contracts.tasks.work_items import WorkItemRequirements
+from packages.contracts.tasks.work_plan import RequirementChange, ReviseWorkPlanRequest
+from packages.contracts.workflow.commands import MAX_RESULT_BYTES
 
 
 def _has_wildcard(pattern: str) -> bool:

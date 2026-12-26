@@ -7,9 +7,14 @@ from modules.collaboration.records import _store_reference, contract_digest, rea
 from modules.collaboration.tables import task_inputs, task_reference_records
 from modules.projects.source_producer import source_import_producer_id
 from modules.projects.source_tables import project_git_sources
-from packages.contracts.p0.engineering_contracts import EngineeringRef, InputSet, input_set_digest
-from packages.contracts.p1.task_facts import InputSetMetadata, RegisteredReference, RequirementMetadata, SourceMetadata
-from packages.contracts.p1.task_requests import TaskBudget
+from packages.contracts.common.references import EngineeringRef, InputSet, input_set_digest
+from packages.contracts.tasks.facts import (
+    InputSetMetadata,
+    RegisteredReference,
+    RequirementMetadata,
+    SourceMetadata,
+)
+from packages.contracts.tasks.requests import TaskBudget
 
 
 def register_task_commit(db, project_id, repository_id, commit, observed_at, auth):
@@ -58,7 +63,7 @@ def bind_task_inputs(uow, actor, authorization, envelope, original_task_id, crea
     from modules.collaboration.command_support import TaskCommandContext
     from modules.collaboration.guards import read_task
     from modules.collaboration.input_commands import bind_initial_input
-    from packages.contracts.p1.task_internal import BindInitialTaskInputRequest
+    from packages.contracts.tasks.results import BindInitialTaskInputRequest
 
     db = uow.connection
     task = read_task(db, created.task_id)

@@ -7,7 +7,7 @@ from modules.integration.merge_tables import merge_queue
 from modules.operations.project_operation_support import operation_fields, to_utc
 from modules.sandboxes.preview_access_tables import preview_environments
 from modules.sandboxes.preview_environment_tables import preview_environment_intents
-from packages.contracts.p1.project_operations import ProjectOperationDetailView, ProjectOperationSummary
+from packages.contracts.queries.project_operations import ProjectOperationDetailView, ProjectOperationSummary
 
 
 def _views(db, project_id, records):

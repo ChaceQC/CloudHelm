@@ -14,7 +14,7 @@ import rfc8785
 
 from modules.workspaces.candidate_writers import process_start_ticks
 from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at
-from packages.contracts.p1.development_environment import (
+from packages.contracts.sandboxes.development import (
     DisposeWorkspaceDevelopmentEnvironment,
     PrepareWorkspaceDevelopmentEnvironment,
     ResetWorkspaceDevelopmentData,
@@ -27,8 +27,8 @@ from packages.contracts.p1.development_environment import (
     WorkspaceDevelopmentStopFact,
     workspace_development_operation_digest,
 )
-from packages.contracts.p1.workspace_candidates import workspace_runtime_scope_id
-from packages.contracts.p1.workspace_git import WorkspaceBinding, content_digest
+from packages.contracts.workspaces.candidates import workspace_runtime_scope_id
+from packages.contracts.workspaces.git import WorkspaceBinding, content_digest
 
 from .artifact_environment_docker import EnvironmentGroup
 from .development_storage import DevelopmentStorage

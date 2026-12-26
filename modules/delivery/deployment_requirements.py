@@ -17,8 +17,8 @@ from modules.delivery.compose_compiler import (
     _is_valid_image_name,
     validate_compose_source,
 )
-from packages.contracts.p1.deployment_requirements import DeploymentIssue, DeploymentService
-from packages.contracts.p1.project_descriptor import ProjectDescriptor
+from packages.contracts.projects.deployment_requirements import DeploymentIssue, DeploymentService
+from packages.contracts.projects.descriptor import ProjectDescriptor
 
 
 _MESSAGES = {

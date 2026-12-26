@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from packages.contracts.p2.model_configs import CustomModelPricing, CustomModelSpec, ModelRateTier
+from packages.contracts.agent.model_configs import CustomModelPricing, CustomModelSpec, ModelRateTier
 
-_PRICE_DIR = Path(__file__).resolve().parents[2] / "packages/contracts/p0"
+_PRICE_DIR = Path(__file__).resolve().parents[2] / "packages/contracts/data/model_prices"
 _OFFICIAL_R2 = json.loads((_PRICE_DIR / "official-model-prices-r2.json").read_text(encoding="utf-8"))
 _OFFICIAL_R3 = json.loads((_PRICE_DIR / "official-model-prices-r3.json").read_text(encoding="utf-8"))
 _OFFICIAL_PRESETS_CACHE: tuple[CustomModelSpec, ...] | None = None

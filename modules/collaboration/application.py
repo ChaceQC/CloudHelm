@@ -27,18 +27,33 @@ from modules.identity.actors import Actor, validate_actor
 from modules.identity.errors import IdentityError
 from modules.projects.tables import project_deliveries
 from modules.workflow.version import CONTROL_WORKFLOW, INITIAL_WORKFLOW
-from packages.contracts.p0.task_control_contracts import TaskCompletionReport
-from packages.contracts.p1.task_internal import (
-    BindInitialTaskInputRequest, InvalidateTaskInputRequest, RegisterTaskWriteIntentRequest,
+from packages.contracts.integration.composition import ComposeCandidatesRequest
+from packages.contracts.tasks.control import TaskCompletionReport
+from packages.contracts.tasks.requests import (
+    AcceptWorkItemResultRequest,
+    CancelTaskRequest,
+    CompleteTaskRequest,
+    CreateTaskRequest,
+    DeleteTaskRequest,
+    PauseTaskRequest,
+    ReconcileTaskRequest,
+    ResumeTaskRequest,
+    StartTaskRequest,
 )
-from packages.contracts.p1.task_requests import (
-    AcceptWorkItemResultRequest, CancelTaskRequest, CompleteTaskRequest, CreateTaskRequest,
-    DeleteTaskRequest, PauseTaskRequest, ReconcileTaskRequest, ResumeTaskRequest, StartTaskRequest,
+from packages.contracts.tasks.results import (
+    BindInitialTaskInputRequest,
+    InvalidateTaskInputRequest,
+    RegisterTaskWriteIntentRequest,
+    TaskCommandResult,
+    TaskHttpResult,
+    TaskView,
 )
-from packages.contracts.p1.task_results import TaskCommandResult, TaskHttpResult, TaskView
-from packages.contracts.p2.composition import ComposeCandidatesRequest
-from packages.contracts.p2.work_plan import (
-    ConsolidatePlanRequest, ExpandPlanRequest, ReviseWorkPlanRequest, SetWorkPlanRequest, TransferPathRequest,
+from packages.contracts.tasks.work_plan import (
+    ConsolidatePlanRequest,
+    ExpandPlanRequest,
+    ReviseWorkPlanRequest,
+    SetWorkPlanRequest,
+    TransferPathRequest,
 )
 
 

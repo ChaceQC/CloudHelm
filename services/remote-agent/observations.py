@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 from urllib.parse import quote
 
-from packages.contracts.p1.delivery_records import EnvironmentState, ObservedService
-from packages.contracts.p1.remote_delivery import RemotePlan, RemoteStepResult
+from packages.contracts.deployments.records import EnvironmentState, ObservedService
+from packages.contracts.nodes.remote_channel import RemotePlan, RemoteStepResult
 from . import containers
 from .ledger import RemoteError
 

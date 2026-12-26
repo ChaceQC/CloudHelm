@@ -14,8 +14,11 @@ from pathlib import Path
 
 from . import development_storage as storage
 from .development_storage_pin import assert_no_container_mounts, backing_pin
-from packages.contracts.p1.development_storage import (
-    MAX_STORAGE_BYTES, MIN_STORAGE_BYTES, DevelopmentStorageRef, DevelopmentStorageRegistration,
+from packages.contracts.execution.storage import (
+    DevelopmentStorageRef,
+    DevelopmentStorageRegistration,
+    MAX_STORAGE_BYTES,
+    MIN_STORAGE_BYTES,
 )
 
 DEVELOPMENT_PURPOSES = ("git", "workspace", "candidate", "cache", "archive")

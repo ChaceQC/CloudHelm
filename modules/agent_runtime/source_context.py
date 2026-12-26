@@ -4,7 +4,7 @@ import math
 import re
 
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p1.workspace_git import RegisteredGitSource, content_digest
+from packages.contracts.workspaces.git import RegisteredGitSource, content_digest
 
 _FILE_LIMIT = 64 * 1024
 _TEXT_LIMIT = 32 * 1024

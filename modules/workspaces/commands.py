@@ -20,13 +20,11 @@ from modules.workspaces.operations import (
     require_assigned_path,
 )
 from modules.workspaces.tables import workspaces
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.workspace_git import WorkspaceBinding
-from packages.contracts.p1.workspace_records import workspace_metadata_digest
-from packages.contracts.p1.workspace_requests import (
-    WorkspaceCommandResult, WorkspaceHttpResult, WorkspaceRequest,
-)
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.workspaces.git import WorkspaceBinding
+from packages.contracts.workspaces.records import workspace_metadata_digest
+from packages.contracts.workspaces.requests import WorkspaceCommandResult, WorkspaceHttpResult, WorkspaceRequest
 
 
 def _prepare(uow, actor, task_id, workspace_id, request, key):

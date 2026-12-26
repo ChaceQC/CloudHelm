@@ -6,10 +6,10 @@ import json
 import os
 
 from modules.workspaces.safe_paths import PrivateRoot, exists_at, read_regular
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p1.build_records import BuildExecutionArtifact, BuildExecutionObservation
-from packages.contracts.p1.build_requests import BuildDefinition
-from packages.contracts.p1.workspace_git import content_digest
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.releases.build_records import BuildExecutionArtifact, BuildExecutionObservation
+from packages.contracts.releases.build_requests import BuildDefinition
+from packages.contracts.workspaces.git import content_digest
 
 from .artifact_environment_docker import engine
 from .engineering_build_attempt import MAX_JOURNAL_BYTES, read_attempt_intent, try_lock_intent

@@ -13,8 +13,8 @@ from modules.collaboration.facts import read_completion_report
 from modules.collaboration.recovery import CompletionRecord, completion_record
 from modules.delivery.emergency_evidence import HandbackApproval, pending_approvals
 from modules.workflow.recovery_compare import TaskInventory
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p0.engineering_contracts import UtcTimestamp
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.common.references import UtcTimestamp
 
 
 class FrozenInventory(Contract):

@@ -19,12 +19,17 @@ from modules.collaboration.records import contract_digest
 from modules.collaboration.tables import task_completion_reports, task_run_links, task_wait_conditions, work_items
 from modules.workflow.dispatch import bind_and_enqueue
 from modules.workflow.version import CONTROL_WORKFLOW
-from packages.contracts.p0.task_control_contracts import (
-    CurrentTaskAccess, TaskCompletionReport, TaskControlCommand, _settled, cancellation_readiness, decide_completion,
+from packages.contracts.tasks.control import (
+    CurrentTaskAccess,
+    TaskCompletionReport,
+    TaskControlCommand,
+    _settled,
+    cancellation_readiness,
+    decide_completion,
 )
-from packages.contracts.p1.commands import WorkflowDispatch
-from packages.contracts.p1.task_requests import PauseTaskRequest, ResumeTaskRequest
-from packages.contracts.p1.task_results import TaskBlocker
+from packages.contracts.tasks.requests import PauseTaskRequest, ResumeTaskRequest
+from packages.contracts.tasks.results import TaskBlocker
+from packages.contracts.workflow.commands import WorkflowDispatch
 
 
 def completed_result(context):

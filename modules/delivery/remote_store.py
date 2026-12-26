@@ -17,7 +17,7 @@ from modules.identity.actors import actor_for_command
 from modules.identity.errors import IdentityError
 from modules.identity.tables import project_policies
 from modules.sync.tables import event_log
-from packages.contracts.p1.remote_delivery import RemotePlan, RemoteStepResult
+from packages.contracts.nodes.remote_channel import RemotePlan, RemoteStepResult
 
 
 def save_projection(connection, table, credential, key, value, operation=None, step=None):

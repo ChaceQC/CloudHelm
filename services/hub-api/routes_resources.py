@@ -5,11 +5,13 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Request
 
 from modules.identity.actors import AuthenticatedActor
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p0.resource_contracts import ResourceAllocation
-from packages.contracts.p1.resource_protocol import (
-    ReservationResult, ReserveResourcesRequest, ResourceReservationView,
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.execution.protocol import (
+    ReservationResult,
+    ReserveResourcesRequest,
+    ResourceReservationView,
 )
+from packages.contracts.execution.resources import ResourceAllocation
 from .auth import control_actor, get_runtime, normal_actor
 from .errors import ApiRequestError
 from .requests import strict_body

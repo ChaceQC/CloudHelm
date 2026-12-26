@@ -6,7 +6,7 @@ from modules.collaboration.command_support import update_task
 from modules.integration.merge_queue import MergeQueueApplication, dispatch_merge
 from modules.integration.merge_records import save_entry
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
-from packages.contracts.p2.merge_queue import AdvanceMergeRequest
+from packages.contracts.integration.merge_queue import AdvanceMergeRequest
 from tests.fixtures.hub import guard
 
 

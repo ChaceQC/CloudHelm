@@ -8,7 +8,7 @@ import time
 import httpx
 
 from modules.tool_gateway.url_safety import UrlSafetyError, validate_outbound_url
-from packages.contracts.p2.model_configs import ModelConfigTestResult, TestModelConfigRequest
+from packages.contracts.agent.model_configs import ModelConfigTestResult, TestModelConfigRequest
 from .anthropic_model import DEFAULT_ANTHROPIC_VERSION, anthropic_messages_url, anthropic_v1_base_url
 from .sse_parser import MAX_SSE_EVENT_BYTES, SSEUsageAccumulator, is_sse_content_type, safe_identifier
 

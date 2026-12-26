@@ -10,11 +10,14 @@ from pydantic import ValidationError
 
 from modules.agent_runtime.source_context import safe_context_text, secret_context_path
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p1.deployment_requirements import DeploymentInventory, DeploymentIssue
-from packages.contracts.p1.project_descriptor import (
-    DESCRIPTOR_FILENAME, DESCRIPTOR_SCHEMA_REVISION, MAX_DESCRIPTOR_BYTES, ProjectDescriptor,
+from packages.contracts.projects.deployment_requirements import DeploymentInventory, DeploymentIssue
+from packages.contracts.projects.descriptor import (
+    DESCRIPTOR_FILENAME,
+    DESCRIPTOR_SCHEMA_REVISION,
+    MAX_DESCRIPTOR_BYTES,
+    ProjectDescriptor,
 )
-from packages.contracts.p1.workspace_git import GitFile
+from packages.contracts.workspaces.git import GitFile
 
 
 _COMPOSE = re.compile(r"(?:docker-)?compose(?:[._-].+)?\.ya?ml")

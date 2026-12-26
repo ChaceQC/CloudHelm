@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 from modules.artifacts.content_store import ArtifactStore
 from modules.artifacts.errors import ArtifactContentError
-from packages.contracts.p1.build_records import BuildArtifactRecord, build_artifact_record
+from packages.contracts.releases.build_records import BuildArtifactRecord, build_artifact_record
 from tests.contracts.artifact_content import archive, digest, image
 
 archives = import_module("services.remote-agent.archives")

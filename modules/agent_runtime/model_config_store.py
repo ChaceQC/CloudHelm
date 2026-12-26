@@ -14,9 +14,14 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.engine import Connection
 
 from modules.collaboration.errors import TaskBoundaryError
-from packages.contracts.p2.model_configs import (
-    ApiProtocol, AuthMode, CustomModelSpec, EffectiveModelSelection,
-    ModelConfigCatalogView, ModelConfigView, ModelRequestOptions,
+from packages.contracts.agent.model_configs import (
+    ApiProtocol,
+    AuthMode,
+    CustomModelSpec,
+    EffectiveModelSelection,
+    ModelConfigCatalogView,
+    ModelConfigView,
+    ModelRequestOptions,
 )
 from .model_config_presets import official_model_presets
 from .model_config_tables import model_config_defaults, model_config_revisions, model_config_secrets

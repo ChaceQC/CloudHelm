@@ -21,8 +21,8 @@ from modules.collaboration.tables import task_wait_conditions, work_items
 from modules.identity.actors import validate_actor
 from modules.projects.tables import projects
 from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p2.task_agent import StartTaskAgentRequest, TaskAgentCommandResult
+from packages.contracts.agent.sessions import StartTaskAgentRequest, TaskAgentCommandResult
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
 
 AUTO_CONTINUE_REASONS = frozenset({
     "agent_continue_required", "turn_limit_reached", "agent_run_deadline_exceeded", "agent_output_token_limit",

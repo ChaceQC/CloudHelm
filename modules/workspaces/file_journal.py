@@ -13,10 +13,15 @@ from modules.workspaces.safe_paths import (
     WorkspaceFileError, directory_at, exists_at, read_regular, remove_staging, write_new_file,
 )
 from modules.workspaces.workspace_views import Fingerprint, file_parent, file_state, fingerprint, observe, project_change
-from packages.contracts.p0.decision_common import Contract, Digest, Identifier
-from packages.contracts.p0.engineering_contracts import UtcTimestamp
-from packages.contracts.p1.workspace_git import (
-    WorkspaceBinding, WorkspaceFile, WorkspaceMutationReceipt, content_digest, manifest_bytes, workspace_mutation_digest,
+from packages.contracts.common.primitives import Contract, Digest, Identifier
+from packages.contracts.common.references import UtcTimestamp
+from packages.contracts.workspaces.git import (
+    WorkspaceBinding,
+    WorkspaceFile,
+    WorkspaceMutationReceipt,
+    content_digest,
+    manifest_bytes,
+    workspace_mutation_digest,
 )
 
 JOURNAL_LIMIT = 256

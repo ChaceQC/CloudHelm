@@ -8,9 +8,12 @@ from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.release_recipe import delivery_digest
 from modules.sync.tables import event_log
-from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
-from packages.contracts.p1.emergency_contracts import EmergencyReport
-from packages.contracts.p1.emergency_management import EmergencyMaintenanceList, EmergencyMaintenanceView
+from packages.contracts.common.primitives import Contract, Digest, Identifier, Revision
+from packages.contracts.maintenance.emergency import (
+    EmergencyMaintenanceList,
+    EmergencyMaintenanceView,
+    EmergencyReport,
+)
 
 
 class RecordedMaintenance(Contract):

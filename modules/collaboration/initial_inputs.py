@@ -5,8 +5,8 @@ from sqlalchemy.engine import Connection
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.records import read_registered_reference, validate_declaration_references
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p1.task_facts import InputSetMetadata, RegisteredReference
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.tasks.facts import InputSetMetadata, RegisteredReference
 
 
 def validate_initial_input_set(

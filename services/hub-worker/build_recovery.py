@@ -31,7 +31,7 @@ from modules.workflow.engineering import engineering_binding_matches, enqueue_en
 from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, BUILD_WORKFLOW, DBOS_SCHEMA
 from modules.workspaces.safe_paths import PrivateRoot, directory_at, exists_at
-from packages.contracts.p1.engineering_commands import EngineeringWorkflowDispatch
+from packages.contracts.workflow.commands import EngineeringWorkflowDispatch
 
 from modules.operations.priority import build_deadline
 from .engineering_remote_build import _reservation, _runners

@@ -12,7 +12,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
-from packages.contracts.p2.model_configs import is_forbidden_endpoint_ip, is_private_or_loopback_ip
+from packages.contracts.agent.model_configs import is_forbidden_endpoint_ip, is_private_or_loopback_ip
 
 MAX_URL_LENGTH = 2048
 DEFAULT_TIMEOUT_SECONDS = 10.0

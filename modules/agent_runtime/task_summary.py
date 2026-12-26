@@ -14,11 +14,17 @@ from modules.collaboration.tables import task_wait_conditions, work_items
 from modules.identity.actors import Actor
 from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.workspaces.tables import current_workspaces as workspaces
-from packages.contracts.p1.task_requests import TaskBudget
-from packages.contracts.p2.task_agent import (
-    TaskAgentBudgetSummary, TaskAgentFeeSummary, TaskAgentPolicySummary, TaskAgentRunSummary, TaskAgentSessionSummary,
-    TaskAgentSummary, TaskAgentWait, TaskAgentWorkItemSummary,
+from packages.contracts.agent.sessions import (
+    TaskAgentBudgetSummary,
+    TaskAgentFeeSummary,
+    TaskAgentPolicySummary,
+    TaskAgentRunSummary,
+    TaskAgentSessionSummary,
+    TaskAgentSummary,
+    TaskAgentWait,
+    TaskAgentWorkItemSummary,
 )
+from packages.contracts.tasks.requests import TaskBudget
 from .billing_totals import amount, budget_summary, fee_totals
 from .model_config_store import load_binding_for_policy
 from .operation_tables import agent_operation_waits

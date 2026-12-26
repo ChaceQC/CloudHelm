@@ -17,9 +17,9 @@ from uuid import uuid4
 from modules.artifacts.content_store import ArtifactStore
 from modules.artifacts.errors import ArtifactContentError
 from modules.workspaces.safe_paths import PrivateRoot, exists_at, read_regular, write_new_file
-from packages.contracts.p1.build_artifacts import ArtifactLimits
-from packages.contracts.p1.runner_channel import MAX_SOURCE_HEADER_BYTES
-from packages.contracts.p1.workspace_git import MAX_SOURCE_BYTES
+from packages.contracts.nodes.runner_channel import MAX_SOURCE_HEADER_BYTES
+from packages.contracts.releases.artifacts import ArtifactLimits
+from packages.contracts.workspaces.git import MAX_SOURCE_BYTES
 
 SOURCE = "source.frame"
 MAX_FRAME_BYTES = 8 + MAX_SOURCE_HEADER_BYTES + MAX_SOURCE_BYTES

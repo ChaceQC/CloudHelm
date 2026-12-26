@@ -15,9 +15,8 @@ from modules.collaboration.records import read_registered_reference, reference_k
 from modules.collaboration.tables import task_inputs, task_operation_links
 from modules.identity.actors import Actor, AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
-from packages.contracts.p1.task_facts import OperationIntentMetadata, operation_scope_digest
-from packages.contracts.p1.task_internal import BindInitialTaskInputRequest
-from packages.contracts.p1.task_results import TaskCommandResult, TaskHttpResult
+from packages.contracts.tasks.facts import OperationIntentMetadata, operation_scope_digest
+from packages.contracts.tasks.results import BindInitialTaskInputRequest, TaskCommandResult, TaskHttpResult
 
 
 def bind_initial_input(context, request: BindInitialTaskInputRequest):

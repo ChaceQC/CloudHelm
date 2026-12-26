@@ -16,11 +16,14 @@ from modules.workspaces.handoff_gates import read_handoff
 from modules.workspaces.queries import lock_workspace_read
 from modules.workspaces.safe_paths import WorkspaceFileError, read_regular
 from modules.workspaces.workspace_views import file_parent
-from packages.contracts.p1.project_descriptor import (
-    DESCRIPTOR_FILENAME, MAX_DESCRIPTOR_BYTES, ProjectDescriptor, parse_project_descriptor_bytes,
+from packages.contracts.projects.descriptor import (
+    DESCRIPTOR_FILENAME,
+    MAX_DESCRIPTOR_BYTES,
+    ProjectDescriptor,
+    parse_project_descriptor_bytes,
 )
-from packages.contracts.p1.workspace_git import RegisteredGitSource
-from packages.contracts.p1.workspace_records import workspace_metadata_digest
+from packages.contracts.workspaces.git import RegisteredGitSource
+from packages.contracts.workspaces.records import workspace_metadata_digest
 from .handoff_files import handoff_patches
 from .source_context import safe_context_text, secret_context_path
 

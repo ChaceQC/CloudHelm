@@ -19,9 +19,9 @@ from modules.integration import human_test_repairs, rework_resolution
 from modules.integration.autopilot_resolution import resolve_after_merge
 from modules.integration.candidates import _ref
 from modules.projects.tables import projects
-from packages.contracts.p1.task_facts import MethodMetadata, SourceMetadata
-from packages.contracts.p2.human_tests import HumanTestFeedback
-from packages.contracts.p2.rework import ResolveReworkRequest
+from packages.contracts.integration.human_tests import HumanTestFeedback
+from packages.contracts.tasks.facts import MethodMetadata, SourceMetadata
+from packages.contracts.tasks.rework import ResolveReworkRequest
 from tests.fixtures.samples.__main__ import export, git, start
 from tests.integration.delivery.deployment_requirements import _import
 from tests.fixtures.hub import guard, isolated_hub, services

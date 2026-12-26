@@ -48,13 +48,13 @@ from pydantic_ai.usage import UsageLimits
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.tool_gateway.gateway import GatewayFailure, ToolGateway
-from packages.contracts.p1.investigation import OperatorHandoff
-from packages.contracts.p2.deployment import DeploymentHandoff
-from packages.contracts.p2.model_configs import ApiProtocol, AuthMode, ModelRequestOptions
-from packages.contracts.p2.review_agent import ReviewHandoff
-from packages.contracts.p2.runtime import CoordinatorHandoff, DevelopmentHandoff
-from packages.contracts.p2.tool_protocol import AgentRunRole, NAMED_TOOL_ACTIONS
-from packages.contracts.p2.verification_agent import VerificationHandoff
+from packages.contracts.agent.deployment_agent import DeploymentHandoff
+from packages.contracts.agent.model_configs import ApiProtocol, AuthMode, ModelRequestOptions
+from packages.contracts.agent.review_agent import ReviewHandoff
+from packages.contracts.agent.runtime import CoordinatorHandoff, DevelopmentHandoff
+from packages.contracts.agent.tool_protocol import AgentRunRole, NAMED_TOOL_ACTIONS
+from packages.contracts.agent.verification_agent import VerificationHandoff
+from packages.contracts.operations.investigation import OperatorHandoff
 from .anthropic_model import AnthropicMessagesModel
 from .sse_parser import (
     SSEFrameNormalizer,

@@ -9,8 +9,8 @@ from modules.integration.merge_validity import task_acceptance_mode
 from modules.operations.repair_source import bind_task_inputs, linked_declaration, register_task_commit
 from modules.projects.tables import projects
 from modules.sync.events import append_event
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p1.task_requests import CreateTaskRequest
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.tasks.requests import CreateTaskRequest
 
 
 class HumanTestRepairLink(Contract):

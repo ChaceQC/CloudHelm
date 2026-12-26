@@ -10,12 +10,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from modules.agent_runtime.source_context import safe_context_text
 from modules.operations.evidence_tables import evidence_logs, evidence_metrics
-from packages.contracts.p1.evidence import (
-    EvidenceLine,
-    LOG_INTERVAL,
-    MAX_EVIDENCE_LINE_CHARS,
-    log_end,
-)
+from packages.contracts.operations.evidence import EvidenceLine, LOG_INTERVAL, MAX_EVIDENCE_LINE_CHARS, log_end
 
 LOG_RETENTION = timedelta(hours=2)
 MINUTE_RETENTION = timedelta(hours=24)

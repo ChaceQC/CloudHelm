@@ -31,11 +31,15 @@ from modules.delivery.target_facts import (
     replay_target_executor_reconciliation,
 )
 from modules.identity.actors import AuthenticatedActor
-from packages.contracts.p1.delivery_records import TargetRegistration
-from packages.contracts.p1.remote_bootstrap import (
-    RemoteBootstrapRequest, RemoteBootstrapResult, RemoteBootstrapStepStatus,
-    RemoteReconcileExecutorRequest, RemoteReconcileExecutorResult,
-    SshProbeRequest, SshProbeResult,
+from packages.contracts.deployments.records import TargetRegistration
+from packages.contracts.nodes.remote_bootstrap import (
+    RemoteBootstrapRequest,
+    RemoteBootstrapResult,
+    RemoteBootstrapStepStatus,
+    RemoteReconcileExecutorRequest,
+    RemoteReconcileExecutorResult,
+    SshProbeRequest,
+    SshProbeResult,
 )
 
 

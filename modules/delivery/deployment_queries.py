@@ -18,9 +18,14 @@ from modules.delivery.release_recipe import delivery_digest
 from modules.delivery.remote_tables import remote_closeouts, remote_grants
 from modules.delivery.target_facts import latest_observation
 from modules.identity.tables import users
-from packages.contracts.p1.closeout_contracts import RemoteCloseoutReceipt
-from packages.contracts.p1.delivery_records import (
-    DeploymentApprovalView, DeploymentStepProgress, DeploymentView, ReleaseListView, ReleaseManifest, ReleaseView,
+from packages.contracts.deployments.closeout import RemoteCloseoutReceipt
+from packages.contracts.deployments.records import (
+    DeploymentApprovalView,
+    DeploymentStepProgress,
+    DeploymentView,
+    ReleaseListView,
+    ReleaseManifest,
+    ReleaseView,
 )
 
 

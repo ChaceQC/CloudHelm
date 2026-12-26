@@ -9,7 +9,7 @@ from sqlalchemy import insert
 from database.readiness import require_maintenance_role
 from database.uow import UnitOfWork
 from modules.identity.tables import audit_records
-from packages.contracts.p1.identity_requests import MaintenanceAction, MaintenanceResource
+from packages.contracts.identity.sessions import MaintenanceAction, MaintenanceResource
 
 
 def record_maintenance(

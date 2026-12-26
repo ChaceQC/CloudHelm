@@ -21,9 +21,9 @@ from modules.operations.application import ensure_claimed_and_acknowledged_in_uo
 from modules.operations.drift import latest_drift
 from modules.operations.restart_tables import incident_restarts, restart_unconfirmed
 from modules.sync.events import append_event
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.delivery_requests import DeliveryCommandBody
-from packages.contracts.p1.restart import RestartList, RestartOperation, RestartPlan
+from packages.contracts.deployments.requests import DeliveryCommandBody
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.maintenance.restart import RestartList, RestartOperation, RestartPlan
 
 
 def _init_services(release, deployed_plan) -> set[str]:

@@ -15,11 +15,17 @@ from modules.delivery.remote_tables import remote_grants, remote_samples
 from modules.delivery.target_build import check_target_archive
 from modules.delivery.target_facts import fresh_target, lock_target_execution, target_reconciliation_pending
 from modules.integration.validity import require_release_verification
-from packages.contracts.p0.permit_contracts import (
-    GRANT_LIFETIME_US, MAX_SAMPLE_AGE_US, ONLINE_RATE_MARGIN_PPM, ONLINE_READ_ERROR_US,
-    ONLINE_SAMPLE_ERROR_US, ONLINE_TIME_DOMAIN, PermitBinding, StepPermit,
+from packages.contracts.deployments.permits import (
+    GRANT_LIFETIME_US,
+    MAX_SAMPLE_AGE_US,
+    ONLINE_RATE_MARGIN_PPM,
+    ONLINE_READ_ERROR_US,
+    ONLINE_SAMPLE_ERROR_US,
+    ONLINE_TIME_DOMAIN,
+    PermitBinding,
+    StepPermit,
 )
-from packages.contracts.p1.remote_delivery import RemotePermit, RemoteTimeSample
+from packages.contracts.nodes.remote_channel import RemotePermit, RemoteTimeSample
 
 
 def verify_mapping(connection, credential, request, clock):

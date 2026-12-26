@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SNAPSHOT = ROOT / "packages/contracts/p1/hub-openapi.json"
-REMOTE_SNAPSHOT = ROOT / "packages/contracts/p1/remote-openapi.json"
-RUNNER_SNAPSHOT = ROOT / "packages/contracts/p1/runner-openapi.json"
+SNAPSHOT = ROOT / "packages/contracts/openapi/hub.json"
+REMOTE_SNAPSHOT = ROOT / "packages/contracts/openapi/remote.json"
+RUNNER_SNAPSHOT = ROOT / "packages/contracts/openapi/runner.json"
 
 
 def check() -> dict[str, object]:

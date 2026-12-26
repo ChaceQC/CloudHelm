@@ -31,9 +31,9 @@ from modules.projects.tables import projects
 from modules.workflow.tables import workflow_bindings
 from modules.workspaces.git_objects import managed_repository_slot
 from modules.workspaces.tables import workspaces
-from packages.contracts.p1.identity_requests import DisableUserRequest
-from packages.contracts.p2.model_configs import UpsertModelConfigRequest
-from packages.contracts.p2.task_agent import StartTaskAgentRequest
+from packages.contracts.agent.model_configs import UpsertModelConfigRequest
+from packages.contracts.agent.sessions import StartTaskAgentRequest
+from packages.contracts.identity.sessions import DisableUserRequest
 from tests.integration.delivery.deployment_requirements import _import
 from tests.integration.operations.incident_investigation import exercise_investigation
 from tests.fixtures.hub import guard, isolated_hub, services

@@ -11,8 +11,8 @@ from typing import Annotated
 from pydantic import Field, TypeAdapter, ValidationError
 
 from modules.delivery.compose_fields import validate_parameter_value
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p1.environment_secrets import MAX_CONFIG_FILE_BYTES, MAX_SECRET_BYTES
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.deployments.secrets import MAX_CONFIG_FILE_BYTES, MAX_SECRET_BYTES
 
 _TestFilename = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$")]
 

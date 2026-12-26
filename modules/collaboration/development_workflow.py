@@ -19,10 +19,10 @@ from modules.collaboration.autopilot import admit_task, enqueue_autopilot, has_a
 from modules.collaboration.tables import tasks, work_items
 from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome, register_autopilot_handler
 from modules.workspaces.operations import read_workspace_operation
-from packages.contracts.p1.workspace_candidates import CandidateFreezeReceipt
-from packages.contracts.p2.runtime import RuntimeStartRequest
-from packages.contracts.p2.work_item_run import WorkItemRequirements
-from packages.contracts.p2.work_plan import SetWorkPlanRequest, WorkPlan
+from packages.contracts.agent.runtime import RuntimeStartRequest
+from packages.contracts.tasks.work_items import WorkItemRequirements
+from packages.contracts.tasks.work_plan import SetWorkPlanRequest, WorkPlan
+from packages.contracts.workspaces.candidates import CandidateFreezeReceipt
 
 _RECOVERABLE_PAUSED_REASONS = frozenset({
     "model_request_failed",
@@ -474,7 +474,7 @@ def _resume_single_work_item(
 
 def handle_resume_progress(ctx: AutopilotContext) -> AutopilotOutcome:
     from modules.integration.merge_tables import merge_queue
-    from packages.contracts.p2.merge_queue import MergeQueueEntry
+    from packages.contracts.integration.merge_queue import MergeQueueEntry
 
     key = f"auto-resume-run-{_short_hash(ctx.workflow_id)}"
     starter = agent_starter(ctx)

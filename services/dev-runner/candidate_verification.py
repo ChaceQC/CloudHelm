@@ -17,9 +17,9 @@ from modules.delivery.release_recipe import build_runtime
 from modules.execution.docker_endpoint import socket_path
 from modules.integration.verification import verification_spec
 from modules.platform_paths import state_path
-from packages.contracts.p1.build_records import BuildView
-from packages.contracts.p1.workspace_git import workspace_path
-from packages.contracts.p2.candidates import FixedCandidateRecord
+from packages.contracts.integration.candidates import FixedCandidateRecord
+from packages.contracts.releases.build_records import BuildView
+from packages.contracts.workspaces.git import workspace_path
 
 from .artifact_environment_docker import ENVIRONMENT, METHOD, engine, metadata
 from .candidate_preview_docker import CandidatePreviewDocker

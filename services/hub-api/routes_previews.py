@@ -29,16 +29,28 @@ from modules.integration.validity import selected_verification
 from modules.projects.tables import projects
 from modules.sandboxes.preview_access import _environment
 from modules.sandboxes.preview_profiles import describe_preview_profile
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.task_facts import HumanPolicyMetadata
-from packages.contracts.p2.human_tests import (
-    HumanTestCommandResult, HumanTestConclusionRequest, HumanTestSession, HumanTestSessionGuard, StartHumanTestRequest,
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.integration.human_tests import (
+    AvailableTester,
+    HumanTestCommandResult,
+    HumanTestConclusionRequest,
+    HumanTestOption,
+    HumanTestOptions,
+    HumanTestSession,
+    HumanTestSessionGuard,
+    StartHumanTestRequest,
 )
-from packages.contracts.p2.preview_environments import (
-    AttachDevelopmentPreviewRequest, AvailableTester, HumanTestOption, HumanTestOptions, PreviewEnvironmentResult,
-    PreviewEnvironmentControlRequest, PreviewEnvironmentView, PreviewRevocationResult, StartCandidatePreviewRequest,
+from packages.contracts.sandboxes.previews import (
+    AttachDevelopmentPreviewRequest,
+    PreviewAccessRequest,
+    PreviewAuthorizationRecord,
+    PreviewEnvironmentControlRequest,
+    PreviewEnvironmentResult,
+    PreviewEnvironmentView,
+    PreviewRevocationResult,
+    StartCandidatePreviewRequest,
 )
-from packages.contracts.p2.previews import PreviewAccessRequest, PreviewAuthorizationRecord
+from packages.contracts.tasks.facts import HumanPolicyMetadata
 from .auth import control_actor, get_runtime, normal_actor
 from .requests import strict_body
 

@@ -23,20 +23,25 @@ from modules.collaboration.writable_paths import (
 from modules.integration.composition_runtime import execute_composition
 from modules.projects.deployment_adoption import create_project_task
 from modules.projects.tables import projects
-from packages.contracts.p1.project_descriptor import ProjectDescriptor
-from packages.contracts.p1.workspace_git import WorkspaceFile
-from packages.contracts.p1.workspace_requests import (
-    MaterializeWorkspaceRequest, MutateWorkspaceFileRequest, SubmitWorkspaceCandidateRequest,
+from packages.contracts.agent.model_configs import UpsertModelConfigRequest
+from packages.contracts.agent.runtime import RuntimeStartRequest
+from packages.contracts.agent.sessions import CancelAgentRunRequest, StartTaskAgentRequest
+from packages.contracts.agent.workspace_edits import WorkspaceCreateFile
+from packages.contracts.integration.composition import ComposeCandidatesRequest
+from packages.contracts.integration.merge_queue import AdvanceMergeRequest, EnqueueMergeRequest
+from packages.contracts.projects.descriptor import ProjectDescriptor
+from packages.contracts.tasks.requests import CreateProjectTask
+from packages.contracts.tasks.work_plan import ExpandPlanRequest
+from packages.contracts.workspaces.git import WorkspaceFile
+from packages.contracts.workspaces.handoffs import (
+    WorkspaceHandoffInputConfirmationRequest,
+    WorkspaceHandoffRequest,
 )
-from packages.contracts.p2.composition import ComposeCandidatesRequest
-from packages.contracts.p2.deployment_analysis import CreateProjectTask
-from packages.contracts.p2.handoffs import WorkspaceHandoffInputConfirmationRequest, WorkspaceHandoffRequest
-from packages.contracts.p2.merge_queue import AdvanceMergeRequest, EnqueueMergeRequest
-from packages.contracts.p2.model_configs import UpsertModelConfigRequest
-from packages.contracts.p2.runtime import RuntimeStartRequest
-from packages.contracts.p2.task_agent import CancelAgentRunRequest, StartTaskAgentRequest
-from packages.contracts.p2.work_plan import ExpandPlanRequest
-from packages.contracts.p2.workspace_edits import WorkspaceCreateFile
+from packages.contracts.workspaces.requests import (
+    MaterializeWorkspaceRequest,
+    MutateWorkspaceFileRequest,
+    SubmitWorkspaceCandidateRequest,
+)
 from tests.integration.delivery.deployment_requirements import _import
 from tests.fixtures.merge_queue import queue_for
 from tests.fixtures.hub import guard, isolated_hub, services

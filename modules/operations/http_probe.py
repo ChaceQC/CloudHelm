@@ -19,8 +19,8 @@ from modules.tool_gateway.url_safety import (
     _pinned_request_target,
     validate_outbound_url,
 )
-from packages.contracts.p1.probes import ProbeResult, ProbeSettings
-from packages.contracts.p2.model_configs import is_forbidden_endpoint_ip, is_private_or_loopback_ip
+from packages.contracts.agent.model_configs import is_forbidden_endpoint_ip, is_private_or_loopback_ip
+from packages.contracts.operations.probes import ProbeResult, ProbeSettings
 
 _MAX_BYTES = 64 * 1024
 _FORBIDDEN_TCP_HOSTS = frozenset({

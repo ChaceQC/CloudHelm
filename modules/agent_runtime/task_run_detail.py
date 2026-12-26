@@ -5,8 +5,11 @@ from sqlalchemy import and_, func, select
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.tables import task_wait_conditions
 from modules.tool_gateway.url_safety import sanitize_url_for_display
-from packages.contracts.p2.task_agent import (
-    ReadonlyAgentRunDetail, TaskAgentHandoffFinding, TaskAgentHandoffSummary, TaskAgentRunDetail,
+from packages.contracts.agent.sessions import (
+    ReadonlyAgentRunDetail,
+    TaskAgentHandoffFinding,
+    TaskAgentHandoffSummary,
+    TaskAgentRunDetail,
 )
 from .billing_tables import agent_model_request_results
 from .billing_totals import budget_summary, readonly_totals

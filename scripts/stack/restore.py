@@ -27,8 +27,8 @@ from modules.identity.bootstrap import IdentityMaintenance
 from modules.identity.tables import role_bindings, users
 from modules.projects.tables import projects
 from modules.sync.tables import event_log
-from packages.contracts.p1.build_records import build_artifact_record
-from packages.contracts.p1.identity_requests import IssueSessionRequest
+from packages.contracts.identity.sessions import IssueSessionRequest
+from packages.contracts.releases.build_records import build_artifact_record
 from scripts.stack.runtime_io import ROOT, StackConfig, pid_alive, read_pid, socket_reachable, tcp_port_in_use
 
 engineering = import_module("services.dev-runner.engineering_registry")

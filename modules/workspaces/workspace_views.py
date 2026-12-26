@@ -7,9 +7,18 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from modules.workspaces.safe_paths import WorkspaceFileError, _trusted, directory_at, read_regular
-from packages.contracts.p1.workspace_git import (
-    MAX_FILE_BYTES, MAX_FILES, MAX_SOURCE_BYTES, WorkspaceChange, WorkspaceDiff, WorkspaceFile,
-    WorkspaceManifest, WorkspaceStatus, content_digest, manifest_bytes, workspace_path,
+from packages.contracts.workspaces.git import (
+    MAX_FILES,
+    MAX_FILE_BYTES,
+    MAX_SOURCE_BYTES,
+    WorkspaceChange,
+    WorkspaceDiff,
+    WorkspaceFile,
+    WorkspaceManifest,
+    WorkspaceStatus,
+    content_digest,
+    manifest_bytes,
+    workspace_path,
 )
 
 Fingerprint = tuple[int, int, int, int, int, int]

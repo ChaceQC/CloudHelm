@@ -28,13 +28,19 @@ from modules.integration.merge_validity import (
 )
 from modules.sync.events import append_event
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.workspace_git import git_branch_ref
-from packages.contracts.p2.merge_queue import (
-    MERGE_SCHEMA, AdvanceMergeRequest, EnqueueMergeRequest, IntegrationReview, MergeQueueEntry,
-    MergeQueuePage, MergeQueueView, ReviewMergeRequest,
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.integration.merge_queue import (
+    AdvanceMergeRequest,
+    EnqueueMergeRequest,
+    IntegrationReview,
+    MERGE_SCHEMA,
+    MergeQueueEntry,
+    MergeQueuePage,
+    MergeQueueView,
+    ReviewMergeRequest,
 )
+from packages.contracts.workspaces.git import git_branch_ref
 
 
 class _ScopedRequest(Contract):

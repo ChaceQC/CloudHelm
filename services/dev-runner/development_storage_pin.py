@@ -5,7 +5,7 @@ import os
 from contextlib import contextmanager, nullcontext
 
 from . import development_storage as storage
-from packages.contracts.p1.development_storage import DevelopmentStorageRef
+from packages.contracts.execution.storage import DevelopmentStorageRef
 
 
 @contextmanager
@@ -110,7 +110,7 @@ def assert_no_managed_execution(storage_id):
     import json
     import sqlite3
 
-    from packages.contracts.p1.resource_protocol import DEVELOPMENT_BACKEND, ExecutorReceipt, RunnerRegistration
+    from packages.contracts.execution.protocol import DEVELOPMENT_BACKEND, ExecutorReceipt, RunnerRegistration
     from .resource_ledger import ROOT
 
     for path in ROOT.glob("*/ledger.sqlite3"):

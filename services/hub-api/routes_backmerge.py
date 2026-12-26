@@ -3,8 +3,8 @@
 from fastapi import APIRouter, Request
 
 from modules.operations.backmerge_queries import repair_progress
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.backmerge import IncidentRepairProgress
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.operations.repair import IncidentRepairProgress
 from .auth import get_runtime
 from .routes_resources import ControlActor
 

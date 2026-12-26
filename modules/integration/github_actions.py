@@ -10,9 +10,18 @@ from urllib.parse import quote
 import httpx
 from pydantic import BaseModel, Field, SecretStr
 
-from packages.contracts.p1.github_actions import (
-    API_VERSION, LOOKUP_INTERVAL_SECONDS, MAX_LOOKUPS, MAX_RUNS, REQUEST_TIMEOUT_SECONDS,
-    ActionsResult, ActionsRunId, ActionsTarget, CorrelationId, RunConclusion, RunStatus,
+from packages.contracts.integration.actions import (
+    API_VERSION,
+    ActionsResult,
+    ActionsRunId,
+    ActionsTarget,
+    CorrelationId,
+    LOOKUP_INTERVAL_SECONDS,
+    MAX_LOOKUPS,
+    MAX_RUNS,
+    REQUEST_TIMEOUT_SECONDS,
+    RunConclusion,
+    RunStatus,
 )
 
 _MAX_BYTES = 2 * 1024 * 1024

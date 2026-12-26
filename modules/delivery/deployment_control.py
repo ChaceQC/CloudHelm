@@ -27,8 +27,12 @@ from modules.identity.tables import device_sessions
 from modules.integration.validity import require_release_verification
 from modules.operations.restart_tables import restart_unconfirmed
 from modules.sync.events import append_event
-from packages.contracts.p0.resource_contracts import ResourceVector
-from packages.contracts.p1.delivery_records import DeploymentApproval, DeploymentPreflight, DeploymentRegisteredEvent
+from packages.contracts.deployments.records import (
+    DeploymentApproval,
+    DeploymentPreflight,
+    DeploymentRegisteredEvent,
+)
+from packages.contracts.execution.resources import ResourceVector
 
 
 def current_plan_target(context, plan):

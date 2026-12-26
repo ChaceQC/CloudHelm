@@ -13,7 +13,7 @@ from database.uow import UnitOfWork
 from modules.delivery.deployment_tables import environment_bindings
 from modules.operations.tables import incidents
 from modules.workflow.preflight import EXTERNAL_PROBE_WORKFLOW, NOTIFICATIONS_WORKFLOW
-from packages.contracts.p1.probe_records import ProbeJob, ProbeReport
+from packages.contracts.operations.probes import ProbeJob, ProbeReport
 
 from .evidence_store import expire_evidence
 from .http_probe import run_probe

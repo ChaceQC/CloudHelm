@@ -21,15 +21,18 @@ from modules.identity.tables import project_policies
 from modules.projects.queries import project_automation_from_row, project_view_from_row
 from modules.projects.tables import projects
 from modules.sync.events import append_event
-from packages.contracts.p0.identity_contracts import (
-    CommandEnvelope, CommandIntent, ResourceScope, request_digest,
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, ResourceScope, request_digest
+from packages.contracts.identity.sessions import GrantProjectRoleRequest, RevokeProjectRoleRequest
+from packages.contracts.projects.settings import (
+    CreateProjectApiRequest,
+    ProjectAutomationSettings,
+    ProjectChangedEvent,
+    ProjectCommandResult,
+    ProjectHttpResult,
+    ProjectView,
+    RenameProjectRequest,
+    UpdateProjectAutomationRequest,
 )
-from packages.contracts.p1.identity_contracts import ProjectView
-from packages.contracts.p1.identity_requests import (
-    CreateProjectApiRequest, GrantProjectRoleRequest, RenameProjectRequest, RevokeProjectRoleRequest,
-)
-from packages.contracts.p1.identity_results import ProjectChangedEvent, ProjectCommandResult, ProjectHttpResult
-from packages.contracts.p1.projects import ProjectAutomationSettings, UpdateProjectAutomationRequest
 
 ProjectRequest = (
     RenameProjectRequest

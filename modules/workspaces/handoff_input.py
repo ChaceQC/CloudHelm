@@ -21,14 +21,16 @@ from modules.sync.tables import event_log
 from modules.workspaces.handoff_gates import read_handoff
 from modules.workspaces.operations import WorkspaceError, require_assigned_path
 from modules.workspaces.queries import lock_workspace_read
-from packages.contracts.p0.decision_common import Contract, Digest, Identifier, Revision
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.workspace_candidates import CandidateFreezeReceipt
-from packages.contracts.p1.workspace_git import CandidateSnapshot, WorkspaceBinding
-from packages.contracts.p1.workspace_records import workspace_metadata_digest
-from packages.contracts.p2.handoffs import (
-    WorkspaceHandoffInputConfirmationRequest, WorkspaceHandoffInputConfirmationResult, WorkspaceHandoffRecord,
+from packages.contracts.common.primitives import Contract, Digest, Identifier, Revision
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.workspaces.candidates import CandidateFreezeReceipt
+from packages.contracts.workspaces.git import CandidateSnapshot, WorkspaceBinding
+from packages.contracts.workspaces.handoffs import (
+    WorkspaceHandoffInputConfirmationRequest,
+    WorkspaceHandoffInputConfirmationResult,
+    WorkspaceHandoffRecord,
 )
+from packages.contracts.workspaces.records import workspace_metadata_digest
 
 _SCHEMA = "p2-workspace-handoff-input-r1"
 _INVALIDATED = "task.handoff_input_invalidated"

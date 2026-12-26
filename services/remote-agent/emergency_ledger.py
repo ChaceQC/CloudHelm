@@ -3,9 +3,8 @@
 from contextlib import ExitStack, contextmanager
 from uuid import uuid4
 
-from packages.contracts.p0.emergency_contracts import MaintenanceGate
-from packages.contracts.p1.emergency_contracts import EmergencyReceipt
-from packages.contracts.p1.remote_delivery import RemotePlan, RemoteStepResult
+from packages.contracts.maintenance.emergency import EmergencyReceipt, MaintenanceGate
+from packages.contracts.nodes.remote_channel import RemotePlan, RemoteStepResult
 from .ledger import Ledger, RemoteError
 
 

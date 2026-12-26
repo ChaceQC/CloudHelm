@@ -2,9 +2,18 @@
 
 from pydantic import BaseModel, ValidationError
 
-from packages.contracts.p0.permit_contracts import (
-    ONLINE_RATE_MARGIN_PPM, ONLINE_READ_ERROR_US, ONLINE_SAMPLE_ERROR_US, ONLINE_TIME_DOMAIN,
-    PermitBinding, PermitGate, StepPermit, TimeMapping, accept_grant, check_start, time_bounds,
+from packages.contracts.deployments.permits import (
+    ONLINE_RATE_MARGIN_PPM,
+    ONLINE_READ_ERROR_US,
+    ONLINE_SAMPLE_ERROR_US,
+    ONLINE_TIME_DOMAIN,
+    PermitBinding,
+    PermitGate,
+    StepPermit,
+    TimeMapping,
+    accept_grant,
+    check_start,
+    time_bounds,
 )
 
 DIGEST = "sha256:" + "a" * 64

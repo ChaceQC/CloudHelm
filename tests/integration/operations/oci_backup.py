@@ -6,7 +6,7 @@ import tarfile
 from tempfile import TemporaryDirectory
 
 from modules.artifacts.content_store import ArtifactStore
-from packages.contracts.p1.build_artifacts import OCI_CONFIG, OCI_MANIFEST
+from packages.contracts.releases.artifacts import OCI_CONFIG, OCI_MANIFEST
 from tests.contracts.artifact_content import archive, descriptor, digest, encoded, image, rejection
 from tests.integration.operations.backup_restore import _run
 from scripts.ops.oci_backup import unpack

@@ -28,14 +28,14 @@ from modules.sandboxes.development_queries import (
 )
 from modules.workspaces.operations import read_workspace_operation, read_workspace_row
 from modules.workspaces.queries import query_workspace_in_uow, query_workspace_operation_in_uow
-from packages.contracts.p0.core_contracts import AcceptedReceipt
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p1.workspace_development_requests import WorkspaceDevelopmentCommandResult
-from packages.contracts.p1.workspace_git import WorkspaceBinding
-from packages.contracts.p1.workspace_requests import MaterializeWorkspaceRequest, WorkspaceCommandResult
-from packages.contracts.p2.messages import AwaitAnswer
-from packages.contracts.p2.runtime import RuntimeStartRequest
-from packages.contracts.p2.tool_protocol import NAMED_TOOL_ACTIONS
+from packages.contracts.agent.runtime import RuntimeStartRequest
+from packages.contracts.agent.tool_protocol import NAMED_TOOL_ACTIONS
+from packages.contracts.agent.turns import AcceptedReceipt
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.sandboxes.development_requests import WorkspaceDevelopmentCommandResult
+from packages.contracts.tasks.messages import AwaitAnswer
+from packages.contracts.workspaces.git import WorkspaceBinding
+from packages.contracts.workspaces.requests import MaterializeWorkspaceRequest, WorkspaceCommandResult
 from .admission import current_run
 from .inbox import check_reply_cycle, require_inbox_access
 from .input_scope import request_for_current_input

@@ -6,7 +6,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.records import contract_digest
 from modules.collaboration.tables import work_items
 from modules.collaboration.work_item_run import WorkItemRunInputs, read_work_item_run_inputs
-from packages.contracts.p2.runtime import RuntimeStartRequest
+from packages.contracts.agent.runtime import RuntimeStartRequest
 
 
 def continued_work_item(connection, task, request: RuntimeStartRequest, *, item=None):

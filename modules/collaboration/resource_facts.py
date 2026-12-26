@@ -7,12 +7,16 @@ from modules.collaboration.operation_projection import MAX_OPERATION_FACTS, merg
 from modules.execution.operation_index import engineering_operations
 from modules.execution.tables import resource_reservations, resource_runners
 from modules.identity.tables import audit_records
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.resource_contracts import ResourceAllocation, ResourceVector
-from packages.contracts.p0.task_control_contracts import OperationClosureFact
-from packages.contracts.p1.resource_protocol import (
-    ExecutorReceipt, ReserveResourcesRequest, RunnerRegistration, allocation_from_receipt, match_runner,
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.execution.protocol import (
+    ExecutorReceipt,
+    ReserveResourcesRequest,
+    RunnerRegistration,
+    allocation_from_receipt,
+    match_runner,
 )
+from packages.contracts.execution.resources import ResourceAllocation, ResourceVector
+from packages.contracts.tasks.control import OperationClosureFact
 
 
 def _execution_closed(connection, row):

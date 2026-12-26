@@ -9,8 +9,8 @@ from modules.collaboration.records import (
     reference_key, register_fact_source, register_reference,
 )
 from modules.collaboration.tables import task_reference_records
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p1.task_facts import MethodMetadata, RegisteredReference, SourceMetadata, TaskFactSource
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.tasks.facts import MethodMetadata, RegisteredReference, SourceMetadata, TaskFactSource
 
 
 def source_import_producer_id(command_id: str) -> str:

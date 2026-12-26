@@ -15,7 +15,7 @@ from modules.integration.merge_tables import merge_queue
 from modules.projects.source_tables import project_git_sources
 from modules.workflow.tables import autopilot_jobs
 from modules.workspaces.git_objects import GitObjectStore
-from packages.contracts.p1.workspace_git import RegisteredGitSource
+from packages.contracts.workspaces.git import RegisteredGitSource
 
 QUEUES = ("orchestration", "control", "engineering", "validation", "models", "autopilot")
 

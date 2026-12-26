@@ -14,8 +14,8 @@ from database.readiness import assert_schema_ready, require_maintenance_role
 from modules.execution.errors import ResourceError
 from modules.execution.registry import lock_pool, read_runner
 from modules.execution.tables import resource_runner_credentials, resource_runners
-from packages.contracts.p1.resource_protocol import PoolRegistration, RunnerRegistration
-from packages.contracts.p1.runner_channel import RunnerBinding
+from packages.contracts.execution.protocol import PoolRegistration, RunnerRegistration
+from packages.contracts.nodes.runner_channel import RunnerBinding
 
 TOKEN_PATTERN = r"chru1_[A-Za-z0-9_-]{43}"
 

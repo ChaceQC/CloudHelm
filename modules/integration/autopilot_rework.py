@@ -39,12 +39,17 @@ from modules.sync.tables import event_log
 from modules.workflow.autopilot import AutopilotContext
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from modules.workspaces.tables import current_workspaces as workspaces, workspace_candidates
-from packages.contracts.p1.task_internal import TaskChangedEvent
-from packages.contracts.p2.composition import CompositionSource, CompositionView
-from packages.contracts.p2.merge_queue import MERGE_SCHEMA, AdvanceMergeRequest, IntegrationAttempt, MergeQueueEntry
-from packages.contracts.p2.product_checks import ProductCheck
-from packages.contracts.p2.verification import VerificationReport
-from packages.contracts.p2.work_item_run import WorkItemRequirements
+from packages.contracts.integration.composition import CompositionSource, CompositionView
+from packages.contracts.integration.merge_queue import (
+    AdvanceMergeRequest,
+    IntegrationAttempt,
+    MERGE_SCHEMA,
+    MergeQueueEntry,
+)
+from packages.contracts.integration.product_checks import ProductCheck
+from packages.contracts.integration.verification import VerificationReport
+from packages.contracts.tasks.results import TaskChangedEvent
+from packages.contracts.tasks.work_items import WorkItemRequirements
 
 _MAX_DETAIL_LOG_CHARS = 800
 _MAX_DETAIL_PATHS = 24

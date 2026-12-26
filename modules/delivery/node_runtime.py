@@ -7,10 +7,13 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.compose import bind_environment_config
 from modules.delivery.deployment_planning import plan_steps
 from modules.delivery.release_recipe import build_runtime, delivery_digest, parameter_contract_digest
-from packages.contracts.p1.delivery_records import (
-    EnvironmentBinding, EnvironmentConfigRevision, EnvironmentState, ObservedService,
+from packages.contracts.deployments.records import (
+    EnvironmentBinding,
+    EnvironmentConfigRevision,
+    EnvironmentState,
+    ObservedService,
 )
-from packages.contracts.p1.runner_checks import NodeRuntime
+from packages.contracts.nodes.runner_checks import NodeRuntime
 
 
 def validation_secret_digest(secret_ref: str) -> str:

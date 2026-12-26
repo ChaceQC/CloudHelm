@@ -2,11 +2,19 @@
 
 from pydantic import Field, JsonValue, ValidationError
 
-from packages.contracts.p0.decision_common import Contract
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.identity_contracts import (
-    AuthorizationEnvelope, CommandEnvelope, CommandIntent, IdempotencyRecord,
-    Principal, ResourceScope, canonical_json, check_command, parse_request, request_digest,
+from packages.contracts.common.primitives import Contract
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.identity.auth import (
+    AuthorizationEnvelope,
+    CommandEnvelope,
+    CommandIntent,
+    IdempotencyRecord,
+    Principal,
+    ResourceScope,
+    canonical_json,
+    check_command,
+    parse_request,
+    request_digest,
 )
 
 

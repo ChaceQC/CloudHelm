@@ -3,7 +3,7 @@
 from dbos import DBOS, WorkflowSerializationFormat
 
 from modules.collaboration.application import TaskApplication
-from packages.contracts.p1.commands import contract_payload
+from packages.contracts.workflow.commands import contract_payload
 
 _application: TaskApplication | None = None
 

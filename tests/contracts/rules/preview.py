@@ -4,10 +4,15 @@ from datetime import datetime, timedelta, timezone
 
 from pydantic import ValidationError
 
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p0.preview_contracts import (
-    PreviewBinding, PreviewClientRoute, PreviewProxyClosure, PreviewProxyIdentity, PreviewRawPortAccess,
-    PreviewRevocation, revocation_status,
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.sandboxes.preview_policy import (
+    PreviewBinding,
+    PreviewClientRoute,
+    PreviewProxyClosure,
+    PreviewProxyIdentity,
+    PreviewRawPortAccess,
+    PreviewRevocation,
+    revocation_status,
 )
 
 DIGEST = "sha256:" + "a" * 64

@@ -21,8 +21,8 @@ from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.registry import register_pool_in_uow, register_runner_in_uow
 from modules.identity.cli import SafeArgumentParser
 from modules.platform_paths import resource_control_socket, runtime_gid, runtime_uid
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p1.resource_protocol import BACKEND, STORAGE_BACKEND
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.execution.protocol import BACKEND, STORAGE_BACKEND
 from .resource_channel import MAX_MESSAGE, SOCKET
 from .resource_ledger import ResourceLedger, initialize_ledger
 from .resource_recovery import rebind_host, reconcile_host

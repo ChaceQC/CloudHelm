@@ -23,28 +23,28 @@ from modules.integration.tables import verification_dependencies
 from modules.integration.verification_readable import VerificationPublication, publish_verification
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from packages.contracts.p0.engineering_contracts import EvidenceRecord, InputSet, input_set_digest
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.build_records import BuildRunRecord, BuildView
-from packages.contracts.p1.build_requests import BuildDefinition
-from packages.contracts.p1.project_descriptor import ProjectAcceptanceConfig
-from packages.contracts.p1.runner_checks import NodePhase
-from packages.contracts.p1.task_facts import (
-    BUILD_VERIFIED_CHECK_ID,
-    AcceptanceMetadata,
-    EvidenceMetadata,
-    RegisteredReference,
-    SourceMetadata,
-)
-from packages.contracts.p2.verification import (
-    VERIFICATION_SCHEMA,
+from packages.contracts.common.references import EvidenceRecord, InputSet, input_set_digest
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.integration.verification import (
     FinalizeVerificationRequest,
+    VERIFICATION_SCHEMA,
     VerificationListView,
     VerificationPhase,
     VerificationPhaseRequest,
     VerificationReport,
     VerificationSelection,
     VerificationSummaryItem,
+)
+from packages.contracts.nodes.runner_checks import NodePhase
+from packages.contracts.projects.descriptor import ProjectAcceptanceConfig
+from packages.contracts.releases.build_records import BuildRunRecord, BuildView
+from packages.contracts.releases.build_requests import BuildDefinition
+from packages.contracts.tasks.facts import (
+    AcceptanceMetadata,
+    BUILD_VERIFIED_CHECK_ID,
+    EvidenceMetadata,
+    RegisteredReference,
+    SourceMetadata,
 )
 
 GENERIC_VERIFICATION_SCOPE = "generic_acceptance"

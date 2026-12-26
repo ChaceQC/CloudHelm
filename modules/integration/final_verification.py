@@ -30,10 +30,14 @@ from modules.integration.verification import (
     verification_scope,
     verification_spec,
 )
-from packages.contracts.p0.engineering_contracts import EvidenceRecord
-from packages.contracts.p1.task_facts import EnvironmentMetadata, EvidenceMetadata, MethodMetadata, TaskFactSource
-from packages.contracts.p2.candidates import FixCandidateRequest
-from packages.contracts.p2.verification import FinalizeVerificationRequest, VerificationPhaseRequest, VerificationView
+from packages.contracts.common.references import EvidenceRecord
+from packages.contracts.integration.candidates import FixCandidateRequest
+from packages.contracts.integration.verification import (
+    FinalizeVerificationRequest,
+    VerificationPhaseRequest,
+    VerificationView,
+)
+from packages.contracts.tasks.facts import EnvironmentMetadata, EvidenceMetadata, MethodMetadata, TaskFactSource
 
 _REPOSITORY = Path(__file__).resolve().parents[2]
 

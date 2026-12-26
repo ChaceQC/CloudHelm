@@ -21,9 +21,9 @@ from modules.sync.tables import event_log
 from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.workspaces.receipts import RECEIPT_SCHEMA
 from modules.workspaces.tables import current_workspaces as workspaces
-from packages.contracts.p1.task_results import TaskBlocker
-from packages.contracts.p2.work_item_run import WorkItemRequirements
-from packages.contracts.p2.work_plan import Assignment, ExpandPlanRequest, SetWorkPlanRequest, WorkPlan
+from packages.contracts.tasks.results import TaskBlocker
+from packages.contracts.tasks.work_items import WorkItemRequirements
+from packages.contracts.tasks.work_plan import Assignment, ExpandPlanRequest, SetWorkPlanRequest, WorkPlan
 
 
 def _plan_conflict(

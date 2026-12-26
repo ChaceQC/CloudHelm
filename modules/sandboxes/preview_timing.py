@@ -5,8 +5,10 @@ from threading import Lock
 from typing import Callable
 from uuid import uuid4
 
-from packages.contracts.p0.permit_contracts import (
-    ONLINE_RATE_MARGIN_PPM, ONLINE_READ_ERROR_US, ONLINE_SAMPLE_ERROR_US,
+from packages.contracts.deployments.permits import (
+    ONLINE_RATE_MARGIN_PPM,
+    ONLINE_READ_ERROR_US,
+    ONLINE_SAMPLE_ERROR_US,
 )
 
 PREVIEW_SAMPLE_ERROR_US = ONLINE_SAMPLE_ERROR_US

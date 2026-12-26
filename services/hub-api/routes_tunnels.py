@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Depends, Request
 
 from modules.delivery.ssh_tunnel import RemoteTunnelView, ReconnectTunnelRequest
-from packages.contracts.p0.decision_common import Identifier
+from packages.contracts.common.primitives import Identifier
 from .auth import get_runtime
 from .requests import strict_body
 from .routes_resources import ControlActor, NormalActor

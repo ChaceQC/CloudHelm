@@ -18,9 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # to run on an isolated target host without copying frontend, docs, or tests.
 _BUNDLE_PATTERNS: tuple[str, ...] = (
     "services/remote-agent/*.py",
-    "packages/contracts/p0/*.py",
-    "packages/contracts/p1/*.py",
-    "packages/contracts/p2/*.py",
+    "packages/contracts/**/*.py",
     "modules/artifacts/*.py",
     "modules/delivery/*.py",
     "modules/secret_box.py",

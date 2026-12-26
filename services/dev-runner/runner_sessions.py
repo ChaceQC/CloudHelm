@@ -11,11 +11,15 @@ from contextlib import closing
 from datetime import UTC, datetime
 
 from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, exists_at, read_regular
-from packages.contracts.p1.build_records import BuildExecutionObservation, build_artifact_record
-from packages.contracts.p1.resource_protocol import engineering_reservation_id, match_runner
-from packages.contracts.p1.runner_channel import (
-    RunnerBinding, RunnerBuildAcceptance, RunnerBuildInspection, RunnerBuildRef, RunnerBuildSubmission,
+from packages.contracts.execution.protocol import engineering_reservation_id, match_runner
+from packages.contracts.nodes.runner_channel import (
+    RunnerBinding,
+    RunnerBuildAcceptance,
+    RunnerBuildInspection,
+    RunnerBuildRef,
+    RunnerBuildSubmission,
 )
+from packages.contracts.releases.build_records import BuildExecutionObservation, build_artifact_record
 
 from .engineering_build_attempt import MAX_JOURNAL_BYTES, confirmed_stop, read_attempt_intent, write_journal
 from .engineering_build_runner import ControlledBuildRunner

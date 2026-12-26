@@ -14,8 +14,8 @@ from modules.collaboration.tables import task_evidence_links, work_items
 from modules.integration.candidates import _operation_access
 from modules.sync.events import append_event
 from modules.workspaces.operations import read_workspace_row
-from packages.contracts.p1.task_internal import WorkItemAcceptedEvent
-from packages.contracts.p1.task_requests import AcceptWorkItemResultRequest
+from packages.contracts.tasks.requests import AcceptWorkItemResultRequest
+from packages.contracts.tasks.results import WorkItemAcceptedEvent
 
 
 def accept_work_item(context: TaskCommandContext, request: AcceptWorkItemResultRequest):

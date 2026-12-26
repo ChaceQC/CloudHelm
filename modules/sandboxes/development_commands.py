@@ -16,20 +16,28 @@ from modules.sandboxes.development_tables import (
     workspace_development_environment_operations as operation_table,
     workspace_development_environments as environment_table,
 )
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent
-from packages.contracts.p1.development_environment import (
-    DisposeWorkspaceDevelopmentEnvironment, PrepareWorkspaceDevelopmentEnvironment,
-    ResetWorkspaceDevelopmentData, ResumeWorkspaceDevelopmentEnvironment,
-    SuspendWorkspaceDevelopmentEnvironment, WorkspaceDevelopmentEnvironmentOperationIntent,
-    WorkspaceDevelopmentEnvironmentSpec, workspace_development_operation_digest, workspace_development_operation_id,
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent
+from packages.contracts.sandboxes.development import (
+    DisposeWorkspaceDevelopmentEnvironment,
+    PrepareWorkspaceDevelopmentEnvironment,
+    ResetWorkspaceDevelopmentData,
+    ResumeWorkspaceDevelopmentEnvironment,
+    SuspendWorkspaceDevelopmentEnvironment,
+    WorkspaceDevelopmentEnvironmentOperationIntent,
+    WorkspaceDevelopmentEnvironmentSpec,
+    workspace_development_operation_digest,
+    workspace_development_operation_id,
 )
-from packages.contracts.p1.workspace_development_requests import (
-    DisposeWorkspaceDevelopmentRequest, PrepareWorkspaceDevelopmentRequest,
-    ResetWorkspaceDevelopmentDataRequest, ResumeWorkspaceDevelopmentRequest,
-    SuspendWorkspaceDevelopmentRequest, WorkspaceDevelopmentCommandResult,
+from packages.contracts.sandboxes.development_requests import (
+    DisposeWorkspaceDevelopmentRequest,
+    PrepareWorkspaceDevelopmentRequest,
+    ResetWorkspaceDevelopmentDataRequest,
+    ResumeWorkspaceDevelopmentRequest,
+    SuspendWorkspaceDevelopmentRequest,
+    WorkspaceDevelopmentCommandResult,
     WorkspaceDevelopmentHttpResult,
 )
-from packages.contracts.p1.workspace_records import workspace_metadata_digest
+from packages.contracts.workspaces.records import workspace_metadata_digest
 
 _REQUEST_SCHEMAS = {action: "p1-workspace-development-" + action + "-r1" for action in (
     "prepare", "suspend", "resume", "reset_data", "dispose",

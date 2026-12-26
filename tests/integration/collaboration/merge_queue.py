@@ -26,10 +26,10 @@ from modules.workflow.tables import autopilot_jobs, workflow_bindings
 from modules.workflow.version import CONTROL_WORKFLOW
 from modules.workspaces.git_objects import managed_repository_slot
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p1.task_requests import CancelTaskRequest, DeleteTaskRequest, ReconcileTaskRequest
-from packages.contracts.p1.workspace_requests import MaterializeWorkspaceRequest, SubmitWorkspaceCandidateRequest
-from packages.contracts.p2.merge_queue import AdvanceMergeRequest, EnqueueMergeRequest
-from packages.contracts.p2.task_agent import CancelAgentRunRequest, StartTaskAgentRequest
+from packages.contracts.agent.sessions import CancelAgentRunRequest, StartTaskAgentRequest
+from packages.contracts.integration.merge_queue import AdvanceMergeRequest, EnqueueMergeRequest
+from packages.contracts.tasks.requests import CancelTaskRequest, DeleteTaskRequest, ReconcileTaskRequest
+from packages.contracts.workspaces.requests import MaterializeWorkspaceRequest, SubmitWorkspaceCandidateRequest
 from tests.integration.collaboration.autopilot_development import _serve_site
 from tests.fixtures.samples.__main__ import git
 from tests.fixtures.task_project import PROJECT, task_project

@@ -12,8 +12,8 @@ from database.connection import create_engine_from_settings
 from database.settings import load_database_settings
 from database.uow import UnitOfWork
 from modules.identity.cli import SafeArgumentParser
-from packages.contracts.p0.decision_common import Contract
-from packages.contracts.p1.resource_protocol import PoolRegistration, RunnerRegistration
+from packages.contracts.common.primitives import Contract
+from packages.contracts.execution.protocol import PoolRegistration, RunnerRegistration
 from .application import ResourceApplication
 from .dispatch import ResourceDispatcher
 from .registry import register_pool_in_uow, register_runner_in_uow

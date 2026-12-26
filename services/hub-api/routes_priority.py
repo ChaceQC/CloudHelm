@@ -3,8 +3,8 @@
 from fastapi import APIRouter, Depends, Request
 
 from modules.operations.priority import approve_priority, priority_overview
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p1.priority import EmergencyPriority, PriorityApproval, PriorityOverview
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.operations.controls import EmergencyPriority, PriorityApproval, PriorityOverview
 from .auth import get_runtime
 from .requests import strict_body
 from .routes_resources import ControlActor, IdempotencyKey, NormalActor

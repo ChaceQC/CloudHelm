@@ -5,7 +5,7 @@ import importlib
 from database.uow import UnitOfWork
 from modules.workspaces.commands import _guard, _prepare
 from modules.workspaces.operations import read_workspace_row
-from packages.contracts.p1.workspace_requests import WorkspaceCommandResult, WorkspaceHttpResult
+from packages.contracts.workspaces.requests import WorkspaceCommandResult, WorkspaceHttpResult
 from .errors import ApiRequestError
 
 

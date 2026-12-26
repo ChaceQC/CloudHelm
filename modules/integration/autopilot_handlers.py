@@ -37,12 +37,12 @@ from modules.sandboxes.development_tables import (
     workspace_development_environments as dev_environments,
 )
 from modules.workspaces.operations import pending_workspace_operations, read_workspace_row
-from packages.contracts.p1.workspace_development_requests import DisposeWorkspaceDevelopmentRequest
-from packages.contracts.p2.composition import ComposeCandidatesRequest
-from packages.contracts.p2.merge_queue import EnqueueMergeRequest, MergeQueueEntry
-from packages.contracts.p2.product_checks import FinalCheckRequest
-from packages.contracts.p2.verification import VerificationReport
-from packages.contracts.p2.work_item_run import WorkItemRequirements
+from packages.contracts.integration.composition import ComposeCandidatesRequest
+from packages.contracts.integration.merge_queue import EnqueueMergeRequest, MergeQueueEntry
+from packages.contracts.integration.product_checks import FinalCheckRequest
+from packages.contracts.integration.verification import VerificationReport
+from packages.contracts.sandboxes.development_requests import DisposeWorkspaceDevelopmentRequest
+from packages.contracts.tasks.work_items import WorkItemRequirements
 
 _UNKNOWN_SUFFIXES = ("_unknown", "_unconfirmed", "_reconciliation_required", "_requires_reconciliation")
 _REWORKABLE_COMPOSITION_CODES = frozenset({"candidate_file_conflict", "candidate_path_not_allowed"})

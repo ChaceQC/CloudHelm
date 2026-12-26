@@ -11,7 +11,7 @@ from modules.integration.merge_tables import merge_queue
 from modules.operations.application import read_incident
 from modules.operations.repair_tables import incident_repairs
 from modules.sync.tables import event_log
-from packages.contracts.p1.backmerge import IncidentRepairProgress
+from packages.contracts.operations.repair import IncidentRepairProgress
 
 
 def repair_progress(engine, actor, project_id, incident_id):

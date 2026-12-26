@@ -28,12 +28,12 @@ from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.operation_index import register_operation
 from modules.execution.registry import register_pool_in_uow, register_runner_in_uow
 from modules.projects.commands import ProjectApplication
-from packages.contracts.p0.resource_contracts import ResourceVector
-from packages.contracts.p1.closeout_contracts import DeploymentCloseout
-from packages.contracts.p1.delivery_records import EnvironmentConfigRevision, TargetObservation, TargetRegistration
-from packages.contracts.p1.delivery_requests import CreateEnvironmentRequest
-from packages.contracts.p1.identity_requests import CreateProjectApiRequest
-from packages.contracts.p1.resource_protocol import ExecutorReceipt, ReserveResourcesRequest, resource_request_digest
+from packages.contracts.deployments.closeout import DeploymentCloseout
+from packages.contracts.deployments.records import EnvironmentConfigRevision, TargetObservation, TargetRegistration
+from packages.contracts.deployments.requests import CreateEnvironmentRequest
+from packages.contracts.execution.protocol import ExecutorReceipt, ReserveResourcesRequest, resource_request_digest
+from packages.contracts.execution.resources import ResourceVector
+from packages.contracts.projects.settings import CreateProjectApiRequest
 from tests.contracts.rules.resources import run_checks
 from tests.fixtures.runner import configuration, request
 from tests.fixtures.hub import isolated_hub, services

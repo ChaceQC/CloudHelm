@@ -36,17 +36,25 @@ from modules.workflow.autopilot import run_autopilot_job
 from modules.workflow.preflight import workflow_inventory
 from modules.workflow.tables import autopilot_jobs, workflow_bindings
 from modules.workspaces.tables import workspaces
-from packages.contracts.p1.identity_requests import (
-    CreateUserRequest, DisableUserRequest, GrantProjectRoleRequest, IssueSessionRequest, RevokeProjectRoleRequest,
+from packages.contracts.agent.sessions import StartTaskAgentRequest
+from packages.contracts.identity.sessions import (
+    CreateUserRequest,
+    DisableUserRequest,
+    GrantProjectRoleRequest,
+    IssueSessionRequest,
+    RevokeProjectRoleRequest,
 )
-from packages.contracts.p1.task_internal import BindInitialTaskInputRequest
-from packages.contracts.p1.task_requests import (
-    CancelTaskRequest, CreateTaskRequest, PauseTaskRequest, ResumeTaskRequest, StartTaskRequest,
+from packages.contracts.tasks.requests import (
+    CancelTaskRequest,
+    CreateTaskRequest,
+    PauseTaskRequest,
+    ResumeTaskRequest,
+    StartTaskRequest,
 )
-from packages.contracts.p1.workspace_git import WorkspaceBinding
-from packages.contracts.p1.workspace_requests import MaterializeWorkspaceRequest
-from packages.contracts.p2.handoffs import WorkspaceHandoffRequest
-from packages.contracts.p2.task_agent import StartTaskAgentRequest
+from packages.contracts.tasks.results import BindInitialTaskInputRequest
+from packages.contracts.workspaces.git import WorkspaceBinding
+from packages.contracts.workspaces.handoffs import WorkspaceHandoffRequest
+from packages.contracts.workspaces.requests import MaterializeWorkspaceRequest
 from tests.fixtures.task_project import PROJECT, task_project
 from tests.fixtures.hub import guard, isolated_hub, services
 from tests.fixtures.workspace import engineering, execute, status, workspace_guard

@@ -10,8 +10,12 @@ from sqlalchemy.dialects.postgresql import insert
 from database.uow import require_transaction
 from modules.delivery.errors import BuildBoundaryError
 from modules.delivery.runner_tables import build_runner_dispatches, build_runner_inspections
-from packages.contracts.p1.runner_channel import (
-    RunnerBuildAcceptance, RunnerBuildInspection, RunnerBuildRef, RunnerBuildStop, RunnerBuildSubmission,
+from packages.contracts.nodes.runner_channel import (
+    RunnerBuildAcceptance,
+    RunnerBuildInspection,
+    RunnerBuildRef,
+    RunnerBuildStop,
+    RunnerBuildSubmission,
 )
 
 MAX_INSPECTIONS = 64

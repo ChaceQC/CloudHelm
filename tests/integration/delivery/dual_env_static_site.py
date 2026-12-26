@@ -17,8 +17,8 @@ from pydantic import SecretStr
 from modules.delivery.permit_clock import ExecutorClock
 from modules.delivery.preauthorization import environment_authorization
 from modules.projects.delivery_progress import delivery_progress
-from packages.contracts.p1.preauthorization import SetEnvironmentAuthorization
-from packages.contracts.p1.remote_delivery import RemoteObservationRequest, RemotePoll
+from packages.contracts.deployments.preauthorization import SetEnvironmentAuthorization
+from packages.contracts.nodes.remote_channel import RemoteObservationRequest, RemotePoll
 from tests.integration.delivery.deployment_authorization import SITE_QUOTA, _plans, _project, _worker
 from tests.fixtures.task_project import PROJECT
 from tests.e2e import universal_compose_release as phase3

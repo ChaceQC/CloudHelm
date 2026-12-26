@@ -25,8 +25,8 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.compose import ComposeParseError, bind_environment_config
 from modules.delivery.deployment_planning import plan_steps
 from modules.delivery.release_recipe import delivery_digest
-from packages.contracts.p1.delivery_records import EnvironmentState
-from packages.contracts.p1.remote_delivery import RemotePlan
+from packages.contracts.deployments.records import EnvironmentState
+from packages.contracts.nodes.remote_channel import RemotePlan
 from . import archive_receipts, archives, containers, emergency_ledger, migration, observations, step_receipts
 from .evidence import Collector
 from .ledger import RemoteError, private_directory

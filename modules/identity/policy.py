@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 
 from modules.identity.errors import IdentityError
-from packages.contracts.p0.identity_contracts import Action
+from packages.contracts.identity.auth import Action
 
 
 POLICY_REVISION = 1

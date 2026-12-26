@@ -1,7 +1,6 @@
 """Current Hub workflow baseline; independent of release and design versions."""
 
-from packages.contracts.p1.commands import AutopilotWorkflowName, WorkflowName
-from packages.contracts.p1.engineering_commands import EngineeringWorkflowName
+from packages.contracts.workflow.commands import AutopilotWorkflowName, EngineeringWorkflowName, WorkflowName
 
 APPLICATION_NAME = "cloudhelm-hub"
 APPLICATION_VERSION = "0.18.0"

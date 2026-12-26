@@ -17,10 +17,10 @@ from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from modules.workspaces.commands import _create
 from modules.workspaces.operations import current_engineering_input, pending_workspace_operations
 from modules.workspaces.tables import current_workspaces as workspaces
-from packages.contracts.p1.task_results import TaskBlocker
-from packages.contracts.p1.workspace_requests import CreateWorkspaceRequest
-from packages.contracts.p2.composition import CompositionSource, CompositionView
-from packages.contracts.p2.work_item_run import WorkItemRequirements
+from packages.contracts.integration.composition import CompositionSource, CompositionView
+from packages.contracts.tasks.results import TaskBlocker
+from packages.contracts.tasks.work_items import WorkItemRequirements
+from packages.contracts.workspaces.requests import CreateWorkspaceRequest
 
 
 SCHEMA = "p3-composition-r1"

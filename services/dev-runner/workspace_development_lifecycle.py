@@ -16,16 +16,20 @@ from uuid import uuid4
 
 from modules.workspaces.candidate_writers import overlaps
 from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError
-from packages.contracts.p1.development_environment import (
+from packages.contracts.execution.protocol import canonical_digest
+from packages.contracts.sandboxes.development import (
     PrepareWorkspaceDevelopmentEnvironment,
-    ResetWorkspaceDevelopmentData, ResumeWorkspaceDevelopmentEnvironment,
+    ResetWorkspaceDevelopmentData,
+    ResumeWorkspaceDevelopmentEnvironment,
     WorkspaceDevelopmentEnvironmentObservation,
-    WorkspaceDevelopmentEnvironmentOperationIntent, WorkspaceDevelopmentEnvironmentSpec,
-    WorkspaceDevelopmentRunnerIdentity, WorkspaceDevelopmentRuntimeFact, WorkspaceDevelopmentStopFact,
+    WorkspaceDevelopmentEnvironmentOperationIntent,
+    WorkspaceDevelopmentEnvironmentSpec,
+    WorkspaceDevelopmentRunnerIdentity,
+    WorkspaceDevelopmentRuntimeFact,
+    WorkspaceDevelopmentStopFact,
 )
-from packages.contracts.p1.resource_protocol import canonical_digest
-from packages.contracts.p1.workspace_candidates import RegisteredWorkspaceReader, workspace_runtime_scope_id
-from packages.contracts.p1.workspace_git import WorkspaceBinding
+from packages.contracts.workspaces.candidates import RegisteredWorkspaceReader, workspace_runtime_scope_id
+from packages.contracts.workspaces.git import WorkspaceBinding
 
 from .engineering_registry import EngineeringRegistry, EngineeringRegistryError
 from .toolchain import ProbeFailure

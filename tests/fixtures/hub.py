@@ -15,7 +15,7 @@ from modules.collaboration.application import TaskApplication
 from modules.identity.actors import _authenticated_actor
 from modules.identity.bootstrap import IdentityMaintenance
 from modules.workflow.version import APPLICATION_NAME, DBOS_SCHEMA
-from packages.contracts.p1.identity_requests import CreateUserRequest, IssueSessionRequest
+from packages.contracts.identity.sessions import CreateUserRequest, IssueSessionRequest
 from tests.fixtures.database import database_fixture
 from tests.fixtures.target import register_target_pool
 

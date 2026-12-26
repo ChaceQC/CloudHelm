@@ -4,8 +4,8 @@ from decimal import Decimal
 
 from sqlalchemy import Select, Subquery, case, func, select, true
 
-from packages.contracts.p0.identity_contracts import canonical_decimal
-from packages.contracts.p2.task_agent import TaskAgentBudgetSummary
+from packages.contracts.agent.sessions import TaskAgentBudgetSummary
+from packages.contracts.identity.auth import canonical_decimal
 from .billing_tables import agent_model_request_results
 from .tables import agent_model_requests, agent_runs, agent_sessions
 

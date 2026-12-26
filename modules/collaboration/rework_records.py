@@ -8,9 +8,9 @@ from sqlalchemy import select
 from modules.collaboration.errors import TaskBoundaryError
 from modules.integration.rework_resolution import resolution_is_current
 from modules.sync.tables import event_log
-from packages.contracts.p2.human_tests import HUMAN_TEST_SCHEMA
-from packages.contracts.p2.rework import ReworkIssue
-from packages.contracts.p2.verification import VERIFICATION_SCHEMA
+from packages.contracts.integration.human_tests import HUMAN_TEST_SCHEMA
+from packages.contracts.integration.verification import VERIFICATION_SCHEMA
+from packages.contracts.tasks.rework import ReworkIssue
 
 
 def read_rework_issues(connection, task, *, work_item_id=None):

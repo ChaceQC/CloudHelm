@@ -12,8 +12,8 @@ from modules.delivery.remote_store import step_results
 from modules.delivery.target_facts import current_executor_observation
 from modules.operations.tables import drift_records
 from modules.sync.tables import event_log
-from packages.contracts.p1.delivery_records import EnvironmentState, ObservedService
-from packages.contracts.p1.drift import DriftDifference, DriftRecord
+from packages.contracts.deployments.records import EnvironmentState, ObservedService
+from packages.contracts.operations.drift import DriftDifference, DriftRecord
 
 
 def latest_drift(connection, binding_id) -> DriftRecord | None:

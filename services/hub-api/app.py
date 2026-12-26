@@ -10,7 +10,7 @@ from database.settings import DatabaseSettings
 from modules.identity.actors import AuthenticatedActor
 from modules.workflow.version import APPLICATION_VERSION
 from modules.sandboxes.preview_timing import PreviewClock
-from packages.contracts.p1.stack_health import StackHealthView
+from packages.contracts.queries.stack_health import StackHealthView
 from .auth import control_actor, get_runtime
 from .contracts import API_SCHEMA_REVISION, ApiErrorResponse, Liveness
 from .stack_health import read_stack_health

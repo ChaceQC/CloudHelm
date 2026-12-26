@@ -32,16 +32,16 @@ from modules.integration.verification import (
 from modules.integration.verification_readable import verification_headline, verification_report_path
 from modules.sync.tables import event_log
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p0.engineering_contracts import EngineeringRef
-from packages.contracts.p1.task_facts import RegisteredReference
-from packages.contracts.p2.candidates import FixedCandidateRecord
-from packages.contracts.p2.verification import (
-    MAX_VERIFICATION_PHASES,
+from packages.contracts.common.references import EngineeringRef
+from packages.contracts.integration.candidates import FixedCandidateRecord
+from packages.contracts.integration.verification import (
     FinalizeVerificationRequest,
+    MAX_VERIFICATION_PHASES,
     Phase,
     VerificationPhase,
     VerificationPhaseRequest,
 )
+from packages.contracts.tasks.facts import RegisteredReference
 from .admission import RunDisqualified, current_run
 from .source_context import safe_context_text
 

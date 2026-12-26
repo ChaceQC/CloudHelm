@@ -9,8 +9,15 @@ from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.integration.product_checks import last_check
 from modules.sync.tables import event_log
-from packages.contracts.p1.runner_checks import NodeCheckJob, NodeCheckPoll, NodeCheckReport, NodeClosed, NodeFailure, NodeRuntime
-from packages.contracts.p2.product_checks import FinalCheckRequest
+from packages.contracts.integration.product_checks import FinalCheckRequest
+from packages.contracts.nodes.runner_checks import (
+    NodeCheckJob,
+    NodeCheckPoll,
+    NodeCheckReport,
+    NodeClosed,
+    NodeFailure,
+    NodeRuntime,
+)
 
 
 def poll_check(connection, binding):

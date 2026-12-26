@@ -9,8 +9,8 @@ from modules.projects.source_push import PUSH_ACCEPTED_EVENT, PUSH_FINISHED_EVEN
 from modules.projects.tables import project_deliveries
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from packages.contracts.p0.decision_common import Contract, Identifier
-from packages.contracts.p1.workspace_git import GitObjectId
+from packages.contracts.common.primitives import Contract, Identifier
+from packages.contracts.workspaces.git import GitObjectId
 
 
 class DevelopmentResult(Contract):

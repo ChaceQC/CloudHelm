@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import Boolean, func, select
 
 from modules.operations.tables import probe_policies, probe_trials
-from packages.contracts.p1.probe_records import TRIAL_SECONDS
+from packages.contracts.operations.probes import TRIAL_SECONDS
 
 EXTERNAL_PROBE_SOURCES = ("external_http", "external_tcp")
 

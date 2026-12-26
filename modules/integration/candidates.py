@@ -22,15 +22,22 @@ from modules.identity.authorization import authorize_current
 from modules.integration.merge_builds import verify_integration_snapshot
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from packages.contracts.p0.engineering_contracts import EngineeringRef, EvidenceApplicability, InputSet, input_set_digest
-from packages.contracts.p0.identity_contracts import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.p1.build_records import build_digest
-from packages.contracts.p1.task_facts import EnvironmentMetadata, MethodMetadata, RegisteredReference, TaskFactSource
-from packages.contracts.p2.candidates import (
-    CANDIDATE_SCHEMA, CandidateEvidenceLink, FixCandidateCommandResult, FixCandidateHttpResult,
-    FixCandidateRequest, FixedCandidateRecord, FixedCandidateView,
-    RegisterVerificationEnvironmentRequest, VerificationEnvironmentListView, VerificationEnvironmentView,
+from packages.contracts.common.references import EngineeringRef, EvidenceApplicability, InputSet, input_set_digest
+from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.integration.candidates import (
+    CANDIDATE_SCHEMA,
+    CandidateEvidenceLink,
+    FixCandidateCommandResult,
+    FixCandidateHttpResult,
+    FixCandidateRequest,
+    FixedCandidateRecord,
+    FixedCandidateView,
+    RegisterVerificationEnvironmentRequest,
+    VerificationEnvironmentListView,
+    VerificationEnvironmentView,
 )
+from packages.contracts.releases.build_records import build_digest
+from packages.contracts.tasks.facts import EnvironmentMetadata, MethodMetadata, RegisteredReference, TaskFactSource
 
 
 def _ref(kind, object_id, revision, authority, value):

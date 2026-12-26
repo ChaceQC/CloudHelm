@@ -5,9 +5,9 @@ from sqlalchemy import select
 from modules.collaboration.completion_facts import CompletionInputs
 from modules.collaboration.fact_reads import FactReader
 from modules.identity.tables import audit_records
-from packages.contracts.p0.task_control_contracts import HumanTestCompletionFact
-from packages.contracts.p1.task_facts import EvidenceMetadata
-from packages.contracts.p1.task_requests import TaskDeclaration
+from packages.contracts.tasks.control import HumanTestCompletionFact
+from packages.contracts.tasks.facts import EvidenceMetadata
+from packages.contracts.tasks.requests import TaskDeclaration
 
 
 def read_human_fact(
@@ -48,7 +48,7 @@ def read_human_fact(
                   and target.get("resource_id") == conclusion.session_id)
     proof = evidence.metadata if evidence else None
     from modules.integration.human_test_tables import human_test_sessions
-    from packages.contracts.p2.human_tests import HumanTestSession
+    from packages.contracts.integration.human_tests import HumanTestSession
 
     session_row = reader.connection.scalar(select(human_test_sessions.c.record_json).where(
         human_test_sessions.c.session_id == conclusion.session_id,

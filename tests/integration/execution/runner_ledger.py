@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from modules.execution import dispatch
-from packages.contracts.p1.resource_protocol import BACKEND, ReserveResourcesRequest
+from packages.contracts.execution.protocol import BACKEND, ReserveResourcesRequest
 from tests.fixtures.runner import configuration, host, ledger, limits, recovery, request
 
 CHECK = TestCase()

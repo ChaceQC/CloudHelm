@@ -16,10 +16,17 @@ from modules.execution.application import read_reservation
 from modules.execution.commands import reserve_in_uow
 from modules.execution.tables import resource_runners, runner_check_steps as steps
 from modules.identity.actors import actor_for_command
-from packages.contracts.p1.resource_protocol import ExecutorReceipt, RunnerRegistration
-from packages.contracts.p1.runner_channel import MAX_MESSAGE_BYTES, RunnerBinding
-from packages.contracts.p1.runner_checks import (
-    NodeCheckJob, NodeCheckPoll, NodeCheckReport, NodeCheckStep, NodeClosed, NodeFailure, NodePhase, NodeRuntime,
+from packages.contracts.execution.protocol import ExecutorReceipt, RunnerRegistration
+from packages.contracts.nodes.runner_channel import MAX_MESSAGE_BYTES, RunnerBinding
+from packages.contracts.nodes.runner_checks import (
+    NodeCheckJob,
+    NodeCheckPoll,
+    NodeCheckReport,
+    NodeCheckStep,
+    NodeClosed,
+    NodeFailure,
+    NodePhase,
+    NodeRuntime,
 )
 
 

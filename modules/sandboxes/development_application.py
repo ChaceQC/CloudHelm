@@ -25,10 +25,12 @@ from modules.sandboxes.development_tables import workspace_development_environme
 from modules.workspaces.operations import (
     current_engineering_input, pending_workspace_operations, read_workspace_operation, read_workspace_row,
 )
-from packages.contracts.p1.workspace_development_requests import (
-    PrepareWorkspaceDevelopmentRequest, WorkspaceDevelopmentControlRequest, WorkspaceDevelopmentHttpResult,
+from packages.contracts.sandboxes.development_requests import (
+    PrepareWorkspaceDevelopmentRequest,
+    WorkspaceDevelopmentControlRequest,
+    WorkspaceDevelopmentHttpResult,
 )
-from packages.contracts.p1.workspace_git import WorkspaceBinding
+from packages.contracts.workspaces.git import WorkspaceBinding
 
 
 def _workspace_binding(context, request, workspace_id, *, environment=None):

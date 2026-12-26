@@ -13,8 +13,8 @@ from modules.integration.candidate_read import CandidateReadSpec
 from modules.integration.candidates import _operation_access
 from modules.integration.developer_candidate import read_developer_candidate
 from modules.workspaces.safe_paths import WorkspaceFileError
-from packages.contracts.p2.tool_protocol import PeerDiff
-from packages.contracts.p2.work_item_run import WorkItemRequirements
+from packages.contracts.agent.tool_protocol import PeerDiff
+from packages.contracts.tasks.work_items import WorkItemRequirements
 from .admission import RunDisqualified, current_run
 from .tables import agent_sessions
 

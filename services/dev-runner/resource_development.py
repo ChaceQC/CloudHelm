@@ -6,10 +6,13 @@ import stat
 import time
 from pathlib import Path
 
-from packages.contracts.p0.resource_contracts import ResourceAllocation, ResourceVector
-from packages.contracts.p1.resource_protocol import (
-    DEVELOPMENT_BACKEND, STORAGE_BACKEND, allocation_from_receipt, canonical_digest,
+from packages.contracts.execution.protocol import (
+    DEVELOPMENT_BACKEND,
+    STORAGE_BACKEND,
+    allocation_from_receipt,
+    canonical_digest,
 )
+from packages.contracts.execution.resources import ResourceAllocation, ResourceVector
 from . import development_storage as storage
 from .artifact_environment_docker import command, engine
 from modules.execution.docker_endpoint import use_socket

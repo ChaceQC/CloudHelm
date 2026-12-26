@@ -2,9 +2,9 @@
 
 from database.uow import UnitOfWork
 from modules.execution.registry import register_pool_in_uow
-from packages.contracts.p0.resource_contracts import HostResourcePool, ResourceVector
-from packages.contracts.p1.delivery_records import TargetRegistration
-from packages.contracts.p1.resource_protocol import PoolRegistration
+from packages.contracts.deployments.records import TargetRegistration
+from packages.contracts.execution.protocol import PoolRegistration
+from packages.contracts.execution.resources import HostResourcePool, ResourceVector
 
 
 def register_target_pool(uow: UnitOfWork, target: TargetRegistration) -> None:

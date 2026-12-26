@@ -5,10 +5,16 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Header, Query, Request
 
 from modules.identity.actors import AuthenticatedActor
-from packages.contracts.p0.decision_common import Identifier
-from packages.contracts.p2.merge_queue import (
-    AdvanceMergeRequest, EnqueueMergeRequest, IntegrationReview, MergeQueueEntry, MergeQueuePage,
-    MergeQueueView, ReviewMergeRequest, TaskMergeQueueView,
+from packages.contracts.common.primitives import Identifier
+from packages.contracts.integration.merge_queue import (
+    AdvanceMergeRequest,
+    EnqueueMergeRequest,
+    IntegrationReview,
+    MergeQueueEntry,
+    MergeQueuePage,
+    MergeQueueView,
+    ReviewMergeRequest,
+    TaskMergeQueueView,
 )
 from .auth import control_actor, get_runtime, normal_actor
 from .requests import strict_body

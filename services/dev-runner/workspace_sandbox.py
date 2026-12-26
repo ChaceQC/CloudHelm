@@ -8,20 +8,20 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from modules.agent_runtime.source_context import safe_context_text
-from packages.contracts.p1.development_environment import WorkspaceDevelopmentEnvironmentSpec
-from packages.contracts.p1.project_descriptor import (
-    DESCRIPTOR_FILENAME,
-    ProjectDescriptor,
-    parse_project_descriptor_bytes,
-)
-from packages.contracts.p1.workspace_git import content_digest
-from packages.contracts.p2.workspace_sandbox import (
+from packages.contracts.agent.workspace_sandbox import (
     SandboxExec,
     WorkspaceHttpProbe,
     WorkspaceRunLint,
     WorkspaceRunTest,
     validate_sandbox_argv,
 )
+from packages.contracts.projects.descriptor import (
+    DESCRIPTOR_FILENAME,
+    ProjectDescriptor,
+    parse_project_descriptor_bytes,
+)
+from packages.contracts.sandboxes.development import WorkspaceDevelopmentEnvironmentSpec
+from packages.contracts.workspaces.git import content_digest
 
 from .toolchain import ProbeFailure
 from .workspace_development_journal import WorkspaceDevelopmentJournal
