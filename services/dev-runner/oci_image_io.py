@@ -84,11 +84,6 @@ def write_tar_member(target: tarfile.TarFile, name: str, size: int, source) -> N
     target.addfile(member, source)
 
 
-# Compatibility aliases used by scripts/p4_delivery_images.py.
-_new_file = open_new_file
-_tar_member = write_tar_member
-
-
 def _valid_annotations(value: Any) -> bool:
     return (
         isinstance(value, dict)
@@ -476,9 +471,6 @@ def filtered_export(
     except BaseException:
         target_path.unlink(missing_ok=True)
         raise
-
-
-_filtered_export = filtered_export
 
 
 def load_oci_archive(store: ArtifactStore, receipt: ArtifactContent) -> dict[str, Any]:

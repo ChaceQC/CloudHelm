@@ -284,7 +284,7 @@ def verify_fixture(observe_cross_call: bool = False, *, controlled_pool: bool = 
             if phase == "cleanup-proof":
                 change_fixture(storage_id, "remove")
                 cleaned = True
-            result = subprocess.run([sys.executable, "-m", "scripts.p1.probe_development_storage", phase, storage_id],
+            result = subprocess.run([sys.executable, "-m", "services.dev-runner.development_storage_probe", phase, storage_id],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                 user=storage.UID, group=storage.GID, extra_groups=(), timeout=30, check=False,
                 env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",

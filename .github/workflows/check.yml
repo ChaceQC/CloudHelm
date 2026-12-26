@@ -84,9 +84,39 @@ jobs:
           import pathlib
           from packages.contracts.p0.runtime_contracts import P0RuntimeContracts
 
-          for directory in ("database", "modules", "services", "packages/contracts", "scripts/p1", "scripts/p0", "examples/standalone-project/backend/app", "examples/standalone-project/backend/migrations", "docs/acceptance/reference/r1"):
+          for directory in ("database", "modules", "services", "packages/contracts", "scripts", "tests", "examples/standalone-project/backend/app", "examples/standalone-project/backend/migrations", "docs/acceptance/reference/r1"):
               for path in pathlib.Path(directory).rglob("*.py"):
                   ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+          roots = {"database", "modules", "services", "packages", "scripts", "tests"}
+          broken = []
+          for directory in ("database", "modules", "services", "packages", "scripts", "tests"):
+              for path in pathlib.Path(directory).rglob("*.py"):
+                  tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+                  parts = path.with_suffix("").parts
+                  pkg = parts[:-1]
+                  for node in ast.walk(tree):
+                      if isinstance(node, ast.Import):
+                          targets = [alias.name for alias in node.names]
+                      elif isinstance(node, ast.ImportFrom):
+                          if node.level:
+                              base = pkg[: len(pkg) - node.level + 1]
+                              mod = (*base, *node.module.split(".")) if node.module else base
+                              targets = [".".join(mod)]
+                          elif node.module:
+                              targets = [node.module]
+                          else:
+                              continue
+                      else:
+                          continue
+                      for target in targets:
+                          tparts = target.split(".")
+                          if tparts[0] not in roots:
+                              continue
+                          p = pathlib.Path(*tparts)
+                          if not (p.with_suffix(".py").is_file() or p.is_dir()):
+                              broken.append(f"{path}:{getattr(node, 'lineno', 0)} -> {target}")
+          if broken:
+              raise SystemExit("存在损坏的内部导入:\n" + "\n".join(broken))
           schema = P0RuntimeContracts.model_json_schema()
           assert {"RuntimeInput", "TurnResult", "AcceptedReceipt"}.issubset(schema["$defs"])
           for path in pathlib.Path("packages/contracts/p0").glob("*.json"):
@@ -96,19 +126,19 @@ jobs:
           from app.main import create_app
           frozen_api = json.loads(pathlib.Path("examples/standalone-project/backend/openapi.json").read_text(encoding="utf-8"))
           assert create_app(None).openapi() == frozen_api
-          print("后端源码语法、锁定依赖、核心模型与示例 OpenAPI 校验通过。")
+          print("后端源码语法、内部导入、锁定依赖、核心模型与示例 OpenAPI 校验通过。")
           PY
 
-      - name: 校验 P0 核心模型与 Schema
-        run: uv run --frozen python -m scripts.p0.check_decisions
+      - name: 校验核心契约规则
+        run: uv run --frozen python -m tests.contracts.rules
 
       - name: 校验 Hub、Remote 与 Runner 接口定义
-        run: uv run --frozen python -m scripts.p1.check_public_contracts
+        run: uv run --frozen python -m tests.contracts.public_openapi
 
       - name: 校验 Git 文件视图与 OCI 归档内容
         run: |
-          uv run --frozen python -m scripts.p1.check_workspace_git
-          uv run --frozen python -m scripts.p1.check_artifact_content
+          uv run --frozen python -m tests.contracts.workspace_git
+          uv run --frozen python -m tests.contracts.artifact_content
 
       - name: 检查示例项目后端依赖锁
         run: uv lock --check --directory examples/standalone-project/backend
