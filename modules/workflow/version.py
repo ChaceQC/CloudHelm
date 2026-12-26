@@ -3,7 +3,7 @@
 from packages.contracts.workflow.commands import AutopilotWorkflowName, EngineeringWorkflowName, WorkflowName
 
 APPLICATION_NAME = "cloudhelm-hub"
-APPLICATION_VERSION = "0.18.0"
+APPLICATION_VERSION = "0.19.0"
 DBOS_SDK_VERSION = "3.2.0"
 DBOS_SCHEMA = "dbos"
 INITIAL_WORKFLOW: WorkflowName = "collaboration.task_initial.v1"
@@ -11,11 +11,11 @@ CONTROL_WORKFLOW: WorkflowName = "collaboration.task_control.v1"
 AUTOPILOT_WORKFLOW: AutopilotWorkflowName = "workflow.autopilot.v1"
 AUTOPILOT_QUEUE = "autopilot"
 
-SOURCE_IMPORT_WORKFLOW: EngineeringWorkflowName = "projects.source_import.v1"
+SOURCE_IMPORT_WORKFLOW: EngineeringWorkflowName = "repositories.sync.v1"
 WORKSPACE_WORKFLOW: EngineeringWorkflowName = "workspaces.operation.v1"
 DEVELOPMENT_ENVIRONMENT_WORKFLOW: EngineeringWorkflowName = "workspaces.development_environment.v1"
 PREVIEW_WORKFLOW: EngineeringWorkflowName = "workspaces.preview.v1"
-BUILD_WORKFLOW: EngineeringWorkflowName = "delivery.build.v1"
+BUILD_WORKFLOW: EngineeringWorkflowName = "builds.build.v1"
 DEPLOYMENT_STAGE_WORKFLOW: EngineeringWorkflowName = "delivery.deployment_stage.v1"
 
 RegisteredWorkflowName = WorkflowName | EngineeringWorkflowName | AutopilotWorkflowName
@@ -33,7 +33,7 @@ WORKFLOW_QUEUES: dict[RegisteredWorkflowName, str] = {
     "integration.merge_queue.v1": "engineering",
     "integration.compose.v1": "engineering",
     "integration.final_check.v1": "validation",
-    "delivery.release_check.v1": "validation",
+    "releases.validate.v1": "validation",
 }
 
 

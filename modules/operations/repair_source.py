@@ -1,27 +1,40 @@
-"""只给关联任务选用经过核对的 Git 提交，不改写项目导入记录。"""
+"""只给关联修复任务选用经过核对的 Git 提交，兼容有原任务和无原任务的 Release。"""
 
+from __future__ import annotations
+
+import hashlib
+
+import rfc8785
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from modules.collaboration.errors import TaskBoundaryError
+from modules.collaboration.project_inputs import ProjectChecks, REQUIRED_CAPABILITIES
 from modules.collaboration.records import _store_reference, contract_digest, read_registered_reference, reference_key
-from modules.collaboration.tables import task_inputs, task_reference_records
-from modules.projects.source_producer import source_import_producer_id
-from modules.projects.source_tables import project_git_sources
+from modules.collaboration.tables import task_fact_sources, task_inputs, task_reference_records
+from modules.repositories.producer import source_import_producer_id
+from modules.repositories.tables import repositories
 from packages.contracts.common.references import EngineeringRef, InputSet, input_set_digest
 from packages.contracts.tasks.facts import (
+    AcceptanceMetadata,
+    DEFAULT_PROTECTED_GLOBS,
+    HumanPolicyMetadata,
     InputSetMetadata,
     RegisteredReference,
     RequirementMetadata,
+    ResourcePolicyMetadata,
     SourceMetadata,
+    TaskFactSource,
+    WEB_READ_CAPABILITY,
 )
-from packages.contracts.tasks.requests import TaskBudget
+from packages.contracts.tasks.requests import TaskBudget, TaskDeclaration
 
 
 def register_task_commit(db, project_id, repository_id, commit, observed_at, auth):
     """调用方已检查提交可读且属于目标仓库。相同项目和提交共用同一条来源记录。"""
-    source = project_git_sources.c
-    command = db.scalar(select(source.registered_by_command_id).where(
-        source.project_id == project_id, source.source_id == repository_id))
+    repo = repositories.c
+    command = db.scalar(select(repo.registered_by_command_id).where(
+        repo.project_id == project_id, repo.repository_id == repository_id))
     if not command:
         raise TaskBoundaryError("repair_repository_mismatch")
     producer = source_import_producer_id(command)
@@ -56,6 +69,172 @@ def linked_declaration(db, envelope, auth, original, source_ref, *, target_branc
         "title": title[:160], "goal": goal, "requirement_ref": ref, "source_ref": source_ref,
         "budget": effective_budget, "target_branch": target_branch,
     })
+
+
+def _ensure_fact_source(db, source: TaskFactSource, auth) -> str:
+    digest = contract_digest(source)
+    db.execute(pg_insert(task_fact_sources).values(
+        project_id=source.project_id,
+        source_id=source.source_id,
+        source_json=source.model_dump(mode="json"),
+        source_digest=digest,
+        authorization_decision_id=auth.decision_id,
+    ).on_conflict_do_nothing())
+    existing_digest = db.scalar(select(task_fact_sources.c.source_digest).where(
+        task_fact_sources.c.project_id == source.project_id,
+        task_fact_sources.c.source_id == source.source_id,
+    ))
+    if existing_digest != digest:
+        raise TaskBoundaryError("fact_source_conflict", object_ids=(source.source_id,))
+    return source.source_id
+
+
+def _ensure_reference(db, project_id: str, source_id: str, ref: EngineeringRef, metadata, observed_at, auth) -> None:
+    key = reference_key(project_id, ref)
+    if db.scalar(select(task_reference_records.c.reference_key).where(task_reference_records.c.reference_key == key)):
+        return
+    identity = "repair-input-" + hashlib.sha256(rfc8785.dumps([project_id, key])).hexdigest()
+    record = RegisteredReference(
+        project_id=project_id,
+        registration_id=identity,
+        source_id=source_id,
+        source_record_id=ref.object_id,
+        reference=ref,
+        metadata=metadata,
+        observed_at_utc=observed_at,
+    )
+    _store_reference(db, record, ref.digest, auth)
+
+
+def standalone_repair_declaration_and_inputs(
+    db,
+    actor,
+    envelope,
+    auth,
+    project,
+    source_ref: EngineeringRef,
+    checks: ProjectChecks,
+    *,
+    target_branch: str,
+    title: str,
+    goal: str,
+    budget: TaskBudget | None = None,
+    writable_globs: tuple[str, ...] = (),
+    protected_globs: tuple[str, ...] = DEFAULT_PROTECTED_GLOBS,
+) -> tuple[TaskDeclaration, EngineeringRef]:
+    """为无关联开发任务的 Release 构建独立的修复任务声明与六项输入，不依赖原 Task 或 task_inputs。"""
+    project_id = envelope.scope.project_id
+    revision = envelope.command_id
+    observed_at = db.scalar(select(func.clock_timestamp()))
+    name = f"repair-{checks.name}"
+
+    def _ref(kind: str, object_id: str, authority: str, metadata) -> EngineeringRef:
+        return EngineeringRef(
+            kind=kind,
+            object_id=object_id,
+            revision=revision,
+            authority=authority,
+            digest=contract_digest(metadata),
+            digest_algorithm="sha256",
+        )
+
+    method_ref = _ref("method", f"{name}-method", "integration", checks.method)
+    sources = {}
+    for domain in ("projects", "integration", "identity", "collaboration"):
+        fact_source = TaskFactSource(
+            project_id=project_id,
+            source_id=f"{name}-{domain}-{revision}",
+            producer_domain=domain,
+            authority=domain,
+            principal=actor.principal,
+            purpose="product",
+            method_ref=method_ref,
+        )
+        sources[domain] = _ensure_fact_source(db, fact_source, auth)
+
+    requirement = RequirementMetadata(statement=goal)
+    assets = AcceptanceMetadata(
+        required_check_ids=checks.check_ids,
+        method_ref=method_ref,
+        acceptance_mode=checks.acceptance_mode,
+    )
+    capabilities = (
+        (*REQUIRED_CAPABILITIES, WEB_READ_CAPABILITY)
+        if project.get("web_access_enabled")
+        else REQUIRED_CAPABILITIES
+    )
+    resources = ResourcePolicyMetadata(
+        resource_scope_ids=("project-development",),
+        allowed_capabilities=capabilities,
+        task_mode="develop",
+        writable_globs=tuple(writable_globs) if writable_globs else ("**/*",),
+        protected_globs=tuple(protected_globs) if protected_globs else DEFAULT_PROTECTED_GLOBS,
+    )
+    human = HumanPolicyMetadata(
+        is_completion_gate=project.get("default_human_test") == "required",
+        skip_allowed=bool(project.get("default_human_test_skip_allowed", False)),
+    )
+    requirement_ref = _ref("requirement", f"{name}-goal", "projects", requirement)
+    acceptance_ref = _ref("acceptance_assets", f"{name}-checks", "integration", assets)
+    scope_ref = _ref("policy", f"{name}-resources", "identity", resources)
+    human_ref = _ref("policy", f"{name}-human", "identity", human)
+    refs = (requirement_ref, acceptance_ref, source_ref, scope_ref, human_ref, method_ref)
+    digest = input_set_digest(refs)
+    input_set = InputSet(input_set_id=f"{name}-{digest[7:]}", references=refs, set_digest=digest)
+    input_meta = InputSetMetadata(input_set=input_set)
+    input_set_ref = _ref("input_set", input_set.input_set_id, "collaboration", input_meta)
+
+    for ref, metadata in (
+        (method_ref, checks.method),
+        (requirement_ref, requirement),
+        (acceptance_ref, assets),
+        (scope_ref, resources),
+        (human_ref, human),
+        (input_set_ref, input_meta),
+    ):
+        _ensure_reference(db, project_id, sources[ref.authority], ref, metadata, observed_at, auth)
+
+    effective_budget = (
+        budget
+        if budget is not None
+        else TaskBudget(
+            amount=project.get("default_budget_amount", "0"),
+            currency=project.get("default_budget_currency", "USD"),
+        )
+    )
+    declaration = TaskDeclaration(
+        title=title[:160],
+        goal=goal,
+        budget=effective_budget,
+        target_branch=target_branch,
+        requirement_ref=requirement_ref,
+        acceptance_assets_ref=acceptance_ref,
+        source_ref=source_ref,
+        resource_scope_ref=scope_ref,
+        human_test_policy_ref=human_ref,
+    )
+    return declaration, input_set_ref
+
+
+def bind_standalone_task_inputs(uow, actor, authorization, envelope, created, input_set_ref: EngineeringRef):
+    """为无原任务来源的修复任务绑定初始输入集合。"""
+    from modules.collaboration.command_support import TaskCommandContext
+    from modules.collaboration.guards import read_task
+    from modules.collaboration.input_commands import bind_initial_input
+    from packages.contracts.tasks.results import BindInitialTaskInputRequest
+
+    task = read_task(uow.connection, created.task_id)
+    context = TaskCommandContext(uow, actor, task, authorization, envelope)
+    bind_initial_input(
+        context,
+        BindInitialTaskInputRequest(
+            expected_version=created.version,
+            expected_control_revision=created.control_revision,
+            expected_input_validity_revision=created.input_validity_revision,
+            input_set_ref=input_set_ref,
+        ),
+    )
+    return input_set_ref
 
 
 def bind_task_inputs(uow, actor, authorization, envelope, original_task_id, created, declaration):

@@ -23,11 +23,12 @@ from packages.contracts.execution.protocol import (
     storage_operation_id,
 )
 from packages.contracts.execution.resources import AllocationIdentity, ResourceAllocation
-from packages.contracts.releases.artifacts import ARTIFACT_CONTENT_SCHEMA, ArtifactStorageId
+from packages.contracts.releases.artifacts import ARTIFACT_CONTENT_SCHEMA, ArtifactContent, ArtifactStorageId
 from packages.contracts.releases.build_records import (
     BuildArtifactRecord,
     BuildExecutionObservation,
     BuildRunRecord,
+    build_artifact_record,
 )
 from packages.contracts.workspaces.git import WorkspaceFile, WorkspaceManifest, content_digest, manifest_bytes
 
@@ -136,6 +137,7 @@ class RunnerBuildInspection(RunnerBuildRef):
     resource_receipt: ExecutorReceipt | None = None
     archive_store_id: Identifier | None = None
     node_artifacts: tuple[BuildArtifactRecord, ...] = Field(default=(), max_length=16)
+    node_contents: tuple[ArtifactContent, ...] = Field(default=(), max_length=16)
 
     @model_validator(mode="after")
     def check_observations(self) -> Self:
@@ -158,6 +160,19 @@ class RunnerBuildInspection(RunnerBuildRef):
                 self.observation is None or not self.observation.matches_artifacts(self.node_artifacts)
                 or any(item.content_ref.revision != ARTIFACT_CONTENT_SCHEMA for item in self.node_artifacts)):
             raise ValueError("runner_artifact_identity_mismatch")
+        if self.node_contents:
+            if not self.node_artifacts or self.archive_store_id is None:
+                raise ValueError("runner_archive_store_binding_mismatch")
+            by_storage = {item.storage_id: item for item in self.node_contents}
+            if len(by_storage) != len(self.node_contents):
+                raise ValueError("runner_artifact_identity_mismatch")
+            if set(by_storage) != {item.storage_id for item in self.node_artifacts}:
+                raise ValueError("runner_artifact_identity_mismatch")
+            if any(
+                build_artifact_record(item.role, by_storage[item.storage_id]) != item
+                for item in self.node_artifacts
+            ):
+                raise ValueError("runner_artifact_identity_mismatch")
         return self
 
 

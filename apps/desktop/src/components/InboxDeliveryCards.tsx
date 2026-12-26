@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AgentSummary } from "../agent-contract.generated";
 import { objectPath, taskPath } from "../api";
+import { shortenId } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
 import { useScopedQuery } from "../lib/useScopedQuery";
 import type { EnvironmentView, InboxConfigNeeded, InboxPendingApproval, Task } from "../types";
@@ -38,7 +39,7 @@ export function ApprovalDiffButton({
 }: {
   hub: Hub;
   nav: AppNavigation;
-  taskId: string;
+  taskId?: string | null;
   title?: string;
   variant?: "default" | "ghost";
   className?: string;
@@ -54,6 +55,8 @@ export function ApprovalDiffButton({
   useEffect(() => {
     setUnavailable(false);
   }, [taskId]);
+
+  if (!taskId) return null;
 
   const canRead = Boolean(
     hub.snapshot?.available_actions.includes("operation.query")
@@ -141,7 +144,7 @@ export function ApprovalChangeDetails({
   defaultOpen?: boolean;
 }) {
   const goal = item.task_goal_summary?.trim() ?? "";
-  const showGoal = goal.length > 0 && goal !== item.task_title.trim();
+  const showGoal = goal.length > 0 && goal !== (item.task_title ?? "").trim();
   const highlights = item.change_highlights ?? [];
   const paths = item.changed_paths ?? [];
   const nodeBuild = item.readiness?.checks.some(check => check.code === "deployment_node_archive_registered");
@@ -212,6 +215,8 @@ export function ApprovalInboxCard({
   const workerOffline = hub.stackHealth?.worker.online === false;
   const approveLockKey = `plan:${item.plan_id}:approve`;
   const failedChecks = item.readiness?.checks.filter(c => !c.passed) ?? [];
+  const displayTitle = item.task_title
+    || (item.source_revision_id ? `源码发布 · ${shortenId(item.source_revision_id, 10)}` : `源码发布 · ${item.source_commit.slice(0, 8)}`);
   const disabledReason = !item.can_approve
     ? "当前账号没有批准部署的权限"
     : hub.whyCannot("deployment.approve", approveLockKey);
@@ -224,7 +229,7 @@ export function ApprovalInboxCard({
             <IconRocket size={12} />
             待批准上线
           </span>
-          <h3 className="ch-inbox-card-title">{item.task_title}</h3>
+          <h3 className="ch-inbox-card-title">{displayTitle}</h3>
           <StatusBadge
             value={item.readiness_ready ? "passed" : item.readiness ? "failed" : "pending"}
             label={item.readiness_ready ? "预检通过" : item.readiness ? `预检 ${failedChecks.length} 项未通过` : "待预检"}
@@ -272,15 +277,20 @@ export function ApprovalInboxCard({
         <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
           <span>提交</span>
           <span className="ch-code-inline">{item.source_commit.slice(0, 8)}</span>
-          <ApprovalDiffButton
-            hub={hub}
-            nav={nav}
-            taskId={item.task_id}
-            title={`${item.task_title} · 代码差异`}
-            variant="ghost"
-            className="ch-inbox-inline-diff"
-          />
+          {item.task_id && (
+            <ApprovalDiffButton
+              hub={hub}
+              nav={nav}
+              taskId={item.task_id}
+              title={`${displayTitle} · 代码差异`}
+              variant="ghost"
+              className="ch-inbox-inline-diff"
+            />
+          )}
         </span>
+        {item.delivery_id && (
+          <span className="ch-code-tag">交付 {shortenId(item.delivery_id, 12, 4)}</span>
+        )}
         <span>截止 <TimeText value={item.start_before} mode="countdown" /></span>
       </div>
 
@@ -314,7 +324,7 @@ export function ApprovalInboxCard({
         projectId={projectId}
         planId={item.plan_id}
         environmentLabel={item.environment_id}
-        releaseLabel={`${item.task_title} · ${item.source_commit.slice(0, 8)}`}
+        releaseLabel={`${displayTitle} · ${item.source_commit.slice(0, 8)}`}
         onApproved={() => { void hub.refreshInbox(); }}
         onClose={() => setApproveOpen(false)}
       />
@@ -361,6 +371,9 @@ export function ConfigNeededInboxCard({
   if (missingSecrets.length > 0) missingCounts.push(`${missingSecrets.length} 项密钥`);
   if (missingFiles.length > 0) missingCounts.push(`${missingFiles.length} 个配置文件`);
 
+  const displayTitle = item.task_title
+    || (item.source_revision_id ? `源码 ${shortenId(item.source_revision_id, 10)}` : shortenId(item.release_id, 12, 6));
+
   return (
     <article className="ch-inbox-card accent-warn">
       <div className="ch-inbox-card-head">
@@ -369,7 +382,7 @@ export function ConfigNeededInboxCard({
             <IconAlert size={12} />
             需补充配置
           </span>
-          <h3 className="ch-inbox-card-title">{item.environment_id} · {item.task_title}</h3>
+          <h3 className="ch-inbox-card-title">{item.environment_id} · {displayTitle}</h3>
         </div>
         <div className="ch-action-with-hint">
           {workerOffline && (
@@ -398,6 +411,9 @@ export function ConfigNeededInboxCard({
 
       <div className="ch-inbox-meta-row">
         <span>环境 <strong>{item.environment_id}</strong> ({item.target_id})</span>
+        {item.delivery_id && (
+          <span className="ch-code-tag">交付 {shortenId(item.delivery_id, 12, 4)}</span>
+        )}
         {affectedServices.length > 0 && (
           <span>服务：{affectedServices.join("、")}</span>
         )}
@@ -423,7 +439,10 @@ export function ConfigNeededInboxCard({
         }}
       >
         <summary>
-          <span>填写缺失配置并生成部署计划{missingCounts.length > 0 ? `（${missingCounts.join("、")}）` : ""}</span>
+          <span>
+            {item.delivery_id ? "补充缺失配置并自动续跑原交付" : "填写缺失配置并生成部署计划"}
+            {missingCounts.length > 0 ? `（${missingCounts.join("、")}）` : ""}
+          </span>
           <IconChevronDown size={13} />
         </summary>
         <div className="ch-disclosure-body">
@@ -432,6 +451,8 @@ export function ConfigNeededInboxCard({
             projectId={projectId}
             bindingId={item.binding_id}
             releaseId={item.release_id}
+            deliveryId={item.delivery_id}
+            todoId={item.todo_id}
             missingParameters={missingParams}
             missingSecretSlots={missingSecrets}
             missingConfigFiles={missingFiles}

@@ -674,6 +674,30 @@ def _prepare_archive(
     ), False
 
 
+def _previous_matches_service(previous_completion, artifact, mode, route_store_id, route_runner_id) -> bool:
+    if previous_completion is None:
+        return False
+    if previous_completion.get("archives", {}).get(artifact.role) != artifact.archive_digest:
+        return False
+    prev_routes = previous_completion.get("artifact_routes")
+    if isinstance(prev_routes, dict):
+        prev_route = prev_routes.get(artifact.role)
+        if not isinstance(prev_route, dict):
+            return False
+        return (
+            prev_route.get("mode") == mode
+            and prev_route.get("archive_store_id") == route_store_id
+            and prev_route.get("runner_id") == route_runner_id
+            and prev_route.get("storage_id") == artifact.storage_id
+            and prev_route.get("archive_digest") == artifact.archive_digest
+        )
+    if mode == "node_local":
+        return route_store_id is not None and previous_completion.get("archive_store_id") == route_store_id
+    if mode == "hub_pull":
+        return previous_completion.get("archive_store_id") is None
+    return False
+
+
 def prepare(
     channel,
     docker,
@@ -685,18 +709,43 @@ def prepare(
     previous_completion=None,
     node_root=None,
     archive_store_id=None,
+    node_runner_id=None,
     registry_credentials: dict[str, dict] | None = None,
 ):
     artifacts = list(deployment.manifest.artifacts)
     sources_by_role = {src.role: src for src in getattr(deployment.plan, "registry_sources", ())}
-    store_id = getattr(deployment.manifest, "archive_store_id", None)
-    if store_id is None:
-        node_root = None
-    elif any(item.role not in sources_by_role for item in artifacts):
-        if not node_root:
-            raise RemoteError("remote_artifact_store_unavailable")
-        if archive_store_id != store_id:
-            raise RemoteError("remote_archive_store_mismatch")
+    routes_by_role = archive_receipts.planned_artifact_routes(deployment)
+    expected_runner_id = node_runner_id if node_runner_id is not None else os.environ.get("CLOUDHELM_ARCHIVE_RUNNER_ID")
+    manifest_store_id = getattr(deployment.manifest, "archive_store_id", None)
+    manifest_runner_id = getattr(deployment.manifest, "node_runner_id", None)
+
+    service_bindings: dict[str, tuple[str, str | None, str | None]] = {}
+    for artifact in artifacts:
+        if artifact.storage_id != "oci-" + artifact.archive_digest.removeprefix("sha256:"):
+            raise RemoteError("remote_archive_content_mismatch")
+        mode, route_store_id, route_runner_id = archive_receipts.service_route_binding(
+            deployment, artifact, routes_by_role, sources_by_role,
+        )
+        if mode == "node_local":
+            if not node_root:
+                raise RemoteError("remote_artifact_store_unavailable")
+            if not route_store_id or archive_store_id != route_store_id:
+                raise RemoteError("remote_archive_store_mismatch")
+            if expected_runner_id is not None and route_runner_id is not None and expected_runner_id != route_runner_id:
+                raise RemoteError("remote_archive_store_mismatch")
+            if (
+                manifest_store_id is not None
+                and route_store_id == manifest_store_id
+                and manifest_runner_id is not None
+                and route_runner_id is not None
+                and route_runner_id != manifest_runner_id
+            ):
+                raise RemoteError("remote_archive_store_mismatch")
+        elif mode == "hub_pull":
+            if route_store_id is not None or route_runner_id is not None:
+                raise RemoteError("remote_archive_store_mismatch")
+        service_bindings[artifact.role] = (mode, route_store_id, route_runner_id)
+
     if sources_by_role:
         # 先拉取并校验所有外部 Registry 源，避免鉴权失败前修改本机标签。
         artifacts = sorted(artifacts, key=lambda item: item.role not in sources_by_role)
@@ -710,26 +759,28 @@ def prepare(
 
     with archive_receipts.operation_directory(operation, directory) as directory_fd, ExitStack() as stack:
         previous_fd = None
-        if previous_completion is not None and previous_completion.get("archive_store_id") == store_id:
-            previous_operation = previous_completion["operation_id"]
-            try:
-                previous_fd = stack.enter_context(archive_receipts.operation_directory(
-                    previous_operation, directory.parent / previous_operation))
-                archive_receipts.verify_receipt(previous_fd, previous_completion)
-            except (OSError, ArtifactContentError, RemoteError):
-                previous_fd = None
+        if previous_completion is not None:
+            previous_operation = previous_completion.get("operation_id")
+            if isinstance(previous_operation, str) and previous_operation:
+                try:
+                    previous_fd = stack.enter_context(archive_receipts.operation_directory(
+                        previous_operation, directory.parent / previous_operation))
+                    archive_receipts.verify_receipt(previous_fd, previous_completion)
+                except (OSError, ArtifactContentError, RemoteError):
+                    previous_fd = None
         shared = {}
         for artifact in artifacts:
             if artifact.storage_id in shared:
                 continue
-            source = sources_by_role.get(artifact.role)
+            mode, route_store_id, route_runner_id = service_bindings[artifact.role]
+            source = sources_by_role.get(artifact.role) if mode == "registry" else None
             cred = creds.get(source.credential_id) if (source is not None and source.credential_id) else None
-            matches_previous = previous_fd is not None and (
-                previous_completion["archives"].get(artifact.role) == artifact.archive_digest
+            matches_previous = previous_fd is not None and _previous_matches_service(
+                previous_completion, artifact, mode, route_store_id, route_runner_id,
             )
             (descriptors, layers, sizes), existing = _prepare_archive(
                 channel, operation, artifact, directory_fd, previous_fd if matches_previous else None,
-                node_root=node_root,
+                node_root=node_root if mode == "node_local" else None,
                 registry_source=source, registry_credential=cred,
                 check_resources=check_resources, work_deadline=work_deadline,
                 budget=budget - sum(unpacked),

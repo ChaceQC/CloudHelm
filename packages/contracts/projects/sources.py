@@ -1,5 +1,6 @@
-"""Immutable Hub registration facts for a verified physical source import."""
+"""仓库登记、只读源码版本、导入/拉取与推送契约。"""
 
+import hashlib
 import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -11,11 +12,62 @@ from packages.contracts.common.references import EngineeringRef, UtcTimestamp, e
 from packages.contracts.workspaces.git import GitObjectId, RegisteredGitSource, git_branch_ref, workspace_path
 from packages.contracts.workspaces.records import GitSourceRecord
 
+SOURCE_REVISION_SCHEMA = "source-revision-r1"
+SourceRevisionOriginKind = Literal["git_url", "empty_repo", "git_fetch", "merge"]
+RepositoryKind = Literal["managed_bare", "external"]
+
+
+def make_source_revision_id(repository_id: str, commit_sha: str, subdirectory: str = "") -> str:
+    """按仓库、提交和子目录生成稳定的源码版本编号，重复登记同一提交时复用同一行。"""
+    digest = hashlib.sha256(f"{repository_id}:{commit_sha}:{subdirectory}".encode("utf-8")).hexdigest()[:32]
+    return f"srev-{digest}"
+
+
+def revision_git_ref(source_revision_id: str) -> str:
+    """生成托管裸仓中用于长期保活的私有引用路径。"""
+    return f"refs/cloudhelm/revisions/{source_revision_id}"
+
+
+class SourceRevisionRecord(Contract):
+    schema_revision: Literal["source-revision-r1"] = SOURCE_REVISION_SCHEMA
+    source_revision_id: Identifier
+    project_id: Identifier
+    repository_id: Identifier
+    branch: str = Field(min_length=12, max_length=200)
+    commit_sha: GitObjectId
+    subdirectory: str = ""
+    tree_id: GitObjectId
+    file_manifest_digest: Digest
+    git_ref: str = Field(min_length=1, max_length=256)
+    origin_kind: SourceRevisionOriginKind
+    origin_operation_id: Identifier | None = None
+    created_at: UtcTimestamp
+
+    @field_validator("branch")
+    @classmethod
+    def check_branch(cls, value: str) -> str:
+        return git_branch_ref(value)
+
+    @field_validator("subdirectory")
+    @classmethod
+    def check_subdirectory(cls, value: str) -> str:
+        return workspace_path(value, allow_root=True)
+
+    @model_validator(mode="after")
+    def check_identity(self):
+        expected_id = make_source_revision_id(self.repository_id, self.commit_sha, self.subdirectory)
+        if self.source_revision_id != expected_id:
+            raise ValueError("source_revision_id_mismatch")
+        if self.git_ref != revision_git_ref(self.source_revision_id):
+            raise ValueError("source_revision_git_ref_mismatch")
+        return self
+
 
 class SourceImportRegistration(Contract):
-    schema_revision: Literal["source-registration-r1"] = "source-registration-r1"
+    schema_revision: Literal["source-registration-r2"] = "source-registration-r2"
     operation_id: Identifier
     receipt_digest: Digest
+    source_revision_id: Identifier
     source_record: GitSourceRecord
     source_ref: EngineeringRef
 
@@ -210,17 +262,21 @@ class SourceImportCommandResult(Contract):
     outcome: Literal["accepted", "rejected"]
     code: Identifier
     operation_id: Identifier | None = None
+    repository_id: Identifier | None = None
     source: RegisteredGitSource | None = None
     request_digest: Digest | None = None
 
     @model_validator(mode="after")
     def check_intent(self):
-        fields = (self.operation_id, self.source, self.request_digest)
+        fields = (self.operation_id, self.repository_id, self.source, self.request_digest)
         if (self.outcome == "accepted" and any(value is None for value in fields)
                 or self.outcome == "rejected" and any(value is not None for value in fields)):
             raise ValueError("source_import_result_binding_invalid")
-        if self.source is not None and self.source.project_id != self.project_id:
-            raise ValueError("source_import_result_project_mismatch")
+        if self.source is not None:
+            if self.source.project_id != self.project_id:
+                raise ValueError("source_import_result_project_mismatch")
+            if self.repository_id != self.source.source_id:
+                raise ValueError("source_import_result_repository_mismatch")
         return self
 
 
@@ -235,13 +291,61 @@ class SourceCommitSummary(Contract):
     authored_at: UtcTimestamp
 
 
+class RepositoryView(Contract):
+    repository_id: Identifier
+    project_id: Identifier
+    source_revision: Revision
+    kind: RepositoryKind
+    repository_url: str | None = None
+    credential_id: Identifier | None = None
+    target_branch: str = Field(min_length=12, max_length=200)
+    subdirectory: str = ""
+    latest_source_revision_id: Identifier | None = None
+    latest_commit: GitObjectId | None = None
+    source: RegisteredGitSource
+    latest_commit_summary: SourceCommitSummary | None = None
+    registered_at: UtcTimestamp
+    updated_at: UtcTimestamp
+
+
+class RepositoryListView(Contract):
+    items: tuple[RepositoryView, ...] = ()
+
+
+class SourceRevisionView(Contract):
+    source_revision_id: Identifier
+    project_id: Identifier
+    repository_id: Identifier
+    branch: str = Field(min_length=12, max_length=200)
+    commit_sha: GitObjectId
+    subdirectory: str = ""
+    tree_id: GitObjectId
+    file_manifest_digest: Digest
+    git_ref: str = Field(min_length=1, max_length=256)
+    origin_kind: SourceRevisionOriginKind
+    origin_operation_id: Identifier | None = None
+    digest: Digest
+    created_at: UtcTimestamp
+    source_ref: EngineeringRef | None = None
+    commit_summary: SourceCommitSummary | None = None
+
+
+class SourceRevisionListView(Contract):
+    items: tuple[SourceRevisionView, ...] = ()
+
+
 class SourceImportView(Contract):
     source_kind: SourceOperationKind = "git_url"
     operation_id: Identifier
     command_id: Identifier
+    repository_id: Identifier
+    source_revision_id: Identifier | None = None
     state: Literal["accepted", "registered", "failed"] = "accepted"
     code: Literal[
-        "source_import_awaiting_executor", "source_import_registered", "git_import_fetch_failed",
+        "source_import_awaiting_executor",
+        "source_import_registered",
+        "git_import_fetch_failed",
+        "source_import_verification_failed",
     ] = "source_import_awaiting_executor"
     source: RegisteredGitSource
     repository_url: str | None = None
@@ -258,13 +362,21 @@ class SourceImportView(Contract):
     def check_registration(self):
         if (self.state == "registered") != (self.registration is not None):
             raise ValueError("source_import_registration_state_mismatch")
-        expected_code = {
-            "accepted": "source_import_awaiting_executor",
-            "registered": "source_import_registered",
-            "failed": "git_import_fetch_failed",
-        }[self.state]
-        if self.code != expected_code:
-            raise ValueError("source_import_registration_state_mismatch")
+        if self.state == "registered":
+            if self.code != "source_import_registered":
+                raise ValueError("source_import_registration_state_mismatch")
+            if self.source_revision_id != self.registration.source_revision_id:
+                raise ValueError("source_import_registration_binding_mismatch")
+        elif self.state == "accepted":
+            if self.code != "source_import_awaiting_executor" or self.source_revision_id is not None:
+                raise ValueError("source_import_registration_state_mismatch")
+        else:
+            if self.code not in {"git_import_fetch_failed", "source_import_verification_failed"}:
+                raise ValueError("source_import_registration_state_mismatch")
+            if self.source_revision_id is not None:
+                raise ValueError("source_import_registration_state_mismatch")
+        if self.repository_id != self.source.source_id:
+            raise ValueError("source_import_registration_binding_mismatch")
         if self.registration is not None and (
             self.registration.operation_id != self.operation_id
             or self.registration.source_record.source != self.source
@@ -308,6 +420,7 @@ class SourcePushCommandResult(Contract):
     project_revision: Revision
     outcome: Literal["accepted", "rejected"]
     code: Identifier
+    repository_id: Identifier | None = None
     operation_id: Identifier | None = None
     source_branch: str | None = None
     remote_branch: str | None = None
@@ -324,6 +437,7 @@ class SourcePushView(Contract):
     operation_id: Identifier
     command_id: Identifier
     project_id: Identifier
+    repository_id: Identifier
     source_id: Identifier
     trigger: Literal["manual", "auto_merge"] = "manual"
     source_branch: str
@@ -362,6 +476,7 @@ class UpdateGitPushConfigRequest(Contract):
 class GitPushConfigView(Contract):
     command_id: Identifier | None = None
     project_id: Identifier
+    repository_id: Identifier
     project_revision: Revision
     auto_push_on_merge: bool = False
     repository_url: str | None = None

@@ -18,9 +18,9 @@ from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.projects.deployment_inventory import restricted_path
 from modules.projects.deployment_tables import deployment_adoptions, deployment_analyses
-from modules.projects.source_commands import current_project_access
-from modules.projects.source_producer import source_import_producer_id
-from modules.projects.source_receipts import latest_registered_import_row, read_source_registration
+from modules.repositories.commands import current_project_access
+from modules.repositories.producer import source_import_producer_id
+from modules.repositories.receipts import latest_registered_import_row, read_source_registration
 from modules.sync.events import append_event
 from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.common.references import EngineeringRef
@@ -53,7 +53,8 @@ def project_command(uow, actor, project_id, body, key, schema, *, write=False):
 
 
 def registered_source(db, project_id, ref=None):
-    row = latest_registered_import_row(db, project_id)
+    target_repo = ref.object_id if ref is not None else None
+    row = latest_registered_import_row(db, project_id, repository_id=target_repo)
     registration = read_source_registration(db, row) if row else None
     if registration is None:
         raise TaskBoundaryError("source_import_not_registered")

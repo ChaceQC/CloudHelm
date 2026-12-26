@@ -2,19 +2,22 @@
 
 from sqlalchemy import func, select
 
+from modules.artifacts.locations import (
+    check_planned_artifact_routes,
+    verify_registry_artifacts_registered,
+)
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.closeout_application import require_open_operation
 from modules.delivery.deployment_control import begin_deployment, check_approval_current, check_entry_ports, check_target_binding
 from modules.delivery.deployment_planning import validate_registry_credentials
 from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.environment_secrets import validate_binding_references
-from modules.delivery.release_recipe import delivery_digest
+from modules.releases.validation_recipe import delivery_digest
 from modules.delivery.remote_store import approved_operation, save_projection, step_results
 from modules.delivery.remote_capacity import reserve_target_capacity
 from modules.delivery.remote_tables import remote_grants, remote_samples
-from modules.delivery.target_build import check_target_archive
 from modules.delivery.target_facts import fresh_target, lock_target_execution, target_reconciliation_pending
-from modules.integration.validity import require_release_verification
+from modules.releases.validity import check_release_validity
 from packages.contracts.deployments.permits import (
     GRANT_LIFETIME_US,
     MAX_SAMPLE_AGE_US,
@@ -77,10 +80,37 @@ def issue_permit(uow, credential, request, clock):
             or request.mapping.executor_instance != observed.executor_instance
             or observed.state.unregistered_resources):
         raise TaskBoundaryError("remote_execution_gate_closed")
+    # 预留宿主容量之前即刻复核 Release 及其验证依据是否仍有效，失效时直接返回明确原因码。
+    validity = check_release_validity(uow.connection, context.project_id, plan.value.release_id)
+    if not validity.valid:
+        raise TaskBoundaryError(validity.reasons[0] if validity.reasons else "release_invalid")
     release = read_object(uow.connection, context.project_id, "release", plan.value.release_id)
     try:
-        if step.kind == "artifact_prepare" and len(plan.value.registry_sources) < len(release.value.artifacts):
-            check_target_archive(release.value, connection=uow.connection, installation_id=installation_id)
+        if step.kind == "artifact_prepare":
+            if plan.value.registry_sources:
+                ok_registry, _ = verify_registry_artifacts_registered(
+                    uow.connection,
+                    context.project_id,
+                    plan.value.registry_sources,
+                    artifacts=release.value.artifacts,
+                )
+                if not ok_registry:
+                    raise TaskBoundaryError("registry_artifact_unverified")
+            registry_roles = {item.role for item in plan.value.registry_sources}
+            archive_artifacts = tuple(
+                item for item in release.value.artifacts if item.role not in registry_roles
+            )
+            if archive_artifacts:
+                ok_routes, reason = check_planned_artifact_routes(
+                    uow.connection,
+                    context.project_id,
+                    plan.value.artifact_routes,
+                    installation_id=installation_id,
+                    target_platform=plan.value.platform,
+                    expected_artifacts=archive_artifacts,
+                )
+                if not ok_routes:
+                    raise TaskBoundaryError(reason or "artifact_route_replan_required")
         validate_binding_references(
             uow.connection,
             context.project_id,
@@ -113,7 +143,6 @@ def issue_permit(uow, credential, request, clock):
             return RemotePermit.model_validate(old["value_json"]["permit"])
         if old["id"] not in request.closed_unstarted_grants:
             raise TaskBoundaryError("remote_old_start_path_not_closed")
-    require_release_verification(uow.connection, context.project_id, release.value)
     revision = begin_deployment(context, plan.object_id, plan.digest)
     if row["active_operation_id"] not in (plan.value.recovery_of, request.operation_id):
         raise TaskBoundaryError("remote_environment_execution_conflict")

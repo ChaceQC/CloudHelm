@@ -2,6 +2,15 @@
 
 本文件记录实际开发、验证与交付状态（按 `Asia/Shanghai` 日期记录，运行时间戳采用带时区的 UTC）。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；当前任务拆解与入口见[项目计划](PROJECT_PLAN.md)，已验证能力范围见[支持矩阵](docs/acceptance/support-matrix.md)。
 
+## 2026-12-26 后端重构阶段 4 完成
+
+- **源码版本与配置清单（REL-01）**　新建 [modules/repositories/](modules/repositories/)，拆出 `repositories`、`source_revisions`、`repository_operations` 与 `git_credentials*` 表并删掉旧 `modules/projects/source_*.py`；登记提交前核对内容并写入 `refs/cloudhelm/revisions/<source_revision_id>` 保活引用；工作区与 `CandidateSnapshot` 显式引用 `source_revision_id`；路由切换至 `/repositories*` 与 `/source-revisions*`；Compose 编译器保留 `${VAR:-default}` 来源、解耦变量与密钥来源、支持 `env_file` 与原生 `secrets`/`configs.file`，重命名 `ComposeRuntimeInput` 并清理 `ProjectServiceSpec` 死字段，导入检查收口输出逐服务配置清单与变更差异。
+- **独立构建与多副本制品（REL-02、REL-03）**　新建 [modules/builds/](modules/builds/)，取消 `build_runs` 对 `tasks`/`task_inputs` 的必填外键，按 `source_revision` 与 `candidate` 双来源构建并切换至 `/api/projects/{project_id}/builds*` 及 `builds.build.v1` 工作流，支持无任务直接构建与同输入复用。在 [modules/artifacts/](modules/artifacts/) 新增 `artifact_contents` 与 `artifact_locations` 表，按目标安装与平台解析同机/跨机副本（坏副本自动切换、全坏报服务角色与摘要），并接入镜像仓库按摘要拉回校验登记。
+- **独立发布验证与 Release（REL-04、REL-05）**　新建 [modules/releases/](modules/releases/)，拆出 `source_acceptances`、`release_validations` 与 `releases` 表及 `releases.validate.v1` 工作流；删掉 `deployment_prepare.py` 与前端 `CreateDeliveryModal.tsx` 从验证配置借值的逻辑；`POST /releases` 改为仅传 `validation_operation_id` 并按输入摘要去重，`ReleaseManifest`（`release-manifest-r2`）去掉单位置字段并将 `task_id` 改可选；建计划、审批、`check_approval_current` 与步骤许可签发前统一回查 Release 有效性；清理全仓 `release.task_id` 必填依赖；`deployment_rework.py` 实现配置缺项、节点/容量、代码返工三路分流。
+- **按序部署与客户端同步（AUTO-03）**　新增 `POST /deliveries`、`GET /environments/{binding_id}/config-preview` 与持久化表 `delivery_config_todos`；`handle_release_prepare_deployments` 严格按目标顺序逐环境推进，前序环境通过 `health_verify` 后再唤醒下一环境；缺配置待办不因新发 Release 消失，保存并采用配置后同事务唤醒原交付继续部署原版本。同步更新 Desktop React 页面、Tauri Rust 安全白名单/校验、三份 OpenAPI 快照（`hub-api-r33`）与 `agent-contract.generated.ts`，工作流应用升级至 `0.19.0`。
+- **验证**　[阶段 4 记录](docs/acceptance/backend-refactor/phase-4.md)列出命令与结果：707 个 Python 文件 AST 语法与内部导入 0 错、5 组契约规则、三份 OpenAPI（`hub-api-r33`，Hub 205 路径 / Remote 18 路径 / Runner 13 路径）、48 项 Git 视图与保活引用、OCI 内容校验、示例后端锁与 OpenAPI、115 张业务表空库初始化、阶段 4 专项 6 组端到端集成测试（`tests.integration.releases.phase4_pipeline`）、16 项既有领域集成回归以及 Windows Desktop 契约/前端构建/25 项 Rust 单测全部通过。未执行示例前端构建、长耗时全矩阵 E2E、真实付费模型调用、远端 SSH 部署与原生窗口人工走查。
+- **进行中与阻塞**　无。下一步进入阶段 5 [ENV-01](docs/implementation/backend-refactor/05-environment.md)。
+
 ## 2026-12-26 后端重构阶段 3 完成
 
 - **脚本与测试分家（LAY-01）**　清理 `scripts/` 下 96 个失效脚本与旧演练，拆分为 `scripts/stack/`、`scripts/ops/`（仅留正式运行栈与运维 CLI）和 `tests/{fixtures,contracts,integration,e2e}/`；`probe_development_storage.py` 迁入 [development_storage_probe.py](services/dev-runner/development_storage_probe.py)；[.github/workflows/check.yml](.github/workflows/check.yml) 补齐 `scripts/`、`tests/` 语法和全仓 AST 内部导入检查。
@@ -29,7 +38,7 @@
 
 - **开发和恢复**　[开发工作流](modules/collaboration/development_workflow.py)负责派发、暂停和恢复。上游换候选后，下游重新提交。工具结果已到但无法继续时，桌面端显示原因和处理入口。
 - **返工和合入**　任务保留开发起点、源码目录和目标分支。人工退回已合入的版本时，从受测提交新建工作区。[合并队列](docs/development/merge-queue.md)按原尝试核对取消结果。任务页推送本次交付的合入提交。
-- **预览和交付**　[沙箱模块](modules/sandboxes/)管理开发环境与预览。关闭开发预览后工作区仍可编辑。交付进度显示本次集成提交的配置声明。[发布请求](modules/delivery/release_requests.py)按项目设置等待推送或直接开始发布验证。
+- **预览和交付**　[沙箱模块](modules/sandboxes/)管理开发环境与预览。关闭开发预览后工作区仍可编辑。交付进度显示本次集成提交的配置声明。[发布请求](modules/releases/requests.py)按项目设置等待推送或直接开始发布验证。
 - **验证**　[阶段 1 记录](docs/acceptance/backend-refactor/phase-1.md)列出命令和结果。非默认分支的自动返工、两轮人工测试、推送时序、清理恢复、空库安装、接口和桌面构建均通过。使用离线模型响应和模拟构建，未测真实应用容器、公网推送与 Tauri 窗口。
 - **进行中与阻塞**　无。恢复检查曾出现一次会话认证失败，新隔离库复测通过。Vite 仍提示两处分块循环依赖。该阶段 Hub API 使用 `p1-hub-api-r30`，工作流应用为 `0.17.0`。下一步做 [RUN-01](docs/implementation/backend-refactor/02-execution.md)。
 

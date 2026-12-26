@@ -95,9 +95,19 @@ def require_resource_progress(uow, operation, owner, request):
     elif kind == "preview":
         _require_preview(db, operation, owner, request)
     elif kind == "release_check":
-        from modules.integration.product_checks import require_release_check
+        from modules.releases.validation import require_release_validation_progress
 
-        require_release_check(db, operation)
+        validation = require_release_validation_progress(
+            db, operation["project_id"], operation["operation_id"],
+        )
+        if validation.build_operation_id != operation["input_version"]:
+            raise ValueError("release_check_not_current")
+    elif operation["owner_kind"] == "project" and kind == "build":
+        from modules.builds.commands import resolve_build_operation_in_uow
+
+        record = resolve_build_operation_in_uow(uow, operation["operation_id"])
+        if record.source_kind != "source_revision" or record.source_revision_id != operation["input_version"]:
+            raise ValueError("resource_build_not_current")
     elif kind == "final_check":
         from modules.integration.product_checks import final_inputs, last_check
         from modules.sync.tables import event_log

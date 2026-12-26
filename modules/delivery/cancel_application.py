@@ -10,7 +10,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.closeout_application import operation_closed, original_deployment, original_remote_operation
 from modules.delivery.deployment_store import lock_binding
 from modules.delivery.deployment_tables import environment_bindings, environment_revisions
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from modules.delivery.remote_tables import remote_grants
 from modules.execution.operation_index import read_operation
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource

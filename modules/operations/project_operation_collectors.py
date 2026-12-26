@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
-from modules.delivery.tables import build_runs
+from modules.builds.tables import build_runs
 from modules.integration.actions_tables import github_actions_operations
 from modules.operations.project_operation_support import (
     CollectorContext,
@@ -20,8 +20,9 @@ from modules.operations.project_operation_support import (
     operation_fields,
     to_utc,
 )
-from modules.projects.source_import_tables import project_source_imports
-from modules.projects.source_push import read_push_views
+from modules.releases.tables import release_validations
+from modules.repositories.push import read_push_views
+from modules.repositories.tables import repository_operations
 from modules.sync.tables import event_log
 from modules.sandboxes.development_tables import (
     workspace_development_environment_operations as dev_ops,
@@ -30,13 +31,15 @@ from modules.sandboxes.development_tables import (
 from modules.workspaces.operations import OPERATION_SCHEMA as WORKSPACE_OPERATION_SCHEMA
 from packages.contracts.integration.product_checks import ProductCheck
 from packages.contracts.queries.project_operations import ProjectOperationSummary
+from packages.contracts.releases.validations import ReleaseValidationRecord
 
 
 def collect_build_operations(db, ctx: CollectorContext, records: OperationRecords) -> list[ProjectOperationSummary]:
     br = build_runs.c
     rows = db.execute(
         select(
-            br.build_run_id, br.operation_id, br.command_id, br.task_id,
+            br.build_run_id, br.operation_id, br.command_id, br.source_kind,
+            br.source_revision_id, br.source_commit, br.task_id,
             br.candidate_id, br.control_revision, br.accepted_at,
             br.fixed_inputs_json["definition"]["platform"].astext.label("platform"),
         )
@@ -71,7 +74,7 @@ def collect_build_operations(db, ctx: CollectorContext, records: OperationRecord
         content_row = contents.get(row["command_id"])
         head = build_head_observation(obs_by_run.get(row["build_run_id"], []))
         state, code = "accepted", "build_awaiting_executor"
-        if content_row is None and head is None:
+        if content_row is None and head is None and row["task_id"] is not None and row["control_revision"] is not None:
             cancel_rev = cancelled_tasks.get(row["task_id"])
             if cancel_rev is not None and cancel_rev > row["control_revision"] and row["operation_id"] not in reserved_ops:
                 state, code = "failed", "task_cancelled_before_submit"
@@ -93,11 +96,20 @@ def collect_build_operations(db, ctx: CollectorContext, records: OperationRecord
             (content_row["payload"] or {}).get("observed_at") if content_row else None,
         )
         platform = row["platform"] or "linux/amd64"
+        if row["source_kind"] == "source_revision":
+            obj_name = clean_text(row["source_revision_id"], 160)
+            summary_text = f"源码版本 {row['source_revision_id']}（{row['source_commit'][:12]}）镜像构建（{platform}）"
+            extra = {"owner_name": ctx.project_name}
+        else:
+            obj_name = clean_text(row["candidate_id"], 160)
+            summary_text = f"候选 {row['candidate_id']} 镜像构建（{platform}）"
+            extra = {}
         items.append(ProjectOperationSummary(
             **operation_fields(records[row["build_run_id"]]),
-            object_id=row["build_run_id"], object_name=clean_text(row["candidate_id"], 160),
+            **extra,
+            object_id=row["build_run_id"], object_name=obj_name,
             action="build", state=state, code=code,
-            summary=clean_text(f"候选 {row['candidate_id']} 镜像构建（{platform}）", 512),
+            summary=clean_text(summary_text, 512),
             created_at=to_utc(row["accepted_at"]), updated_at=updated,
         ))
     return items
@@ -175,10 +187,10 @@ def collect_development_operations(db, ctx: CollectorContext, records: Operation
 
 
 def collect_source_operations(db, ctx: CollectorContext, records: OperationRecords) -> list[ProjectOperationSummary]:
-    si = project_source_imports.c
+    si = repository_operations.c
     rows = db.execute(
         select(
-            si.operation_id, si.source_id, si.spec_json["kind"].astext.label("source_kind"),
+            si.operation_id, si.repository_id, si.spec_json["kind"].astext.label("source_kind"),
             si.spec_json["repository_url"].astext.label("repository_url"),
             si.spec_json["git_ref"].astext.label("git_ref"),
             si.accepted_at, si.registered_at, si.failure_code, si.failed_at,
@@ -196,7 +208,7 @@ def collect_source_operations(db, ctx: CollectorContext, records: OperationRecor
         repo, ref, source_kind = row["repository_url"], row["git_ref"], row["source_kind"] or "git_url"
         summary = "初始化空代码仓库" if source_kind == "empty_repo" else f"{source_kind}: {repo or ''} ({ref or ''})"
         items.append(ProjectOperationSummary(
-            **operation_fields(records[row["operation_id"]]), owner_name=ctx.project_name, object_id=row["source_id"],
+            **operation_fields(records[row["operation_id"]]), owner_name=ctx.project_name, object_id=row["repository_id"],
             object_name=clean_text(repo or source_kind, 160), action=clean_text(source_kind, 64),
             state=state, code=clean_text(code, 128), summary=clean_text(summary, 512),
             created_at=to_utc(row["accepted_at"]), updated_at=to_utc(updated),
@@ -248,11 +260,10 @@ def collect_github_actions_operations(db, ctx: CollectorContext, records: Operat
 
 
 def check_summary(operation, run: ProductCheck, owner_name=None) -> ProjectOperationSummary:
-    label = "集成验收" if operation["kind"] == "final_check" else "发布验证"
     return ProjectOperationSummary(
         **operation_fields(operation), owner_name=owner_name, object_id=run.subject_id,
         action=run.stage, state=run.state, code=clean_text(run.reason_code, 128),
-        summary=f"{label} · {run.subject_id}", created_at=to_utc(operation["created_at"]),
+        summary=f"集成验收 · {run.subject_id}", created_at=to_utc(operation["created_at"]),
     )
 
 
@@ -265,3 +276,52 @@ def collect_check_operations(db, ctx: CollectorContext, records: OperationRecord
         check_summary(records[row.command_id], ProductCheck.model_validate(row.payload), ctx.project_name)
         for row in checks
     ]
+
+
+def release_validation_summary(
+    operation, record: ReleaseValidationRecord, owner_name=None,
+) -> ProjectOperationSummary:
+    return ProjectOperationSummary(
+        **operation_fields(operation),
+        owner_name=owner_name,
+        object_id=record.build_operation_id,
+        object_name=clean_text(record.source_revision_id, 160),
+        action=record.stage,
+        state=record.state,
+        code=clean_text(record.revoked_reason or record.reason_code, 128),
+        summary=clean_text(f"发布验证 · {record.source_revision_id}（{record.build_operation_id}）", 512),
+        created_at=to_utc(record.created_at),
+        updated_at=to_utc(record.finished_at or record.updated_at),
+    )
+
+
+def collect_release_validation_operations(
+    db, ctx: CollectorContext, records: OperationRecords,
+) -> list[ProjectOperationSummary]:
+    rv = release_validations.c
+    keys = tuple(records.keys())
+    if not keys:
+        return []
+    rows = db.execute(
+        select(release_validations).where(
+            rv.project_id == ctx.project_id,
+            or_(rv.operation_id.in_(keys), rv.command_id.in_(keys)),
+        )
+    ).mappings().all()
+    items: list[ProjectOperationSummary] = []
+    for row in rows:
+        operation = records.get(row["operation_id"]) or records.get(row["command_id"])
+        if operation is None:
+            continue
+        payload = dict(row["value_json"])
+        payload.update({
+            "state": row["state"],
+            "stage": row["stage"],
+            "revoked_at": row["revoked_at"],
+            "revoked_reason": row["revoked_reason"],
+            "updated_at": row["updated_at"],
+            "finished_at": row["finished_at"],
+        })
+        record = ReleaseValidationRecord.model_validate(payload)
+        items.append(release_validation_summary(operation, record, ctx.project_name))
+    return items

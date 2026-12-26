@@ -84,6 +84,7 @@ def _guard(context, request, workspace):
         raise WorkspaceError("workspace_write_generation_conflict")
     source = registration.source
     if (source.source_id != binding.source_id or source.source_revision != binding.source_revision
+            or registration.source_revision_id != binding.source_revision_id
             or (context.task["rework_base_commit"] or registration.source_ref.revision) != binding.base_commit):
         raise WorkspaceError("workspace_source_input_mismatch")
     pending = pending_workspace_operations(context.uow.connection, context.task["task_id"])
@@ -129,6 +130,7 @@ def _create(context, request, registration, *, work_item=None):
         work_item_id=work_item["work_item_id"] if work_item is not None else "work-item-" + command.command_id,
         owner_user_id=context.actor.principal.delegator_id or context.actor.principal.subject_id,
         source_id=source.source_id, source_revision=source.source_revision,
+        source_revision_id=registration.source_revision_id,
         base_commit=task["rework_base_commit"] or registration.source_ref.revision, workspace_revision=1, write_generation=1,
     )
     if work_item is None:

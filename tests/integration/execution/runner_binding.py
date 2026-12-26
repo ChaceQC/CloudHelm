@@ -10,8 +10,10 @@ from uuid import uuid4
 from database.connection import create_engine_from_settings
 from database.readiness import DatabaseNotReady
 from database.uow import UnitOfWork
+from modules.artifacts.locations import resolve_artifact_delivery_routes
+from modules.artifacts.registry_store import register_artifact_location_in_uow
 from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.target_build import check_target_archive, register_build_binding, resolve_build_runner
+from modules.delivery.target_build import register_build_binding, resolve_build_runner
 from modules.delivery.target_facts import collect_target_registration, register_target
 from modules.execution.registry import register_pool_in_uow, register_runner_in_uow
 from modules.projects.commands import ProjectApplication
@@ -19,6 +21,14 @@ from packages.contracts.deployments.records import TargetRegistration
 from packages.contracts.execution.protocol import DEVELOPMENT_BACKEND, LIFECYCLE_PROTOCOL, RunnerRegistration
 from packages.contracts.execution.storage import DevelopmentStorageRef
 from packages.contracts.projects.settings import CreateProjectApiRequest
+from packages.contracts.releases.artifacts import (
+    ArtifactContent,
+    OCI_CONFIG,
+    OCI_LAYER,
+    OCI_MANIFEST,
+    OciDescriptor,
+)
+from packages.contracts.releases.build_records import build_artifact_record
 from tests.fixtures.runner import configuration
 from tests.fixtures.hub import isolated_hub, services
 
@@ -68,19 +78,56 @@ def check(hub, admin, incarnation):
         register_build_binding(uow, **binding)
         with CHECK.assertRaisesRegex(TaskBoundaryError, "target_build_binding_conflict"):
             register_build_binding(uow, **(binding | dict(runner_id=first, archive_store_id="archive-" + first)))
+    def _make_content(seed: str):
+        arch = "sha256:" + seed * 64
+        man = "sha256:" + ("1" if seed != "1" else "2") * 64
+        cfg = "sha256:" + ("3" if seed != "3" else "4") * 64
+        lay = "sha256:" + ("5" if seed != "5" else "6") * 64
+        return ArtifactContent(
+            storage_id="oci-" + arch[7:],
+            archive_digest=arch,
+            archive_bytes=4096,
+            platform=platform,
+            manifest=OciDescriptor(media_type=OCI_MANIFEST, digest=man, size_bytes=512),
+            config=OciDescriptor(media_type=OCI_CONFIG, digest=cfg, size_bytes=512),
+            image_id=cfg,
+            layers=(OciDescriptor(media_type=OCI_LAYER, digest=lay, size_bytes=1024),),
+        )
+
+    matched_content = _make_content("a")
+    other_store_content = _make_content("b")
+    with UnitOfWork(hub.api.normal) as uow:
+        register_artifact_location_in_uow(
+            uow, project, matched_content,
+            store_kind="node_archive_store", archive_store_id="archive-" + second, runner_id=second,
+        )
+        register_artifact_location_in_uow(
+            uow, project, other_store_content,
+            store_kind="node_archive_store", archive_store_id="archive-" + first, runner_id=first,
+        )
+    matched_artifact = build_artifact_record("app", matched_content)
+    other_artifact = build_artifact_record("app", other_store_content)
+
     for engine in (hub.api.normal, hub.worker.control):
         with engine.connect() as db:
             selected = resolve_build_runner(project, connection=db, platform=platform)
             assert selected.installation_id == first and selected.runner_id == second
             assert selected.archive_store_id == binding["archive_store_id"] and selected.artifact_destination == "node"
-            manifest = SimpleNamespace(project_id=project, definition=selected, node_runner_id=second,
-                                       archive_store_id=selected.archive_store_id)
-            check_target_archive(manifest, connection=db, installation_id=first)
-            with CHECK.assertRaisesRegex(TaskBoundaryError, "target_build_binding_missing"):
-                check_target_archive(manifest, connection=db, installation_id=second)
-            manifest.archive_store_id = "archive-" + first
-            with CHECK.assertRaisesRegex(TaskBoundaryError, "target_build_archive_store_mismatch"):
-                check_target_archive(manifest, connection=db, installation_id=first)
+            resolved = resolve_artifact_delivery_routes(
+                db, project, (matched_artifact,), installation_id=first, target_platform=platform,
+            )
+            assert resolved.ok and len(resolved.routes) == 1
+            assert resolved.routes[0].mode == "node_local"
+            assert resolved.routes[0].archive_store_id == selected.archive_store_id
+            assert resolved.routes[0].runner_id == second
+            no_binding = resolve_artifact_delivery_routes(
+                db, project, (matched_artifact,), installation_id=second, target_platform=platform,
+            )
+            assert not no_binding.ok and no_binding.missing[0].reason == "artifact_location_unavailable"
+            wrong_store = resolve_artifact_delivery_routes(
+                db, project, (other_artifact,), installation_id=first, target_platform=platform,
+            )
+            assert not wrong_store.ok and wrong_store.missing[0].reason == "artifact_location_unavailable"
     with UnitOfWork(admin) as uow:
         register_build_binding(uow, project, target_id="new", installation_id="new", runner_id=first)
         with CHECK.assertRaisesRegex(TaskBoundaryError, "target_build_binding_ambiguous"):

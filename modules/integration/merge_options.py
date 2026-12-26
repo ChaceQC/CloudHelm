@@ -2,11 +2,10 @@
 
 from sqlalchemy import select
 
+from modules.builds.tables import build_runs
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.records import reference_key
 from modules.collaboration.task_source import task_source
-from modules.delivery.commands import _candidate
-from modules.delivery.tables import build_runs
 from modules.integration.candidates import _current_input
 from modules.integration.merge_records import read_attempt
 from modules.integration.merge_tables import merge_queue
@@ -14,9 +13,11 @@ from modules.integration.merge_validity import (
     current_merge_candidates, merge_composition, require_merged_build, task_acceptance_mode,
     verified_final, verified_final_build,
 )
-from modules.projects.source_tables import project_git_sources
+from modules.repositories.revisions import read_source_revision
+from modules.repositories.tables import repositories
 from modules.sync.tables import event_log
 from modules.workspaces.operations import read_workspace_operation
+from modules.workspaces.queries import read_task_candidate_snapshot
 from modules.workspaces.receipts import read_workspace_registration
 from modules.workspaces.tables import current_workspaces as workspaces, workspace_candidates
 from packages.contracts.integration.merge_queue import MergeQueueEntry, TaskMergeQueueView
@@ -33,19 +34,28 @@ __all__ = [
 
 
 def _workspace_candidate(connection, task, candidate_id):
-    candidate = _candidate(connection, task, candidate_id)
+    candidate = read_task_candidate_snapshot(connection, task, candidate_id)
     if task["rework_base_commit"] and candidate.parent_commit != task["rework_base_commit"]:
         raise TaskBoundaryError("merge_source_input_mismatch")
-    if candidate.freeze_operation_id.startswith("merge-attempt-"):
+    if candidate.candidate_kind != "workspace_candidate" or candidate.freeze_operation_id.startswith("merge-attempt-"):
         raise TaskBoundaryError("merge_original_candidate_required")
     accepted, _ = read_workspace_operation(connection, candidate.freeze_operation_id)
     receipt = read_workspace_registration(connection, accepted)
     if receipt is None or not receipt.applicable or receipt.receipt.snapshot != candidate:
         raise TaskBoundaryError("merge_candidate_not_fixed")
-    source_row = connection.execute(select(project_git_sources).where(
-        project_git_sources.c.project_id == task["project_id"],
-        project_git_sources.c.source_id == candidate.binding.source_id,
-        project_git_sources.c.source_revision == candidate.binding.source_revision,
+    try:
+        resolved = read_source_revision(connection, task["project_id"], candidate.source_revision_id)
+    except TaskBoundaryError:
+        raise TaskBoundaryError("merge_source_input_mismatch") from None
+    if (
+        resolved.record.repository_id != candidate.binding.source_id
+        or resolved.record.commit_sha != candidate.binding.base_commit
+    ):
+        raise TaskBoundaryError("merge_source_input_mismatch")
+    source_row = connection.execute(select(repositories).where(
+        repositories.c.project_id == task["project_id"],
+        repositories.c.repository_id == candidate.binding.source_id,
+        repositories.c.source_revision == candidate.binding.source_revision,
     )).mappings().one_or_none()
     if source_row is None:
         raise TaskBoundaryError("merge_source_input_mismatch")
@@ -54,6 +64,7 @@ def _workspace_candidate(connection, task, candidate_id):
             or source.access_mode != "read_write"
             or source.source_id != candidate.binding.source_id
             or source.source_revision != candidate.binding.source_revision
+            or source.source_prefix != resolved.record.subdirectory
             or _current_input(connection, task) != reference_key(task["project_id"], accepted.result.input_set_ref)
             or accepted.request.expected_control_revision != task["control_revision"]
             or accepted.request.expected_input_validity_revision != task["input_validity_revision"]):

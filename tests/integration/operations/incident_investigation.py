@@ -13,7 +13,7 @@ from database.uow import UnitOfWork
 from modules.agent_runtime import application as runtime
 from modules.agent_runtime.billing import RuntimeBilling
 from modules.delivery.deployment_tables import environment_bindings
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from modules.identity.actors import actor_for_command
 from modules.operations.autopilot_handlers import register_operations_autopilot_handlers
 from modules.operations.incident_store import persist_incident

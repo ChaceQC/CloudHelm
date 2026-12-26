@@ -36,8 +36,10 @@ class InboxPendingApproval(Contract):
     target_id: Identifier
     release_id: Identifier
     current_release_id: Identifier | None = None
-    task_id: Identifier
-    task_title: str = Field(min_length=1, max_length=160)
+    delivery_id: Identifier | None = None
+    source_revision_id: Identifier | None = None
+    task_id: Identifier | None = None
+    task_title: str | None = Field(default=None, max_length=160)
     task_goal_summary: str | None = Field(default=None, max_length=256)
     change_summary: str = Field(min_length=1, max_length=512)
     change_highlights: tuple[str, ...] = Field(default=(), max_length=6)
@@ -55,12 +57,15 @@ class InboxPendingApproval(Contract):
 
 
 class InboxConfigNeeded(Contract):
+    todo_id: Identifier | None = None
+    delivery_id: Identifier | None = None
     binding_id: Identifier
     environment_id: Identifier
     target_id: Identifier
     release_id: Identifier
-    task_id: Identifier
-    task_title: str = Field(min_length=1, max_length=160)
+    source_revision_id: Identifier | None = None
+    task_id: Identifier | None = None
+    task_title: str | None = Field(default=None, max_length=160)
     missing_resources: StrictBool = False
     missing_parameters: tuple[MissingParameterSlot, ...] = Field(default=(), max_length=64)
     missing_secret_slots: tuple[MissingSecretSlot, ...] = Field(default=(), max_length=64)

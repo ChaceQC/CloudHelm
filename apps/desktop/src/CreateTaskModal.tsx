@@ -16,7 +16,7 @@ import { useCommandAction } from "./lib/useCommandAction";
 import { useScopedQuery } from "./lib/useScopedQuery";
 import type {
   BudgetCurrency, CollaborationMode, EngineeringRef, ModelConfigCatalogView,
-  SourceImportListView, SourceImportView,
+  RepositoryListView, RepositoryView, SourceRevisionListView, SourceRevisionView,
 } from "./types";
 import type { Hub } from "./useHub";
 import "./styles/inbox-create.css";
@@ -47,12 +47,22 @@ function shortBranch(ref?: string | null): string {
   return ref?.replace(/^refs\/heads\//, "") || "未登记";
 }
 
-function sourceDisplayLabel(item: SourceImportView): string {
-  const branch = shortBranch(item.source.target_branch);
-  const sha = item.latest_commit?.sha?.slice(0, 7)
-    ?? item.registration?.source_ref.revision.slice(0, 7)
-    ?? "";
+function repoDisplayLabel(item: RepositoryView): string {
+  const branch = shortBranch(item.target_branch);
+  const sha = item.latest_commit?.slice(0, 7) ?? item.latest_commit_summary?.sha?.slice(0, 7) ?? "";
   return `${branch} · ${repositoryLabel(item)}${sha ? ` (${sha})` : ""}`;
+}
+
+function revisionToSourceRef(repo: RepositoryView, rev: SourceRevisionView): EngineeringRef {
+  if (rev.source_ref) return rev.source_ref;
+  return {
+    kind: "source",
+    object_id: repo.source.source_id,
+    revision: rev.commit_sha,
+    authority: "projects",
+    digest: rev.file_manifest_digest,
+    digest_algorithm: "sha256",
+  };
 }
 
 export function CreateTaskModal({
@@ -85,8 +95,8 @@ export function CreateTaskModal({
   const [collaborationMode, setCollaborationMode] = useState<CollaborationMode>(defaultCollab);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [mode, setMode] = useState<"auto" | "declaration">("auto");
-  const [selectedSourceOpId, setSelectedSourceOpId] = useState("");
-  const [commit, setCommit] = useState("");
+  const [selectedRepoId, setSelectedRepoId] = useState("");
+  const [selectedRevisionId, setSelectedRevisionId] = useState("");
   const [followLatest, setFollowLatest] = useState(false);
   const [targetBranch, setTargetBranch] = useState("");
   const [paths, setPaths] = useState("");
@@ -102,13 +112,66 @@ export function CreateTaskModal({
   const [declaration, setDeclaration] = useState("");
   const createAction = useCommandAction(hub);
 
-  const sourcesQuery = useScopedQuery<SourceImportListView>({
+  const reposQuery = useScopedQuery<RepositoryListView>({
     hub,
-    route: projectBase ? `${projectBase}/source-imports` : undefined,
+    route: projectBase ? `${projectBase}/repositories` : undefined,
     enabled: Boolean(projectBase),
-    resetKey: `${hub.generation ?? ""}\0${projectId}\0create-task-sources`,
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0create-task-repos`,
     deps: [hub.domainRevs.project],
   });
+
+  const registeredRepos = useMemo(
+    () => reposQuery.data?.items ?? [],
+    [reposQuery.data],
+  );
+
+  const selectedRepo = useMemo(() => {
+    if (registeredRepos.length === 0) return undefined;
+    if (selectedRepoId) {
+      const matched = registeredRepos.find(item => item.repository_id === selectedRepoId);
+      if (matched) return matched;
+    }
+    return registeredRepos[0];
+  }, [registeredRepos, selectedRepoId]);
+
+  const activeRepoId = selectedRepo?.repository_id ?? "";
+
+  useEffect(() => {
+    if (!activeRepoId) return;
+    setSelectedRepoId(prev => (
+      prev && registeredRepos.some(item => item.repository_id === prev)
+        ? prev
+        : activeRepoId
+    ));
+  }, [activeRepoId, registeredRepos]);
+
+  const revisionsQuery = useScopedQuery<SourceRevisionListView>({
+    hub,
+    route: projectBase && activeRepoId
+      ? `${projectBase}/source-revisions?repository_id=${encodeURIComponent(activeRepoId)}`
+      : undefined,
+    enabled: Boolean(projectBase && activeRepoId),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0${activeRepoId}\0create-task-revisions`,
+    deps: [hub.domainRevs.project],
+  });
+
+  const availableRevisions = useMemo<SourceRevisionView[]>(
+    () => revisionsQuery.data?.items ?? [],
+    [revisionsQuery.data],
+  );
+
+  useEffect(() => {
+    if (availableRevisions.length === 0) {
+      setSelectedRevisionId("");
+      return;
+    }
+    const defaultRev = selectedRepo?.latest_source_revision_id || availableRevisions[0].source_revision_id;
+    setSelectedRevisionId(prev => (
+      prev && availableRevisions.some(rev => rev.source_revision_id === prev)
+        ? prev
+        : defaultRev
+    ));
+  }, [activeRepoId, availableRevisions, selectedRepo?.latest_source_revision_id]);
 
   const modelsQuery = useScopedQuery<ModelConfigCatalogView>({
     hub,
@@ -117,61 +180,6 @@ export function CreateTaskModal({
     resetKey: `${hub.generation ?? ""}\0${projectId}\0create-task-models`,
     deps: [hub.domainRevs.project],
   });
-
-  const registeredSources = useMemo(
-    () => (sourcesQuery.data?.items ?? []).filter(
-      item => item.state === "registered" && Boolean(item.registration?.source_ref),
-    ),
-    [sourcesQuery.data],
-  );
-
-  const selectedSource = useMemo(() => {
-    if (registeredSources.length === 0) return undefined;
-    if (selectedSourceOpId) {
-      const matched = registeredSources.find(item => item.operation_id === selectedSourceOpId);
-      if (matched) return matched;
-    }
-    return registeredSources[0];
-  }, [registeredSources, selectedSourceOpId]);
-
-  const selectedSourceKey = selectedSource?.operation_id ?? "";
-
-  useEffect(() => {
-    if (!selectedSourceKey) return;
-    setSelectedSourceOpId(prev => (
-      prev && registeredSources.some(item => item.operation_id === prev)
-        ? prev
-        : selectedSourceKey
-    ));
-  }, [selectedSourceKey, registeredSources]);
-
-  const availableRefs = useMemo<EngineeringRef[]>(() => {
-    if (!selectedSource) return [];
-    const list: EngineeringRef[] = [];
-    const seen = new Set<string>();
-    const push = (ref?: EngineeringRef | null) => {
-      if (!ref || seen.has(ref.revision)) return;
-      seen.add(ref.revision);
-      list.push(ref);
-    };
-    for (const ref of selectedSource.registered_source_refs ?? []) {
-      push(ref);
-    }
-    push(selectedSource.registration?.source_ref);
-    return list;
-  }, [selectedSource]);
-
-  useEffect(() => {
-    if (availableRefs.length === 0) {
-      setCommit("");
-      return;
-    }
-    setCommit(prev => (
-      prev && availableRefs.some(ref => ref.revision === prev)
-        ? prev
-        : availableRefs[0].revision
-    ));
-  }, [selectedSourceKey, availableRefs]);
 
   const effectiveModelInfo = useMemo(() => {
     const catalog = modelsQuery.data;
@@ -192,11 +200,19 @@ export function CreateTaskModal({
   const activeCurrency: BudgetCurrency = currencyTouched ? budget.currency : baselineCurrency;
   const effectiveBudget: DeploymentBudget = { amount: budget.amount, currency: activeCurrency };
 
-  const sourceRef = useMemo(
-    () => availableRefs.find(ref => ref.revision === commit) ?? availableRefs[0],
-    [availableRefs, commit],
+  const selectedRevision = useMemo(
+    () => availableRevisions.find(rev => rev.source_revision_id === selectedRevisionId) ?? availableRevisions[0],
+    [availableRevisions, selectedRevisionId],
   );
-  const preview = useProjectPreview(hub, mode === "auto" && !followLatest ? sourceRef : undefined, selectedSourceKey || undefined);
+  const sourceRef = useMemo(
+    () => (selectedRepo && selectedRevision ? revisionToSourceRef(selectedRepo, selectedRevision) : undefined),
+    [selectedRepo, selectedRevision],
+  );
+  const preview = useProjectPreview(
+    hub,
+    mode === "auto" && !followLatest ? sourceRef : undefined,
+    selectedRevision?.source_revision_id,
+  );
   const writableGlobs = paths.split("\n").map(path => path.trim()).filter(Boolean);
 
   const jsonValidation = useMemo(() => {
@@ -237,10 +253,11 @@ export function CreateTaskModal({
   if (!project) return null;
 
   const policy = project.automation.delivery_policy;
-  const defaultTargetBranch = policy.target_branch ?? selectedSource?.source.target_branch;
+  const defaultTargetBranch = policy.target_branch ?? selectedRepo?.target_branch;
   const effectiveTargetBranch = targetBranch.trim() || defaultTargetBranch;
-  const sourcesLoading = sourcesQuery.loading && !sourcesQuery.data;
-  const noRegisteredSource = Boolean(sourcesQuery.data) && registeredSources.length === 0;
+  const sourcesLoading = (reposQuery.loading && !reposQuery.data)
+    || (Boolean(activeRepoId) && revisionsQuery.loading && !revisionsQuery.data);
+  const noRegisteredSource = Boolean(reposQuery.data) && registeredRepos.length === 0;
   const noAvailableModel = Boolean(modelsQuery.data) && !modelsQuery.data?.effective_default;
   const workerOffline = hub.stackHealth?.worker.online === false;
   const createLockKey = `project:${project.project_id}:create-task`;
@@ -258,7 +275,7 @@ export function CreateTaskModal({
       ?? hub.whyCannot("operation.query", createLockKey)
       ?? hub.whyCannot("workspace.write", createLockKey);
     if (sourcesLoading) disabledReason ??= "正在读取项目代码仓库…";
-    if (!selectedSource || !sourceRef) disabledReason ??= "请先为项目接入代码仓库";
+    if (!selectedRepo || !sourceRef) disabledReason ??= "请先为项目接入代码仓库并完成源码版本登记";
     if (!validAmount(budget.amount)) disabledReason ??= "请填写有效的任务预算";
     if (!policies.human_test) disabledReason ??= "请选择人工测试策略";
     if (writableGlobs.length > 128) {
@@ -318,9 +335,10 @@ export function CreateTaskModal({
     || activeCurrency !== baselineCurrency;
 
   const currentSha = sourceRef?.revision.slice(0, 7) ?? "";
-  const matchedLatestCommit = selectedSource?.latest_commit && sourceRef?.revision === selectedSource.latest_commit.sha
-    ? selectedSource.latest_commit
-    : null;
+  const matchedLatestCommit = selectedRevision?.commit_summary
+    ?? (selectedRepo?.latest_commit_summary && sourceRef?.revision === selectedRepo.latest_commit_summary.sha
+      ? selectedRepo.latest_commit_summary
+      : null);
   const humanTestSummary = policies.human_test === "required"
     ? (policies.skip_allowed ? "需人工测试，允许填写原因后跳过" : "需人工测试，不可跳过")
     : "无需人工测试";
@@ -398,12 +416,12 @@ export function CreateTaskModal({
         <div className="ch-create-gate">
           <p className="ch-muted" style={{ margin: 0 }}>正在检查项目代码仓库与默认模型…</p>
         </div>
-      ) : sourcesQuery.error && !sourcesQuery.data && mode === "auto" ? (
+      ) : ((reposQuery.error && !reposQuery.data) || (revisionsQuery.error && !revisionsQuery.data)) && mode === "auto" ? (
         <ErrorNotice
-          code={sourcesQuery.error}
+          code={reposQuery.error || revisionsQuery.error}
           prefix="读取项目代码仓库失败"
           action={(
-            <button type="button" className="ch-btn ch-btn-sm" onClick={sourcesQuery.reload}>
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => { reposQuery.reload(); revisionsQuery.reload(); }}>
               <IconRefresh size={12} />
               <span>重试</span>
             </button>
@@ -511,7 +529,7 @@ export function CreateTaskModal({
             </button>
             <dl className="ch-create-summary-items">
               <dt>仓库</dt>
-              <dd className="ch-mono">{selectedSource && repositoryLabel(selectedSource)} · {selectedSource?.source.source_prefix || "根目录"}</dd>
+              <dd className="ch-mono">{selectedRepo && repositoryLabel(selectedRepo)} · {selectedRepo?.subdirectory || "根目录"}</dd>
               <dt>开发起点</dt>
               <dd className="ch-mono">{followLatest ? `提交需求时 ${shortBranch(effectiveTargetBranch)} 的最新提交` : currentSha}</dd>
               <dt>合入分支</dt>
@@ -535,17 +553,17 @@ export function CreateTaskModal({
 
           {advancedOpen && (
             <div className="ch-create-advanced-box">
-              {registeredSources.length > 1 && (
+              {registeredRepos.length > 1 && (
                 <label className="ch-field">
-                  <span className="ch-field-label">已登记的源码记录</span>
+                  <span className="ch-field-label">已登记的代码仓库</span>
                   <select
                     className="ch-select ch-select-sm"
-                    value={selectedSourceKey}
-                    onChange={e => setSelectedSourceOpId(e.target.value)}
+                    value={activeRepoId}
+                    onChange={e => setSelectedRepoId(e.target.value)}
                   >
-                    {registeredSources.map(item => (
-                      <option key={item.operation_id} value={item.operation_id}>
-                        {sourceDisplayLabel(item)}
+                    {registeredRepos.map(item => (
+                      <option key={item.repository_id} value={item.repository_id}>
+                        {repoDisplayLabel(item)}
                       </option>
                     ))}
                   </select>
@@ -560,19 +578,19 @@ export function CreateTaskModal({
                 <span className="ch-field-label">开发起点</span>
                 <select
                   className="ch-select ch-select-sm ch-input-mono"
-                  value={sourceRef?.revision ?? ""}
-                  onChange={e => setCommit(e.target.value)}
-                  disabled={availableRefs.length === 0}
+                  value={selectedRevision?.source_revision_id ?? ""}
+                  onChange={e => setSelectedRevisionId(e.target.value)}
+                  disabled={availableRevisions.length === 0}
                 >
-                  {availableRefs.map((ref, idx) => {
-                    const isLatest = selectedSource?.latest_commit?.sha === ref.revision;
-                    const label = isLatest && selectedSource?.latest_commit
-                      ? `${ref.revision.slice(0, 7)} · ${selectedSource.latest_commit.subject}（${formatLocalTime(selectedSource.latest_commit.authored_at)}）`
+                  {availableRevisions.map((rev, idx) => {
+                    const summary = rev.commit_summary;
+                    const label = summary
+                      ? `${rev.commit_sha.slice(0, 7)} · ${summary.subject}（${formatLocalTime(summary.authored_at)}）`
                       : idx === 0
-                        ? `${ref.revision.slice(0, 7)}（最近提交）`
-                        : `${ref.revision.slice(0, 7)}（${ref.revision.slice(0, 12)}）`;
+                        ? `${rev.commit_sha.slice(0, 7)}（最近提交）`
+                        : `${rev.commit_sha.slice(0, 7)}（${rev.commit_sha.slice(0, 12)}）`;
                     return (
-                      <option key={ref.revision} value={ref.revision}>{label}</option>
+                      <option key={rev.source_revision_id} value={rev.source_revision_id}>{label}</option>
                     );
                   })}
                 </select>

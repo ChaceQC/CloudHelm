@@ -8,8 +8,8 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.records import contract_digest, read_registered_reference, reference_key
 from modules.collaboration.tables import work_items
-from modules.delivery.errors import BuildBoundaryError
-from modules.delivery.queries import build_view, read_build_intent
+from modules.builds.errors import BuildBoundaryError
+from modules.builds.queries import build_view, read_build_intent
 from modules.integration.candidates import _current_input
 from modules.integration.composition import current_selection, latest_composition
 from modules.integration.developer_candidate import read_developer_candidate
@@ -108,7 +108,7 @@ def build_completion_projection(
         kind="build",
         object_id=record.build_run_id,
         revision="1",
-        authority="delivery",
+        authority="builds",
         digest=build_digest(record),
         digest_algorithm="sha256",
     )

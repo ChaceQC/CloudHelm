@@ -12,7 +12,7 @@ import subprocess
 from contextlib import ExitStack, closing
 from pathlib import Path
 
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.deployments.records import TargetRegistration
 from packages.contracts.maintenance.emergency import EmergencyAccessProfile
 from . import emergency_ledger

@@ -13,7 +13,7 @@ from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_store import lock_binding
 from modules.delivery.deployment_tables import environment_bindings
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from modules.delivery.secret_tables import (
     environment_config_files,
     environment_secret_payloads,

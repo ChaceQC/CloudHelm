@@ -24,7 +24,7 @@ from sqlalchemy.exc import ArgumentError
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.compose import ComposeParseError, bind_environment_config
 from modules.delivery.deployment_planning import plan_steps
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.deployments.records import EnvironmentState
 from packages.contracts.nodes.remote_channel import RemotePlan
 from . import archive_receipts, archives, containers, emergency_ledger, migration, observations, step_receipts

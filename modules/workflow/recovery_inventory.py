@@ -10,7 +10,7 @@ from modules.collaboration.engineering_operations import read_engineering_operat
 from modules.collaboration.operation_facts import SETTLED, read_operation_facts
 from modules.collaboration.tables import task_wait_conditions, tasks
 from modules.delivery.deployment_tables import delivery_targets, environment_bindings
-from modules.delivery.runner_tables import build_runner_dispatches
+from modules.builds.runner_tables import build_runner_dispatches
 from modules.execution.tables import resource_pools, resource_reservations
 from modules.integration.actions_tables import github_actions_operations
 from modules.operations.tables import notification_outbox

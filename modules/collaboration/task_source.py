@@ -6,7 +6,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.records import read_registered_reference, reference_key
 from modules.collaboration.tables import task_declarations, task_inputs, task_reference_records, tasks
 from modules.operations.repair_tables import incident_repairs
-from modules.projects.source_tables import project_git_sources
+from modules.repositories.tables import repositories, source_revisions
 from modules.sync.tables import event_log
 from packages.contracts.tasks.requests import TaskDeclaration
 from packages.contracts.workspaces.git import RegisteredGitSource
@@ -14,9 +14,9 @@ from packages.contracts.workspaces.git import RegisteredGitSource
 
 def bind_task_source(db, project, declaration: TaskDeclaration) -> TaskDeclaration:
     """手工提交任务声明时也在创建事务里确定默认值，不再随仓库或项目设置变化。"""
-    repo = project_git_sources.c
+    repo = repositories.c
     source = db.scalar(select(repo.source_json).where(
-        repo.project_id == project["project_id"], repo.source_id == declaration.source_ref.object_id,
+        repo.project_id == project["project_id"], repo.repository_id == declaration.source_ref.object_id,
     ))
     if source is None:
         # 尚未接入托管 Git 的任务仍可登记声明，不能据此打开工作区。
@@ -62,6 +62,12 @@ def matches_task_source(db, task_id, registration, source_ref):
     if commit is not None:
         return source_ref.revision == commit
     if source_ref == imported:
+        return True
+    if db.scalar(select(source_revisions.c.source_revision_id).where(
+        source_revisions.c.project_id == project_id,
+        source_revisions.c.repository_id == imported.object_id,
+        source_revisions.c.commit_sha == source_ref.revision,
+    ).limit(1)) is not None:
         return True
     # 项目开发可从导入后登记的提交开始。核对原仓库的登记来源和创建任务时绑定的提交。
     initial = db.scalar(select(task_reference_records.c.source_id).join(

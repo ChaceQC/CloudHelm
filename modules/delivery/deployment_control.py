@@ -5,6 +5,10 @@ from datetime import UTC, timedelta
 from sqlalchemy import insert, select, update
 
 from database.readiness import assert_schema_ready
+from modules.artifacts.locations import (
+    check_planned_artifact_routes,
+    verify_registry_artifacts_registered,
+)
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.closeout_application import require_open_operation
 from modules.delivery.compose import bind_environment_config
@@ -16,16 +20,15 @@ from modules.delivery.deployment_tables import deployment_approvals, environment
 from modules.delivery.environment_commands import check_resources
 from modules.delivery.environment_secrets import validate_binding_references
 from modules.delivery.preauthorization import covers_plan, current_authorization
-from modules.delivery.release_recipe import delivery_digest
+from modules.releases.validation_recipe import delivery_digest
 from modules.delivery.remote_capacity import remaining_target_capacity
-from modules.delivery.target_build import check_target_archive
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
 from modules.identity.tables import device_sessions
-from modules.integration.validity import require_release_verification
 from modules.operations.restart_tables import restart_unconfirmed
+from modules.releases.validity import check_release_validity, require_release_valid
 from modules.sync.events import append_event
 from packages.contracts.deployments.records import (
     DeploymentApproval,
@@ -78,6 +81,34 @@ def _check_observed_service_states(plan, observation):
             raise TaskBoundaryError("replan_required")
 
 
+def _check_plan_artifacts(connection, project_id, plan, manifest):
+    if plan.registry_sources:
+        ok_registry, unverified = verify_registry_artifacts_registered(
+            connection,
+            project_id,
+            plan.registry_sources,
+            artifacts=manifest.artifacts,
+        )
+        if not ok_registry:
+            raise TaskBoundaryError("registry_artifact_unverified", object_ids=unverified)
+    if "artifact_prepare" not in plan.step_inputs:
+        return
+    registry_roles = {item.role for item in plan.registry_sources}
+    archive_artifacts = tuple(item for item in manifest.artifacts if item.role not in registry_roles)
+    if not archive_artifacts:
+        return
+    ok_routes, reason = check_planned_artifact_routes(
+        connection,
+        project_id,
+        plan.artifact_routes,
+        installation_id=plan.binding.installation_id,
+        target_platform=plan.platform,
+        expected_artifacts=archive_artifacts,
+    )
+    if not ok_routes:
+        raise TaskBoundaryError(reason or "artifact_route_replan_required")
+
+
 def check_plan_inputs(context, plan, row, target, observation, now):
     connection = context.uow.connection
     check_entry_ports(plan, observation)
@@ -91,7 +122,7 @@ def check_plan_inputs(context, plan, row, target, observation, now):
     if now >= plan.start_before:
         raise TaskBoundaryError("deployment_plan_expired")
     release = read_object(connection, context.project_id, "release", plan.release_id)
-    require_release_verification(connection, context.project_id, release.value)
+    require_release_valid(connection, context.project_id, plan.release_id)
     if release.value.definition.platform != plan.platform:
         raise TaskBoundaryError("deployment_platform_mismatch", status_code=422)
     configuration = read_object(
@@ -137,6 +168,7 @@ def check_plan_inputs(context, plan, row, target, observation, now):
         raise TaskBoundaryError("deployment_plan_binding_invalid")
     if any(step.kind not in target.supported_steps for step in steps):
         raise TaskBoundaryError("deployment_step_unsupported")
+    _check_plan_artifacts(connection, context.project_id, plan, release.value)
     return release.value
 
 
@@ -195,7 +227,8 @@ def approve_plan(context, plan_id, request):
         db = context.uow.connection
         grant = current_authorization(db, context.project_id, plan.value.binding.binding_id)
         if (grant.revision != revision or grant.command_id != context.actor.command_id
-                or not covers_plan(db, grant, plan.value, manifest, now)):
+                or not covers_plan(db, grant, plan.value, manifest, now,
+                                   delivery_id=getattr(context, "delivery_id", None))):
             raise TaskBoundaryError("deployment_manual_approval_required")
         expires_at = min(plan.value.start_before, grant.scope.expires_at)
     elif request.expires_at is None:
@@ -226,13 +259,7 @@ def approve_plan(context, plan_id, request):
         if request.expires_at is not None and previous.value.expires_at != expires_at:
             raise TaskBoundaryError("deployment_approval_immutable")
         return previous
-    registry_roles = {item.role for item in plan.value.registry_sources}
-    if len(registry_roles) < len(manifest.artifacts):
-        check_target_archive(
-            manifest,
-            connection=context.uow.connection,
-            installation_id=plan.value.binding.installation_id,
-        )
+    _check_plan_artifacts(context.uow.connection, context.project_id, plan.value, manifest)
     if not context.delivery_checks:
         raise TaskBoundaryError("deployment_readiness_required")
     for check in context.delivery_checks:
@@ -306,6 +333,9 @@ def check_approval_current(context, plan, approval, now, *, for_repair=False):
         or decision.envelope.permission_revision != approval.authorization_revision
     ):
         raise TaskBoundaryError("deployment_policy_changed")
+    validity = check_release_validity(context.uow.connection, context.project_id, plan.value.release_id)
+    if not validity.valid:
+        raise TaskBoundaryError(validity.reasons[0] if validity.reasons else "release_invalid")
     validate_registry_credentials(context.uow.connection, context.project_id, plan.value.registry_sources)
     if approval.preauthorization_revision is not None:
         db = context.uow.connection

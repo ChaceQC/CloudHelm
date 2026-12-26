@@ -11,13 +11,21 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import read_task
 from modules.collaboration.lifecycle_commands import _insert_task, start_task_in_uow
+from modules.collaboration.project_inputs import project_checks
+from modules.collaboration.writable_paths import DEFAULT_PROTECTED_GLOBS
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_store import lock_binding
-from modules.delivery.release_recipe import delivery_digest
+from modules.releases.validation_recipe import delivery_digest
 from modules.operations.application import ensure_claimed_and_acknowledged_in_uow, read_incident
 from modules.operations.investigation_tables import incident_investigations
-from modules.operations.repair_live import ensure_branch, live_source, verified_repository
-from modules.operations.repair_source import bind_task_inputs, linked_declaration, register_task_commit
+from modules.operations.repair_live import ensure_branch, live_source, read_commit_descriptor, verified_repository
+from modules.operations.repair_source import (
+    bind_standalone_task_inputs,
+    bind_task_inputs,
+    linked_declaration,
+    register_task_commit,
+    standalone_repair_declaration_and_inputs,
+)
 from modules.operations.repair_tables import incident_repairs
 from modules.projects.deliveries import record_delivery
 from modules.projects.tables import projects
@@ -76,31 +84,64 @@ def _begin(uow, actor, project_id, incident_id, body, key):
     return context, item, live_source(db, row, binding, requested=body.observation_id)
 
 
-def _create(context, incident, source, criteria, *, budget=None, collaboration_mode=None, dbos_client=None):
+def _create(
+    context,
+    incident,
+    source,
+    criteria,
+    *,
+    budget=None,
+    collaboration_mode=None,
+    dbos_client=None,
+    descriptor=None,
+    writable_globs=(),
+    protected_globs=DEFAULT_PROTECTED_GLOBS,
+):
     uow, project_id, envelope = context.uow, context.project_id, context.envelope
     db, auth = uow.connection, context.authorization.envelope
     project = db.execute(select(projects).where(projects.c.project_id == project_id).with_for_update()).mappings().one()
-    original = read_declaration(db, read_task(db, source.original_task_id, include_deleted=True))
     reference = register_task_commit(db, project_id, source.repository_id, source.source_commit, source.observed_at, auth)
     affected_line = (
         f"受影响服务：{'、'.join(incident.affected_services)}。\n"
         if incident.affected_services else ""
     )
     branch = "refs/heads/cloudhelm/repair-" + delivery_digest([incident.incident_id, source.source_commit])[7:]
-    declaration = linked_declaration(db, envelope, auth, original, reference, target_branch=branch,
-        title="修复线上故障：" + incident.impact,
-        goal=(f"修复故障 {incident.incident_id}。{incident.impact}。\n"
-              f"{affected_line}"
-              f"从线上版本 {source.release_id} 的提交 {source.source_commit} 修复。\n验收要求：{criteria}"),
-        budget=budget)
+    title = "修复线上故障：" + incident.impact
+    goal = (
+        f"修复故障 {incident.incident_id}。{incident.impact}。\n"
+        f"{affected_line}"
+        f"从线上版本 {source.release_id} 的提交 {source.source_commit} 修复。\n验收要求：{criteria}"
+    )
+    if source.original_task_id is not None:
+        original = read_declaration(db, read_task(db, source.original_task_id, include_deleted=True))
+        declaration = linked_declaration(
+            db, envelope, auth, original, reference, target_branch=branch,
+            title=title, goal=goal, budget=budget,
+        )
+        standalone_input_set_ref = None
+    else:
+        # 无原任务的 Release 直接以当前源码提交、项目描述与默认策略构建修复任务，不查原 Task。
+        checks = project_checks(descriptor)
+        declaration, standalone_input_set_ref = standalone_repair_declaration_and_inputs(
+            db, context.actor, envelope, auth, project, reference, checks,
+            target_branch=branch, title=title, goal=goal, budget=budget,
+            writable_globs=writable_globs, protected_globs=protected_globs,
+        )
     create_request = CreateTaskRequest(
         expected_project_revision=project["revision"], declaration=declaration,
         collaboration_mode=collaboration_mode or "single",
     )
     created = _insert_task(uow, envelope, project, create_request)
-    bind_task_inputs(uow, context.actor, context.authorization, envelope, source.original_task_id, created, declaration)
-    record_delivery(db, project_id, envelope.command_id, created.task_id, "incident_repair", reference,
-                    branch, binding_id=incident.binding_id)
+    if source.original_task_id is not None:
+        bind_task_inputs(uow, context.actor, context.authorization, envelope, source.original_task_id, created, declaration)
+    else:
+        bind_standalone_task_inputs(
+            uow, context.actor, context.authorization, envelope, created, standalone_input_set_ref,
+        )
+    record_delivery(
+        db, project_id, envelope.command_id, created.task_id, "incident_repair", reference,
+        branch, binding_id=incident.binding_id, source_revision_id=source.source_revision_id,
+    )
     result = IncidentRepair(incident_id=incident.incident_id, project_id=project_id, command_id=envelope.command_id,
         task_id=created.task_id, source=source, maintenance_branch=branch, acceptance_criteria=criteria,
         created_at=db.scalar(select(func.clock_timestamp())))
@@ -181,6 +222,11 @@ def quick_start_repair(engine, registration, actor, project_id, incident_id, bod
             return prepared
         _, _, (source, repository, digest) = prepared
     with verified_repository(registration, source, repository, digest) as git:
+        writable_globs, protected_globs, descriptor = (
+            read_commit_descriptor(git, repository, source.source_commit)
+            if source.original_task_id is None
+            else ((), DEFAULT_PROTECTED_GLOBS, None)
+        )
         with UnitOfWork(engine) as uow:
             current = _begin_quick(uow, actor, project_id, incident_id, body, key)
             if isinstance(current, IncidentRepair):
@@ -206,6 +252,7 @@ def quick_start_repair(engine, registration, actor, project_id, incident_id, bod
             result = _create(
                 context, incident, latest, criteria,
                 budget=effective_budget, collaboration_mode=effective_mode, dbos_client=dbos_client,
+                descriptor=descriptor, writable_globs=writable_globs, protected_globs=protected_globs,
             )
             ensure_branch(git, repository, result.maintenance_branch, source.source_commit)
             return result
@@ -220,6 +267,11 @@ def request_repair(engine, registration, actor, project_id, incident_id, body, k
             return prepared
         _, _, (source, repository, digest) = prepared
     with verified_repository(registration, source, repository, digest) as git:
+        writable_globs, protected_globs, descriptor = (
+            read_commit_descriptor(git, repository, source.source_commit)
+            if source.original_task_id is None
+            else ((), DEFAULT_PROTECTED_GLOBS, None)
+        )
         # 读取 Git 对象可能耗时。创建前重新检查权限、故障和现场，持锁到分支创建完毕。
         with UnitOfWork(engine) as uow:
             current = _begin(uow, actor, project_id, incident_id, body, key)
@@ -228,6 +280,9 @@ def request_repair(engine, registration, actor, project_id, incident_id, body, k
             context, incident, (latest, current_repo, current_digest) = current
             if (latest.source_commit, current_repo, current_digest) != (source.source_commit, repository, digest):
                 raise TaskBoundaryError("repair_observation_changed")
-            result = _create(context, incident, latest, body.acceptance_criteria)
+            result = _create(
+                context, incident, latest, body.acceptance_criteria,
+                descriptor=descriptor, writable_globs=writable_globs, protected_globs=protected_globs,
+            )
             ensure_branch(git, repository, result.maintenance_branch, source.source_commit)
             return result

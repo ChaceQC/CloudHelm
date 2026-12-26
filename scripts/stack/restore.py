@@ -18,9 +18,9 @@ from database.settings import load_database_settings
 from modules.agent_runtime.model_config_tables import model_config_defaults
 from modules.artifacts.content_store import ArtifactStore
 from modules.artifacts.errors import ArtifactContentError
-from modules.delivery.queries import build_view, read_build_intent
-from modules.delivery.runner_dispatch import node_executor
-from modules.delivery.tables import build_runs
+from modules.builds.queries import build_view, read_build_intent
+from modules.builds.runner_dispatch import node_executor
+from modules.builds.tables import build_runs
 from modules.execution.cli import read_registration_file
 from modules.execution.tables import resource_pools, resource_runners
 from modules.identity.bootstrap import IdentityMaintenance

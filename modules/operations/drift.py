@@ -7,7 +7,7 @@ from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import (
     delivery_targets, deployment_closeouts, environment_bindings, environment_revisions, target_observations,
 )
-from modules.delivery.release_recipe import delivery_digest
+from modules.releases.validation_recipe import delivery_digest
 from modules.delivery.remote_store import step_results
 from modules.delivery.target_facts import current_executor_observation
 from modules.operations.tables import drift_records

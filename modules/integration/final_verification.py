@@ -11,11 +11,11 @@ import platform
 
 from database.uow import DatabaseFailure, UnitOfWork
 from modules.artifacts.content_store import ArtifactStore
+from modules.builds.commands import BuildApplication
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import read_task
 from modules.collaboration.records import read_fact_source, read_registered_reference, register_fact_source
-from modules.delivery.commands import BuildApplication
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from modules.execution.node_checks import NodeChecks, node_runner, verification_stopped
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
@@ -243,7 +243,11 @@ def run_final_verification(
     operation_id, project_actor, engineering, progress,
 ) -> VerificationView | None:
     """按项目验收配置执行通用验收；mode 为 none 时跳过容器验收并返回 None。"""
-    build = BuildApplication(pools.normal, pools.control).query(actor, task_id, build_operation_id)
+    with UnitOfWork(pools.control) as uow:
+        task_project_id = read_task(uow.connection, task_id)["project_id"]
+    build = BuildApplication(pools.normal, pools.control).query(actor, task_project_id, build_operation_id)
+    if build.record.task_id != task_id:
+        raise TaskBoundaryError("candidate_build_evidence_unavailable")
     if (build.state != "succeeded" or not build.content_verified or build.content is None
             or not build.content.applicable or build.execution is None or not build.execution.applicable):
         raise TaskBoundaryError("candidate_build_evidence_unavailable")

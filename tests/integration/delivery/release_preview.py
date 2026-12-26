@@ -12,7 +12,7 @@ from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
 from modules.agent_runtime.tables import agent_runs
 from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery import release_validation
+from modules.releases import validation as release_validation
 from modules.execution.application import ResourceApplication
 from modules.execution.operation_index import read_operation
 from modules.integration.human_test_wiring import human_test_application
@@ -64,20 +64,20 @@ def validation_runner(fixture, hub):
                 "evidence": {"process_group_removed": True, "runtime_tmpfs_reclaimed": True,
                              "backing_owner_retained": True}})
 
-    validate = release_validation.validate_release
+    validate = release_validation.execute_release_validation
 
-    def release(runtime, **kwargs):
+    def release(runtime, operation_id):
         runtime.resources._configuration = lambda: (process, backing)
         runtime.registry.storage.archive_root = hub.directory
         runtime.registry.storage.admission = SimpleNamespace(directory=hub.directory,
             snapshot=SimpleNamespace(accounted_backing_bytes=backing.maximum.disk_bytes))
-        return validate(runtime, **kwargs)
+        return validate(runtime, operation_id)
 
     with (
         patch.object(import_module("services.dev-runner.resource_channel"), "ResourceChannel", Channel),
         patch.object(import_module("services.remote-agent.release_validation"), "run",
                      side_effect=TaskBoundaryError("test_release_failed")),
-        patch.object(release_validation, "validate_release", side_effect=release) as verify,
+        patch.object(release_validation, "execute_release_validation", side_effect=release) as verify,
     ):
         yield verify
 
@@ -99,8 +99,9 @@ def check_preview(hub, runtime, run):
     assert task.state == "completed"
     with hub.api.control.connect() as db:
         runs = set(db.scalars(select(agent_runs.c.run_id)))
+        report_id = run.acceptance_ref.object_id
         report = VerificationReport.model_validate(db.scalars(select(event_log.c.payload).where(
-            event_log.c.event_type == "verification.reported", event_log.c.event_id == run.report_id)).one())
+            event_log.c.event_type == "verification.reported", event_log.c.event_id == report_id)).one())
         profile = describe_preview_profile(db, report)
     request = StartHumanTestRequest(**guard(task), tester_id=hub.actor.principal.subject_id,
         candidate_id=report.candidate_id, test_config_ref=profile.test_config_ref, dataset_ref=profile.dataset_ref)

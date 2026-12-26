@@ -9,10 +9,10 @@ from contextlib import ExitStack, contextmanager
 from database.uow import UnitOfWork
 from modules.artifacts.errors import ArtifactContentError
 from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.commands import resolve_build_operation_in_uow
-from modules.delivery.errors import BuildBoundaryError
-from modules.delivery.queries import read_build_execution
-from modules.delivery.runner_dispatch import (
+from modules.builds.commands import resolve_build_operation_in_uow
+from modules.builds.errors import BuildBoundaryError
+from modules.builds.queries import read_build_execution
+from modules.builds.runner_dispatch import (
     append_inspection, dispatch_submission, poll_dispatches, read_dispatch, record_acceptance, require_open_dispatch,
 )
 from modules.execution.application import ResourceApplication, read_reservation

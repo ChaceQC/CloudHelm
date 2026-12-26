@@ -221,7 +221,10 @@ def _parse_compose_depends(raw_depends) -> tuple[str, ...]:
     return ()
 
 
-def _service_from_descriptor(name: str, spec: ProjectServiceSpec, fallback_image: str) -> ResolvedDevService:
+def _service_from_descriptor(
+    name: str, spec: ProjectServiceSpec, fallback_image: str,
+    compose_service: dict | None = None,
+) -> ResolvedDevService:
     is_build = spec.build is not None
     image = spec.image or (None if is_build else fallback_image)
     context = (spec.build.context.strip("/") or ".") if is_build else "."
@@ -236,13 +239,14 @@ def _service_from_descriptor(name: str, spec: ProjectServiceSpec, fallback_image
     # 构建型业务服务在开发容器中以待机命令行方式运行，供沙箱执行测试/检查，不运行生产监听进程；
     # 仅对中间件/预构建镜像服务启用声明的健康探针。
     use_healthcheck = not is_build
+    compose_env = _parse_compose_env(compose_service.get("environment")) if isinstance(compose_service, dict) else ()
     return ResolvedDevService(
         name=name,
         image=image,
         dockerfile=dockerfile,
         build_context=context,
         working_dir=working_dir if is_build else "/",
-        environment=tuple(sorted(spec.environment.items())),
+        environment=compose_env,
         ports=spec.ports,
         mount_workspace=is_build,
         depends_on=spec.depends_on,
@@ -328,11 +332,13 @@ def resolve_workspace_development_plan(storage, binding: WorkspaceBinding) -> Wo
     dev_dockerfile = dev_env.dockerfile if dev_env else None
     declared_services: dict[str, ResolvedDevService] = {}
 
+    compose_services = compose.get("services") if isinstance(compose, dict) and isinstance(compose.get("services"), dict) else {}
     if descriptor is not None and descriptor.services:
         for name, svc in descriptor.services.items():
-            declared_services[name] = _service_from_descriptor(name, svc, dev_image)
-    elif compose is not None and isinstance(compose.get("services"), dict):
-        for name, raw in compose["services"].items():
+            raw_compose_svc = compose_services.get(name) if isinstance(compose_services.get(name), dict) else None
+            declared_services[name] = _service_from_descriptor(name, svc, dev_image, raw_compose_svc)
+    elif compose_services:
+        for name, raw in compose_services.items():
             if isinstance(name, str) and _SERVICE_NAME_RE.fullmatch(name) and isinstance(raw, dict):
                 declared_services[name] = _service_from_compose(name, raw, dev_image)
 

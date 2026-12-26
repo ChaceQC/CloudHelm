@@ -8,6 +8,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.compose_compiler import validate_compose_source
 from modules.identity.actors import actor_for_command
 from modules.identity.errors import IdentityError
+from modules.projects.deployment_inventory import is_env_template_path, parse_env_template_text
 from modules.workspaces.operations import read_workspace_row
 from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.safe_paths import WorkspaceFileError, read_regular
@@ -76,8 +77,29 @@ def inspect_workspace_tool(files: int, binding: WorkspaceBinding, name: str, que
                 source_text = raw.decode("utf-8")
             except UnicodeDecodeError:
                 raise WorkspaceFileError("workspace_code_not_text") from None
-        report = validate_compose_source(source_text, allow_build=query.allow_build, descriptor=descriptor)
-        return {**base, "path": target_path, "report": report.model_dump(mode="json")}
+        template_hints = []
+        for entry in sorted(observed.manifest.files, key=lambda item: item.path):
+            if not is_env_template_path(entry.path) or entry.size_bytes > 65536:
+                continue
+            try:
+                tpl_bytes, _ = _read_optional_file(files, observed, entry.path, limit=65536)
+            except WorkspaceFileError:
+                continue
+            if tpl_bytes is None or b"\x00" in tpl_bytes:
+                continue
+            try:
+                tpl_text = tpl_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            hint, _ = parse_env_template_text(entry.path, tpl_text)
+            template_hints.append(hint)
+        report = validate_compose_source(
+            source_text,
+            allow_build=query.allow_build,
+            descriptor=descriptor,
+            template_hints=tuple(template_hints),
+        )
+        return {**base, "path": target_path, "report": report.model_dump(mode="json", exclude={"spec"})}
     if name == "workspace.dependency_plan":
         items = []
         for entry in descriptor.dependency_manifests:

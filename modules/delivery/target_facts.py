@@ -13,7 +13,7 @@ from database.uow import require_transaction
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_tables import deployment_plans, delivery_targets, environment_bindings, target_observations
 from modules.delivery.emergency_store import maintenance_pending
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from modules.sync.tables import event_log
 from packages.contracts.common.primitives import Contract, Identifier, Revision
 from packages.contracts.deployments.records import TargetObservation, TargetRegistration

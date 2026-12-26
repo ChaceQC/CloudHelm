@@ -5,7 +5,7 @@ from sqlalchemy import DateTime, func, or_, select
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_tables import environment_bindings
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from modules.delivery.remote_permits import verify_mapping
 from modules.delivery.remote_store import save_projection
 from modules.delivery.remote_tables import remote_grants

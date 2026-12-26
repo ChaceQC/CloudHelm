@@ -60,9 +60,7 @@ from modules.delivery.compose import bind_environment_config
 from modules.delivery.compose_compiler import compile_source_compose_to_release, validate_compose_source
 from modules.delivery.deployment_application import DeliveryApplication, delivery_context
 from modules.delivery.deployment_planning import SUPPORTED_STEPS
-from modules.delivery.deployment_store import write_object
-from modules.delivery.release_recipe import delivery_digest
-from modules.delivery.release_validation import build_validation_configuration
+from modules.releases.validation import build_validation_configuration
 from modules.delivery.remote_application import RemoteApplication
 from modules.delivery.remote_auth import enroll_remote
 from modules.delivery.remote_capacity import remaining_target_capacity
@@ -70,6 +68,7 @@ from modules.delivery.remote_http import create_app as create_remote_app
 from modules.delivery.secret_tables import environment_secret_payloads, registry_credential_payloads
 from modules.delivery.target_facts import collect_target_registration, register_target
 from modules.projects.commands import ProjectApplication
+from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.common.references import EngineeringRef, InputSet, input_set_digest
 from packages.contracts.deployments.cancellation import CancelDeploymentRequest, RemoteStopReceipt
 from packages.contracts.deployments.permits import (
@@ -114,7 +113,7 @@ from packages.contracts.releases.build_requests import BuildDefinition, BuildFil
 from packages.contracts.releases.compose import COMPOSE_CONTRACT
 from packages.contracts.releases.migrations import MigrationRevision
 from packages.contracts.workspaces.git import content_digest
-from tests.fixtures.hub import isolated_hub, services
+from tests.fixtures.hub import isolated_hub, seed_release_in_uow, services
 
 remote_archive_receipts = import_module("services.remote-agent.archive_receipts")
 remote_backend = import_module("services.remote-agent.backend")
@@ -1118,41 +1117,20 @@ def _seed_release(
     platform: str = "linux/amd64",
     release_tag: str = "rel",
     with_migrations: bool = True,
+    repository_id: str | None = None,
+    source_revision_id: str | None = None,
+    source_commit: str | None = None,
+    delivery_id: str | None = None,
+    registry_references: dict[str, tuple[str, ...]] | None = None,
 ) -> ReleaseManifest:
-    """在 Hub 数据库中登记不可变 ReleaseManifest。"""
+    """在 Hub 数据库中按阶段 4 完整验证链登记不可变 ReleaseManifest。"""
+    _ = command_id
     roles = tuple(role_images.keys())
-    built_images_map: dict[str, str] = {}
-    artifacts: list[BuildArtifactRecord] = []
+    artifacts_spec: list[tuple[str, str, str, str]] = []
     for role, (_, image_id) in role_images.items():
         manifest_digest = _sha(f"manifest:{platform}:{release_tag}:{role}:{image_id}".encode("utf-8"))
         archive_digest = _sha(f"archive:{platform}:{release_tag}:{role}:{image_id}".encode("utf-8"))
-        storage_id = "oci-" + archive_digest[7:]
-        content_ref = EngineeringRef(
-            kind="artifact",
-            object_id=storage_id,
-            revision="1",
-            authority="artifacts",
-            digest=archive_digest,
-            digest_algorithm="sha256",
-        )
-        artifacts.append(BuildArtifactRecord(
-            role=role,
-            storage_id=storage_id,
-            archive_digest=archive_digest,
-            archive_bytes=8192,
-            platform=platform,
-            content_ref=content_ref,
-            manifest_digest=manifest_digest,
-            config_digest=image_id,
-            image_id=image_id,
-        ))
-        built_images_map[role] = f"cloudhelm-{role}@{manifest_digest}"
-
-    compiled = compile_source_compose_to_release(
-        compose_source,
-        built_images_map,
-        descriptor=descriptor,
-    ).release
+        artifacts_spec.append((role, archive_digest, manifest_digest, image_id))
 
     compose_digest = content_digest(compose_source.encode("utf-8"))
     runtime_ref = EngineeringRef(
@@ -1202,31 +1180,20 @@ def _seed_release(
         output_roles=roles,
     )
 
-    ver_cfg, _ = build_validation_configuration(f"ver-{release_tag}", compiled)
-    refs = (_ref("candidate", f"cand-{release_tag}"),)
-    manifest = ReleaseManifest(
-        release_id="release-" + _sha(f"{platform}:{release_tag}:{compose_digest}".encode("utf-8"))[7:],
+    return seed_release_in_uow(
+        uow,
         project_id=project_id,
-        task_id=f"task-{release_tag}",
-        build_run_id=f"build-run-{release_tag}",
-        build_operation_id=f"build-op-{release_tag}",
-        build_input_digest=delivery_digest(definition),
-        source_commit="c" * 40,
-        input_set=InputSet(input_set_id=f"in-{release_tag}", references=refs, set_digest=input_set_digest(refs)),
+        actor=actor,
         definition=definition,
-        variant=COMPOSE_ARCHIVE_VARIANTS[platform],
-        variant_digest=_sha(f"variant:{platform}:{release_tag}".encode("utf-8")),
-        artifacts=tuple(artifacts),
-        runtime=compiled,
-        build_observation_id=f"obs-build-{release_tag}",
-        build_method_ref=_ref("method", f"build-method-{release_tag}"),
-        verification_refs=(_ref("evidence", f"ev-{release_tag}"),),
-        verification_configuration=ver_cfg,
+        artifacts_spec=tuple(artifacts_spec),
+        release_tag=release_tag,
+        repository_id=repository_id,
+        source_revision_id=source_revision_id,
+        source_commit=source_commit,
+        delivery_id=delivery_id,
+        registry_references=registry_references,
+        archive_bytes=8192,
     )
-    ctx = delivery_context(uow, actor, project_id, "project.manage")
-    ctx.envelope = SimpleNamespace(command_id=command_id)
-    write_object(ctx, "release", manifest.release_id, manifest)
-    return manifest
 
 
 # ==============================================================================
@@ -1413,7 +1380,9 @@ def _check_1_and_2a_compose_and_release_validation(
     assert api_svc.environment["APP_EMPTY_STR"] == ""
     assert api_svc.environment["TOKEN_TTL"] == "3600"
     assert api_svc.environment["API_KEY_HEADER"] == "X-CloudHelm-Key"
-    assert api_svc.environment["INLINE_FALLBACK"] == "inline-default-ok"
+    assert api_svc.environment["INLINE_FALLBACK"] == "${INLINE_FALLBACK}"
+    assert spec.parameter_contract["INLINE_FALLBACK"].default == "inline-default-ok"
+    assert spec.parameter_contract["INLINE_FALLBACK"].default_source == "compose_interpolation"
 
     worker_svc = spec.services["worker"]
     assert worker_svc.ports == ()
@@ -1437,8 +1406,9 @@ def _check_1_and_2a_compose_and_release_validation(
     val_cfg, val_digests = build_validation_configuration("cr-val-check", spec)
     assert "NGINX_WORKER_PROCESSES" not in val_cfg.parameters
     assert set(val_cfg.parameters) == {
-        "SHARED_GREETING", "API_HOST", "MAX_RETRIES", "ENABLE_METRICS", "CALLBACK_URL", "WEB_BANNER",
+        "SHARED_GREETING", "API_HOST", "MAX_RETRIES", "ENABLE_METRICS", "CALLBACK_URL", "WEB_BANNER", "INLINE_FALLBACK",
     }
+    assert val_cfg.parameters["INLINE_FALLBACK"] == "inline-default-ok"
     assert val_cfg.parameters["API_HOST"] == "api"
     assert val_cfg.parameters["MAX_RETRIES"] == "1"
     assert val_cfg.parameters["ENABLE_METRICS"] == "false"
@@ -1452,6 +1422,7 @@ def _check_1_and_2a_compose_and_release_validation(
     assert "NGINX_WORKER_PROCESSES" not in serialized and "reference_notes" not in serialized
 
     bound_val = bind_environment_config(spec, val_cfg)
+    assert bound_val.services["api"].environment["INLINE_FALLBACK"] == "inline-default-ok"
     assert bound_val.services["api"].environment["API_ENDPOINT"] == "http://api:8000/v1"
     assert bound_val.services["worker"].environment["API_ENDPOINT"] == "http://api:8000/v1"
     assert len(bound_val.secret_file_mounts["api"]) == 2
@@ -1690,11 +1661,13 @@ def _run_full_e2e_checks(
         ).body.object_id
 
         # 登记 ReleaseManifest
+        cache_manifest_a = _sha(f"manifest:linux/amd64:rel-a:cache:{role_images['cache'][1]}".encode("utf-8"))
         with UnitOfWork(hub.api.normal) as uow:
             manifest_a = _seed_release(
                 uow, project_id=PROJECT, actor=hub.actor, command_id=env_a_res.command_id,
                 compose_source=compose_a, role_images=role_images, descriptor=descriptor_5,
                 platform="linux/amd64", release_tag="rel-a", with_migrations=True,
+                registry_references={"cache": (f"registry.example.test/p3/cache@{cache_manifest_a}",)},
             )
             manifest_b = _seed_release(
                 uow, project_id=PROJECT, actor=hub.actor, command_id=env_a_res.command_id,
@@ -1757,8 +1730,6 @@ def _run_full_e2e_checks(
 
         stack.enter_context(patch("modules.delivery.deployment_prepare.inspect_delivery", side_effect=_fake_inspect))
         stack.enter_context(patch("modules.delivery.deployment_application.inspect_delivery", side_effect=_fake_inspect))
-        stack.enter_context(patch("modules.delivery.deployment_control.require_release_verification", return_value=None))
-        stack.enter_context(patch("modules.delivery.remote_permits.require_release_verification", return_value=None))
 
         # ----------------------------------------------------------------------
         # 创建项目级 registry_credentials，验证 api 数据库角色不可读密文
@@ -1852,14 +1823,21 @@ def _run_full_e2e_checks(
                 json={"slot_name": "app_config", "content_utf8": cfg_text},
             )
             assert cfg_resp.status_code == 201, cfg_resp.text
-            assert cfg_resp.json()["content_sha256"] == _sha(cfg_text.encode("utf-8"))
-            return refs
+            cfg_body = cfg_resp.json()
+            assert cfg_body["content_sha256"] == _sha(cfg_text.encode("utf-8"))
+            cfg_files = {
+                "app_config": {
+                    "file_version_id": cfg_body["file_version_id"],
+                    "content_sha256": cfg_body["content_sha256"],
+                },
+            }
+            return refs, cfg_files
 
-        _seed_env_secrets_and_configs(env_a, large_files=True)
-        _seed_env_secrets_and_configs(env_b, large_files=False)
-        _seed_env_secrets_and_configs(env_c, large_files=False)
-        _seed_env_secrets_and_configs(env_rec, large_files=False)
-        _seed_env_secrets_and_configs(env_arm64, large_files=False)
+        refs_a, cfgs_a = _seed_env_secrets_and_configs(env_a, large_files=True)
+        refs_b, cfgs_b = _seed_env_secrets_and_configs(env_b, large_files=False)
+        refs_c, cfgs_c = _seed_env_secrets_and_configs(env_c, large_files=False)
+        refs_rec, cfgs_rec = _seed_env_secrets_and_configs(env_rec, large_files=False)
+        refs_arm64, cfgs_arm64 = _seed_env_secrets_and_configs(env_arm64, large_files=False)
 
         # 上报所有初始空环境观察
         empty_state = EnvironmentState(environment_revision=0)
@@ -1888,6 +1866,8 @@ def _run_full_e2e_checks(
                     "CALLBACK_URL": "https://hooks.example.test/p3",
                     "WEB_BANNER": "ComposeRelease Env-A Web",
                 },
+                "secret_refs": refs_a,
+                "config_files": cfgs_a,
                 "resources": quota_40.model_dump(mode="json"),
                 "registry_sources": [
                     {
@@ -2208,6 +2188,8 @@ def _run_full_e2e_checks(
                     "CALLBACK_URL": "https://hooks.example.test/cr-b",
                     "WEB_BANNER": "ComposeRelease Env-B Web",
                 },
+                "secret_refs": refs_b,
+                "config_files": cfgs_b,
                 "resources": quota_40.model_dump(mode="json"),
             },
         )
@@ -2326,6 +2308,8 @@ def _run_full_e2e_checks(
                     "CALLBACK_URL": "https://hooks.example.test/cr-c",
                     "WEB_BANNER": "ComposeRelease Env-C Web",
                 },
+                "secret_refs": refs_c,
+                "config_files": cfgs_c,
                 "resources": quota_30.model_dump(mode="json"),
             },
         )
@@ -2542,6 +2526,8 @@ def _run_full_e2e_checks(
                     "CALLBACK_URL": "https://hooks.example.test/cr-rec",
                     "WEB_BANNER": "ComposeRelease Rec Web",
                 },
+                "secret_refs": refs_rec,
+                "config_files": cfgs_rec,
                 "resources": quota_40.model_dump(mode="json"),
             },
         )
@@ -2724,6 +2710,8 @@ def _run_full_e2e_checks(
                     "CALLBACK_URL": "https://hooks.example.test/cr-arm64",
                     "WEB_BANNER": "ComposeRelease ARM64 Web",
                 },
+                "secret_refs": refs_arm64,
+                "config_files": cfgs_arm64,
                 "resources": quota_40.model_dump(mode="json"),
             },
         )

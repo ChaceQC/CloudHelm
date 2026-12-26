@@ -11,7 +11,7 @@ from modules.collaboration.fact_reads import FactReader
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.human_facts import read_human_fact
 from modules.collaboration.records import read_registered_reference
-from modules.delivery.errors import BuildBoundaryError
+from modules.builds.errors import BuildBoundaryError
 from modules.integration.candidates import _operation_access, _read
 from modules.integration.merge_records import read_entry
 from modules.integration.merge_tables import merge_queue

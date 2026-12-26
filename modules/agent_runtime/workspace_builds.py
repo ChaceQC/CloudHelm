@@ -8,8 +8,8 @@ from database.commands import commands, get_by_id
 from database.uow import UnitOfWork
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.commands import accept_build
-from modules.delivery.queries import build_view, read_build_intent
+from modules.builds.commands import accept_build
+from modules.builds.queries import build_view, read_build_intent
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
@@ -37,7 +37,7 @@ def _build_receipt(result):
     if result.outcome != "accepted":
         return {"status": "rejected", "code": result.code}
     reference = EngineeringRef(kind="operation", object_id=result.operation_id,
-        revision=BUILD_REQUEST_SCHEMA, authority="delivery",
+        revision=BUILD_REQUEST_SCHEMA, authority="builds",
         digest=result.request_digest, digest_algorithm="sha256")
     return AcceptedReceipt(operation_id=result.operation_id, request_digest=result.request_digest,
         query_ref=reference, wait_ref=reference).model_dump(mode="json")
@@ -74,6 +74,8 @@ def _previous(uow, actor, task, request, name, query, prefix, key):
         raise TaskBoundaryError("agent_tool_call_identity_conflict")
     if result.outcome == "accepted":
         _, record = read_build_intent(uow.connection, result.operation_id)
+        if record.fixed_inputs.candidate is None:
+            raise TaskBoundaryError("agent_tool_call_identity_conflict")
         binding = record.fixed_inputs.candidate.binding
         if (record.fixed_inputs.candidate.candidate_id != query.candidate_id
                 or binding.workspace_id != query.workspace_id or binding.work_item_id != request.context.work_item_id):
@@ -168,12 +170,21 @@ class WorkspaceBuildGateway:
                 previous = _previous(uow, actor, task, request, name, query, prefix, key)
                 if previous is not None:
                     return previous
-                value = RequestBuildRequest(expected_version=task["version"],
+                value = RequestBuildRequest(
+                    source_kind="candidate",
+                    task_id=task["task_id"],
+                    expected_version=task["version"],
                     expected_control_revision=request.runtime_input.expected_task_control_revision,
                     expected_input_validity_revision=request.runtime_input.expected_input_validity_revision,
-                    input_set_ref=request.context.input_set_ref, candidate_id=query.candidate_id, definition=definition)
-                result = accept_build(uow, actor, task["task_id"], value, idempotency_key=key,
-                    enqueue_operation=build_enqueuer(self.client))
+                    input_set_ref=request.context.input_set_ref,
+                    candidate_id=query.candidate_id,
+                    definition=definition,
+                )
+                result = accept_build(
+                    uow, actor, task["project_id"], value,
+                    idempotency_key=key,
+                    enqueue_operation=build_enqueuer(self.client),
+                )
                 return _build_receipt(result.body)
         except RunDisqualified:
             raise
@@ -189,6 +200,7 @@ class WorkspaceBuildGateway:
                 row, record = read_build_intent(uow.connection, query.operation_id)
                 operation_actor = actor_for_command(uow, record.command_id)
                 if (row["project_id"] != task["project_id"] or row["task_id"] != task["task_id"]
+                        or record.fixed_inputs.candidate is None
                         or record.fixed_inputs.candidate.binding.work_item_id != request.context.work_item_id
                         or operation_actor.principal != actor.principal):
                     raise TaskBoundaryError("agent_operation_not_found", status_code=404)

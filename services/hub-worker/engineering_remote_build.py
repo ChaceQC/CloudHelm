@@ -14,19 +14,19 @@ from sqlalchemy import func, select
 from database.uow import UnitOfWork
 from modules.artifacts.content_store import ArtifactStore
 from modules.artifacts.errors import ArtifactContentError
-from modules.collaboration.guards import read_task
-from modules.delivery.commands import resolve_build_operation_in_uow
-from modules.delivery.errors import BuildBoundaryError
-from modules.delivery.queries import SETTLED_BUILD_CLOSURES, build_view
-from modules.delivery.receipts import (
+from modules.builds.commands import resolve_build_operation_in_uow
+from modules.builds.errors import BuildBoundaryError
+from modules.builds.queries import SETTLED_BUILD_CLOSURES, build_view
+from modules.builds.receipts import (
     register_verified_build_content, register_verified_build_observation, verify_build_content,
     verify_build_observation, verify_node_content,
 )
-from modules.delivery.runner_dispatch import (
+from modules.builds.runner_dispatch import (
     close_dispatch, dispatch_submission, latest_inspection, offer_dispatch, read_dispatch, request_dispatch_stop,
 )
+from modules.builds.workflows import build_recovery_dispatch
+from modules.collaboration.guards import read_task
 from modules.delivery.target_build import required_build_runner, resolve_build_runner
-from modules.delivery.workflows import build_recovery_dispatch
 from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.registry import read_runner
 from modules.execution.runner_auth import RegisteredRunner
@@ -46,7 +46,7 @@ from packages.contracts.nodes.runner_channel import RunnerBuildStop, RunnerBuild
 from packages.contracts.releases.build_records import BuildArtifactLocator
 from packages.contracts.workspaces.git import content_digest, manifest_bytes
 
-from .engineering_build import _candidate_bytes
+from .engineering_build import _source_bytes, _source_revision_files_and_bytes
 from .engineering_resources import _reservation_id, _scoped_conflict_key
 from .runner_spool import RunnerSpool
 
@@ -121,9 +121,12 @@ def _manifest_files(runtime, storage, record):
 
 def _stage_source(runtime, record):
     with runtime.registry.pin() as storage:
-        contents = _candidate_bytes(runtime, storage, record)
-        files = _manifest_files(runtime, storage, record)
-        if content_digest(manifest_bytes(files)) != record.fixed_inputs.candidate.manifest_digest:
+        if record.source_kind == "source_revision":
+            files, contents = _source_revision_files_and_bytes(runtime, storage, record)
+        else:
+            contents = _source_bytes(runtime, storage, record)
+            files = _manifest_files(runtime, storage, record)
+        if content_digest(manifest_bytes(files)) != record.fixed_inputs.source_manifest_digest:
             raise WorkspaceFileError("build_candidate_content_mismatch")
         RunnerSpool(runtime.registry).write_source(storage, record, source_frame(files, contents))
 
@@ -247,6 +250,11 @@ class _ChannelProducer:
             raise BuildBoundaryError("runner_artifact_rejected")
         return self._inspection.archive_store_id, self._inspection.node_artifacts
 
+    def read_node_contents(self, operation_id):
+        if self._destination != "node" or self._inspection.operation_id != operation_id:
+            raise BuildBoundaryError("runner_artifact_rejected")
+        return self._inspection.node_contents
+
     def read_verified_build_observation(self, operation_id, *, predecessor=False):
         value = self._inspection.predecessor if predecessor else self._inspection.observation
         if operation_id != self._inspection.operation_id or value is None:
@@ -261,8 +269,12 @@ def _verified_content(runtime, record, observation):
             return None
         store = ArtifactStore(storage.archive_root / "artifacts")
         try:
-            content = verify_build_content(record, store, tuple(
-                BuildArtifactLocator(role=item.role, storage_id=item.storage_id) for item in observation.artifacts))
+            content = verify_build_content(
+                record,
+                store,
+                tuple(BuildArtifactLocator(role=item.role, storage_id=item.storage_id) for item in observation.artifacts),
+                runner_id=observation.executor_instance_id,
+            )
         except ArtifactContentError as error:
             if error.code != "artifact_not_found":
                 raise
@@ -309,8 +321,11 @@ def register_latest(runtime, record, *, actor=None):
                    if inspection.predecessor is not None else None)
     content = None
     if observation.artifacts:
-        content = (verify_node_content(record, producer) if submission.artifact_destination == "node"
-                   else _verified_content(runtime, record, observation))
+        content = (
+            verify_node_content(record, producer, runner_id=observation.executor_instance_id)
+            if submission.artifact_destination == "node"
+            else _verified_content(runtime, record, observation)
+        )
         if content is None:
             return view, False
     return _register(runtime, record, predecessor, content, physical, settled, actor), settled
@@ -325,7 +340,7 @@ def _register(runtime, record, predecessor, content, physical, settled, actor):
         if content is not None:
             register_verified_build_content(uow, operation_id, content, actor=actor)
         register_verified_build_observation(uow, operation_id, physical, actor=actor)
-        if runtime.client is not None:
+        if runtime.client is not None and record.task_id is not None:
             from modules.collaboration.agent_waits import notify_operation_in_uow
 
             notify_operation_in_uow(uow, runtime.client, operation_id,

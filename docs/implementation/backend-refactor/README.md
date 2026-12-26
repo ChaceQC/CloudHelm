@@ -1,6 +1,6 @@
 # CloudHelm 后端模块重构总计划
 
-源码基线：`dev / 830f893`（已完成阶段 0～3，阶段 3 记录见[阶段 3 验证](../../acceptance/backend-refactor/phase-3.md)）
+源码基线：`dev / 830f893`（已完成阶段 0～4，阶段 4 记录见[阶段 4 验证](../../acceptance/backend-refactor/phase-4.md)）
 
 **核心目标是[一次提交需求，自动完成开发、上线和持续运维](00-automation.md)。** 用户选好交付目标和自动执行范围，提交需求后就能关闭 Desktop。系统在授权范围内自动完成开发、验收、合入、发布、部署、上线观察和持续监测；线上出现故障后自动调查，按授权重启、回滚，或者从实际运行的提交拉分支修复并重新上线，直到业务确认恢复。
 
@@ -91,7 +91,7 @@ CloudHelm Backend
 | 1（已完成） | [DEV-01～05 开发协作与 Agent](01-development.md) → [AUTO-02](00-automation.md#auto-02) | AUTO-01 | 自动开发、暂停恢复、人工接管、返工、合入并稳定完成任务（见[阶段 1 记录](../../acceptance/backend-refactor/phase-1.md)） |
 | 2（已完成） | [RUN-01～05 工程执行与宿主](02-execution.md) | AUTO-02 | 按操作预留资源，部署分析、故障调查和发布验证不再借用 Task，同机资源统一核算（见[阶段 2 记录](../../acceptance/backend-refactor/phase-2.md)） |
 | 3（已完成） | [LAY-01～04 按功能域重整代码、测试与文档](03-layout.md) | RUN-05 | 拆分运维脚本与测试并清理僵尸脚本，契约包按业务域重组，清除源码/协议/基础设施/桌面端的阶段标识，清理并按代码修准全仓文档（见[阶段 3 记录](../../acceptance/backend-refactor/phase-3.md)） |
-| 4 | [REL-01～05 源码、构建与发布](04-release.md) → [AUTO-03](00-automation.md#auto-03) | LAY-04 | 从最终提交得出配置清单，隔离验证后生成独立 Release，按顺序准备环境部署 |
+| 4（已完成） | [REL-01～05 源码、构建与发布](04-release.md) → [AUTO-03](00-automation.md#auto-03) | LAY-04 | 从最终提交得出配置清单，隔离验证后生成独立 Release，按顺序准备环境部署（见[阶段 4 记录](../../acceptance/backend-refactor/phase-4.md)） |
 | 5 | [ENV-01～05 环境、部署与维护](05-environment.md) → [AUTO-04](00-automation.md#auto-04) | AUTO-03 | 按服务绑定环境配置，在授权范围内自动部署、核对现场并启用监测，支持独立维护 |
 | 6 | [OPS-01～04 监测、故障与修复](06-operations.md) → [AUTO-05](00-automation.md#auto-05) | AUTO-04 | 准确采样、告警复发不漏报，故障自动调查、处置、修复重上并确认恢复 |
 | 7 | [QRY-01～03 查询与同步](07-integration.md#qry-01) → [AUTO-06](00-automation.md#auto-06) | AUTO-05 | 首页与待办按分页批量加载，压低日志与摘要开销，跑通无人值守主流程 |

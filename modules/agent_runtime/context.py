@@ -21,7 +21,7 @@ from modules.collaboration.task_source import task_source
 from modules.collaboration.writable_paths import is_path_allowed
 from modules.identity.actors import actor_for_command
 from modules.integration.candidate_read import CandidateReadSpec, read_current_candidate_spec
-from modules.projects.source_tables import project_git_sources
+from modules.repositories.tables import repositories
 from modules.workspaces.handoff_gates import read_returned_handoff_spec
 from modules.workspaces.safe_paths import WorkspaceFileError
 from modules.workspaces.tables import current_workspaces as workspaces
@@ -192,9 +192,9 @@ def read_context_spec_in_uow(uow, task, run, request):
             handoff = read_returned_handoff_spec(connection, workspace) if workspace is not None else None
         if work_item is not None and (work_item.workspace, work_item.handoff) != (workspace, handoff):
             raise TaskBoundaryError("agent_work_item_spec_not_current")
-        row = connection.execute(select(project_git_sources.c.source_json, project_git_sources.c.source_digest).where(
-            project_git_sources.c.project_id == project_id,
-            project_git_sources.c.source_id == context.source_ref.object_id)).one_or_none()
+        row = connection.execute(select(repositories.c.source_json, repositories.c.source_digest).where(
+            repositories.c.project_id == project_id,
+            repositories.c.repository_id == context.source_ref.object_id)).one_or_none()
         if row is None:
             raise TaskBoundaryError("agent_context_source_not_registered")
         source = RegisteredGitSource.model_validate(row.source_json)

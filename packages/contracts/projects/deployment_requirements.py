@@ -6,6 +6,7 @@ from pydantic import Field, field_validator
 
 from packages.contracts.common.primitives import Contract, Digest, Identifier
 from packages.contracts.projects.descriptor import ProjectAcceptanceConfig, ProjectPreviewConfig
+from packages.contracts.releases.compose import ConfigHint, ServiceConfigRequirement
 from packages.contracts.workspaces.git import GitObjectId, workspace_path
 
 
@@ -54,4 +55,9 @@ class DeploymentRequirements(DeploymentInventory):
     commit: GitObjectId
     registered_commits: tuple[GitObjectId, ...]
     manifest_digest: Digest
+    source_revision_id: Identifier | None = None
+    compose_digest: Digest | None = None
     services: tuple[DeploymentService, ...]
+    config_manifest: tuple[ServiceConfigRequirement, ...] = ()
+    build_args: tuple[ServiceConfigRequirement, ...] = ()
+    config_hints: tuple[ConfigHint, ...] = ()

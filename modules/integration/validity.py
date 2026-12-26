@@ -25,7 +25,7 @@ from packages.contracts.integration.verification import (
     VerificationSelection,
     VerificationView,
 )
-from packages.contracts.tasks.facts import AcceptanceMetadata, EvidenceMetadata
+from packages.contracts.tasks.facts import EvidenceMetadata
 
 _INVALIDATION_BATCH_SIZE = 128
 
@@ -57,7 +57,7 @@ def verification_view(connection, task, report_id):
         and candidate.build_operation_id == report.build_operation_id
         and candidate.environment_ref == report.evidence.environment_ref
         and set(report.evidence.support_scope) <= set(environment.metadata.support_scope))
-    from modules.delivery.queries import read_build_intent
+    from modules.builds.queries import read_build_intent
     from modules.integration.merge_records import entry_for_attempt, read_attempt
 
     _, build = read_build_intent(connection, report.build_operation_id)
@@ -105,52 +105,6 @@ def require_verification_evidence(connection, task, reference, data, *, build_op
     if data.evidence != view.report.evidence:
         raise TaskBoundaryError("verification_evidence_mismatch")
     return view
-
-
-def require_release_verification(connection, project_id, release):
-    from modules.collaboration.guards import read_task
-    from modules.delivery.queries import read_build_intent
-    from modules.integration.merge_validity import (
-        build_completion_projection, require_merged_build, require_merged_report, verified_final_build,
-    )
-
-    _, build = read_build_intent(connection, release.build_operation_id)
-    task = read_task(connection, build.task_id, for_update=True)
-    acceptance = read_registered_reference(connection, project_id, build.fixed_inputs.definition.acceptance_assets_ref)
-    if not isinstance(acceptance.metadata, AcceptanceMetadata):
-        raise TaskBoundaryError("controlled_verification_required")
-    expected, covered = set(acceptance.metadata.required_check_ids), set()
-    if acceptance.metadata.acceptance_mode == "none":
-        entry = None
-        for ref in release.verification_refs:
-            data = read_registered_reference(connection, project_id, ref).metadata
-            if isinstance(data, EvidenceMetadata) and expected.intersection(data.check_ids):
-                try:
-                    view = require_verification_evidence(
-                        connection, task, ref, data, build_operation_id=build.operation_id,
-                    )
-                    require_merged_report(connection, task, view)
-                    covered.update(view.report.passed_check_ids)
-                except TaskBoundaryError:
-                    if entry is None:
-                        entry = require_merged_build(connection, task, build.operation_id)
-                        bview = verified_final_build(connection, task, entry, build.operation_id)
-                        proj = build_completion_projection(bview, entry, acceptance)
-                    if (ref == proj.evidence_ref and data == proj.evidence_metadata
-                            and data.evidence.result == "passed"):
-                        covered.update(data.check_ids)
-        if not expected or not expected <= covered:
-            raise TaskBoundaryError("controlled_verification_required")
-        return
-
-    for ref in release.verification_refs:
-        data = read_registered_reference(connection, project_id, ref).metadata
-        if isinstance(data, EvidenceMetadata) and expected.intersection(data.check_ids):
-            view = require_verification_evidence(connection, task, ref, data, build_operation_id=build.operation_id)
-            require_merged_report(connection, task, view)
-            covered.update(view.report.passed_check_ids)
-    if not expected or not expected <= covered:
-        raise TaskBoundaryError("controlled_verification_required")
 
 
 class VerificationImpactApplication:

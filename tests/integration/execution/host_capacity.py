@@ -19,7 +19,7 @@ from modules.delivery.deployment_tables import (
     deployment_closeouts, environment_bindings, environment_configs, target_observations,
 )
 from modules.delivery.environment_commands import create_environment
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from modules.delivery.remote_capacity import remaining_target_capacity, reserve_target_capacity, target_capacity
 from modules.delivery.target_facts import collect_target_registration, register_target
 from modules.execution.application import ResourceApplication

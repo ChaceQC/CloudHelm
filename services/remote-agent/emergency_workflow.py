@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from pydantic import model_validator
 
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.common.primitives import Contract, Digest, Identifier
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.maintenance.emergency import (

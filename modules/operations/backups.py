@@ -14,7 +14,7 @@ from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_planning import _database_service_role
 from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.deployment_tables import environment_bindings
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from modules.delivery.target_facts import latest_observation, read_target, target_reconciliation_pending
 from modules.execution.operation_index import register_operation
 from modules.identity.actors import AuthenticatedActor

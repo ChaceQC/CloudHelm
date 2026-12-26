@@ -57,7 +57,10 @@ def compile_runtime_spec(
             unsupported = set(service) - _SUPPORTED_REMOTE_FIELDS
             if unsupported:
                 raise ComposeParseError(f"$.services.{name}.{min(unsupported)}", "remote_field_unsupported")
-    spec = parse_release_source(json.dumps(compiled, ensure_ascii=False, sort_keys=True))
+    spec = parse_release_source(
+        json.dumps(compiled, ensure_ascii=False, sort_keys=True),
+        build_targets=tuple(build_targets),
+    )
     if descriptor is not None:
         check_delivery_runtime(spec, descriptor)
     return spec

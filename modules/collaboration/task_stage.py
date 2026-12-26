@@ -12,7 +12,8 @@ from sqlalchemy.engine import Connection
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.collaboration.autopilot import has_active_handoff
 from modules.collaboration.tables import task_wait_conditions
-from modules.delivery.deployment_tables import releases
+from modules.projects.tables import project_deliveries
+from modules.releases.tables import release_validations, releases
 from modules.integration.human_test_tables import human_test_sessions
 from modules.integration.merge_tables import merge_queue
 from modules.sync.tables import event_log
@@ -23,6 +24,7 @@ from modules.sandboxes.development_tables import (
 from packages.contracts.integration.composition import CompositionView
 from packages.contracts.integration.merge_queue import MergeQueueEntry
 from packages.contracts.integration.product_checks import FinalCheckRequest, ProductCheck
+from packages.contracts.releases.validations import ReleaseValidationRecord
 from packages.contracts.tasks.results import TaskAttention, TaskBlocker, TaskStage, WorkItemView
 
 _BUDGET_CODES = frozenset({
@@ -88,24 +90,35 @@ def _latest_merge_entry(connection: Connection, task_id: str) -> MergeQueueEntry
 
 def _latest_checks(
     connection: Connection, project_id: str, task_id: str,
-) -> tuple[ProductCheck | None, ProductCheck | None, datetime | None]:
+) -> tuple[ProductCheck | None, ReleaseValidationRecord | None, datetime | None]:
     rows = connection.execute(select(event_log.c.payload, event_log.c.created_at).where(
         event_log.c.project_id == project_id,
         event_log.c.aggregate_kind == "product_check",
         event_log.c.payload["task_id"].astext == task_id,
     ).order_by(event_log.c.created_at.desc(), event_log.c.aggregate_version.desc()).limit(16)).all()
     latest_final: ProductCheck | None = None
-    latest_release: ProductCheck | None = None
     for payload, _ in rows:
         check = ProductCheck.model_validate(payload)
         if isinstance(check.request, FinalCheckRequest):
-            if latest_final is None:
-                latest_final = check
-        elif latest_release is None:
-            latest_release = check
-        if latest_final is not None and latest_release is not None:
+            latest_final = check
             break
-    return latest_final, latest_release, rows[0].created_at if rows else None
+
+    val_row = connection.execute(select(
+        release_validations.c.value_json,
+        release_validations.c.updated_at,
+    ).where(
+        release_validations.c.project_id == project_id,
+        release_validations.c.task_id == task_id,
+    ).order_by(
+        release_validations.c.created_at.desc(),
+        release_validations.c.operation_id.desc(),
+    ).limit(1)).mappings().one_or_none()
+    latest_validation = (
+        ReleaseValidationRecord.model_validate(val_row["value_json"])
+        if val_row is not None else None
+    )
+    timestamps = [ts for ts in (rows[0].created_at if rows else None, val_row["updated_at"] if val_row else None) if ts is not None]
+    return latest_final, latest_validation, max(timestamps) if timestamps else None
 
 
 _PIPELINE_WAIT_BLOCK_REASONS = frozenset({
@@ -379,32 +392,57 @@ def _attention_from_autopilot(
 def _completed_stage(
     connection: Connection,
     task: Mapping[str, Any],
-    release_check: ProductCheck | None,
+    release_validation: ReleaseValidationRecord | None,
 ) -> tuple[TaskStage, TaskAttention | None]:
     has_release = connection.scalar(select(releases.c.release_id).where(
         releases.c.project_id == task["project_id"],
-        releases.c.value_json["task_id"].astext == task["task_id"],
+        releases.c.task_id == task["task_id"],
+        releases.c.revoked_at.is_(None),
     ).limit(1)) is not None
     if has_release:
         return "done", None
-    if release_check is not None:
-        if release_check.state in {"queued", "running"}:
+    if release_validation is not None:
+        if release_validation.state == "queued" or (
+            release_validation.state == "running" and release_validation.stage != "cleanup"
+        ):
             return "preparing_release", None
-        if release_check.state == "unknown":
+        if release_validation.state == "running" and release_validation.stage == "cleanup":
             return "needs_attention", TaskAttention(
-                kind="operation_unknown", code=release_check.reason_code or "release_validation_unknown",
-                summary="发布前运行验证结果尚未确认，已停止自动打包 Release。",
+                kind="operation_unknown",
+                code=release_validation.reason_code or "release_validation_cleanup_unconfirmed",
+                summary="发布前运行验证清理结果尚未确认，已停止自动打包 Release。",
                 next_action="请核对原验证操作结果，确认无残留后再决定是否重跑发布验证。",
             )
-        if release_check.state == "failed":
+        if release_validation.state == "failed":
             return "needs_attention", TaskAttention(
-                kind="blocked", code=release_check.reason_code or "release_validation_failed",
+                kind="blocked",
+                code=release_validation.reason_code or "release_validation_failed",
                 summary="发布前运行验证未通过，未能自动生成 Release。",
                 next_action="查看发布验证失败原因并修复后重新发起验证。",
+            )
+        if release_validation.state == "revoked":
+            return "needs_attention", TaskAttention(
+                kind="blocked",
+                code=release_validation.revoked_reason or "release_validation_revoked",
+                summary="发布前运行验证已被撤销，需要重新验证后才能创建 Release。",
+                next_action="核对最新构建与验收依据后重新发起发布验证。",
             )
     pending, _ = _pending_autopilot(connection, task)
     if pending & {"task.after_completed", "task.after_release_check"}:
         return "preparing_release", None
+    delivery_id = connection.scalar(select(project_deliveries.c.delivery_id).where(
+        project_deliveries.c.project_id == task["project_id"],
+        project_deliveries.c.task_id == task["task_id"],
+    ))
+    if delivery_id is not None:
+        pending_delivery = connection.scalar(select(autopilot_jobs.c.workflow_id).where(
+            autopilot_jobs.c.subject_kind == "delivery",
+            autopilot_jobs.c.subject_id == delivery_id,
+            autopilot_jobs.c.state.in_(("queued", "running")),
+            autopilot_jobs.c.action.in_(("delivery.after_release_validation", "delivery.after_build")),
+        ).limit(1))
+        if pending_delivery is not None:
+            return "preparing_release", None
     latest_release_job = connection.execute(select(
         autopilot_jobs.c.state,
         autopilot_jobs.c.reason_code,
@@ -415,6 +453,16 @@ def _completed_stage(
         autopilot_jobs.c.finished_at.is_not(None),
         autopilot_jobs.c.expected_control_revision == task["control_revision"],
     ).order_by(autopilot_jobs.c.finished_at.desc().nullslast(), autopilot_jobs.c.created_at.desc()).limit(1)).mappings().one_or_none()
+    if latest_release_job is None and delivery_id is not None:
+        latest_release_job = connection.execute(select(
+            autopilot_jobs.c.state,
+            autopilot_jobs.c.reason_code,
+        ).where(
+            autopilot_jobs.c.subject_kind == "delivery",
+            autopilot_jobs.c.subject_id == delivery_id,
+            autopilot_jobs.c.action.in_(("delivery.after_release_validation", "delivery.after_build")),
+            autopilot_jobs.c.finished_at.is_not(None),
+        ).order_by(autopilot_jobs.c.finished_at.desc().nullslast(), autopilot_jobs.c.created_at.desc()).limit(1)).mappings().one_or_none()
     if latest_release_job is not None:
         reason = latest_release_job["reason_code"] or ""
         if latest_release_job["state"] == "failed":

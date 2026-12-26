@@ -33,7 +33,7 @@ from modules.integration.merge_tables import merge_queue
 from modules.projects.commands import ProjectApplication
 from modules.projects.deployment_adoption import create_project_task
 from modules.projects.delivery_progress import delivery_progress
-from modules.projects.source_tables import project_git_sources
+from modules.repositories.tables import repositories
 from modules.sandboxes.preview_profiles import describe_preview_profile
 from modules.sync.tables import event_log
 from modules.workflow.tables import autopilot_jobs
@@ -200,7 +200,7 @@ def _human_test(hub, task_id):
 def _submit(hub, human):
     with patch.object(task_fixture, "start", _start_site), task_project(hub) as body:
         with hub.api.control.connect() as db:
-            source = RegisteredGitSource.model_validate(db.scalar(select(project_git_sources.c.source_json)))
+            source = RegisteredGitSource.model_validate(db.scalar(select(repositories.c.source_json)))
         bare = hub.directory / "git" / managed_repository_slot(source)
         assert source.target_branch == "refs/heads/main"
         git(bare, "branch", "delivery", "main")

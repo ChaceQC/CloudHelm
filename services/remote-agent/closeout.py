@@ -3,7 +3,7 @@
 import json
 from datetime import UTC, datetime
 
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.deployments.closeout import RemoteCloseoutReceipt, archive_closeout_scope
 from packages.contracts.deployments.permits import GrantAcceptance
 from packages.contracts.deployments.records import EnvironmentState

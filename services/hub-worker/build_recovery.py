@@ -15,12 +15,12 @@ from database.connection import create_engine_from_settings
 from database.readiness import DatabaseNotReady, assert_runtime_ready
 from database.settings import DatabaseConfigurationError, load_database_settings
 from database.uow import DatabaseFailure, UnitOfWork
+from modules.builds.commands import resolve_build_operation_in_uow
+from modules.builds.errors import BuildBoundaryError
+from modules.builds.queries import build_view
+from modules.builds.runner_dispatch import read_dispatch
+from modules.builds.workflows import build_recovery_dispatch
 from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.commands import resolve_build_operation_in_uow
-from modules.delivery.errors import BuildBoundaryError
-from modules.delivery.queries import build_view
-from modules.delivery.runner_dispatch import read_dispatch
-from modules.delivery.workflows import build_recovery_dispatch
 from modules.execution.registry import read_runner
 from modules.execution.tables import resource_runner_credentials
 from modules.identity.actors import AuthoritativeResource, actor_for_command
@@ -41,10 +41,11 @@ registry = import_module("services.dev-runner.engineering_registry")
 
 def _check_failed_workflow(uow, client, record, installation_id):
     command = get_by_id(uow.connection, record.command_id)
+    advance_revision = record.accepted_task_version if record.accepted_task_version is not None else 1
     original = EngineeringWorkflowDispatch(
         command_id=record.command_id, operation_id=record.operation_id,
         workflow_id="engineering-" + record.operation_id, business_kind="build",
-        business_id=record.build_run_id, advance_revision=record.accepted_task_version,
+        business_id=record.build_run_id, advance_revision=advance_revision,
         workflow_name=BUILD_WORKFLOW, request_digest=command.envelope.request_digest,
     )
     if not engineering_binding_matches(uow.connection, original):
@@ -103,10 +104,13 @@ def schedule(uow, client, operation_id, expected_commit, runner_id, original, cl
     connection = uow.connection
     baseline = assert_runtime_ready(connection, role="worker")
     record = resolve_build_operation_in_uow(uow, operation_id)
-    authorization = authorize_current(uow, actor_for_command(uow, record.command_id), AuthoritativeResource(
-        record.project_id, "operation", record.operation_id, task_id=record.task_id,
-    ), "operation.reconcile")
-    if record.fixed_inputs.candidate.candidate_commit != expected_commit:
+    resource = (
+        AuthoritativeResource(record.project_id, "project", record.project_id)
+        if record.source_kind == "source_revision"
+        else AuthoritativeResource(record.project_id, "operation", record.operation_id, task_id=record.task_id)
+    )
+    authorization = authorize_current(uow, actor_for_command(uow, record.command_id), resource, "operation.reconcile")
+    if record.fixed_inputs.source_commit != expected_commit:
         raise BuildBoundaryError("build_recovery_candidate_mismatch")
     dispatch = build_recovery_dispatch(record, runner_id)
     if connection.scalar(select(workflow_bindings.c.workflow_id).where(

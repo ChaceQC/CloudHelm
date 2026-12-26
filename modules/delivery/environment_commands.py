@@ -1,14 +1,18 @@
 """逻辑环境与配置修订命令。"""
 
-from sqlalchemy import insert, select, update
+from __future__ import annotations
+
+from sqlalchemy import func, insert, or_, select, update
 
 from modules.collaboration.errors import TaskBoundaryError
+from modules.delivery.autopilot import enqueue_delivery_advance, make_bounded_dedupe_key
 from modules.delivery.compose import bind_environment_config
 from modules.delivery.deployment_store import lock_binding, read_object, write_object
-from modules.delivery.deployment_tables import environment_bindings
+from modules.delivery.deployment_tables import delivery_config_todos, environment_bindings
 from modules.delivery.environment_secrets import validate_binding_references
-from modules.delivery.release_recipe import delivery_digest, parameter_contract_digest
+from modules.releases.validation_recipe import delivery_digest, parameter_contract_digest
 from modules.delivery.target_facts import read_target
+from modules.projects.tables import project_deliveries
 from packages.contracts.deployments.records import DeliveryObject, EnvironmentBinding, EnvironmentConfigRevision
 from packages.contracts.releases.compose import ComposeDeploymentPlan, ComposeReleaseSpec
 
@@ -82,7 +86,97 @@ def _check_multi_service_slots(runtime: ComposeReleaseSpec, normalized: ComposeD
                 raise TaskBoundaryError("deployment_configuration_invalid", status_code=422)
 
 
-def create_config(context, binding_id, request):
+def _validate_clear_config_files(runtime: ComposeReleaseSpec, request) -> None:
+    cleared = tuple(getattr(request, "clear_config_files", ()) or ())
+    if not cleared:
+        return
+    contract = runtime.config_file_contract
+    for slot_name in cleared:
+        slot = contract.get(slot_name)
+        if slot is None or slot.required or slot_name in request.configuration.config_files:
+            raise TaskBoundaryError("deployment_configuration_invalid", status_code=422)
+
+
+def _resolve_and_wake_config_todos(
+    context,
+    *,
+    binding_id: str,
+    release_id: str,
+    new_config_revision_id: str,
+    delivery_id: str | None,
+) -> None:
+    """保存并采用配置修订后，在同一短事务内关闭对应缺配置待办并唤醒原交付续跑。"""
+    db = context.uow.connection
+    todos = delivery_config_todos.c
+    filters = [
+        todos.project_id == context.project_id,
+        todos.binding_id == binding_id,
+        todos.release_id == release_id,
+        todos.state == "open",
+    ]
+    if delivery_id is not None:
+        filters.append(or_(todos.delivery_id == delivery_id, todos.delivery_id.is_(None)))
+
+    matched_rows = db.execute(
+        select(todos.todo_id, todos.delivery_id)
+        .where(*filters)
+        .order_by(todos.created_at.asc(), todos.todo_id.asc())
+        .with_for_update()
+    ).mappings().all()
+
+    now = db.scalar(select(func.clock_timestamp()))
+    matched_todo_ids = [row["todo_id"] for row in matched_rows]
+    if matched_todo_ids:
+        db.execute(
+            update(delivery_config_todos)
+            .where(todos.todo_id.in_(matched_todo_ids))
+            .values(
+                state="resolved",
+                resolved_config_revision_id=new_config_revision_id,
+                resolved_at=now,
+                updated_at=now,
+            )
+        )
+
+    autopilot_client = getattr(context, "autopilot_client", None)
+    if autopilot_client is None:
+        return
+
+    deliveries_to_wake: list[str] = []
+    for row in matched_rows:
+        if row["delivery_id"] and row["delivery_id"] not in deliveries_to_wake:
+            deliveries_to_wake.append(row["delivery_id"])
+
+    # 如果调用方明确带着 delivery_id 补配置且属于当前项目，即使待办已被先关也确保能唤醒原交付。
+    if delivery_id is not None and delivery_id not in deliveries_to_wake:
+        exists = db.scalar(select(project_deliveries.c.delivery_id).where(
+            project_deliveries.c.project_id == context.project_id,
+            project_deliveries.c.delivery_id == delivery_id,
+        ))
+        if exists is not None:
+            deliveries_to_wake.append(delivery_id)
+
+    for target_delivery_id in deliveries_to_wake:
+        dedupe_key = make_bounded_dedupe_key(
+            "resume-cfg",
+            target_delivery_id,
+            release_id,
+            binding_id,
+            new_config_revision_id,
+        )
+        enqueue_delivery_advance(
+            context.uow,
+            autopilot_client,
+            action="release.prepare_deployments",
+            delivery_id=target_delivery_id,
+            release_id=release_id,
+            project_id=context.project_id,
+            source_command_id=context.envelope.command_id,
+            dedupe_key=dedupe_key,
+        )
+
+
+def create_config(context, binding_id, request, *, resume_todos: bool = True):
     release = read_object(context.uow.connection, context.project_id, "release", request.release_id).value
     row, binding = lock_binding(context.uow.connection, context.project_id, binding_id)
     if request.expected_config_revision != row["config_revision"]:
@@ -91,6 +185,7 @@ def create_config(context, binding_id, request):
         raise TaskBoundaryError("configuration_revision_exhausted")
     target = read_target(context.uow.connection, context.project_id, binding.target_id, binding.installation_id)
     check_resources(request.resources, target)
+    _validate_clear_config_files(release.runtime, request)
     normalized = bind_environment_config(release.runtime, request.configuration)
     _check_multi_service_slots(release.runtime, normalized)
     secret_digests = validate_binding_references(
@@ -108,4 +203,17 @@ def create_config(context, binding_id, request):
     context.uow.connection.execute(update(environment_bindings).where(
         environment_bindings.c.binding_id == binding_id,
     ).values(config_revision=value.revision))
+    if resume_todos:
+        wake = lambda: _resolve_and_wake_config_todos(
+            context,
+            binding_id=binding_id,
+            release_id=request.release_id,
+            new_config_revision_id=result.object_id,
+            delivery_id=getattr(request, "delivery_id", None),
+        )
+        callbacks = getattr(context, "post_save_callbacks", None)
+        if callbacks is not None:
+            callbacks.append(wake)
+        else:
+            wake()
     return result

@@ -189,14 +189,15 @@ def pick_deployment_step_results(rows: Iterable[Mapping[str, Any]]) -> dict[str,
 
 
 def build_cancellation_state(db, unstarted: list[Any]) -> tuple[dict[str, int], set[str]]:
-    if not unstarted:
+    task_ids = list({r["task_id"] for r in unstarted if r["task_id"] is not None})
+    if not task_ids:
         return {}, set()
     t = tasks.c
     cancelled_tasks = {
         tr["task_id"]: int(tr["cancel_control_revision"])
         for tr in db.execute(
             select(t.task_id, t.cancel_control_revision).where(
-                t.task_id.in_(list({r["task_id"] for r in unstarted})),
+                t.task_id.in_(task_ids),
                 t.ordinary_progress_closed.is_(True),
                 t.cancel_requested_at.is_not(None),
                 t.cancel_control_revision.is_not(None),

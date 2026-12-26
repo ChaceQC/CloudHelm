@@ -43,15 +43,16 @@ class DeliveryRelation(Contract):
 class DeliveryProgress(Contract):
     project_id: Identifier
     delivery_id: Identifier
-    origin: Literal["requirement", "adoption", "deployment_rework", "incident_repair"]
+    origin: Literal["requirement", "adoption", "deployment_rework", "incident_repair", "source_revision", "release"]
     source_id: Identifier
+    source_revision_id: Identifier | None = None
     source_commit: Identifier
     target_branch: str
     project_revision: Revision
     policy: DeliveryPolicy
     binding_ids: tuple[Identifier, ...]
-    task_id: Identifier
-    task_state: TaskState
+    task_id: Identifier | None = None
+    task_state: TaskState | None = None
     completion_report_id: Identifier | None
     merge_entry_id: Identifier | None
     merge_state: MergeQueueState | None

@@ -36,7 +36,7 @@ from packages.contracts.workspaces.git import (
 )
 
 if TYPE_CHECKING:
-    from modules.projects.source_credentials import DecryptedGitCredential
+    from modules.repositories.credentials import DecryptedGitCredential
 
 _EMPTY_REPO_README = b"# CloudHelm Project\n\nInitialized empty managed repository.\n"
 
@@ -94,7 +94,7 @@ class ExternalGitImportReceipt(Contract):
 class ExternalGitImportFailure(Contract):
     operation_id: Identifier
     request_digest: Digest
-    code: Literal["git_import_fetch_failed"] = "git_import_fetch_failed"
+    code: Literal["git_import_fetch_failed", "source_import_verification_failed"] = "git_import_fetch_failed"
     fetch_exit_code: int = Field(strict=True, gt=0)
     recorded_at: UtcTimestamp
 
@@ -204,6 +204,10 @@ class ExternalGitSourceImporter:
                 with directory_at(root, path, create=True):
                     pass
 
+    @property
+    def repository_root(self) -> Path:
+        return self._root_path
+
     def _load_credential(self, spec: ExternalGitImportSpec) -> DecryptedGitCredential | None:
         if spec.credential_id is None:
             return None
@@ -213,8 +217,8 @@ class ExternalGitSourceImporter:
             if owner is not None:
                 resolver = getattr(owner, "resolve_git_credential", None)
                 if resolver is None:
-                    sources = getattr(owner, "sources", None)
-                    resolver = getattr(sources, "resolve_git_credential", None) if sources is not None else None
+                    repos = getattr(owner, "repositories", None) or getattr(owner, "sources", None)
+                    resolver = getattr(repos, "resolve_git_credential", None) if repos is not None else None
         if resolver is None:
             raise WorkspaceFileError("git_credential_unavailable")
         try:
@@ -303,7 +307,10 @@ class ExternalGitSourceImporter:
             raise WorkspaceFileError("source_import_receipt_conflict")
         with directory_at(root, slot) as repo:
             validate_bare_metadata(repo, spec.source.object_format)
-            tree = _inspect(repo, spec.source, receipt.import_commit, time.monotonic() + 60)
+            tree = _inspect(
+                repo, spec.source, receipt.import_commit, time.monotonic() + 60,
+                require_branch_ancestor=False,
+            )
             if (tree.tree_id != receipt.tree_id or tree.manifest_digest != receipt.manifest_digest
                     or len(tree.files) != receipt.file_count or tree.total_bytes != receipt.total_bytes):
                 raise WorkspaceFileError("source_import_receipt_mismatch")
@@ -331,7 +338,21 @@ class ExternalGitSourceImporter:
                             )
                             if not exists_at(root, slot):
                                 return pending
-                            verified = self._verify_receipt(root, slot, operation_id, digest, spec, receipt)
+                            try:
+                                verified = self._verify_receipt(root, slot, operation_id, digest, spec, receipt)
+                            except WorkspaceFileError as error:
+                                if error.code in {"source_import_receipt_mismatch", "source_import_receipt_conflict"}:
+                                    failure = ExternalGitImportFailure(
+                                        operation_id=operation_id,
+                                        request_digest=digest,
+                                        code="source_import_verification_failed",
+                                        fetch_exit_code=1,
+                                        recorded_at=receipt.prepared_at,
+                                    )
+                                    return status.model_copy(
+                                        update={"state": "failed", "reason_code": failure.code, "failure": failure},
+                                    )
+                                raise
                             return status.model_copy(update={"state": "published", "receipt": verified})
                         if exists_at(operation, "failure.json"):
                             if spec.kind != "git_fetch" and exists_at(root, claim.stage_id):

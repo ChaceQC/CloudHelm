@@ -92,9 +92,11 @@ export default function App() {
   const [deliveryModal, setDeliveryModal] = useState<{
     kind: DeliveryCreateKind;
     bindingId?: string;
+    releaseId?: string;
+    deliveryId?: string | null;
     target?: { targetId: string; installationId: string };
   } | null>(null);
-  const [planModal, setPlanModal] = useState<{ bindingId?: string } | null>(null);
+  const [planModal, setPlanModal] = useState<{ bindingId?: string; releaseId?: string } | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [receiptOpen, setReceiptOpen] = useState(false);
   const [toastOpen, setToastOpen] = useState(false);
@@ -461,7 +463,12 @@ export default function App() {
                   kind: "environment",
                   target: target ? { targetId: target.target_id, installationId: target.installation_id } : undefined,
                 })}
-                onDeployOther={bindingId => setPlanModal({ bindingId })}
+                onDeployOther={(bindingId, releaseId) => setPlanModal({ bindingId, releaseId })}
+                onConfigureEnvironment={(bindingId, releaseId) => setDeliveryModal({
+                  kind: "configuration",
+                  bindingId,
+                  releaseId,
+                })}
               />
             ) : (
               <ProjectIncidents
@@ -539,6 +546,8 @@ export default function App() {
           objects={objects}
           initialKind={deliveryModal.kind}
           initialBindingId={deliveryModal.bindingId}
+          initialReleaseId={deliveryModal.releaseId}
+          initialDeliveryId={deliveryModal.deliveryId}
           initialTarget={deliveryModal.target}
           close={() => setDeliveryModal(null)}
         />
@@ -548,6 +557,7 @@ export default function App() {
           hub={hub}
           objects={objects}
           initialBindingId={planModal.bindingId}
+          initialReleaseId={planModal.releaseId}
           onPlanned={newPlanId => {
             nav.openPlan(newPlanId);
           }}

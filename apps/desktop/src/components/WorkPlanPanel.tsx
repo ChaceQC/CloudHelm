@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentRunDetail, AgentSummary } from "../agent-contract.generated";
-import { objectPath } from "../api";
 import { workItemName as roleName } from "../lib/format";
-import type { DeploymentRequirements, SourceImportListView, Task, WorkAssignment, WorkItem } from "../types";
+import type { DeploymentRequirements, SourceRevisionListView, Task, WorkAssignment, WorkItem } from "../types";
 import type { CommandOptions, CommandOutcome, Hub } from "../useHub";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { IconChevronDown } from "./Icons";
@@ -779,17 +778,19 @@ export function WorkPlanPanel({
     );
     if (!hub || !canInspectSource || plan) return;
     let cancelled = false;
-    void hub.query<SourceImportListView>(
-      `/api/projects/${encodeURIComponent(task.project_id)}/source-imports`,
+    const targetSourceId = task.declaration.source_ref.object_id;
+    const targetCommit = task.declaration.source_ref.revision;
+    const baseRevisions = `/api/projects/${encodeURIComponent(task.project_id)}/source-revisions`;
+    void hub.query<SourceRevisionListView>(
+      `${baseRevisions}?repository_id=${encodeURIComponent(targetSourceId)}`,
       () => !cancelled,
     ).then(list => {
       if (cancelled) return;
-      const registered = (list.items ?? []).filter(item => item.state === "registered");
-      const targetSourceId = task.declaration.source_ref.object_id;
-      const matched = registered.find(item => item.source.source_id === targetSourceId) ?? registered[0];
+      const items = list.items ?? [];
+      const matched = items.find(item => item.commit_sha === targetCommit) ?? items[0];
       if (!matched) return;
       return hub.postRead<DeploymentRequirements>(
-        `${objectPath(task.project_id, "source-imports", matched.operation_id)}/deployment-requirements`,
+        `${baseRevisions}/${encodeURIComponent(matched.source_revision_id)}/deployment-requirements`,
         {},
       ).then(req => {
         if (cancelled) return;

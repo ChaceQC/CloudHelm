@@ -130,8 +130,8 @@ def _apply_step(context, invocation, *, client=None):
 def pending_cancellation_builds(engine, source_command_id: str) -> tuple[tuple[str, int], ...]:
     """Select the original reservations, then release the Task lock before contacting the Runner."""
     from modules.collaboration.resource_facts import merge_resource_operation_blockers
-    from modules.delivery.queries import pending_build_operations
-    from modules.delivery.tables import build_runs
+    from modules.builds.queries import pending_build_operations
+    from modules.builds.tables import build_runs
     from modules.execution.operation_index import engineering_operations
     from modules.execution.tables import resource_reservations
 

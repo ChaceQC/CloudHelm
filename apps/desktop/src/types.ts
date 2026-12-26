@@ -4,10 +4,47 @@ export type Json = Record<string, unknown>;
 
 export type BuildPlatform = "linux/amd64" | "linux/arm64";
 
+export type ParameterKind = "enum" | "string" | "integer" | "boolean" | "url";
+export type ConfigRequirementScope =
+  | "build_arg"
+  | "runtime_parameter"
+  | "runtime_secret_env"
+  | "runtime_secret_file"
+  | "runtime_config_file";
+export type ConfigUsageStage = "build" | "validation_or_runtime" | "runtime";
+export type ConfigDefaultSource = "declared" | "compose_interpolation" | "none";
+export type ConfigHintSource = "env_file" | "env_template";
+
+export interface ServiceConfigRequirement {
+  service: string;
+  scope: ConfigRequirementScope;
+  usage_stage: ConfigUsageStage;
+  name: string;
+  source_name: string;
+  target?: string | null;
+  purpose: string;
+  parameter_type?: ParameterKind | null;
+  constraints: Record<string, unknown>;
+  required: boolean;
+  default_value?: string | null;
+  default_source: ConfigDefaultSource;
+  mode?: string | null;
+  declaration_location: string;
+}
+
+export interface ConfigHint {
+  source: ConfigHintSource;
+  path: string;
+  services: string[];
+  keys: string[];
+  line_numbers: Record<string, number>;
+  message: string;
+}
+
 export interface MissingParameterSlot {
   name: string;
   services: string[];
-  kind: "enum" | "string" | "integer" | "boolean" | "url";
+  kind: ParameterKind;
   allowed_values?: string[] | null;
   pattern?: string | null;
   min_length?: number | null;
@@ -36,11 +73,27 @@ export interface MissingConfigFileSlot {
   reason: string;
 }
 
+type GeneratedInboxPendingApproval = NonNullable<GeneratedProjectInbox["pending_approvals"]>[number];
+export type InboxPendingApproval = Omit<
+  GeneratedInboxPendingApproval,
+  "task_id" | "task_title"
+> & {
+  delivery_id?: string | null;
+  source_revision_id?: string | null;
+  task_id?: string | null;
+  task_title?: string | null;
+};
+
 type GeneratedInboxConfigNeeded = NonNullable<GeneratedProjectInbox["config_needed"]>[number];
 export type InboxConfigNeeded = Omit<
   GeneratedInboxConfigNeeded,
-  "missing_parameters" | "missing_secret_slots" | "missing_config_files"
+  "task_id" | "task_title" | "missing_parameters" | "missing_secret_slots" | "missing_config_files"
 > & {
+  todo_id?: string | null;
+  delivery_id?: string | null;
+  source_revision_id?: string | null;
+  task_id?: string | null;
+  task_title?: string | null;
   missing_parameters?: MissingParameterSlot[];
   missing_secret_slots?: MissingSecretSlot[];
   missing_config_files?: MissingConfigFileSlot[];
@@ -53,12 +106,15 @@ export type InboxIncidentAction = Omit<
   services?: string[];
   affected_services?: string[];
 };
-export type ProjectInbox = Omit<GeneratedProjectInbox, "config_needed" | "incident_actions"> & {
+export type ProjectInbox = Omit<
+  GeneratedProjectInbox,
+  "pending_approvals" | "config_needed" | "incident_actions"
+> & {
+  pending_approvals?: InboxPendingApproval[];
   config_needed?: InboxConfigNeeded[];
   incident_actions?: InboxIncidentAction[];
 };
 export type InboxPipelineItem = NonNullable<ProjectInbox["running_pipelines"]>[number];
-export type InboxPendingApproval = NonNullable<ProjectInbox["pending_approvals"]>[number];
 export type InboxTaskAttention = NonNullable<ProjectInbox["task_attentions"]>[number];
 export type InboxHumanTest = NonNullable<ProjectInbox["human_tests"]>[number];
 
@@ -186,6 +242,8 @@ export interface PrepareDeploymentResult {
   project_id: string;
   binding_id: string;
   release_id: string;
+  delivery_id?: string | null;
+  todo_id?: string | null;
   outcome: "planned" | "config_needed" | "rejected";
   code: string;
   config_revision_id: string | null;
@@ -198,6 +256,77 @@ export interface PrepareDeploymentResult {
   missing_parameters: MissingParameterSlot[];
   missing_secret_slots: MissingSecretSlot[];
   missing_config_files: MissingConfigFileSlot[];
+}
+
+export type ServiceConfigPreviewStatus =
+  | "reused"
+  | "defaulted"
+  | "missing"
+  | "invalid"
+  | "confirmation_required"
+  | "unmounted";
+
+export type ServiceConfigPreviewValueSource =
+  | "live_binding"
+  | "adopted_config"
+  | "declared_default"
+  | "compose_interpolation"
+  | "none";
+
+export interface ServiceConfigPreviewItem {
+  service: string;
+  scope: "runtime_parameter" | "runtime_secret_env" | "runtime_secret_file" | "runtime_config_file";
+  name: string;
+  source_name: string;
+  target?: string | null;
+  purpose: string;
+  required: boolean;
+  status: ServiceConfigPreviewStatus;
+  value_source: ServiceConfigPreviewValueSource;
+  current_value?: string | null;
+  next_value?: string | null;
+  reason?: string | null;
+  available_refs: string[];
+}
+
+export interface EnvironmentConfigPreview {
+  project_id: string;
+  binding_id: string;
+  environment_id: string;
+  release_id: string;
+  delivery_id?: string | null;
+  live_release_id?: string | null;
+  live_config_revision_id?: string | null;
+  adopted_config_revision_id?: string | null;
+  expected_config_revision: number;
+  compatible: boolean;
+  missing_resources: boolean;
+  items: ServiceConfigPreviewItem[];
+  missing_parameters: MissingParameterSlot[];
+  missing_secret_slots: MissingSecretSlot[];
+  missing_config_files: MissingConfigFileSlot[];
+  resources?: ResourceVector | null;
+  available_capacity?: ResourceVector | null;
+  todo_id?: string | null;
+}
+
+export type DeploymentFailureCategory = "environment_config" | "node_or_capacity" | "repository_code";
+
+export interface DeploymentReworkResult {
+  command_id: string;
+  plan_id: string;
+  binding_id: string;
+  release_id: string;
+  category: DeploymentFailureCategory;
+  task_id?: string | null;
+  todo_id?: string | null;
+  approval_operation_id?: string | null;
+  failed_step?: string | null;
+  recommended_action: string;
+  already_exists: boolean;
+  trigger: "manual" | "auto";
+  reason_codes: string[];
+  summary: string;
 }
 export interface Identity { user_id: string; display_name: string; session_id: string; expires_at: string }
 export type CollaborationMode = "single" | "multi";
@@ -429,26 +558,163 @@ export interface TaskMergeQueueView {
   has_more_entries?: boolean;
   has_more_candidates?: boolean;
 }
+export type BuildSourceKind = "source_revision" | "candidate";
+
+export interface BuildSourceSpec {
+  source_kind: BuildSourceKind;
+  repository_id: string;
+  source_revision_id: string;
+  commit_sha: string;
+  subdirectory: string;
+  tree_id?: string | null;
+  file_manifest_digest: string;
+}
+
+export interface BuildTaskContext {
+  task_id: string;
+  candidate: CandidateSnapshot;
+  expected_task_version: number;
+  accepted_task_version: number;
+  control_revision: number;
+  input_validity_revision: number;
+  source_input_set_ref: EngineeringRef;
+  source_input_set: { input_set_id: string; references: EngineeringRef[]; set_digest: string };
+  input_set: { input_set_id: string; references: EngineeringRef[]; set_digest: string };
+}
+
+export interface BuildArtifactRecord {
+  role: string;
+  storage_id: string;
+  content_ref: EngineeringRef;
+  archive_digest: string;
+  archive_bytes: number;
+  platform: BuildPlatform;
+  manifest_digest: string;
+  config_digest: string;
+  image_id: string;
+}
+
 export interface BuildView {
   record: {
     build_run_id: string;
     operation_id: string;
     command_id: string;
     project_id: string;
-    task_id: string;
-    accepted_task_version: number;
-    control_revision: number;
-    input_validity_revision: number;
+    source_kind: BuildSourceKind;
+    source: BuildSourceSpec;
+    variant_digest: string;
+    task_context?: BuildTaskContext | null;
+    request_digest?: string;
     fixed_inputs: {
-      source_input_set_ref: EngineeringRef;
-      candidate: CandidateSnapshot;
-      input_set: { input_set_id: string; references: EngineeringRef[]; set_digest: string };
+      source_kind: BuildSourceKind;
+      source: BuildSourceSpec;
+      definition?: Json;
+      build_args?: Record<string, string>;
+      variant_digest: string;
+      task_context?: BuildTaskContext | null;
     };
     build_input_digest: string;
     accepted_at: string;
   };
   state: "accepted" | "running" | "failed" | "succeeded" | "unknown";
   content_verified: boolean;
+  content?: {
+    operation_id: string;
+    build_input_digest: string;
+    artifacts: BuildArtifactRecord[];
+    observed_at: string;
+    applicable: boolean;
+  } | null;
+  execution?: {
+    observation: Json;
+    applicable: boolean;
+  } | null;
+}
+
+export interface BuildListView {
+  items: BuildView[];
+}
+
+export type ReleaseSourceKind = "source_revision" | "task_merge";
+export type ReleaseValidationState = "queued" | "running" | "succeeded" | "failed" | "revoked";
+export type ReleaseValidationStage = "queued" | "running" | "cleanup" | "finished";
+
+export interface SourceAcceptanceRecord {
+  acceptance_id: string;
+  project_id: string;
+  source_revision_id: string;
+  build_operation_id: string;
+  command_id: string;
+  status: "passed" | "failed" | "revoked";
+  required_checks: string[];
+  passed_checks: string[];
+  failed_checks: string[];
+  test_environment: Record<string, string>;
+  summary: string;
+  digest: string;
+  revoked_at?: string | null;
+  revoked_reason?: string | null;
+  created_at: string;
+}
+
+export interface ReleaseValidationRecord {
+  operation_id: string;
+  command_id: string;
+  project_id: string;
+  source_kind: ReleaseSourceKind;
+  source_revision_id: string;
+  build_operation_id: string;
+  task_id?: string | null;
+  delivery_id?: string | null;
+  state: ReleaseValidationState;
+  stage: ReleaseValidationStage;
+  reservation_id?: string | null;
+  acceptance_ref?: EngineeringRef | null;
+  human_test_ref?: EngineeringRef | null;
+  variant_digest?: string | null;
+  artifacts: BuildArtifactRecord[];
+  artifacts_digest?: string | null;
+  verification_config_digest?: string | null;
+  verification_configuration?: DeploymentConfiguration | null;
+  verification_refs: EngineeringRef[];
+  reason_code?: string | null;
+  revoked_at?: string | null;
+  revoked_reason?: string | null;
+  created_at: string;
+  updated_at: string;
+  finished_at?: string | null;
+}
+
+export interface ReleaseValidationListView {
+  items: ReleaseValidationRecord[];
+}
+
+export interface ReleaseValidityView {
+  release_id: string;
+  project_id: string;
+  valid: boolean;
+  reasons: string[];
+  source_kind: ReleaseSourceKind;
+  source_revision_id: string;
+  build_operation_id: string;
+  validation_operation_id: string;
+  manifest_digest: string;
+  revoked_at?: string | null;
+  revoked_reason?: string | null;
+}
+
+export interface ProjectDeliveryCommandResult {
+  command_id: string;
+  project_id: string;
+  delivery_id: string;
+  origin: "source_revision" | "release";
+  source_revision_id?: string | null;
+  release_id?: string | null;
+  binding_ids: string[];
+  reused_build_operation_id?: string | null;
+  build_operation_id?: string | null;
+  validation_operation_id?: string | null;
+  status: "accepted" | "completed" | "waiting_user" | "waiting_external";
 }
 export interface AgentDiff {
   workspace_id: string | null; work_item_id: string; truncated: boolean;
@@ -683,12 +949,27 @@ export interface ReleaseListItem {
   value: {
     release_id: string;
     project_id: string;
-    task_id: string;
+    source_kind?: ReleaseSourceKind;
+    repository_id?: string;
+    source_revision_id?: string;
+    task_id?: string | null;
+    delivery_id?: string | null;
+    build_run_id?: string;
+    build_operation_id?: string;
+    validation_operation_id?: string;
     source_commit: string;
+    config_manifest?: ServiceConfigRequirement[];
+    config_manifest_digest?: string | null;
     [key: string]: unknown;
   };
   created_at?: string;
   sequence_number?: number;
+  source_kind?: ReleaseSourceKind;
+  source_revision_id?: string | null;
+  valid?: boolean;
+  invalid_reasons?: string[];
+  revoked_at?: string | null;
+  revoked_reason?: string | null;
   task_title?: string | null;
   change_summary?: string | null;
 }
@@ -1187,12 +1468,64 @@ export interface SourceCommitSummary {
   authored_at: string;
 }
 
+export type RepositoryKind = "managed_bare" | "external";
+export type SourceRevisionOriginKind = "git_url" | "empty_repo" | "git_fetch" | "merge";
+
+export interface RepositoryView {
+  repository_id: string;
+  project_id: string;
+  source_revision: number;
+  kind: RepositoryKind;
+  repository_url?: string | null;
+  credential_id?: string | null;
+  target_branch: string;
+  subdirectory: string;
+  latest_source_revision_id?: string | null;
+  latest_commit?: string | null;
+  source: RegisteredGitSourceView;
+  latest_commit_summary?: SourceCommitSummary | null;
+  registered_at: string;
+  updated_at: string;
+}
+
+export interface RepositoryListView {
+  items: RepositoryView[];
+}
+
+export interface SourceRevisionView {
+  source_revision_id: string;
+  project_id: string;
+  repository_id: string;
+  branch: string;
+  commit_sha: string;
+  subdirectory: string;
+  tree_id: string;
+  file_manifest_digest: string;
+  git_ref: string;
+  origin_kind: SourceRevisionOriginKind;
+  origin_operation_id?: string | null;
+  digest: string;
+  created_at: string;
+  source_ref?: EngineeringRef | null;
+  commit_summary?: SourceCommitSummary | null;
+}
+
+export interface SourceRevisionListView {
+  items: SourceRevisionView[];
+}
+
 export interface SourceImportView {
   source_kind: SourceOperationKind;
   operation_id: string;
   command_id: string;
+  repository_id: string;
+  source_revision_id?: string | null;
   state: "accepted" | "registered" | "failed";
-  code: "source_import_awaiting_executor" | "source_import_registered" | "git_import_fetch_failed";
+  code:
+    | "source_import_awaiting_executor"
+    | "source_import_registered"
+    | "git_import_fetch_failed"
+    | "source_import_verification_failed";
   source: RegisteredGitSourceView;
   repository_url?: string | null;
   git_ref?: string | null;
@@ -1202,6 +1535,7 @@ export interface SourceImportView {
   accepted_at: string;
   registration: {
     operation_id: string;
+    source_revision_id: string;
     source_ref: EngineeringRef;
   } | null;
   latest_commit?: SourceCommitSummary | null;
@@ -1216,6 +1550,7 @@ export interface SourcePushView {
   operation_id: string;
   command_id: string;
   project_id: string;
+  repository_id: string;
   source_id: string;
   trigger: "manual" | "auto_merge";
   source_branch: string;
@@ -1238,6 +1573,7 @@ export interface SourcePushListView {
 export interface GitPushConfigView {
   command_id?: string | null;
   project_id: string;
+  repository_id: string;
   project_revision: number;
   auto_push_on_merge: boolean;
   repository_url?: string | null;
@@ -1271,12 +1607,17 @@ export interface DeploymentRequirements extends DeploymentInventory {
   commit: string;
   registered_commits: string[];
   manifest_digest: string;
+  source_revision_id?: string | null;
+  compose_digest?: string | null;
   services: {
     name: string;
     image_source: "build" | "image" | "missing";
     depends_on: string[];
     ports: string[];
   }[];
+  config_manifest?: ServiceConfigRequirement[];
+  build_args?: ServiceConfigRequirement[];
+  config_hints?: ConfigHint[];
 }
 
 export interface ActionsTarget {
@@ -1816,7 +2157,8 @@ export interface RepairSourceView {
   release_id: string;
   config_revision_id: string;
   database_revision: string | null;
-  original_task_id: string;
+  original_task_id?: string | null;
+  source_revision_id?: string | null;
   build_operation_id: string;
   repository_id: string;
   source_commit: string;

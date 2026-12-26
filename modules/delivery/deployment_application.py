@@ -1,6 +1,6 @@
 """在单个工作单元内完成权限校验、命令幂等、不可变交付记录写入与入队。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from uuid import uuid4
 
@@ -10,13 +10,14 @@ from database.commands import lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.autopilot import enqueue_autopilot
+from modules.delivery.autopilot import enqueue_autopilot, make_bounded_dedupe_key
 from modules.delivery.closeout_application import close_deployment
 from modules.delivery.compose import ComposeParseError
 from modules.delivery.deployment_control import approve_plan, approved_preflight
 from modules.delivery.deployment_planning import create_plan
 from modules.delivery.deployment_prepare import (
-    deployment_resources, latest_binding_config, prepare_deployment as prepare_deployment_plan,
+    adopted_binding_config, deployment_resources, live_binding_config,
+    prepare_deployment as prepare_deployment_plan, preview_environment_config,
 )
 from modules.delivery.deployment_queries import (
     deployment_view, deployment_views, list_release_views, project_deployment_status, release_view,
@@ -34,8 +35,7 @@ from modules.delivery.environment_secrets import (
     create_registry_credential, list_environment_config_files, list_environment_secrets,
     list_registry_credentials, revoke_environment_secret, revoke_registry_credential,
 )
-from modules.delivery.release_commands import create_release
-from modules.delivery.release_recipe import delivery_digest
+from modules.releases.validation_recipe import delivery_digest
 from modules.delivery.remote_capacity import target_capacity
 from modules.delivery.ssh_tunnel import read_tunnel_endpoint
 from modules.delivery.target_facts import binding_stop_confirmed, current_executor_observation, latest_observation, read_target
@@ -45,6 +45,7 @@ from modules.identity.errors import IdentityError
 from modules.identity.locking import lock_current_subject
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
+from packages.contracts.deployments.prepare import EnvironmentConfigPreview
 from packages.contracts.deployments.readiness import DeploymentCheck, DeploymentReadiness
 from packages.contracts.deployments.records import (
     DeploymentListView,
@@ -86,6 +87,9 @@ class DeliveryContext:
     enqueue_deployment: object = None
     delivery_checks: tuple[DeploymentCheck, ...] = ()
     preauthorization_revision: int | None = None
+    autopilot_client: object = None
+    delivery_id: str | None = None
+    post_save_callbacks: list = field(default_factory=list)
 
 
 def delivery_context(uow, actor, project_id, action, *, additional_user_ids=()):
@@ -100,7 +104,6 @@ def delivery_context(uow, actor, project_id, action, *, additional_user_ids=()):
 DELIVERY_EVENT_SCHEMA = "delivery-event-r1"
 
 _REQUESTS = {
-    CreateReleaseRequest: ("release-create-r1", create_release),
     CreateEnvironmentRequest: ("environment-create-r1", create_environment),
     CreateEnvironmentConfigRequest: ("environment-config-create-r1", create_config),
     CreateDeploymentPlanRequest: ("deployment-plan-create-r1", create_plan),
@@ -111,6 +114,43 @@ _REQUESTS = {
 
 def execute_delivery(uow, actor, project_id, request, *, idempotency_key, target_id=None, enqueue_deployment=None,
                      delivery_checks=(), autopilot_client=None):
+    if isinstance(request, CreateReleaseRequest):
+        from modules.releases.commands import create_release
+        from modules.releases.requests import enqueue_delivery_advance_in_uow
+
+        def _enqueue_prepare(
+            inner_uow,
+            *,
+            project_id: str,
+            release_id: str,
+            delivery_id: str | None,
+            source_command_id: str,
+            permission_revision: int,
+        ):
+            if autopilot_client is None:
+                return None
+            dedupe_target = delivery_id or release_id
+            return enqueue_delivery_advance_in_uow(
+                inner_uow,
+                autopilot_client,
+                project_id=project_id,
+                delivery_id=dedupe_target,
+                source_command_id=source_command_id,
+                permission_revision=permission_revision,
+                action="release.prepare_deployments",
+                dedupe_key=make_bounded_dedupe_key("auto-prepare-deployments", dedupe_target),
+                subject_kind="release",
+                subject_id=release_id,
+            )
+
+        return create_release(
+            uow,
+            actor,
+            project_id,
+            request,
+            idempotency_key=idempotency_key,
+            enqueue_prepare=_enqueue_prepare if autopilot_client is not None else None,
+        )
     if type(request) not in _REQUESTS:
         raise TaskBoundaryError("delivery_request_invalid", status_code=422)
     approving = isinstance(request, ApproveDeploymentPlanRequest)
@@ -146,6 +186,7 @@ def _execute_delivery(context, request, *, idempotency_key, target_id=None, enqu
     approving = isinstance(request, ApproveDeploymentPlanRequest)
     closing = isinstance(request, CloseDeploymentRequest)
     context.enqueue_deployment = enqueue_deployment
+    context.autopilot_client = autopilot_client
     try:
         with uow.connection.begin_nested():
             value = apply(context, request) if target_id is None else apply(context, target_id, request)
@@ -172,13 +213,9 @@ def _execute_delivery(context, request, *, idempotency_key, target_id=None, enqu
             outcome="rejected", code=error.code)
         status = error.status_code
     save_result(uow.connection, context.envelope, result, status_code=status, authorization=context.authorization.envelope)
-    if (autopilot_client is not None and isinstance(request, CreateReleaseRequest)
-            and status == 201 and result.outcome == "created" and result.object_id is not None):
-        enqueue_autopilot(
-            uow, autopilot_client, "release.prepare_deployments",
-            result.object_id, context.envelope.command_id,
-            f"auto-prepare-deployments-{result.object_id}",
-        )
+    if status in {200, 201}:
+        for callback in context.post_save_callbacks:
+            callback()
     return DeliveryHttpResult(status_code=status, body=result)
 
 
@@ -203,7 +240,10 @@ def _environment_view(connection, row, binding, now) -> EnvironmentView:
         if not observation.reconciled:
             state = "unknown"
     entries = probe_entries(connection, binding, now)
-    config = latest_binding_config(connection, binding.project_id, binding.binding_id, row["config_revision_id"])
+    config = (
+        adopted_binding_config(connection, binding.project_id, binding.binding_id, int(row["config_revision"]))
+        or live_binding_config(connection, binding.project_id, row["config_revision_id"])
+    )
     target = read_target(connection, binding.project_id, binding.target_id, binding.installation_id)
     try:
         _, available = target_capacity(connection, target, exclude_binding_id=binding.binding_id)
@@ -243,6 +283,7 @@ def approve_prepared_plan(runtime, prepared):
             return None
         context.preauthorization_revision = grant.revision
         context.delivery_checks = prepared.readiness.checks
+        context.delivery_id = prepared.delivery_id
         return _execute_delivery(
             context, ApproveDeploymentPlanRequest(plan_digest=prepared.plan_digest),
             idempotency_key=f"auto-approve-{prepared.plan_digest[7:]}-{grant.revision}",
@@ -266,7 +307,12 @@ class DeliveryApplication:
                     return previous
                 plan, manifest = pending_manifest(context, target_id)
             if manifest is not None and request.plan_digest == plan.digest:
-                checks = inspect_delivery(manifest, plan.value.registry_sources)
+                checks = inspect_delivery(
+                    manifest,
+                    plan.value.registry_sources,
+                    artifact_routes=plan.value.artifact_routes,
+                    target_platform=plan.value.platform,
+                )
         # 在完成文件与网络检查后，重新在事务内校验权限、命令幂等与节点最新状态。
         with UnitOfWork(engine) as uow:
             return execute_delivery(uow, actor, project_id, request, idempotency_key=idempotency_key,
@@ -278,6 +324,15 @@ class DeliveryApplication:
             self.engine, self.control_engine, actor, project_id, binding_id, request,
             idempotency_key=idempotency_key,
         )
+
+    def preview_config(
+        self, actor, project_id: str, binding_id: str, release_id: str, *, delivery_id: str | None = None,
+    ) -> EnvironmentConfigPreview:
+        with UnitOfWork(self.control_engine) as uow:
+            delivery_context(uow, actor, project_id, "resource.read")
+            return preview_environment_config(
+                uow.connection, project_id, binding_id, release_id, delivery_id=delivery_id,
+            )
 
     def create_secret(self, actor, project_id, binding_id, request):
         return create_environment_secret(self.engine, actor, project_id, binding_id, request)
@@ -328,7 +383,12 @@ class DeliveryApplication:
             plan, manifest = pending_manifest(context, plan_id)
             if manifest is None:
                 raise TaskBoundaryError("deployment_already_approved")
-        checks = inspect_delivery(manifest, plan.value.registry_sources)
+        checks = inspect_delivery(
+            manifest,
+            plan.value.registry_sources,
+            artifact_routes=plan.value.artifact_routes,
+            target_platform=plan.value.platform,
+        )
         with UnitOfWork(self.control_engine) as uow:
             context = delivery_context(uow, actor, project_id, "deployment.approve")
             return review_readiness(context, plan, checks)

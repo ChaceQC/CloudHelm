@@ -11,10 +11,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from database.uow import UnitOfWork
-from modules.projects import source_push_git
-from modules.projects.source_commands import SourceImportApplication
-from modules.projects.source_push import enqueue_auto_push_after_merge_in_uow, execute_source_push
-from modules.projects.workflows import reconcile_pending_push
+from modules.repositories import push_git as source_push_git
+from modules.repositories.commands import RepositoryApplication as SourceImportApplication
+from modules.repositories.push import enqueue_auto_push_after_merge_in_uow, execute_source_push
+from modules.repositories.workflows import reconcile_pending_push
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from modules.workspaces.git_objects import GitObjectStore, managed_repository_slot
 from packages.contracts.projects.sources import PushGitSourceRequest, UpdateGitPushConfigRequest
@@ -43,19 +43,20 @@ def check(hub):
     runtime = SimpleNamespace(engine=hub.worker.normal, registry=registry, client=hub.client)
     app = SourceImportApplication(hub.api.normal, hub.api.control,
                                   enqueue_operation=engineering_enqueuer(hub.client, "project"))
-    revision = app.get_push_config(hub.actor, project).project_revision
+    repository_id = source.source_id
+    revision = app.get_push_config(hub.actor, project, repository_id).project_revision
     request = PushGitSourceRequest(expected_project_revision=revision, remote_branch="manual")
     with patch.object(import_module("services.dev-runner.engineering_registry"), "EngineeringRegistry",
                       return_value=registry):
-        manual = app.push_git_repository(hub.actor, project, request, idempotency_key="manual").body
+        manual = app.push_git_repository(hub.actor, project, repository_id, request, idempotency_key="manual").body
         assert manual.outcome == "accepted", manual.code
         git(repo, "commit", "--quiet", "--allow-empty", "-m", "分支向前推进")
         subprocess.run(["git", "fetch", "--quiet", str(repo), "HEAD:" + source.target_branch],
                        cwd=bare, check=True, umask=0o077)
         assert git(bare, "rev-parse", source.target_branch) != first
-        assert app.push_git_repository(hub.actor, project, request, idempotency_key="manual").body == manual
+        assert app.push_git_repository(hub.actor, project, repository_id, request, idempotency_key="manual").body == manual
 
-    config = app.update_push_config(hub.actor, project, UpdateGitPushConfigRequest(
+    config = app.update_push_config(hub.actor, project, repository_id, UpdateGitPushConfigRequest(
         expected_project_revision=manual.project_revision, auto_push_on_merge=True, remote_branch="auto",
     ), idempotency_key="configure")
     with UnitOfWork(hub.worker.normal) as uow:
@@ -97,7 +98,7 @@ def check(hub):
         assert calls == ["push", "ls-remote"]
         assert execute_source_push(runtime, auto)["state"] == "unknown"
         assert execute_source_push(runtime, auto)["state"] == "unknown"
-        views = app.list_pushes(hub.actor, project).items
+        views = app.list_pushes(hub.actor, project, repository_id).items
         assert next(view for view in views if view.operation_id == auto).code == "git_push_result_unknown"
         git(remote, "update-ref", "refs/heads/auto", first)
         assert reconcile_pending_push(runtime, datetime.now(UTC))["pushed_commit"] == first

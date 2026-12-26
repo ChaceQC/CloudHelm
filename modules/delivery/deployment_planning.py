@@ -7,16 +7,20 @@ from datetime import timedelta
 
 from sqlalchemy import select
 
+from modules.artifacts.locations import (
+    resolve_artifact_delivery_routes,
+    verify_registry_artifacts_registered,
+)
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.compose import bind_environment_config, service_start_order
 from modules.delivery.deployment_store import lock_binding, read_object, write_object
 from modules.delivery.deployment_tables import deployment_closeouts, environment_revisions
 from modules.delivery.environment_commands import check_resources
 from modules.delivery.environment_secrets import get_active_registry_credential, validate_binding_references
-from modules.delivery.release_recipe import delivery_digest, parameter_contract_digest
+from modules.releases.validation_recipe import delivery_digest, parameter_contract_digest
 from modules.delivery.remote_capacity import remaining_target_capacity
-from modules.delivery.target_build import check_target_archive
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
+from modules.releases.validity import require_release_valid
 from packages.contracts.deployments.permits import PlanStep, STEP_LIMITS
 from packages.contracts.deployments.records import DeploymentPlan
 from packages.contracts.execution.resources import ResourceVector
@@ -674,8 +678,6 @@ def plan_steps(
         "total_writable_disk_limit_bytes": config.resources.disk_bytes,
         "require_load_unpack_space_preflight": True,
     }
-    if getattr(manifest, "archive_store_id", None) is not None:
-        artifact_prepare["archive_store_id"] = manifest.archive_store_id
     if registry_sources:
         artifact_prepare["registry_sources"] = {
             item.role: {
@@ -838,6 +840,7 @@ def create_plan(context, binding_id, request):
     connection = context.uow.connection
     validate_registry_credentials(connection, context.project_id, request.registry_sources)
     release = read_object(connection, context.project_id, "release", request.release_id)
+    require_release_valid(connection, context.project_id, request.release_id)
     config = read_object(connection, context.project_id, "configuration", request.config_revision_id).value
     row, binding = lock_binding(connection, context.project_id, binding_id)
     if config.revision != row["config_revision"]:
@@ -890,11 +893,49 @@ def create_plan(context, binding_id, request):
     )
     if any(step.kind not in target.supported_steps for step in steps):
         raise TaskBoundaryError("deployment_step_unsupported")
-    if "artifact_prepare" in inputs and len(request.registry_sources) < len(release.value.artifacts):
-        check_target_archive(release.value, connection=connection, installation_id=binding.installation_id)
+    if request.registry_sources:
+        ok_registry, unverified = verify_registry_artifacts_registered(
+            connection,
+            context.project_id,
+            request.registry_sources,
+            artifacts=release.value.artifacts,
+        )
+        if not ok_registry:
+            raise TaskBoundaryError("registry_artifact_unverified", object_ids=unverified)
+    artifact_routes = ()
+    if "artifact_prepare" in inputs:
+        registry_roles = {item.role for item in request.registry_sources}
+        archive_artifacts = tuple(
+            item for item in release.value.artifacts if item.role not in registry_roles
+        )
+        if archive_artifacts:
+            resolution = resolve_artifact_delivery_routes(
+                connection,
+                context.project_id,
+                archive_artifacts,
+                installation_id=binding.installation_id,
+                target_platform=target.platform,
+            )
+            if not resolution.ok:
+                missing_ids = tuple(f"{item.role}:{item.archive_digest}" for item in resolution.missing)
+                reasons = {item.reason for item in resolution.missing}
+                if "artifact_platform_mismatch" in reasons:
+                    raise TaskBoundaryError(
+                        "deployment_platform_mismatch", status_code=422, object_ids=missing_ids,
+                    )
+                if "artifact_not_registered" in reasons:
+                    raise TaskBoundaryError("artifact_not_registered", object_ids=missing_ids)
+                if "artifact_content_mismatch" in reasons:
+                    raise TaskBoundaryError("artifact_content_mismatch", object_ids=missing_ids)
+                if "artifact_location_corrupted" in reasons:
+                    raise TaskBoundaryError("artifact_location_corrupted", object_ids=missing_ids)
+                if "artifact_location_disabled" in reasons:
+                    raise TaskBoundaryError("artifact_location_disabled", object_ids=missing_ids)
+                raise TaskBoundaryError("artifact_location_unavailable", object_ids=missing_ids)
+            artifact_routes = resolution.routes
     if "artifact_prepare" in inputs and inputs["artifact_prepare"]["archive_bytes"] > config.resources.disk_bytes:
         raise TaskBoundaryError("deployment_archive_space_insufficient")
-    identity = delivery_digest({
+    identity_body = {
         "project": context.project_id,
         "binding": binding_id,
         **request.model_dump(mode="json"),
@@ -903,7 +944,10 @@ def create_plan(context, binding_id, request):
         "executor": target.model_dump(mode="json"),
         "policy": context.authorization.envelope.policy_revision,
         "authorization": context.authorization.envelope.permission_revision,
-    })
+    }
+    if artifact_routes:
+        identity_body["artifact_routes"] = [route.model_dump(mode="json") for route in artifact_routes]
+    identity = delivery_digest(identity_body)
     plan = DeploymentPlan(
         plan_id="plan-" + identity[7:],
         project_id=context.project_id,
@@ -916,6 +960,7 @@ def create_plan(context, binding_id, request):
         platform=target.platform,
         docker_identity_kind=target.docker_identity_kind,
         registry_sources=request.registry_sources,
+        artifact_routes=artifact_routes,
         allow_database_restart=request.allow_database_restart,
         expected_state=observed.state,
         expected_state_digest=delivery_digest(observed.state),

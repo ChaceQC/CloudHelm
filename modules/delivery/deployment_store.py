@@ -4,9 +4,10 @@ from sqlalchemy import insert, select
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_tables import (
-    deployment_approvals, deployment_closeouts, deployment_plans, environment_bindings, environment_configs, releases,
+    deployment_approvals, deployment_closeouts, deployment_plans, environment_bindings, environment_configs,
 )
-from modules.delivery.release_recipe import delivery_digest
+from modules.releases.tables import releases
+from modules.releases.validation_recipe import delivery_digest
 from modules.execution.operation_index import register_operation
 from packages.contracts.deployments.closeout import DeploymentCloseout
 from packages.contracts.deployments.records import (

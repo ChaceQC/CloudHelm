@@ -20,6 +20,7 @@ workspaces = Table(
            nullable=False),
     Column("source_id", String(160), nullable=False),
     Column("source_revision", BigInteger, nullable=False),
+    Column("source_revision_id", String(160), nullable=False),
     Column("base_commit", String(64), nullable=False),
     Column("workspace_revision", BigInteger, nullable=False),
     Column("write_generation", BigInteger, nullable=False),
@@ -35,9 +36,12 @@ workspaces = Table(
     Column("authorization_decision_id", String(160),
            ForeignKey("cloudhelm.audit_records.decision_id", name="fk_workspaces_authorization"), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    ForeignKeyConstraint(["project_id", "source_id", "source_revision"],
-                         ["cloudhelm.project_git_sources.project_id", "cloudhelm.project_git_sources.source_id",
-                          "cloudhelm.project_git_sources.source_revision"], name="fk_workspaces_source_binding"),
+    ForeignKeyConstraint(
+        ["project_id", "source_id", "source_revision_id"],
+        ["cloudhelm.source_revisions.project_id", "cloudhelm.source_revisions.repository_id",
+         "cloudhelm.source_revisions.source_revision_id"],
+        name="fk_workspaces_source_revision",
+    ),
     ForeignKeyConstraint(["project_id", "task_id"],
                          ["cloudhelm.tasks.project_id", "cloudhelm.tasks.task_id"], name="fk_workspaces_task_owner"),
     ForeignKeyConstraint(["task_id", "work_item_id"],
@@ -62,6 +66,7 @@ workspaces = Table(
         "(binding_json ->> 'owner_user_id') IS NOT DISTINCT FROM owner_user_id AND "
         "(binding_json ->> 'source_id') IS NOT DISTINCT FROM source_id AND "
         "(binding_json ->> 'source_revision') IS NOT DISTINCT FROM source_revision::text AND "
+        "(binding_json ->> 'source_revision_id') IS NOT DISTINCT FROM source_revision_id AND "
         "(binding_json ->> 'base_commit') IS NOT DISTINCT FROM base_commit AND "
         "(binding_json ->> 'workspace_revision') IS NOT DISTINCT FROM workspace_revision::text AND "
         "(binding_json ->> 'write_generation') IS NOT DISTINCT FROM write_generation::text",
@@ -79,6 +84,7 @@ workspaces = Table(
         "AND (files_json #>> '{binding,owner_user_id}') IS NOT DISTINCT FROM owner_user_id "
         "AND (files_json #>> '{binding,source_id}') IS NOT DISTINCT FROM source_id "
         "AND (files_json #>> '{binding,source_revision}') IS NOT DISTINCT FROM source_revision::text "
+        "AND (files_json #>> '{binding,source_revision_id}') IS NOT DISTINCT FROM source_revision_id "
         "AND (files_json #>> '{binding,base_commit}') IS NOT DISTINCT FROM base_commit "
         "AND CASE WHEN jsonb_typeof(files_json #> '{binding,workspace_revision}') = 'number' "
         "AND (files_json #>> '{binding,workspace_revision}') ~ '^(0|[1-9][0-9]{0,15})$' "
@@ -110,6 +116,7 @@ workspace_candidates = Table(
     Column("owner_user_id", String(160), nullable=False),
     Column("source_id", String(160), nullable=False),
     Column("source_revision", BigInteger, nullable=False),
+    Column("source_revision_id", String(160), nullable=False),
     Column("workspace_revision", BigInteger, nullable=False),
     Column("write_generation", BigInteger, nullable=False),
     Column("candidate_commit", String(64), nullable=False),
@@ -143,6 +150,8 @@ workspace_candidates = Table(
     ),
     CheckConstraint(
         "(snapshot_json ->> 'candidate_id') IS NOT DISTINCT FROM candidate_id AND "
+        "(snapshot_json ->> 'source_revision_id') IS NOT DISTINCT FROM source_revision_id AND "
+        "(snapshot_json ->> 'candidate_kind') IS NOT DISTINCT FROM 'workspace_candidate' AND "
         "(snapshot_json ->> 'candidate_commit') IS NOT DISTINCT FROM candidate_commit AND "
         "(snapshot_json ->> 'parent_commit') IS NOT DISTINCT FROM parent_commit AND "
         "(snapshot_json ->> 'freeze_operation_id') IS NOT DISTINCT FROM freeze_operation_id AND "
@@ -154,6 +163,7 @@ workspace_candidates = Table(
         "(snapshot_json #>> '{binding,owner_user_id}') IS NOT DISTINCT FROM owner_user_id AND "
         "(snapshot_json #>> '{binding,source_id}') IS NOT DISTINCT FROM source_id AND "
         "(snapshot_json #>> '{binding,source_revision}') IS NOT DISTINCT FROM source_revision::text AND "
+        "(snapshot_json #>> '{binding,source_revision_id}') IS NOT DISTINCT FROM source_revision_id AND "
         "(snapshot_json #>> '{binding,workspace_revision}') IS NOT DISTINCT FROM workspace_revision::text AND "
         "(snapshot_json #>> '{binding,write_generation}') IS NOT DISTINCT FROM write_generation::text",
         name="snapshot_identity",

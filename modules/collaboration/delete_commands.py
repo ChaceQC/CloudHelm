@@ -9,7 +9,7 @@ from modules.collaboration.command_support import (
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import _read_task_operation_projection
 from modules.collaboration.guards import check_task_revisions
-from modules.delivery.deployment_tables import releases
+from modules.releases.tables import releases
 from modules.integration.human_test_tables import human_test_sessions
 from modules.integration.merge_records import active_task_entries
 from modules.sandboxes.development_tables import workspace_development_environments
@@ -89,18 +89,16 @@ def _deletion_blockers(context: TaskCommandContext) -> tuple[str, tuple[TaskBloc
             for fact in unsettled[:8]
         )
 
-    release_rows = connection.execute(
-        select(releases.c.release_id, releases.c.value_json).where(releases.c.project_id == context.task["project_id"])
-    ).mappings().all()
-    referencing_releases = [
-        row["release_id"]
-        for row in release_rows
-        if isinstance(row["value_json"], dict) and row["value_json"].get("task_id") == task_id
-    ]
+    referencing_releases = connection.scalars(
+        select(releases.c.release_id).where(
+            releases.c.project_id == context.task["project_id"],
+            releases.c.task_id == task_id,
+        ).order_by(releases.c.created_at.desc(), releases.c.release_id.desc()).limit(8)
+    ).all()
     if referencing_releases:
         return "task_referenced_by_release", tuple(
             TaskBlocker(code="task_referenced_by_release", object_kind="release", object_id=rid)
-            for rid in referencing_releases[:8]
+            for rid in referencing_releases
         )
     return None
 

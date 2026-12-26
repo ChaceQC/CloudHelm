@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from sqlalchemy import select
+
 from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
 from modules.identity.actors import AuthoritativeResource, _authenticated_actor
@@ -16,11 +18,12 @@ from modules.identity.authorization import authorize_current
 from modules.identity.bootstrap import IdentityMaintenance
 from modules.operations.repair_source import register_task_commit
 from modules.projects.commands import ProjectApplication
-from modules.projects.source_commands import SourceImportApplication
+from modules.projects.tables import projects
+from modules.repositories.commands import RepositoryApplication as SourceImportApplication
 from modules.workspaces.git_url_import import ExternalGitSourceImporter
 from packages.contracts.identity.sessions import CreateUserRequest, IssueSessionRequest
 from packages.contracts.projects.settings import CreateProjectApiRequest
-from packages.contracts.projects.sources import ImportGitSourceRequest
+from packages.contracts.projects.sources import FetchGitSourceRequest, ImportGitSourceRequest
 from tests.fixtures.hub import isolated_hub, services
 from tests.fixtures.samples.static_site import prepare
 
@@ -47,10 +50,34 @@ def _import(hub, repo, *, source_prefix=""):
         return executor.finish_import(source.operation_id, importer)
 
 
+def _fetch(hub, repo, repository_id):
+    with hub.api.control.connect() as db:
+        project_revision = db.scalar(select(projects.c.revision).where(projects.c.project_id == "handbook"))
+    response = SourceImportApplication(hub.api.normal, hub.api.control).fetch_git_repository(
+        hub.actor, "handbook", repository_id,
+        FetchGitSourceRequest(expected_project_revision=project_revision, git_ref="dev"),
+        idempotency_key="source-fetch",
+    )
+    assert response.status_code == 202, response.body.code
+    source = response.body
+    executor = SourceImportApplication(hub.worker.normal, hub.worker.control)
+    with closing(ExternalGitSourceImporter(hub.directory / "git", executor.resolve_import_operation)) as importer:
+        def local_git(args, *, cwd):
+            if args[0] == "fetch":
+                args[-2] = str(repo)
+            return subprocess.run(["git", *args], cwd=cwd, capture_output=True, encoding="utf-8", umask=0o077)
+
+        with patch.object(importer, "_run_git", local_git):
+            assert importer.import_repository(source.operation_id).state == "published"
+        return executor.finish_import(source.operation_id, importer)
+
+
 def _check_reports(hub, outsider):
     repo = hub.directory / "handbook"
     prepare(repo)
     original = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, encoding="utf-8").strip()
+    first_entry = _import(hub, repo)
+    assert first_entry.source_ref.revision == original
     (repo / "cloudhelm.project.json").write_text('{\n  "compose_path": }', encoding="utf-8")
     (repo / "compose.yaml").write_text("""services:
   site:
@@ -64,38 +91,37 @@ def _check_reports(hub, outsider):
     subprocess.run(["git", "add", "."], cwd=repo, check=True)
     subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
                     "commit", "-qm", "invalid descriptor"], cwd=repo, check=True)
-    entry = _import(hub, repo)
+    entry = _fetch(hub, repo, first_entry.source_record.source.source_id)
     app = import_module("services.hub-api.app").create_app()
     installation = SimpleNamespace(management_origin="http://testserver", preview_domain="preview.invalid")
     app.state.runtime = SimpleNamespace(pools=hub.api, agents=SimpleNamespace(engineering_registration=None),
                                         preview_environments=SimpleNamespace(installation=installation))
     actor = import_module("services.hub-api.auth").control_actor
     app.dependency_overrides[actor] = lambda: hub.actor
-    route = f"/api/projects/handbook/source-imports/{entry.operation_id}/deployment-requirements"
+    first_route = f"/api/projects/handbook/source-revisions/{first_entry.source_revision_id}/deployment-requirements"
+    route = f"/api/projects/handbook/source-revisions/{entry.source_revision_id}/deployment-requirements"
+    unknown_route = "/api/projects/handbook/source-revisions/srev-" + ("0" * 32) + "/deployment-requirements"
     registry = import_module("services.dev-runner.engineering_registry")
     storage = SimpleNamespace(git_root=hub.directory / "git")
     with closing(TestClient(app)) as client, patch.object(registry.EngineeringRegistry, "admit",
                                                          return_value=nullcontext(storage)):
-        unknown = client.post(route, json={"commit": original})
-        assert unknown.status_code == 404 and unknown.json()["code"] == "source_commit_not_registered", unknown.status_code
+        unknown = client.post(unknown_route, json={})
+        assert unknown.status_code == 404 and unknown.json()["code"] == "source_revision_not_found", unknown.status_code
         assert client.post(route, json={"compose_path": "../outside.yaml"}).status_code == 422
-        with UnitOfWork(hub.api.normal) as uow:
-            auth = authorize_current(uow, hub.actor, AuthoritativeResource("handbook", "project", "handbook"),
-                                     "fact.archive")
-            register_task_commit(uow.connection, "handbook", entry.source_ref.object_id, original,
-                                 datetime.now(UTC), auth.envelope)
-        first = client.post(route, json={"commit": original}).json()
+        first = client.post(first_route, json={}).json()
         assert first["commit"] == original and first["descriptor_status"] == "missing"
+        assert first["source_revision_id"] == first_entry.source_revision_id
         assert "suggested_descriptor" in first
         assert first["application_dirs"] == ["site"] and not first["services"]
         assert first["dependency_files"] == ["site/package-lock.json", "site/package.json"]
-        draft = client.post(route, json={"commit": original, "compose_path": "site/compose.yaml",
-                                         "compose_draft": "services:\n  site:\n    build: .\n"}).json()
+        draft = client.post(first_route, json={"compose_path": "site/compose.yaml",
+                                               "compose_draft": "services:\n  site:\n    build: .\n"}).json()
         assert draft["selection"] == "draft" and draft["services"][0]["name"] == "site"
         assert "build_dockerfile_missing" in {issue["code"] for issue in draft["issues"]}
-        assert client.post(route, json={"commit": original}).json() == first
+        assert client.post(first_route, json={}).json() == first
         second = client.post(route, json={}).json()
         assert second["commit"] == entry.source_ref.revision and second["descriptor_status"] == "invalid"
+        assert second["source_revision_id"] == entry.source_revision_id
         assert second["selection"] == "none" and set(second["registered_commits"]) == {original, second["commit"]}
         assert any(i["code"] == "descriptor_invalid_json" and "第 2 行" in i["message"] for i in second["issues"])
         manual = client.post(route, json={"compose_path": "compose.yaml"})

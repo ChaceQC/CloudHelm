@@ -26,8 +26,7 @@
         "kind": "http",
         "path": "/ready"
       },
-      "depends_on": ["store"],
-      "secrets": ["DATABASE_URL"]
+      "depends_on": ["store"]
     },
     "store": {
       "image": "postgres:16.13@sha256:5d143123fdf80462d1778cd4f24b9f7ca13c87174bca19141fb194c5a1ebca59",
@@ -36,12 +35,7 @@
         "kind": "exec",
         "command": ["pg_isready", "-U", "reference_owner", "-d", "reference_notes"]
       },
-      "volumes": ["database:/var/lib/postgresql/data"],
-      "environment": {
-        "POSTGRES_DB": "reference_notes",
-        "POSTGRES_USER": "reference_owner"
-      },
-      "secrets": ["POSTGRES_PASSWORD"]
+      "volumes": ["database:/var/lib/postgresql/data"]
     }
   },
   "preview": {

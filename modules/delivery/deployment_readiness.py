@@ -1,5 +1,6 @@
 """审批前只读检查。网络与归档读取均在数据库事务外执行。"""
 
+from contextlib import ExitStack
 import os
 from pathlib import Path
 
@@ -7,23 +8,44 @@ from sqlalchemy import func, select
 
 from modules.artifacts.content_store import ArtifactStore
 from modules.artifacts.errors import ArtifactContentError
+from modules.artifacts.locations import (
+    check_planned_artifact_routes,
+    resolve_artifact_delivery_routes,
+    verify_registry_artifacts_registered,
+)
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.compose import ComposeParseError
 from modules.delivery.deployment_control import (
-    check_plan_inputs, check_plan_references, check_plan_resources, current_plan_target,
+    check_plan_inputs,
+    check_plan_references,
+    check_plan_resources,
+    current_plan_target,
 )
 from modules.delivery.deployment_planning import validate_registry_credentials
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import deployment_approvals
 from modules.delivery.remote_capacity import remaining_target_capacity
 from modules.delivery.ssh_https import channel_available
-from modules.delivery.target_build import check_target_archive, target_build_required
+from modules.releases.validity import check_release_validity
 from packages.contracts.deployments.readiness import DeploymentCheck, DeploymentReadiness
 from packages.contracts.deployments.records import ReleaseManifest
+from packages.contracts.releases.artifacts import ArtifactDeliveryRoute
 from packages.contracts.releases.build_records import build_artifact_record
 from packages.contracts.releases.registry import RegistryImageSource
 
 _MAX_INDIVIDUAL_ARCHIVE_CHECKS = 11
+
+_ARTIFACT_ROUTE_ERRORS = {
+    "artifact_not_registered": "服务制品尚未在当前项目完成内容登记，请先完成核验登记。",
+    "artifact_platform_mismatch": "制品平台与目标安装不一致，请选择匹配架构的制品。",
+    "artifact_content_mismatch": "制品内容摘要与登记记录不一致，请重新核验。",
+    "artifact_location_corrupted": "制品副本已损坏，请修复副本或切换到其他可用副本后重新生成计划。",
+    "artifact_location_disabled": "制品副本已停用，请重新生成计划以选用其他可用副本。",
+    "artifact_location_missing": "未找到该制品的任何存放位置记录，请重新构建或拉取登记。",
+    "artifact_location_unavailable": "目标安装无权读取当前可用副本，请检查归档库绑定或补充副本。",
+    "artifact_route_replan_required": "制品副本位置或目标安装绑定已变更，请重新生成计划并审批。",
+    "registry_artifact_unverified": "镜像仓库来源尚未按摘要拉回并完成内容校验，请先拉取校验并登记后再部署。",
+}
 
 
 def _approved(context, plan_id):
@@ -44,17 +66,36 @@ def pending_manifest(context, plan_id):
     return plan, release.value
 
 
-_TARGET_BUILD_ERRORS = {
-    "target_build_binding_missing": "请先为项目、目标安装和构建平台登记 Runner。",
-    "target_build_binding_ambiguous": "当前项目匹配多个构建节点，请指定目标安装和平台。",
-    "target_build_host_mismatch": "构建节点和目标安装不在同一台宿主机，请核对宿主机 ID。",
-    "target_build_runner_unavailable": "构建节点尚未登记，或它的平台与目标安装不符。",
-    "target_build_archive_store_missing": "请先为当前构建节点和目标安装登记归档库。",
-    "target_build_archive_store_mismatch": "请核对发布清单中的归档库 ID 和目标安装的读取权限。",
-    "target_build_destination_invalid": "请将构建产物的保存位置设为 node，让镜像留在目标机。",
-    "target_build_node_archive_required": "该版本只有 Hub 归档，请在目标机重新构建后再部署。",
-    "target_build_runner_mismatch": "该版本由另一台 Runner 构建，请选择当前目标机构建的版本。",
-}
+def _check_hub_file(artifact, root: str | None) -> DeploymentCheck:
+    size = f"{artifact.archive_bytes / 1024**2:.2f} MiB"
+    try:
+        if not root:
+            raise ArtifactContentError("artifact_storage_unavailable")
+        with ArtifactStore(root) as store:
+            content = store.query(artifact.storage_id, expected_platform=artifact.platform)
+        if build_artifact_record(artifact.role, content) != artifact:
+            raise ArtifactContentError("artifact_receipt_mismatch")
+    except ArtifactContentError as error:
+        reason = {
+            "artifact_not_found": "未找到归档，请核对原构建的存储盘和归档目录",
+            "artifact_storage_unavailable": "归档目录不可用，请核对挂载和访问权限",
+            "artifact_receipt_mismatch": "归档、存储记录与发布版本不一致",
+            "artifact_platform_mismatch": "归档平台与发布记录不一致",
+        }.get(error.code, "无法验证归档，请核对文件完整性和目录权限")
+        return DeploymentCheck(
+            kind="archive",
+            role=artifact.role,
+            passed=False,
+            code=error.code,
+            detail=f"{reason}。制品摘要 {artifact.archive_digest}，计划大小为 {size}。",
+        )
+    return DeploymentCheck(
+        kind="archive",
+        role=artifact.role,
+        passed=True,
+        code="deployment_archive_verified",
+        detail=f"{size}，归档 SHA-256 和镜像信息与发布记录一致。",
+    )
 
 
 def inspect_delivery(
@@ -63,6 +104,8 @@ def inspect_delivery(
     *,
     connection=None,
     installation_id: str | None = None,
+    artifact_routes: tuple[ArtifactDeliveryRoute, ...] = (),
+    target_platform: str | None = None,
 ) -> tuple[DeploymentCheck, ...]:
     port = os.environ.get("CLOUDHELM_REMOTE_PORT")
     path = os.environ.get("CLOUDHELM_REMOTE_CA_FILE")
@@ -78,23 +121,82 @@ def inspect_delivery(
         detail="本实例的 HTTPS 证书和远端通道响应正常。" if online else
             "无法验证本实例的 HTTPS 通道。请检查远端通道服务、端口和 CA 证书。",
     )]
-    registry_by_role = {item.role: item for item in registry_sources}
-    if len(registry_by_role) < len(manifest.artifacts):
-        try:
-            if connection is not None:
-                check_target_archive(manifest, connection=connection, installation_id=installation_id)
-            elif target_build_required() and manifest.node_runner_id is None:
-                raise TaskBoundaryError("target_build_node_archive_required")
-        except TaskBoundaryError as error:
-            detail = _TARGET_BUILD_ERRORS.get(error.code, "目标机构建配置与当前发布版本不匹配。")
-            return (*checks, DeploymentCheck(kind="archive", passed=False, code=error.code, detail=detail))
 
+    registry_by_role = {item.role: item for item in registry_sources}
+    routes_by_role = {item.role: item for item in artifact_routes}
     root = os.environ.get("CLOUDHELM_REMOTE_ARTIFACT_ROOT")
+    platform = target_platform or manifest.definition.platform
     archive_checks: list[DeploymentCheck] = []
+
+    unverified_registry_roles: set[str] = set()
+    if connection is not None and registry_sources:
+        ok_reg, missing_refs = verify_registry_artifacts_registered(
+            connection, manifest.project_id, registry_sources, artifacts=manifest.artifacts,
+        )
+        if not ok_reg:
+            unverified_registry_roles = {item.split(":", 1)[0] for item in missing_refs}
+
+    resolved_by_role: dict[str, ArtifactDeliveryRoute] = {}
+    missing_by_role = {}
+    if connection is not None and installation_id is not None:
+        archive_artifacts = tuple(item for item in manifest.artifacts if item.role not in registry_by_role)
+        if archive_artifacts:
+            with ExitStack() as stack:
+                hub_store = None
+                if root:
+                    try:
+                        hub_store = stack.enter_context(ArtifactStore(root))
+                    except ArtifactContentError:
+                        hub_store = None
+                if artifact_routes:
+                    ok_planned, planned_reason = check_planned_artifact_routes(
+                        connection,
+                        manifest.project_id,
+                        artifact_routes,
+                        installation_id=installation_id,
+                        target_platform=platform,
+                        expected_artifacts=archive_artifacts,
+                        hub_store=hub_store,
+                    )
+                    if not ok_planned:
+                        code = planned_reason or "artifact_route_replan_required"
+                        detail = _ARTIFACT_ROUTE_ERRORS.get(code, "计划选定的制品副本已不可用，请重新生成计划。")
+                        archive_checks.append(DeploymentCheck(
+                            kind="archive",
+                            passed=False,
+                            code=code,
+                            detail=detail,
+                        ))
+                    else:
+                        resolved_by_role = dict(routes_by_role)
+                else:
+                    resolution = resolve_artifact_delivery_routes(
+                        connection,
+                        manifest.project_id,
+                        archive_artifacts,
+                        installation_id=installation_id,
+                        target_platform=platform,
+                        hub_store=hub_store,
+                    )
+                    resolved_by_role = resolution.routes_by_role()
+                    missing_by_role = resolution.missing_by_role()
+
     for artifact in manifest.artifacts:
         size = f"{artifact.archive_bytes / 1024**2:.2f} MiB"
         if artifact.role in registry_by_role:
             source = registry_by_role[artifact.role]
+            if artifact.role in unverified_registry_roles:
+                archive_checks.append(DeploymentCheck(
+                    kind="archive",
+                    role=artifact.role,
+                    passed=False,
+                    code="registry_artifact_unverified",
+                    detail=(
+                        f"服务 {artifact.role} 的镜像仓库来源 {source.reference} 尚未按摘要拉回并完成内容校验，"
+                        "不能直接部署。"
+                    ),
+                ))
+                continue
             auth_note = (
                 f"使用项目凭据 {source.credential_id}"
                 if source.credential_id
@@ -108,51 +210,45 @@ def inspect_delivery(
                 detail=(
                     f"计划从镜像仓库 {source.registry_host} 拉取 {source.reference}（{source.platform}），{auth_note}。"
                     f"镜像大小上限为 {source.max_bytes} 字节。"
-                    "审批时不访问外部仓库，目标节点获批后按清单摘要下载并核对。"
                 ),
             ))
             continue
-        if manifest.node_runner_id is not None:
-            archive_checks.append(DeploymentCheck(
-                kind="archive",
-                role=artifact.role,
-                passed=True,
-                code="deployment_node_archive_registered",
-                detail=(
-                    f"Runner {manifest.node_runner_id} 已将制品写入归档库 {manifest.archive_store_id}"
-                    f"（{artifact.archive_bytes} 字节，{size}），"
-                    "发布时已通过正式验收。审批时不读取节点文件，获批后由目标节点在准备制品时复核。"
-                ),
-            ))
-            continue
-        try:
-            if not root:
-                raise ArtifactContentError("artifact_storage_unavailable")
-            with ArtifactStore(root) as store:
-                content = store.query(artifact.storage_id)
-            if build_artifact_record(artifact.role, content) != artifact:
-                raise ArtifactContentError("artifact_receipt_mismatch")
-        except ArtifactContentError as error:
-            reason = {
-                "artifact_not_found": "未找到归档，请核对原构建的存储盘和归档目录",
-                "artifact_storage_unavailable": "归档目录不可用，请核对挂载和访问权限",
-                "artifact_receipt_mismatch": "归档、存储记录与发布版本不一致",
-            }.get(error.code, "无法验证归档，请核对文件完整性和目录权限")
+
+        if artifact.role in missing_by_role:
+            missing = missing_by_role[artifact.role]
+            reason_text = _ARTIFACT_ROUTE_ERRORS.get(missing.reason, "无法读取该服务的制品副本。")
             archive_checks.append(DeploymentCheck(
                 kind="archive",
                 role=artifact.role,
                 passed=False,
-                code=error.code,
-                detail=f"{reason}。计划大小为 {size}。",
+                code=missing.reason,
+                detail=f"服务 {missing.role}（制品 {missing.archive_digest}）：{reason_text}",
             ))
-        else:
-            archive_checks.append(DeploymentCheck(
-                kind="archive",
-                role=artifact.role,
-                passed=True,
-                code="deployment_archive_verified",
-                detail=f"{size}，归档 SHA-256 和镜像信息与发布记录一致。",
-            ))
+            continue
+
+        route = resolved_by_role.get(artifact.role) or routes_by_role.get(artifact.role)
+        if route is not None:
+            if route.mode == "node_local":
+                archive_checks.append(DeploymentCheck(
+                    kind="archive",
+                    role=artifact.role,
+                    passed=True,
+                    code="deployment_node_archive_registered",
+                    detail=(
+                        f"将从同机只读归档库 {route.archive_store_id}（Runner {route.runner_id}）读取制品"
+                        f"（{artifact.archive_bytes} 字节，{size}），获批后由目标节点复核摘要。"
+                    ),
+                ))
+            else:
+                archive_checks.append(_check_hub_file(artifact, root))
+            continue
+
+        if connection is not None and installation_id is not None and archive_checks and any(
+            not item.passed for item in archive_checks
+        ):
+            continue
+
+        archive_checks.append(_check_hub_file(artifact, root))
 
     if len(archive_checks) > _MAX_INDIVIDUAL_ARCHIVE_CHECKS:
         failed = [item for item in archive_checks if not item.passed]
@@ -279,13 +375,35 @@ def _current_checks(context, plan):
             else "当前版本无需密钥、外部配置文件或镜像仓库凭据。",
         )
     try:
-        registry_roles = {item.role for item in plan.registry_sources}
-        if len(registry_roles) < len(release_obj.artifacts):
-            check_target_archive(
-                release_obj,
-                connection=context.uow.connection,
-                installation_id=plan.binding.installation_id,
+        validity = check_release_validity(context.uow.connection, context.project_id, plan.release_id)
+        if not validity.valid:
+            code = validity.reasons[0] if validity.reasons else "release_invalid"
+            raise TaskBoundaryError(code, object_ids=validity.reasons)
+        if plan.registry_sources:
+            ok_reg, unverified = verify_registry_artifacts_registered(
+                context.uow.connection,
+                context.project_id,
+                plan.registry_sources,
+                artifacts=release_obj.artifacts,
             )
+            if not ok_reg:
+                raise TaskBoundaryError("registry_artifact_unverified", object_ids=unverified)
+        if "artifact_prepare" in plan.step_inputs:
+            registry_roles = {item.role for item in plan.registry_sources}
+            archive_artifacts = tuple(
+                item for item in release_obj.artifacts if item.role not in registry_roles
+            )
+            if archive_artifacts:
+                ok_routes, reason = check_planned_artifact_routes(
+                    context.uow.connection,
+                    context.project_id,
+                    plan.artifact_routes,
+                    installation_id=plan.binding.installation_id,
+                    target_platform=plan.platform,
+                    expected_artifacts=archive_artifacts,
+                )
+                if not ok_routes:
+                    raise TaskBoundaryError(reason or "artifact_route_replan_required")
         check_plan_inputs(context, plan, row, target, observed, now)
     except ComposeParseError:
         yield DeploymentCheck(
@@ -296,7 +414,7 @@ def _current_checks(context, plan):
         )
     except TaskBoundaryError as error:
         detail = {
-            **_TARGET_BUILD_ERRORS,
+            **_ARTIFACT_ROUTE_ERRORS,
             "deployment_plan_expired": "计划已过期，请重新生成计划。",
             "deployment_policy_changed": "审批权限或策略已变更，请重新生成计划。",
             "deployment_registry_credential_invalid": "计划引用的镜像仓库凭据已吊销或与仓库地址不匹配，请更换凭据后重新生成计划。",
@@ -307,7 +425,24 @@ def _current_checks(context, plan):
             "deployment_entry_port_conflict": f"目标机的入口端口 {', '.join(error.object_ids)} 已被其他进程占用，请释放端口后重新检查。",
             "environment_execution_pending": "此环境已有进行中的操作，请先核对原操作。",
             "replan_required": "环境与计划起点不一致，请重新生成计划。",
+            "release_invalid": "发布版本已失效，请重新验证并发布后再部署。",
+            "release_revoked": "该发布版本已被撤销，不能继续部署。",
+            "release_validation_revoked": "该发布版本关联的发布验证已被撤销，请重新验证并发布。",
+            "release_validation_not_succeeded": "该发布版本关联的发布验证未通过，不能继续部署。",
+            "source_acceptance_revoked": "该发布版本关联的源码独立验收已被撤销，请重新验收并发布。",
+            "human_test_revoked": "该发布版本关联的人工测试结论已被撤销，请重新完成人工测试并发布。",
+            "verification_not_applicable": "该发布版本关联的集成验收证据已失效，请重新验收并发布。",
         }.get(error.code, "请复核发布版本、验收记录、环境配置和部署步骤。")
+        if error.object_ids and (
+            error.code in {
+                "registry_artifact_unverified",
+                "artifact_not_registered",
+                "artifact_location_corrupted",
+                "artifact_location_unavailable",
+            }
+            or error.code.startswith(("release_", "source_acceptance_", "human_test_", "verification_"))
+        ):
+            detail = f"{detail}（原因：{', '.join(error.object_ids)}）"
         yield DeploymentCheck(kind="plan", passed=False, code=error.code, detail=detail)
     else:
         restart_note = "（已授权重启数据库并轮换密钥）" if plan.allow_database_restart else ""
@@ -315,7 +450,7 @@ def _current_checks(context, plan):
             kind="plan",
             passed=True,
             code="deployment_plan_current",
-            detail=f"发布版本、验收记录、环境起点、解析后的配置和部署步骤一致，计划仍在有效期内{restart_note}。",
+            detail=f"发布版本、验收记录、环境起点、解析后的配置、制品副本路径和部署步骤一致，计划仍在有效期内{restart_note}。",
         )
 
 

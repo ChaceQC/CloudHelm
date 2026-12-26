@@ -14,8 +14,12 @@ from modules.workspaces.operations import (
 from modules.workspaces.receipts import WorkspaceOperationRegistration, read_workspace_registration
 from packages.contracts.common.primitives import Contract
 from packages.contracts.common.references import UtcTimestamp
-from packages.contracts.workspaces.git import WorkspaceReadSpec
-from packages.contracts.workspaces.records import PhysicalCandidateRecord, WorkspaceRecord
+from packages.contracts.workspaces.git import CandidateSnapshot, WorkspaceReadSpec
+from packages.contracts.workspaces.records import (
+    PhysicalCandidateRecord,
+    WorkspaceRecord,
+    workspace_metadata_digest,
+)
 from packages.contracts.workspaces.requests import WorkspaceCommandResult, WorkspaceView
 
 
@@ -97,3 +101,45 @@ def read_physical_candidate_in_uow(uow, actor, workspace_id, candidate_id):
         created_by_command_id=row["created_by_command_id"], authorization_decision_id=row["authorization_decision_id"],
         created_at=row["created_at"],
     )
+
+
+def read_task_candidate_snapshot(connection, task, candidate_id: str, *, allow_integration: bool = False) -> CandidateSnapshot:
+    """按任务读取并核验工作区候选快照；需要时可回退查询当前集成候选。"""
+    from modules.collaboration.errors import TaskBoundaryError
+    from modules.workspaces.tables import workspace_candidates
+
+    row = connection.execute(select(workspace_candidates).where(
+        workspace_candidates.c.candidate_id == candidate_id,
+        workspace_candidates.c.project_id == task["project_id"],
+        workspace_candidates.c.task_id == task["task_id"],
+    )).mappings().one_or_none()
+    if row is None:
+        if allow_integration:
+            from modules.integration.merge_builds import integration_candidate
+
+            try:
+                return integration_candidate(connection, task, candidate_id)
+            except TaskBoundaryError as error:
+                if error.code == "integration_candidate_not_found":
+                    raise WorkspaceError("build_candidate_not_found") from None
+                raise
+        raise WorkspaceError("build_candidate_not_found")
+    try:
+        snapshot = CandidateSnapshot.model_validate(row["snapshot_json"])
+        if (
+            snapshot.candidate_id != candidate_id
+            or workspace_metadata_digest(snapshot) != row["snapshot_digest"]
+            or snapshot.candidate_kind != "workspace_candidate"
+            or snapshot.source_revision_id != row["source_revision_id"]
+            or any(getattr(snapshot.binding, key) != row[key] for key in (
+                "workspace_id", "project_id", "task_id", "work_item_id", "owner_user_id", "source_id",
+                "source_revision", "source_revision_id", "workspace_revision", "write_generation",
+            ))
+            or any(getattr(snapshot, key) != row[key] for key in (
+                "candidate_commit", "parent_commit", "freeze_operation_id", "storage_id",
+            ))
+        ):
+            raise ValueError
+        return snapshot
+    except ValueError:
+        raise WorkspaceError("build_candidate_invalid") from None

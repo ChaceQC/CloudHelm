@@ -126,7 +126,11 @@ class WorkfileStore:
                     raise WorkspaceFileError("workspace_materialization_conflict")
                 return receipt
             source = self._git.resolve_source(binding.project_id, binding.source_id, binding.source_revision)
-            with self._git.open_commit(source, binding.base_commit) as (tree, read_file):
+            if self._git.has_revision_ref(source, binding.source_revision_id, binding.base_commit):
+                opened = self._git.open_revision(source, binding.source_revision_id, binding.base_commit)
+            else:
+                opened = self._git.open_commit(source, binding.base_commit)
+            with opened as (tree, read_file):
                 return self._publish(
                     root, binding, operation_id, storage_id, tree, read_file,
                     materialize_symlinks=with_symlinks,

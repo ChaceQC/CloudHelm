@@ -19,8 +19,10 @@ from modules.delivery.compose import (
     ComposeParseError,
     _StrictLoader,
     _text_digest,
+    extract_env_var_refs,
     is_secret_env_name,
     is_valid_env_interpolation,
+    normalize_native_compose_slots,
 )
 from modules.delivery.compose_delivery import DELIVERY_SUGGESTIONS, compile_runtime_spec
 from packages.contracts.projects.descriptor import ProjectDescriptor
@@ -30,7 +32,12 @@ from packages.contracts.releases.compose import (
     ComposeCompileResult,
     ComposeDiagnostic,
     ComposeValidationReport,
+    ConfigHint,
+    ConfigManifestChange,
+    ConfigManifestDiff,
     PARSER_REVISION,
+    ServiceConfigRequirement,
+    build_arg_requirements_from_targets,
 )
 
 
@@ -58,11 +65,47 @@ _SUGGESTIONS: dict[str, tuple[str, str]] = {
     **DELIVERY_SUGGESTIONS,
     "unsupported_compose_feature": (
         "该 Compose 字段超出 CloudHelm 支持的安全范围，不能进入构建或部署计划。",
-        "请移除特权、宿主直通或外部文件字段；配置文件请改用内联只读 configs 或 x-cloudhelm.config_files，环境变量请改用 x-cloudhelm.parameters/secret_refs。",
+        "请移除特权、宿主设备直通或宿主机网络模式字段；配置文件可使用 configs 或 x-cloudhelm.config_files，机密文件可使用 secrets 或 x-cloudhelm.secret_refs。",
     ),
     "unknown_compose_field": (
         "包含未纳入支持范围的 Compose 字段。",
         "请检查字段名和位置；x-cloudhelm 槽位请使用 services 列表，不再使用单数 service。",
+    ),
+    "duplicate_environment_target": (
+        "同一服务的同一环境变量被多个参数或密钥来源同时占用。",
+        "请为该服务的每个环境变量只保留一个明确来源，或将不同来源映射到不同的环境变量名。",
+    ),
+    "duplicate_secret_slot": (
+        "存在重名的密钥槽位声明。",
+        "请合并或重命名重复的密钥槽位，避免在 secrets 与 x-cloudhelm.secret_refs 中重复声明同名槽。",
+    ),
+    "duplicate_config_file_slot": (
+        "存在重名的配置文件槽位声明。",
+        "请合并或重命名重复的配置文件槽位。",
+    ),
+    "parameter_default_conflict": (
+        "同一个未声明变量在不同位置写了不一致的默认值。",
+        "请在 x-cloudhelm.parameters 中统一声明该参数，或在各处使用一致的默认值。",
+    ),
+    "undeclared_secret_reference": (
+        "服务引用的 secrets 未在顶层 secrets 中声明。",
+        "请在 Compose 顶层 secrets 中先声明该名称，再在对应服务的 secrets 列表中引用。",
+    ),
+    "config_source_conflict": (
+        "同一顶层 configs 项同时声明了内联 content 与外部 file/external。",
+        "请只保留 content（内联静态文本）或 file/external（托管配置文件）中的一种。",
+    ),
+    "env_file_path_invalid": (
+        "env_file 路径无效或指向仓库外部。",
+        "请填写仓库内相对路径（例如 .env 或 config/.env.example），不能使用绝对路径或 ..。",
+    ),
+    "readonly_secret_mode_required": (
+        "机密文件的挂载权限只能是 0400 或 0440。",
+        "请将机密文件 mode 调整为 '0400' 或 '0440'，禁止对所有用户开放读取。",
+    ),
+    "readonly_config_mode_required": (
+        "只读配置文件的挂载权限只能是 0400、0440 或 0444。",
+        "请将配置文件 mode 调整为只读权限（例如 '0444'）。",
     ),
     "digest_pinned_image_required": (
         "正式发布规格中的镜像必须固定 @sha256 摘要。",
@@ -127,6 +170,8 @@ _SUGGESTIONS: dict[str, tuple[str, str]] = {
 }
 
 _SOURCE_DENIED_FIELDS = DENIED_FIELDS - {"build"}
+_SOURCE_ROOT_FIELDS = ROOT_FIELDS | {"secrets"}
+_SOURCE_SERVICE_FIELDS = SERVICE_FIELDS | {"env_file", "secrets"}
 _PINNED_IMAGE = re.compile(r"^.+@sha256:[0-9a-f]{64}$")
 _DOMAIN_COMPONENT = r"(?:[A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9-]*[A-Za-z0-9])"
 _REGISTRY = rf"(?:{_DOMAIN_COMPONENT}(?:\.{_DOMAIN_COMPONENT})+(?::[0-9]{{1,5}})?|{_DOMAIN_COMPONENT}:[0-9]{{1,5}}|localhost)"
@@ -196,21 +241,64 @@ def _parse_build_spec(service_name: str, raw_build: Any, diagnostics: list[Compo
             return None
         target = raw_target
     raw_args = raw_build.get("args", {})
-    if not isinstance(raw_args, dict) or len(raw_args) > 32:
+    args: dict[str, str] = {}
+    if isinstance(raw_args, dict):
+        if len(raw_args) > 32:
+            diagnostics.append(_diagnostic(f"{path}.args", "build_args_invalid"))
+            return None
+        entries: list[tuple[Any, Any, str]] = [
+            (key, value, f"{path}.args.{key}") for key, value in raw_args.items()
+        ]
+    elif isinstance(raw_args, list):
+        if len(raw_args) > 32:
+            diagnostics.append(_diagnostic(f"{path}.args", "build_args_invalid"))
+            return None
+        entries = []
+        for idx, item in enumerate(raw_args):
+            item_path = f"{path}.args[{idx}]"
+            if not isinstance(item, str) or not item:
+                diagnostics.append(_diagnostic(item_path, "build_args_invalid"))
+                continue
+            if "=" in item:
+                key, value = item.split("=", 1)
+                entries.append((key, value, item_path))
+            else:
+                entries.append((item, None, item_path))
+    else:
         diagnostics.append(_diagnostic(f"{path}.args", "build_args_invalid"))
         return None
-    args: dict[str, str] = {}
-    for key, value in raw_args.items():
+
+    for key, value, item_path in entries:
         if not isinstance(key, str) or not ENV_NAME.fullmatch(key):
-            diagnostics.append(_diagnostic(f"{path}.args.{key}", "invalid_environment_name"))
+            diagnostics.append(_diagnostic(item_path, "invalid_environment_name"))
             continue
         if is_secret_env_name(key):
             diagnostics.append(_diagnostic(
-                f"{path}.args.{key}", "secret_value_must_be_reference", detail="构建参数不能传递敏感凭据",
+                item_path, "secret_value_must_be_reference", detail="构建参数不能传递敏感凭据",
             ))
             continue
-        if not isinstance(value, str) or INTERPOLATION.search(value):
-            diagnostics.append(_diagnostic(f"{path}.args.{key}", "interpolation_unsupported"))
+        if key in args:
+            diagnostics.append(_diagnostic(item_path, "duplicate_environment_name"))
+            continue
+        if value is None:
+            args[key] = f"${{{key}}}"
+            continue
+        if type(value) is bool:
+            args[key] = "true" if value else "false"
+            continue
+        if isinstance(value, (int, float)):
+            args[key] = str(value)
+            continue
+        if not isinstance(value, str):
+            diagnostics.append(_diagnostic(item_path, "string_values_required"))
+            continue
+        if not is_valid_env_interpolation(value):
+            diagnostics.append(_diagnostic(item_path, "interpolation_unsupported"))
+            continue
+        if any(is_secret_env_name(var_name) for var_name, _ in extract_env_var_refs(value)):
+            diagnostics.append(_diagnostic(
+                item_path, "secret_value_must_be_reference", detail="构建参数不能引用敏感凭据",
+            ))
             continue
         args[key] = value
     return ComposeBuildSpec(service=service_name, context=context, dockerfile=dockerfile, target=target, args=args)
@@ -220,6 +308,9 @@ def _normalize_short_volume(
     item: Any, known_volumes: set[str], service_path: str, diagnostics: list[ComposeDiagnostic],
 ) -> Any:
     if not isinstance(item, str):
+        return item
+    if INTERPOLATION.search(item):
+        diagnostics.append(_diagnostic(service_path, "interpolation_unsupported"))
         return item
     parts = item.split(":")
     if len(parts) not in {2, 3}:
@@ -283,22 +374,90 @@ def _check_service_env_diagnostics(service_name: str, env: Any, diagnostics: lis
                     ))
 
 
+def _match_template_for_env_file(
+    env_file_path: str,
+    template_hints: tuple[ConfigHint, ...],
+) -> ConfigHint | None:
+    """为 env_file 匹配对应的示例模板文件，绝不读取真实 .env。"""
+    by_path = {hint.path: hint for hint in template_hints}
+    if env_file_path in by_path:
+        return by_path[env_file_path]
+    parent = PurePosixPath(env_file_path).parent
+    prefix = "" if str(parent) == "." else f"{parent}/"
+    for suffix in (".env.example", ".env.sample", ".env.template", ".env.schema"):
+        candidate = f"{prefix}{suffix}"
+        if candidate in by_path:
+            return by_path[candidate]
+    return None
+
+
+def _build_config_hints(
+    env_files_by_path: Mapping[str, list[str]],
+    template_hints: tuple[ConfigHint, ...],
+) -> tuple[ConfigHint, ...]:
+    hints: list[ConfigHint] = []
+    used_templates: set[str] = set()
+    for rel_path, svc_list in env_files_by_path.items():
+        matched = _match_template_for_env_file(rel_path, template_hints)
+        services_tuple = tuple(svc_list)
+        joined_services = "、".join(services_tuple)
+        if matched is not None:
+            used_templates.add(matched.path)
+            if matched.path == rel_path:
+                message = f"服务 {joined_services} 引用了示例环境文件 {rel_path}，已提取其中声明的键名供配置参考，上线时不会加载本地文件。"
+            else:
+                message = (
+                    f"服务 {joined_services} 引用了 env_file「{rel_path}」，已从同目录示例文件 {matched.path} 提取候选键名；"
+                    "平台不会读取真实 .env，请按环境单独配置参数或密钥。"
+                )
+            hints.append(
+                ConfigHint(
+                    source="env_file",
+                    path=rel_path,
+                    services=services_tuple,
+                    keys=matched.keys,
+                    line_numbers=dict(matched.line_numbers),
+                    message=message,
+                )
+            )
+        else:
+            hints.append(
+                ConfigHint(
+                    source="env_file",
+                    path=rel_path,
+                    services=services_tuple,
+                    keys=(),
+                    line_numbers={},
+                    message=(
+                        f"服务 {joined_services} 引用了 env_file「{rel_path}」。平台不会读取本地 .env 文件，"
+                        "请在 Compose 或目标环境配置中声明并填写所需参数或密钥。"
+                    ),
+                )
+            )
+    for hint in template_hints:
+        if hint.path not in used_templates:
+            hints.append(hint)
+    return tuple(hints)
+
+
 def _prepare_compiled_document(
     document: dict[str, Any],
     *,
     allow_build: bool,
     built_images: Mapping[str, str] | None,
     default_network: str,
-) -> tuple[dict[str, Any], list[ComposeBuildSpec], list[str], list[ComposeDiagnostic]]:
+    template_hints: tuple[ConfigHint, ...] = (),
+) -> tuple[dict[str, Any], list[ComposeBuildSpec], list[str], list[ComposeDiagnostic], tuple[ConfigHint, ...]]:
     compiled = copy.deepcopy(document)
     build_targets: list[ComposeBuildSpec] = []
     changes: list[str] = []
     diagnostics: list[ComposeDiagnostic] = []
+    env_files_by_path: dict[str, list[str]] = {}
 
     for key in list(compiled):
         if key in _SOURCE_DENIED_FIELDS or (key == "build" and not allow_build):
             diagnostics.append(_diagnostic(f"$.{key}", "unsupported_compose_feature"))
-        elif key not in ROOT_FIELDS:
+        elif key not in _SOURCE_ROOT_FIELDS:
             diagnostics.append(_diagnostic(f"$.{key}", "unknown_compose_field"))
 
     if not compiled.get("name"):
@@ -308,7 +467,7 @@ def _prepare_compiled_document(
     services = compiled.get("services")
     if not isinstance(services, dict) or not services:
         diagnostics.append(_diagnostic("$.services", "service_count_out_of_bounds"))
-        return compiled, build_targets, changes, diagnostics
+        return compiled, build_targets, changes, diagnostics, _build_config_hints(env_files_by_path, template_hints)
 
     volumes = compiled.get("volumes")
     known_volumes = set(volumes) if isinstance(volumes, dict) else set()
@@ -318,14 +477,14 @@ def _prepare_compiled_document(
         compiled["networks"] = networks
     if not isinstance(networks, dict):
         diagnostics.append(_diagnostic("$.networks", "object_required"))
-        return compiled, build_targets, changes, diagnostics
+        return compiled, build_targets, changes, diagnostics, _build_config_hints(env_files_by_path, template_hints)
 
     need_default_network = False
     for service_name, raw_service in list(services.items()):
         if not isinstance(raw_service, dict):
             diagnostics.append(_diagnostic(f"$.services.{service_name}", "object_required"))
             continue
-        allowed_fields = SERVICE_FIELDS | ({"build"} if allow_build else set())
+        allowed_fields = _SOURCE_SERVICE_FIELDS | ({"build"} if allow_build else set())
         for key in list(raw_service):
             if key in (_SOURCE_DENIED_FIELDS if allow_build else DENIED_FIELDS):
                 diagnostics.append(_diagnostic(f"$.services.{service_name}.{key}", "unsupported_compose_feature"))
@@ -389,11 +548,18 @@ def _prepare_compiled_document(
 
         _check_service_env_diagnostics(service_name, raw_service.get("environment"), diagnostics)
 
+    try:
+        env_files_by_path, native_changes = normalize_native_compose_slots(compiled)
+        changes.extend(native_changes)
+    except ComposeParseError as error:
+        diagnostics.append(_diagnostic(error.path, error.code, detail=error.detail))
+
     if need_default_network and default_network not in networks:
         networks[default_network] = {"driver": "bridge", "egress": "restricted", "internal": True}
         changes.append(f"已补齐顶层内部网络 {default_network}（egress: restricted）。")
 
-    return compiled, build_targets, changes, diagnostics
+    hints = _build_config_hints(env_files_by_path, template_hints)
+    return compiled, build_targets, changes, diagnostics, hints
 
 
 def validate_compose_source(
@@ -403,29 +569,43 @@ def validate_compose_source(
     default_network: str = "application",
     document_out: dict[str, Any] | None = None,
     descriptor: ProjectDescriptor | None = None,
+    template_hints: tuple[ConfigHint, ...] = (),
 ) -> ComposeValidationReport:
-    """校验 Compose。可在进程内检查原声明，原文档不会写入返回报告。"""
+    """校验 Compose 并返回编译后的运行规格、逐服务配置清单、构建参数与配置提示。"""
     source_digest = _text_digest(source_text) if isinstance(source_text, str) else _text_digest("")
     document, diagnostics = _load_raw_document(source_text)
     if document is None:
         return ComposeValidationReport(
-            valid=False, contract=COMPOSE_CONTRACT, parser_revision=PARSER_REVISION,
-            source_digest=source_digest, diagnostics=tuple(diagnostics),
+            valid=False,
+            contract=COMPOSE_CONTRACT,
+            parser_revision=PARSER_REVISION,
+            source_digest=source_digest,
+            config_hints=template_hints,
+            diagnostics=tuple(diagnostics),
         )
     if document_out is not None:
         document_out.update(document)
-    compiled, build_targets, _, prep_diags = _prepare_compiled_document(
-        document, allow_build=allow_build, built_images=None, default_network=default_network,
+    compiled, build_targets, _, prep_diags, config_hints = _prepare_compiled_document(
+        document,
+        allow_build=allow_build,
+        built_images=None,
+        default_network=default_network,
+        template_hints=template_hints,
     )
     diagnostics.extend(prep_diags)
     contract = COMPOSE_CONTRACT
     parser_revision = PARSER_REVISION
+    spec = None
     runtime_inputs = ()
+    build_args = build_arg_requirements_from_targets(tuple(build_targets))
+    config_manifest = build_args
     if not diagnostics:
         try:
             spec = compile_runtime_spec(compiled, build_targets, descriptor)
             contract, parser_revision = spec.contract, spec.parser_revision
             runtime_inputs = spec.runtime_inputs()
+            build_args = spec.build_arg_requirements()
+            config_manifest = spec.config_manifest()
         except ComposeParseError as error:
             diagnostics.append(_diagnostic(error.path, error.code, detail=error.detail))
     return ComposeValidationReport(
@@ -435,6 +615,10 @@ def validate_compose_source(
         source_digest=source_digest,
         build_targets=tuple(build_targets),
         runtime_inputs=runtime_inputs,
+        config_manifest=config_manifest,
+        build_args=build_args,
+        config_hints=config_hints,
+        spec=spec,
         diagnostics=tuple(diagnostics),
     )
 
@@ -445,6 +629,7 @@ def compile_source_compose_to_release(
     *,
     default_network: str = "application",
     descriptor: ProjectDescriptor | None = None,
+    template_hints: tuple[ConfigHint, ...] = (),
 ) -> ComposeCompileResult:
     """将源 Compose（含可选 build 与第三方镜像）编译为不可变的 Release 规格。"""
     document, diagnostics = _load_raw_document(source_text)
@@ -454,8 +639,12 @@ def compile_source_compose_to_release(
     for service_name, image in built_images.items():
         if not isinstance(image, str) or not _PINNED_IMAGE.fullmatch(image):
             raise ComposeParseError(f"$.services.{service_name}.image", "digest_pinned_image_required")
-    compiled, build_targets, changes, prep_diags = _prepare_compiled_document(
-        document, allow_build=True, built_images=built_images, default_network=default_network,
+    compiled, build_targets, changes, prep_diags, config_hints = _prepare_compiled_document(
+        document,
+        allow_build=True,
+        built_images=built_images,
+        default_network=default_network,
+        template_hints=template_hints,
     )
     if prep_diags:
         first = prep_diags[0]
@@ -464,6 +653,120 @@ def compile_source_compose_to_release(
     return ComposeCompileResult(
         release=release,
         build_targets=tuple(build_targets),
+        config_manifest=release.config_manifest(),
+        build_args=release.build_arg_requirements(),
+        config_hints=config_hints,
         compiled_changes=tuple(changes),
         diagnostics=(),
+    )
+
+
+_DIFF_FIELDS = (
+    "scope",
+    "usage_stage",
+    "name",
+    "source_name",
+    "target",
+    "purpose",
+    "parameter_type",
+    "constraints",
+    "required",
+    "default_value",
+    "default_source",
+    "mode",
+)
+_FILE_SCOPES = frozenset({"runtime_secret_file", "runtime_config_file"})
+_ENV_SCOPES = frozenset({"build_arg", "runtime_parameter", "runtime_secret_env"})
+
+
+def _changed_fields(previous: ServiceConfigRequirement, current: ServiceConfigRequirement) -> tuple[str, ...]:
+    return tuple(
+        field for field in _DIFF_FIELDS
+        if getattr(previous, field) != getattr(current, field)
+    )
+
+
+def _pair_by_unique_key(
+    old_items: list[ServiceConfigRequirement],
+    new_items: list[ServiceConfigRequirement],
+    key_fn,
+) -> tuple[
+    list[tuple[ServiceConfigRequirement, ServiceConfigRequirement]],
+    list[ServiceConfigRequirement],
+    list[ServiceConfigRequirement],
+]:
+    old_buckets: dict[Any, list[ServiceConfigRequirement]] = {}
+    new_buckets: dict[Any, list[ServiceConfigRequirement]] = {}
+    for item in old_items:
+        key = key_fn(item)
+        if key is not None:
+            old_buckets.setdefault(key, []).append(item)
+    for item in new_items:
+        key = key_fn(item)
+        if key is not None:
+            new_buckets.setdefault(key, []).append(item)
+
+    paired: list[tuple[ServiceConfigRequirement, ServiceConfigRequirement]] = []
+    matched_old: set[int] = set()
+    matched_new: set[int] = set()
+    for key, old_group in old_buckets.items():
+        new_group = new_buckets.get(key)
+        if new_group is not None and len(old_group) == 1 and len(new_group) == 1:
+            paired.append((old_group[0], new_group[0]))
+            matched_old.add(id(old_group[0]))
+            matched_new.add(id(new_group[0]))
+    rem_old = [item for item in old_items if id(item) not in matched_old]
+    rem_new = [item for item in new_items if id(item) not in matched_new]
+    return paired, rem_old, rem_new
+
+
+def diff_config_manifests(
+    previous: tuple[ServiceConfigRequirement, ...],
+    current: tuple[ServiceConfigRequirement, ...],
+) -> ConfigManifestDiff:
+    """比较前后两份逐服务配置清单，识别新增、删除、修改及受影响的服务。"""
+    rem_old = list(previous)
+    rem_new = list(current)
+    all_pairs: list[tuple[ServiceConfigRequirement, ServiceConfigRequirement]] = []
+
+    match_stages = (
+        lambda item: (item.service, item.scope, item.name, item.source_name),
+        lambda item: (item.service, item.name) if item.scope in _ENV_SCOPES else None,
+        lambda item: (item.service, item.scope, item.source_name) if item.scope in _FILE_SCOPES else None,
+        lambda item: (item.service, item.target) if item.scope in _FILE_SCOPES and item.target else None,
+        lambda item: (item.service, item.scope, item.source_name) if item.scope in _ENV_SCOPES else None,
+    )
+    for key_fn in match_stages:
+        paired, rem_old, rem_new = _pair_by_unique_key(rem_old, rem_new, key_fn)
+        all_pairs.extend(paired)
+
+    changes: list[ConfigManifestChange] = []
+    for old_item, new_item in all_pairs:
+        fields = _changed_fields(old_item, new_item)
+        if fields:
+            changes.append(
+                ConfigManifestChange(
+                    service=new_item.service,
+                    scope=new_item.scope,
+                    name=new_item.name,
+                    source_name=new_item.source_name,
+                    changed_fields=fields,
+                    previous=old_item,
+                    current=new_item,
+                )
+            )
+
+    added = tuple(sorted(rem_new, key=lambda item: (item.service, item.scope, item.name, item.source_name)))
+    removed = tuple(sorted(rem_old, key=lambda item: (item.service, item.scope, item.name, item.source_name)))
+    changed = tuple(sorted(changes, key=lambda item: (item.service, item.scope, item.name, item.source_name)))
+    affected = tuple(sorted(
+        {item.service for item in added}
+        | {item.service for item in removed}
+        | {item.service for item in changed}
+    ))
+    return ConfigManifestDiff(
+        added=added,
+        removed=removed,
+        changed=changed,
+        affected_services=affected,
     )

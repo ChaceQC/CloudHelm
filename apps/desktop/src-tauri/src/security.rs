@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "hub-api-r32";
+pub const API_SCHEMA: &str = "hub-api-r33";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -68,7 +68,7 @@ pub(crate) fn is_safe_service_key(service: &str) -> bool {
         && service.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
 }
 
-fn decode_route_parts(route: &str) -> Option<Vec<String>> {
+pub(crate) fn decode_route_parts(route: &str) -> Option<Vec<String>> {
     if route.len() > 4096 || route.contains(['?', '#', '\\']) { return None; }
     let decoded: Result<Vec<_>, _> = route.split('/').map(|part|
         percent_encoding::percent_decode_str(part).decode_utf8().map(|v| v.into_owned())).collect();
@@ -214,6 +214,111 @@ fn project_operations_query_allowed(query: &str) -> bool {
     true
 }
 
+fn source_revisions_query_allowed(query: &str) -> bool {
+    if query.is_empty() || query.len() > 256 || query.contains(['?', '#', '\\']) { return false; }
+    let mut seen_repo = false;
+    for pair in query.split('&') {
+        let Some((key, raw_value)) = pair.split_once('=') else { return false; };
+        match key {
+            "repository_id" if !seen_repo => {
+                let Ok(value) = percent_encoding::percent_decode_str(raw_value).decode_utf8() else { return false; };
+                if !is_safe_segment(&value) { return false; }
+                seen_repo = true;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn builds_query_allowed(query: &str) -> bool {
+    if query.is_empty() || query.len() > 512 || query.contains(['?', '#', '\\']) { return false; }
+    let (mut seen_rev, mut seen_task, mut seen_limit) = (false, false, false);
+    for pair in query.split('&') {
+        let Some((key, raw_value)) = pair.split_once('=') else { return false; };
+        match key {
+            "source_revision_id" if !seen_rev => {
+                let Ok(value) = percent_encoding::percent_decode_str(raw_value).decode_utf8() else { return false; };
+                if !is_safe_segment(&value) { return false; }
+                seen_rev = true;
+            }
+            "task_id" if !seen_task => {
+                let Ok(value) = percent_encoding::percent_decode_str(raw_value).decode_utf8() else { return false; };
+                if !is_safe_segment(&value) { return false; }
+                seen_task = true;
+            }
+            "limit" if !seen_limit => {
+                if raw_value.is_empty() || !raw_value.bytes().all(|b| b.is_ascii_digit()) { return false; }
+                let Ok(limit) = raw_value.parse::<u16>() else { return false; };
+                if !(1..=100).contains(&limit) { return false; }
+                seen_limit = true;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn validation_list_query_allowed(query: &str) -> bool {
+    if query.is_empty() || query.len() > 512 || query.contains(['?', '#', '\\']) { return false; }
+    let (mut seen_rev, mut seen_build, mut seen_task, mut seen_limit) = (false, false, false, false);
+    for pair in query.split('&') {
+        let Some((key, raw_value)) = pair.split_once('=') else { return false; };
+        match key {
+            "source_revision_id" if !seen_rev => {
+                let Ok(value) = percent_encoding::percent_decode_str(raw_value).decode_utf8() else { return false; };
+                if !is_safe_segment(&value) { return false; }
+                seen_rev = true;
+            }
+            "build_operation_id" if !seen_build => {
+                let Ok(value) = percent_encoding::percent_decode_str(raw_value).decode_utf8() else { return false; };
+                if !is_safe_segment(&value) { return false; }
+                seen_build = true;
+            }
+            "task_id" if !seen_task => {
+                let Ok(value) = percent_encoding::percent_decode_str(raw_value).decode_utf8() else { return false; };
+                if !is_safe_segment(&value) { return false; }
+                seen_task = true;
+            }
+            "limit" if !seen_limit => {
+                if raw_value.is_empty() || !raw_value.bytes().all(|b| b.is_ascii_digit()) { return false; }
+                let Ok(limit) = raw_value.parse::<u16>() else { return false; };
+                if !(1..=128).contains(&limit) { return false; }
+                seen_limit = true;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn config_preview_query_allowed(query: &str) -> bool {
+    if query.is_empty() || query.len() > 512 || query.contains(['?', '#', '\\']) { return false; }
+    let (mut seen_release, mut seen_delivery, mut seen_config) = (false, false, false);
+    for pair in query.split('&') {
+        let Some((key, raw_value)) = pair.split_once('=') else { return false; };
+        match key {
+            "release_id" if !seen_release => {
+                let Ok(value) = percent_encoding::percent_decode_str(raw_value).decode_utf8() else { return false; };
+                if !is_safe_segment(&value) { return false; }
+                seen_release = true;
+            }
+            "delivery_id" if !seen_delivery => {
+                let Ok(value) = percent_encoding::percent_decode_str(raw_value).decode_utf8() else { return false; };
+                if !is_safe_segment(&value) { return false; }
+                seen_delivery = true;
+            }
+            "config_revision_id" if !seen_config => {
+                let Ok(value) = percent_encoding::percent_decode_str(raw_value).decode_utf8() else { return false; };
+                if !is_safe_segment(&value) { return false; }
+                seen_config = true;
+            }
+            _ => return false,
+        }
+    }
+    seen_release
+}
+
 fn paged_get_route_allowed(route: &str) -> bool {
     let Some((path, query)) = route.split_once('?') else { return false; };
     if route.len() > 768 { return false; }
@@ -227,6 +332,14 @@ fn paged_get_route_allowed(route: &str) -> bool {
             route.len() <= 512 && project_operations_query_allowed(query)
         }
         ["", "api", "projects", _, "merge-queue"] => merge_queue_query_allowed(query),
+        ["", "api", "projects", _, "source-revisions"] => source_revisions_query_allowed(query),
+        ["", "api", "projects", _, "builds"] => builds_query_allowed(query),
+        ["", "api", "projects", _, "release-validations" | "source-acceptances"] => {
+            validation_list_query_allowed(query)
+        }
+        ["", "api", "projects", _, "environments", _, "config-preview"] => {
+            config_preview_query_allowed(query)
+        }
         ["", "api", "projects", _, "environments", _, "services", service, "logs"] => {
             is_safe_service_key(service) && service_logs_query_allowed(query)
         }
@@ -348,7 +461,7 @@ pub fn is_readonly_post(method: &str, route: &str) -> bool {
     matches!(
         (method, parts.as_slice()),
         ("POST", ["", "api", "projects", _, "deployment-plans", _, "preflight"])
-            | ("POST", ["", "api", "projects", _, "source-imports", _, "deployment-requirements"])
+            | ("POST", ["", "api", "projects", _, "source-revisions", _, "deployment-requirements"])
             | ("POST", ["", "api", "workspaces", _, "editor"])
             | ("POST", ["", "api", "projects", _, "environments", _, "notification-channels", _, "test"])
     )
@@ -366,7 +479,8 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("GET", ["", "api", "projects", _]) => true,
         ("GET", ["", "api", "projects", _, kind]) => matches!(*kind,
             "snapshot" | "inbox" | "automation-settings" | "merge-queue" | "github-actions" | "model-configs"
-            | "role-bindings" | "source-imports" | "git-source-pushes" | "git-push-config"
+            | "role-bindings" | "repositories" | "source-revisions" | "builds"
+            | "source-acceptances" | "release-validations"
             | "git-credentials" | "registry-credentials" | "targets" | "releases" | "environments"
             | "deployment-plans" | "deployment-analyses" | "verification-environments" | "emergency-maintenance"
             | "incidents" | "operations"),
@@ -376,19 +490,24 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             "agent-summary" | "rework" | "human-tests" | "human-test-options"
             | "completion-report" | "verifications" | "merge-queue" | "resource-reservations"),
         ("GET", ["", "api", "tasks", _, kind, _]) => matches!(*kind,
-            "agent-runs" | "agent-diff" | "builds" | "verifications" | "candidates" | "checks"),
+            "agent-runs" | "agent-diff" | "verifications" | "candidates" | "checks"),
         ("GET", ["", "api", "tasks", _, "verifications", _, "markdown"]) => true,
         ("GET", ["", "api", kind, _]) => matches!(*kind,
             "human-tests" | "preview-environments" | "merge-queue" | "workspaces" | "development-environments"),
         ("GET", ["", "api", "preview-environments", _, "access-request"]) => true,
         ("PATCH", ["", "api", "projects", _]) => true,
         ("GET", ["", "api", "projects", _, kind, _]) => matches!(*kind,
-            "deployment-plans" | "deployment-operations" | "releases" | "environments" | "environment-configurations" | "source-imports"
+            "deployment-plans" | "deployment-operations" | "releases" | "environments" | "environment-configurations"
+            | "repositories" | "source-revisions" | "builds" | "source-acceptances"
             | "incidents" | "deployment-analyses" | "operations" | "deliveries" | "release-validations"),
+        ("GET", ["", "api", "projects", _, "repositories", _, "operations", _]) => true,
+        ("GET", ["", "api", "projects", _, "repositories", _, "pushes" | "push-config"]) => true,
+        ("GET", ["", "api", "projects", _, "releases", _, "validity"]) => true,
         ("GET" | "POST", ["", "api", "projects", _, "environments", _, "preauthorization"]) => true,
         ("GET", ["", "api", "projects", _, "deployment-plans", _, "readiness"]
             | ["", "api", "projects", _, "environments", _,
-               "probes" | "notification-policy" | "notification-channels" | "secrets" | "config-files" | "backups" | "restores"]
+               "config-preview" | "probes" | "notification-policy" | "notification-channels"
+               | "secrets" | "config-files" | "backups" | "restores"]
             | ["", "api", "projects", _, "targets", _, "tunnel"]) => true,
         ("GET", ["", "api", "projects", _, "environments", _, "services", service, "logs"]) =>
             is_safe_service_key(service),
@@ -405,12 +524,15 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("POST", ["", "api", "projects"] | ["", "api", "model-configs"] | ["", "api", "model-configs", "default"]) => true,
         ("POST", ["", "api", "model-configs", _, "delete"]) => true,
         ("POST", ["", "api", "projects", _, kind]) => matches!(*kind,
-            "tasks" | "reference-tasks" | "project-tasks" | "deployment-analyses" | "automation-settings" | "releases" | "environments"
-            | "model-configs" | "role-bindings" | "source-imports" | "git-source-imports" | "git-source-fetches"
-            | "git-source-pushes" | "git-push-config" | "verification-environments" | "release-validations"),
+            "tasks" | "reference-tasks" | "project-tasks" | "deployment-analyses" | "automation-settings"
+            | "releases" | "environments" | "model-configs" | "role-bindings"
+            | "repositories" | "builds" | "source-acceptances" | "release-validations" | "deliveries"
+            | "verification-environments"),
         ("POST", ["", "api", "projects", _, "role-bindings", "revoke"]) => true,
+        ("POST", ["", "api", "projects", _, "repositories", _, "fetches" | "pushes" | "push-config"]) => true,
+        ("POST", ["", "api", "projects", _, "source-revisions", _, "deployment-requirements"]) => true,
+        ("POST", ["", "api", "projects", _, "source-acceptances" | "release-validations" | "releases", _, "revoke"]) => true,
         ("POST", ["", "api", "projects", _, "deployment-analyses", _, "adoptions" | "cancel"]) => true,
-        ("POST", ["", "api", "projects", _, "source-imports", _, "deployment-requirements"]) => true,
         ("POST", ["", "api", "projects", _, "github-actions", "link" | "dispatch"]
             | ["", "api", "projects", _, "github-actions", _, "refresh"]) => true,
         ("POST", ["", "api", "projects", _, "model-configs", "default"]) => true,
@@ -420,7 +542,7 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             | "work-plan" | "agent-runs" | "review-runs" | "verification-runs"
             | "human-tests" | "candidate-previews" | "development-previews"
             | "merge-queue" | "verification-selection"
-            | "candidates" | "builds" | "final-verifications"),
+            | "candidates" | "final-verifications"),
         ("POST", ["", "api", "tasks", _, "agent-runs", _, "cancel"]) => true,
         ("POST", ["", "api", "tasks", _, "agent-sessions", _, "delete"]) => true,
         ("POST", ["", "api", "tasks", _, "rework", "receive" | "resolve"]) => true,
@@ -470,12 +592,16 @@ mod tests {
 
     #[test]
     fn deployment_requirements_only_allow_readonly_post() {
-        let route = "/api/projects/p1/source-imports/s1/deployment-requirements";
+        let route = "/api/projects/p1/source-revisions/srev-1/deployment-requirements";
         assert!(route_allowed("POST", route));
         assert!(is_readonly_post("POST", route));
         assert!(!route_allowed("GET", route));
         assert!(!route_allowed("POST", &format!("{route}/apply")));
-        assert!(!is_readonly_post("POST", "/api/projects/p1/source-imports"));
+        assert!(!is_readonly_post("POST", "/api/projects/p1/repositories"));
+        // 旧路径已废弃，必须拒绝。
+        let legacy = "/api/projects/p1/source-imports/s1/deployment-requirements";
+        assert!(!route_allowed("POST", legacy));
+        assert!(!is_readonly_post("POST", legacy));
     }
 
     #[test]
@@ -554,9 +680,39 @@ mod tests {
             ("GET", "/api/projects/p1/role-bindings"),
             ("POST", "/api/projects/p1/role-bindings"),
             ("POST", "/api/projects/p1/role-bindings/revoke"),
-            ("GET", "/api/projects/p1/source-imports"),
-            ("POST", "/api/projects/p1/source-imports"),
-            ("POST", "/api/projects/p1/git-source-imports"),
+            ("GET", "/api/projects/p1/repositories"),
+            ("POST", "/api/projects/p1/repositories"),
+            ("GET", "/api/projects/p1/repositories/repo-1"),
+            ("POST", "/api/projects/p1/repositories/repo-1/fetches"),
+            ("GET", "/api/projects/p1/repositories/repo-1/operations/op-1"),
+            ("GET", "/api/projects/p1/repositories/repo-1/pushes"),
+            ("POST", "/api/projects/p1/repositories/repo-1/pushes"),
+            ("GET", "/api/projects/p1/repositories/repo-1/push-config"),
+            ("POST", "/api/projects/p1/repositories/repo-1/push-config"),
+            ("GET", "/api/projects/p1/source-revisions"),
+            ("GET", "/api/projects/p1/source-revisions?repository_id=repo-1"),
+            ("GET", "/api/projects/p1/source-revisions/srev-1"),
+            ("POST", "/api/projects/p1/source-revisions/srev-1/deployment-requirements"),
+            ("GET", "/api/projects/p1/builds"),
+            ("GET", "/api/projects/p1/builds?source_revision_id=srev-1&limit=20"),
+            ("GET", "/api/projects/p1/builds?task_id=t1"),
+            ("POST", "/api/projects/p1/builds"),
+            ("GET", "/api/projects/p1/builds/build-op-1"),
+            ("GET", "/api/projects/p1/source-acceptances"),
+            ("POST", "/api/projects/p1/source-acceptances"),
+            ("GET", "/api/projects/p1/source-acceptances/acc-1"),
+            ("POST", "/api/projects/p1/source-acceptances/acc-1/revoke"),
+            ("GET", "/api/projects/p1/release-validations"),
+            ("POST", "/api/projects/p1/release-validations"),
+            ("GET", "/api/projects/p1/release-validations/val-1"),
+            ("POST", "/api/projects/p1/release-validations/val-1/revoke"),
+            ("GET", "/api/projects/p1/releases/rel-1"),
+            ("GET", "/api/projects/p1/releases/rel-1/validity"),
+            ("POST", "/api/projects/p1/releases/rel-1/revoke"),
+            ("POST", "/api/projects/p1/deliveries"),
+            ("GET", "/api/projects/p1/environments/b1/config-preview"),
+            ("GET", "/api/projects/p1/environments/b1/config-preview?release_id=rel-1"),
+            ("GET", "/api/projects/p1/environments/b1/config-preview?release_id=rel-1&delivery_id=del-1&config_revision_id=cfg-1"),
             ("GET", "/api/projects/p1/targets"),
             ("GET", "/api/projects/p1/releases"),
             ("GET", "/api/projects/p1/environments"),
@@ -685,7 +841,33 @@ mod tests {
         assert!(!is_readonly_post("POST", "/api/projects/p1/environments/b1/prepare-deployment"));
         assert!(!route_allowed("GET", "/api/projects/p1/environments/b1/prepare-deployment"));
         assert!(!route_allowed("POST", "/api/projects/p1/inbox"));
+        assert!(!route_allowed("POST", "/api/projects/p1/source-imports"));
+        assert!(!route_allowed("GET", "/api/projects/p1/source-imports"));
+        assert!(!route_allowed("GET", "/api/projects/p1/source-imports/op-1"));
+        assert!(!route_allowed("POST", "/api/projects/p1/git-source-imports"));
+        assert!(!route_allowed("POST", "/api/projects/p1/git-source-fetches"));
+        assert!(!route_allowed("GET", "/api/projects/p1/git-source-pushes"));
+        assert!(!route_allowed("POST", "/api/projects/p1/git-source-pushes"));
+        assert!(!route_allowed("GET", "/api/projects/p1/git-push-config"));
+        assert!(!route_allowed("POST", "/api/projects/p1/git-push-config"));
+        assert!(!route_allowed("POST", "/api/tasks/t1/builds"));
+        assert!(!route_allowed("GET", "/api/tasks/t1/builds/b1"));
+        assert!(!route_allowed("GET", "/api/projects/p1/environments/b1/config-preview?delivery_id=d1"));
+        assert!(!route_allowed("GET", "/api/projects/p1/environments/b1/config-preview?release_id=.."));
+        assert!(!route_allowed("POST", "/api/projects/p1/environments/b1/config-preview"));
+        assert!(!route_allowed("GET", "/api/projects/p1/builds?limit=0"));
+        assert!(!route_allowed("GET", "/api/projects/p1/builds?limit=101"));
+        assert!(!route_allowed("GET", "/api/projects/p1/source-revisions?foo=bar"));
         assert!(!route_allowed("POST", "/api/projects/p1/deliveries/d1"));
+        assert!(!is_readonly_post("POST", "/api/projects/p1/deliveries"));
+        assert!(!is_readonly_post("POST", "/api/projects/p1/builds"));
+        assert!(!is_readonly_post("POST", "/api/projects/p1/releases/rel-1/revoke"));
+        assert!(!is_readonly_post("POST", "/api/projects/p1/release-validations/val-1/revoke"));
+        assert!(!is_readonly_post("POST", "/api/projects/p1/source-acceptances/acc-1/revoke"));
+        assert!(!is_secret_route("POST", "/api/projects/p1/repositories"));
+        assert!(!is_secret_route("POST", "/api/projects/p1/repositories/repo-1/fetches"));
+        assert!(!is_secret_route("POST", "/api/projects/p1/repositories/repo-1/pushes"));
+        assert!(!is_secret_route("POST", "/api/projects/p1/repositories/repo-1/push-config"));
         assert!(!is_readonly_post("POST", "/api/projects/p1/environments/b1/preauthorization"));
         assert!(!route_allowed("POST", "/api/projects/p1/environments/b1/notification-policy/webhook"));
         assert!(!route_allowed("POST", "/api/projects/p1/environments/b1/drift/restore"));
@@ -769,11 +951,12 @@ mod tests {
             assert!(!route_allowed("GET", invalid_mq), "expected rejected: {invalid_mq}");
         }
 
-        let git_fetch = "/api/projects/p1/git-source-fetches";
-        assert!(route_allowed("POST", git_fetch));
-        assert!(!route_allowed("GET", git_fetch));
-        assert!(!is_readonly_post("POST", git_fetch));
-        assert!(!is_secret_route("POST", git_fetch));
+        let repo_fetch = "/api/projects/p1/repositories/repo-1/fetches";
+        assert!(route_allowed("POST", repo_fetch));
+        assert!(!route_allowed("GET", repo_fetch));
+        assert!(!is_readonly_post("POST", repo_fetch));
+        assert!(!is_secret_route("POST", repo_fetch));
+        assert!(!route_allowed("POST", "/api/projects/p1/git-source-fetches"));
 
         let creds = "/api/projects/p1/git-credentials";
         let revoke = "/api/projects/p1/git-credentials/cred-1/revoke";

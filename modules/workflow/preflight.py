@@ -13,7 +13,7 @@ from modules.workflow.version import (
 EXTERNAL_PROBE_WORKFLOW = "operations.external_probe.v1"
 NOTIFICATIONS_WORKFLOW = "operations.notifications.v1"
 MODEL_PROBE_WORKFLOW = "agent_runtime.model_probe.v1"
-PUSH_RECONCILIATION_WORKFLOW = "projects.reconcile_push.v1"
+PUSH_RECONCILIATION_WORKFLOW = "repositories.reconcile_push.v1"
 MODEL_PROBE_QUEUE = "model_probe"
 UNBOUND_EPHEMERAL_WORKFLOWS = {
     MODEL_PROBE_WORKFLOW: MODEL_PROBE_QUEUE,

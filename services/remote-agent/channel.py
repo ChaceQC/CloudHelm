@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import SecretStr, ValidationError
 
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.deployments.cancellation import RemoteStopQuery
 from packages.contracts.maintenance.backups import RemoteBackupResult, RemoteRestoreResult
 from packages.contracts.maintenance.emergency import EmergencyDecision, EmergencyDecisionQuery

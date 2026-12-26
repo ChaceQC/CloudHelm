@@ -2,8 +2,9 @@
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import PurePosixPath
+from typing import Any
 
 import yaml
 from pydantic import ValidationError
@@ -17,6 +18,7 @@ from packages.contracts.projects.descriptor import (
     MAX_DESCRIPTOR_BYTES,
     ProjectDescriptor,
 )
+from packages.contracts.releases.compose import ConfigHint
 from packages.contracts.workspaces.git import GitFile
 
 
@@ -24,6 +26,9 @@ _COMPOSE = re.compile(r"(?:docker-)?compose(?:[._-].+)?\.ya?ml")
 _SERVICE_KEY = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 _IMAGE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}$")
 _EXPOSE_LINE = re.compile(r"(?im)^\s*EXPOSE\s+([^\r\n#]+)")
+_ENV_TEMPLATE_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+ENV_TEMPLATE_FILENAMES = frozenset({".env.example", ".env.sample", ".env.template", ".env.schema"})
+_REMOVED_SERVICE_FIELDS = frozenset({"environment", "secrets", "config_files"})
 _DEPENDENCIES = {
     "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb",
     "pyproject.toml", "uv.lock", "poetry.lock", "pdm.lock", "pipfile", "pipfile.lock", "setup.py", "setup.cfg",
@@ -110,12 +115,19 @@ def _read_descriptor(
         issues.append(_issue("descriptor_invalid_json", f"JSON 语法错误，位置在第 {error.lineno} 行第 {error.colno} 列。"))
     except ValidationError as error:
         for item in error.errors(include_input=False, include_context=False, include_url=False):
-            field = ".".join(str(part) for part in item["loc"]) or "$"
-            reason = (
-                _field_value_error(field)
-                if item["type"] == "value_error"
-                else _FIELD_ERRORS.get(item["type"], "字段格式不符合项目描述的要求。")
-            )
+            loc = item["loc"]
+            field = ".".join(str(part) for part in loc) or "$"
+            if (
+                item["type"] == "extra_forbidden"
+                and len(loc) == 3
+                and loc[0] == "services"
+                and loc[2] in _REMOVED_SERVICE_FIELDS
+            ):
+                reason = "服务级环境变量、密钥和配置文件请统一在 Compose 中声明，项目描述不再接受该字段。"
+            elif item["type"] == "value_error":
+                reason = _field_value_error(field)
+            else:
+                reason = _FIELD_ERRORS.get(item["type"], "字段格式不符合项目描述的要求。")
             issues.append(_issue("descriptor_invalid_field", reason, safe_context_text(field)[:128]))
     except (RecursionError, ValueError):
         issues.append(_issue("descriptor_invalid_json", "JSON 嵌套过深或数值过大，请简化项目描述。"))
@@ -125,6 +137,139 @@ def _read_descriptor(
 def restricted_path(path: str) -> bool:
     # 源码文件名可以通过检查，但报告还会单独列出它的目录。
     return secret_context_path(path) or secret_context_path(path.rpartition("/")[0]) or safe_context_text(path) != path
+
+
+def is_env_template_path(path: str) -> bool:
+    """只匹配明确白名单内的示例环境文件，绝不读取真实 .env。"""
+    if not isinstance(path, str) or not path or restricted_path(path):
+        return False
+    return PurePosixPath(path).name.casefold() in ENV_TEMPLATE_FILENAMES
+
+
+def _scan_quoted_closing(value: str, quote: str) -> bool:
+    """判断以 quote 开头的字符串片段是否在当前行闭合（忽略反斜杠转义的双引号）。"""
+    escaped = False
+    for index, ch in enumerate(value):
+        if quote == '"' and ch == "\\" and not escaped:
+            escaped = True
+            continue
+        if ch == quote and not escaped:
+            rest = value[index + 1:].strip()
+            return not rest or rest.startswith("#")
+        escaped = False
+    return False
+
+
+def parse_env_template_text(path: str, text: str) -> tuple[ConfigHint, tuple[DeploymentIssue, ...]]:
+    """纯文本解析 .env.example / .env.sample，只提取键名和行号，绝不保留或输出任何值。"""
+    keys: list[str] = []
+    line_numbers: dict[str, int] = {}
+    issues: list[DeploymentIssue] = []
+    open_quote: tuple[str, int, str] | None = None
+
+    def record_key(key: str, lineno: int) -> None:
+        if key not in line_numbers:
+            keys.append(key)
+            line_numbers[key] = lineno
+
+    for lineno, raw_line in enumerate(text.splitlines(), start=1):
+        if open_quote is not None:
+            quote, start_line, pending_key = open_quote
+            if _scan_quoted_closing(raw_line, quote):
+                record_key(pending_key, start_line)
+                open_quote = None
+            continue
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        body = stripped[7:].lstrip() if stripped.startswith("export ") else stripped
+        opened: str | None = None
+        if "=" in body:
+            raw_key, _, raw_val = body.partition("=")
+            key = raw_key.strip()
+            val = raw_val.lstrip()
+            if val and val[0] in {"'", '"'}:
+                quote = val[0]
+                if not _scan_quoted_closing(val[1:], quote):
+                    opened = quote
+        else:
+            key = body.split("#", 1)[0].strip()
+        if not _ENV_TEMPLATE_KEY.fullmatch(key):
+            issues.append(DeploymentIssue(
+                source="project",
+                path=path,
+                field=f"line:{lineno}",
+                code="env_template_invalid_key",
+                message=f"示例环境文件第 {lineno} 行变量名格式不合法。",
+            ))
+            continue
+        if opened is not None:
+            open_quote = (opened, lineno, key)
+            continue
+        record_key(key, lineno)
+
+    if open_quote is not None:
+        _, start_line, _ = open_quote
+        issues.append(DeploymentIssue(
+            source="project",
+            path=path,
+            field=f"line:{start_line}",
+            code="env_template_unclosed_quote",
+            message=f"示例环境文件第 {start_line} 行存在未闭合引号。",
+        ))
+
+    message = (
+        f"从示例文件 {path} 发现 {len(keys)} 个候选环境变量键名（不含值），可作为配置声明参考。"
+        if keys
+        else f"示例文件 {path} 中未发现可用的环境变量键名。"
+    )
+    hint = ConfigHint(
+        source="env_template",
+        path=path,
+        services=(),
+        keys=tuple(keys),
+        line_numbers=line_numbers,
+        message=message,
+    )
+    return hint, tuple(issues)
+
+
+def extract_env_template_hints(
+    files: Mapping[str, Any],
+    read_file: Callable[[GitFile], bytes] | None = None,
+) -> tuple[tuple[ConfigHint, ...], tuple[DeploymentIssue, ...]]:
+    """从仓库或内存文件集合中读取示例环境文件键名，跳过真实 .env 文件。"""
+    hints: list[ConfigHint] = []
+    issues: list[DeploymentIssue] = []
+    for path in sorted(files):
+        if not is_env_template_path(path):
+            continue
+        entry = files[path]
+        text: str | None = None
+        if isinstance(entry, str):
+            if len(entry.encode("utf-8")) <= 65536 and "\x00" not in entry:
+                text = entry
+        elif isinstance(entry, bytes):
+            if len(entry) <= 65536 and b"\x00" not in entry:
+                try:
+                    text = entry.decode("utf-8")
+                except UnicodeDecodeError:
+                    issues.append(DeploymentIssue(
+                        source="project",
+                        path=path,
+                        field="$",
+                        code="env_template_encoding",
+                        message="请将示例环境文件保存为 UTF-8 编码。",
+                    ))
+                    continue
+        elif isinstance(entry, GitFile) and read_file is not None:
+            text = _read_text_limited(path, entry, read_file, 65536)
+        if text is None or "\x00" in text:
+            continue
+        hint, file_issues = parse_env_template_text(path, text)
+        hints.append(hint)
+        issues.extend(file_issues)
+    return tuple(hints), tuple(issues)
 
 
 def _normalize_rel_path(raw: str, base: PurePosixPath = PurePosixPath(".")) -> str | None:

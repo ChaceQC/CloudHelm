@@ -10,7 +10,7 @@ import { DiffViewer } from "./DiffViewer";
 import { EnvironmentProbes } from "./EnvironmentProbes";
 import { IconActivity, IconCheck, IconPackage, IconRefresh, IconSearch } from "./Icons";
 import { ConfigurationDetailView, EnvironmentDetailView, ReleaseDetailView } from "./ObjectDetailViews";
-import { Callout, EmptyState, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, TimeText } from "./Primitives";
+import { Callout, EmptyState, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 
 export function EventsDrawerBody({
   hub,
@@ -229,15 +229,31 @@ export function ReleasesDrawerBody({
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {items.map(rel => {
             const seqLabel = rel.sequence_number != null ? `#${rel.sequence_number}` : "";
-            const heading = rel.task_title
-              ? `${seqLabel ? `${seqLabel} ` : ""}${rel.task_title}`
-              : `${seqLabel ? `${seqLabel} ` : ""}${shortenId(rel.object_id, 12, 6)}`;
+            const shortCommit = typeof rel.value.source_commit === "string" ? rel.value.source_commit.slice(0, 8) : "";
+            const taskId = typeof rel.value.task_id === "string" ? rel.value.task_id : "";
+            const srcRev = rel.source_revision_id ?? (typeof rel.value.source_revision_id === "string" ? rel.value.source_revision_id : "");
+            const sourceKind = rel.source_kind ?? rel.value.source_kind ?? (taskId ? "task_merge" : "source_revision");
+            const baseTitle = rel.task_title
+              || (!taskId
+                ? `源码提交 ${shortCommit || (srcRev ? shortenId(srcRev, 10) : shortenId(rel.object_id, 12, 6))}`
+                : shortenId(rel.object_id, 12, 6));
+            const heading = `${seqLabel ? `${seqLabel} ` : ""}${baseTitle}`;
             return (
               <div className="ch-card-subtle" key={rel.object_id} style={{ gap: 6 }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <strong style={{ fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {heading}
-                  </strong>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flexWrap: "wrap" }}>
+                    <strong style={{ fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {heading}
+                    </strong>
+                    <span className="ch-code-tag">
+                      {sourceKind === "source_revision" ? "源码提交" : "开发任务"}
+                    </span>
+                    {rel.revoked_at ? (
+                      <StatusBadge value="revoked" label="已撤销" />
+                    ) : rel.valid === false ? (
+                      <StatusBadge value="invalid" label="已失效" />
+                    ) : null}
+                  </div>
                   <button
                     type="button"
                     className="ch-btn ch-btn-sm"
@@ -253,12 +269,13 @@ export function ReleasesDrawerBody({
                 )}
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12 }}>
                   <IdChip value={rel.object_id} />
-                  {typeof rel.value.source_commit === "string" && (
-                    <span className="ch-code-inline">{rel.value.source_commit.slice(0, 8)}</span>
+                  {shortCommit && (
+                    <span className="ch-code-inline">{shortCommit}</span>
                   )}
+                  {srcRev && <IdChip value={srcRev} label="源码" />}
                   {rel.created_at && <TimeText value={rel.created_at} />}
-                  {typeof rel.value.task_id === "string" && (
-                    <IdChip value={rel.value.task_id} label="任务" onClick={() => { nav.openTask(rel.value.task_id); onClose(); }} />
+                  {taskId && (
+                    <IdChip value={taskId} label="任务" onClick={() => { nav.openTask(taskId); onClose(); }} />
                   )}
                 </div>
               </div>
@@ -297,6 +314,13 @@ export function ReleaseDrawerBody({
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <IdChip value={releaseId} label="版本" />
           {detail?.sequence_number != null && <span className="ch-code-tag">#{detail.sequence_number}</span>}
+          {detail?.revoked_at ? (
+            <StatusBadge value="revoked" label="已撤销" />
+          ) : detail?.valid === false ? (
+            <StatusBadge value="invalid" label="已失效" />
+          ) : detail ? (
+            <StatusBadge value="valid" label="有效" />
+          ) : null}
           {detail?.created_at && <TimeText value={detail.created_at} />}
         </div>
         <button

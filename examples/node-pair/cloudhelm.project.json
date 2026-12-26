@@ -14,10 +14,7 @@
         "kind": "http",
         "path": "/"
       },
-      "depends_on": ["api"],
-      "environment": {
-        "API_HOST": "api"
-      }
+      "depends_on": ["api"]
     },
     "api": {
       "build": {

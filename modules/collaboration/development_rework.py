@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import func, select
 
@@ -26,6 +26,9 @@ from packages.contracts.integration.composition import CompositionView
 from packages.contracts.integration.merge_queue import IntegrationAttempt, MergeQueueEntry
 from packages.contracts.integration.product_checks import ProductCheck
 from packages.contracts.integration.verification import VerificationReport
+from packages.contracts.projects.settings import CollaborationMode
+from packages.contracts.tasks.requests import TaskBudget
+from packages.contracts.workflow.commands import ProjectTaskResult
 
 AUTO_REWORK_QUEUED_CODE = "auto_rework_queued"
 
@@ -142,3 +145,70 @@ def trigger_auto_rework(
         if outcome.reason_code != AUTO_REWORK_QUEUED_CODE:
             return outcome
     return AutopilotOutcome("waiting_external", AUTO_REWORK_QUEUED_CODE)
+
+
+def accept_deployment_code_rework_in_uow(
+    uow: UnitOfWork,
+    actor,
+    *,
+    project_id: str,
+    command_id: str,
+    authorization,
+    source_id: str,
+    commit: str,
+    target_branch: str,
+    binding_id: str,
+    title: str,
+    goal: str,
+    budget: TaskBudget,
+    writable_globs: tuple[str, ...],
+    protected_globs: tuple[str, ...],
+    checks,
+    human_mode: Literal["required", "disabled"],
+    skip_allowed: bool,
+    collaboration_mode: CollaborationMode,
+    client=None,
+) -> ProjectTaskResult:
+    """在调用方事务内受理部署代码修复任务：登记提交起点、绑定任务输入、启动并记录交付关联。"""
+    from modules.collaboration.project_inputs import create_bound_task
+    from modules.operations.repair_source import register_task_commit
+    from modules.projects.deliveries import record_delivery
+
+    db = uow.connection
+    now = db.scalar(select(func.clock_timestamp()))
+    source_ref = register_task_commit(
+        db, project_id, source_id, commit, now, authorization.envelope,
+    )
+    project_rev = int(db.scalar(select(projects.c.revision).where(
+        projects.c.project_id == project_id,
+    )))
+    created = create_bound_task(
+        uow,
+        actor,
+        project_id,
+        project_rev,
+        command_id,
+        source_ref,
+        checks,
+        title=title,
+        goal=goal,
+        budget=budget,
+        paths=writable_globs,
+        protected_globs=protected_globs,
+        target_branch=target_branch,
+        human_test=human_mode,
+        skip_allowed=skip_allowed,
+        mode=collaboration_mode,
+        client=client,
+    )
+    record_delivery(
+        db,
+        project_id,
+        command_id,
+        created.task.task_id,
+        "deployment_rework",
+        source_ref,
+        target_branch,
+        binding_id=binding_id,
+    )
+    return created

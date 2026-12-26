@@ -8,7 +8,7 @@ from types import SimpleNamespace as Obj
 from unittest.mock import patch
 
 from modules.delivery.closeout_application import closeout_matches_results
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.deployments.permits import GrantAcceptance
 from packages.contracts.deployments.records import EnvironmentState
 from packages.contracts.execution.resources import ResourceVector

@@ -12,7 +12,7 @@ from database.uow import UnitOfWork
 from modules.collaboration.tables import tasks as tasks_table
 from modules.integration.git_merge import MergeGitStore
 from modules.integration.merge_tables import merge_queue
-from modules.projects.source_tables import project_git_sources
+from modules.repositories.tables import repositories
 from modules.workflow.tables import autopilot_jobs
 from modules.workspaces.git_objects import GitObjectStore
 from packages.contracts.workspaces.git import RegisteredGitSource
@@ -214,9 +214,9 @@ def _wait_until(predicate, *, timeout: float = 60.0, label: str = "condition", o
 
 def _target_branch_tip(git_root, engine, project_id: str) -> str:
     with UnitOfWork(engine) as uow:
-        row = uow.connection.execute(select(project_git_sources).where(
-            project_git_sources.c.project_id == project_id,
-        )).mappings().one()
+        row = uow.connection.execute(select(repositories).where(
+            repositories.c.project_id == project_id,
+        ).order_by(repositories.c.registered_at.desc(), repositories.c.repository_id.desc()).limit(1)).mappings().one()
         source = RegisteredGitSource.model_validate(row["source_json"])
     git = GitObjectStore(git_root)
     try:

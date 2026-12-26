@@ -6,8 +6,14 @@ from pathlib import PurePosixPath
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.writable_paths import project_writable_paths
-from modules.delivery.deployment_requirements import inspect_compose
-from modules.projects.deployment_inventory import _COMPOSE, _discover, restricted_path, suggest_project_descriptor
+from modules.delivery.deployment_requirements import inspect_compose_requirements
+from modules.projects.deployment_inventory import (
+    _COMPOSE,
+    _discover,
+    is_env_template_path,
+    restricted_path,
+    suggest_project_descriptor,
+)
 from packages.contracts.agent.deployment_agent import (
     DeploymentCheckSpec,
     DeploymentHandoff,
@@ -100,6 +106,7 @@ class DeploymentMaterials:
         self._prefix = "" if application_dir == "." else application_dir + "/"
         self._descriptor = self._prefix + DESCRIPTOR_FILENAME
         self._texts: dict[str, str] = {}
+        self._env_templates: dict[str, str] = {}
         self._redacted: set[str] = set()
         self._reads: list[dict] = []
         self.observed_refs: set[str] = set()
@@ -140,6 +147,15 @@ class DeploymentMaterials:
                 self._texts[path] = safe_deployment_text(text)
                 if self._texts[path] != text:
                     self._redacted.add(path)
+            for path, entry in sorted(self._files.items()):
+                if not is_env_template_path(path) or entry.size_bytes > 65536:
+                    continue
+                try:
+                    tpl_text = read_file(entry).decode("utf-8")
+                except (UnicodeDecodeError, OSError):
+                    continue
+                if "\0" not in tpl_text:
+                    self._env_templates[path] = tpl_text
             if self._descriptor not in self._files:
                 scoped_files = (
                     {path[len(self._prefix):]: entry for path, entry in self._files.items()}
@@ -213,12 +229,22 @@ class DeploymentMaterials:
             return {"path": query.path, "issues": diagnose_project_descriptor_bytes(raw)}
         if not _COMPOSE.fullmatch(PurePosixPath(query.path).name.casefold()):
             return {"status": "rejected", "code": "deployment_spec_path_invalid"}
-        services, issues = inspect_compose(
-            query.path, raw, set(self._files), descriptor=self._project,
+        result = inspect_compose_requirements(
+            raw,
+            path=query.path,
+            paths=set(self._files),
+            descriptor=self._project,
+            files=self._env_templates or None,
             application_dir=self.application_dir,
         )
-        return {"path": query.path, "services": [s.model_dump(mode="json") for s in services],
-                "issues": [i.model_dump(mode="json") for i in issues]}
+        return {
+            "path": query.path,
+            "services": [s.model_dump(mode="json") for s in result.services],
+            "issues": [i.model_dump(mode="json") for i in result.issues],
+            "config_manifest": [item.model_dump(mode="json") for item in result.config_manifest],
+            "build_args": [item.model_dump(mode="json") for item in result.build_args],
+            "config_hints": [item.model_dump(mode="json") for item in result.config_hints],
+        }
 
     def verify(self, handoff: DeploymentHandoff) -> VerifiedDeploymentHandoff:
         """只检查分析依据和建议文件，不给业务项目出具验收结果。"""

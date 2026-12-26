@@ -11,20 +11,20 @@
 - **迁移与数据库**：支持无数据库应用、线性 Alembic 迁移链及 `cloudhelm.project.json` 声明的自定义迁移命令，兼容容器内数据库与外部托管数据库。
 - **多环境与隔离**：每个服务记录归档 SHA-256、OCI manifest digest 与 config digest / image ID，部署强制仅用已验证本地归档（禁止在线 `pull` 或 `build`）。同一台目标机支持绑定多个逻辑环境，各自按 `namespace` 隔离网络、卷、回环端口与配额（共享同一[宿主机资源池](resources.md)）。
 
-使用[独立开发 Runner](independent-runner.md)在目标机直接构建时，Release 记录 `node_runner_id` 与 `archive_store_id`，Remote Agent 通过只读交接目录直接取归档；若原节点归档丢失，需先按[备份与恢复](backup.md)取回同摘要副本，或重新构建、验收并生成新的 Release。
+使用[独立开发 Runner](independent-runner.md)在目标机直接构建时，制品内容登记在 `artifact_contents`，具体存放位置单独记录在 `artifact_locations`。部署规划、审批与许可签发前按目标安装与平台实时解析可用副本（优先同机只读归档库，其次 Hub 副本）；若某个副本损坏，自动切换至其余有效副本，全部副本缺失时明确报出缺失的服务角色与摘要。
 
 ## 2. 发布前验证与创建 Release
 
-1. **发起发布前验证**：调用 `POST /api/projects/{project_id}/release-validations`（需 `project.manage`、`resource.read`、`fact.archive`），传 `build_operation_id`、`report_id`（无独立验收模式传 `null`）与 `expected_project_revision`。收到 `202` 后，用 `GET /api/projects/{project_id}/operations/{operation_id}` 查询进度，用 `GET /api/projects/{project_id}/release-validations/{subject_id}` 读取 `run.release_request`（有报告用 `report_id`，无报告用 `build_operation_id`）。
+1. **发起发布前验证**：调用 `POST /api/projects/{project_id}/release-validations`（需 `project.manage`、`resource.read`、`fact.archive`），传 `build_operation_id`、`source_kind`（`task_merge` 或 `source_revision`）、验收引用（任务合入传 `report_id`，直接源码提交传 `source_acceptance_id`，`none` 模式传 `null`）、`expected_project_revision` 与可选 `delivery_id`。收到 `202` 后，通过 `GET /api/projects/{project_id}/release-validations/{operation_id}` 查询验证记录与状态，可通过 `POST /api/projects/{project_id}/release-validations/{operation_id}/revoke` 撤销验证证据。
 2. **创建 Release**：带 `Idempotency-Key` 调用 `POST /api/projects/{project_id}/releases`（需 `project.manage`）：
 
 | 字段 | 说明与校验规则 |
 | --- | --- |
-| `build_operation_id` | 已合入目标分支且构建成功的 `BuildRun`，内容校验仍在有效期内 |
-| `variant_digest` | 由 `modules.delivery.release_recipe.variant_digest(record)` 计算，锁定构建定义与平台变体 |
-| `verification_refs` | 已登记且有效的验收证据与制品运行验证记录（后者 `check_ids` 含 `artifact_runtime`，`fact_digest` 匹配 `runtime_verification_digest`） |
-| `verification_configuration` | 制品运行验证使用的参数、密钥引用与配置文件引用 |
+| `validation_operation_id` | 已成功且未撤销的发布验证操作 ID；服务端重新核对底层构建、验收结论、人工测试结论与运行验证记录 |
+| `delivery_id` | 可选，关联所属交付记录；服务端按发布输入摘要去重，同一输入不会重复生成多版 Release |
 
+- Release 独立于开发任务（`task_id` 可为空），`ReleaseManifest`（`release-manifest-r2`）锁定 `source_revision_id`、构建变体、`config_manifest`、制品内容摘要与运行规格，不把制品存放位置锁死在清单内。
+- 可通过 `GET /api/projects/{project_id}/releases/{release_id}/validity` 查询有效性，或通过 `POST /api/projects/{project_id}/releases/{release_id}/revoke` 撤销版本；建计划、审批、现行审批核对与签发步骤许可前都会回查有效性。
 - 项目策略要求人工测试时，Hub 会核对对应人工结论已由测试人员提交。
 - 声明了线性 Alembic 迁移链的项目在构建时锁定全部迁移脚本路径、摘要、`revision` 与 `down_revision`；生成计划和审批时校验目标库已应用链是 Release 迁移链的前缀，执行时按实际版本增量升级。声明了自定义迁移命令的项目按 `cloudhelm.project.json` 的 `migrations` 配置执行并采集版本号。
 
@@ -34,7 +34,8 @@
 
 | 方法与路径 | 用途 |
 | --- | --- |
-| `GET /deliveries/{delivery_id}` | 查看一次需求的开发、发布验证、各环境部署进度与关联故障 |
+| `POST /deliveries`、`GET /deliveries/{delivery_id}` | 从已有 `source_revision_id` 或 `release_id` 发起交付，或查看交付的开发、发布验证、各环境部署进度与关联故障 |
+| `GET /environments/{binding_id}/config-preview` | 按 `release_id`（及可选 `delivery_id`）只读预览逐服务配置取值来源、缺项与可用凭据，离线可用且不写库 |
 | `GET/POST /environments/{binding_id}/preauthorization` | 查询、设置或撤销（传 `scope: null`）环境预授权 |
 | `POST /environments`、`GET /environments/{binding_id}` | 在已登记目标机新建逻辑环境，或查看绑定、命名空间、修订与最近上报 |
 | `POST /environments/{binding_id}/configurations`、`GET /environment-configurations/{config_id}` | 新建或查看环境配置修订（校验 `expected_config_revision`，不覆写旧修订） |
@@ -52,7 +53,7 @@
 
 ### 配置、密钥与配额要点
 
-- **首次部署核对参数**：`prepare-deployment` 在没有历史配置、请求值与默认值时可能沿用发布验证的普通参数，批准前请核对计划中的 `plan.value.normalized_spec.services`；如需修改可在请求 `parameters` 中填写并用新幂等键重新生成计划。
+- **首次部署不借验证参数**：发布验证使用的隔离样本留在验证记录中，不进入正式环境。首次部署缺少无默认值必填参数、密钥或配置文件时返回 `outcome=config_needed` 并落库持久化待办；用户通过配置预览补齐并保存采用后，自动按原交付与原 Release 继续准备部署。
 - **密钥托管隔离**：环境密钥由 Hub 使用 `CLOUDHELM_DELIVERY_SECRET_KEY_FILE` 加密保存（`scripts/cloudhelm.sh up` 自动生成 `0600` 文件）。Remote Agent 在部署步骤凭有效许可拉取计划绑定的密钥与配置文件，环境变量进入目标服务进程环境，机密与配置文件只读 bind 挂载。
 - **资源配额申报**：通过 `ResourceVector` 申报 `cpu_millicores`、`memory_mib`、`disk_bytes` 与 `pids`，不得超过宿主机与目标安装的剩余额度。首次部署省略 `resources` 时依次尝试环境历史配置与项目 `delivery_policy.default_resources`，均缺失时返回 `outcome=config_needed`、`missing_resources=true`。
 - **典型部署步骤**：按项目需要依次编排 `artifact_prepare` → `runtime_input_check` →（如有迁移）`database_migrate` → `service_update`（按依赖拓扑只替换变更服务）→ `health_verify`（支持多端口 HTTP/TCP 与零端口进程存活校验）。

@@ -15,7 +15,7 @@ from sqlalchemy.pool import NullPool
 from database.readiness import assert_schema_ready, require_maintenance_role
 from modules.artifacts.content_store import ArtifactStore
 from modules.artifacts.errors import ArtifactContentError
-from modules.projects.source_tables import project_git_sources
+from modules.repositories.tables import repositories
 from modules.sync.tables import event_log
 from modules.workflow.recovery import confirm_restored_hub, isolate_restored_hub
 from modules.workspaces.git_objects import GitObjectStore
@@ -29,7 +29,7 @@ class BackupError(RuntimeError):
 
 def _hub_evidence(connection, files: Path, baseline) -> dict:
     with closing(GitObjectStore(files / "git")) as git:
-        for source in connection.scalars(select(project_git_sources.c.source_json)):
+        for source in connection.scalars(select(repositories.c.source_json)):
             git.register_source(RegisteredGitSource.model_validate(source))
 
     evidence = {

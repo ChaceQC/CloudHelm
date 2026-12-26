@@ -10,10 +10,17 @@ from packages.contracts.deployments.closeout import DeploymentCloseout, RemoteCl
 from packages.contracts.deployments.permits import PlanStep
 from packages.contracts.deployments.readiness import DeploymentReadiness
 from packages.contracts.execution.resources import ResourceVector
+from packages.contracts.releases.artifacts import ArtifactDeliveryRoute
 from packages.contracts.releases.build_records import BuildArtifactRecord
 from packages.contracts.releases.build_requests import BuildDefinition, BuildPlatform
-from packages.contracts.releases.compose import ComposeDeploymentPlan, ComposeEnvironmentConfig, ComposeReleaseSpec
+from packages.contracts.releases.compose import (
+    ComposeDeploymentPlan,
+    ComposeEnvironmentConfig,
+    ComposeReleaseSpec,
+    ServiceConfigRequirement,
+)
 from packages.contracts.releases.registry import RegistryImageSource
+from packages.contracts.releases.validations import ReleaseSourceKind
 
 COMPOSE_ARCHIVE_VARIANT = "compose-archive-linux-amd64-r1"
 COMPOSE_ARCHIVE_VARIANTS: dict[BuildPlatform, str] = {
@@ -26,22 +33,28 @@ DatabaseRevisionId = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:@/-]{1,128}$")
 
 
 class ReleaseManifest(Contract):
-    schema_revision: Literal["release-manifest-r1"] = "release-manifest-r1"
+    schema_revision: Literal["release-manifest-r2"] = "release-manifest-r2"
     release_id: Identifier
     project_id: Identifier
-    task_id: Identifier
+    source_kind: ReleaseSourceKind = "task_merge"
+    repository_id: Identifier
+    source_revision_id: Identifier
+    task_id: Identifier | None = None
+    delivery_id: Identifier | None = None
     build_run_id: Identifier
     build_operation_id: Identifier
+    validation_operation_id: Identifier
     build_input_digest: Digest
     source_commit: str = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
-    input_set: InputSet
+    input_set: InputSet | None = None
     definition: BuildDefinition
+    build_args: dict[str, str] = Field(default_factory=dict, max_length=32)
     variant: ComposeArchiveVariant = COMPOSE_ARCHIVE_VARIANT
     variant_digest: Digest
-    node_runner_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
-    archive_store_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     artifacts: tuple[BuildArtifactRecord, ...] = Field(min_length=1, max_length=16)
     runtime: ComposeReleaseSpec
+    config_manifest: tuple[ServiceConfigRequirement, ...] = Field(default=(), max_length=256)
+    config_manifest_digest: Digest | None = None
     build_observation_id: Identifier
     build_method_ref: EngineeringRef
     verification_refs: tuple[EngineeringRef, ...] = Field(min_length=1, max_length=32)
@@ -49,8 +62,10 @@ class ReleaseManifest(Contract):
 
     @model_validator(mode="after")
     def complete_artifacts(self):
-        if (self.node_runner_id is None) != (self.archive_store_id is None):
-            raise ValueError("release_archive_store_binding_mismatch")
+        if self.source_kind == "source_revision" and self.task_id is not None:
+            raise ValueError("source_revision_release_forbids_task_id")
+        if self.source_kind == "task_merge" and self.task_id is None:
+            raise ValueError("task_merge_release_requires_task_id")
         roles = [item.role for item in self.artifacts]
         if len(set(roles)) != len(roles):
             raise ValueError("release_artifact_roles_duplicate")
@@ -154,6 +169,7 @@ class DeploymentPlan(Contract):
     steps: tuple[PlanStep, ...] = Field(min_length=1, max_length=16)
     step_inputs: dict[str, dict] = Field(min_length=1, max_length=16)
     registry_sources: tuple[RegistryImageSource, ...] = Field(default=(), max_length=16)
+    artifact_routes: tuple[ArtifactDeliveryRoute, ...] = Field(default=(), max_length=16)
     allow_database_restart: StrictBool = False
     start_before: UtcTimestamp
     max_runtime_seconds: int = Field(strict=True, ge=60, le=1860)
@@ -203,6 +219,14 @@ class DeploymentPlan(Contract):
                 raise ValueError("deployment_registry_source_invalid")
         elif prepare.get("registry_sources"):
             raise ValueError("deployment_registry_source_invalid")
+        if self.artifact_routes:
+            route_roles = [item.role for item in self.artifact_routes]
+            if (
+                len(set(route_roles)) != len(route_roles)
+                or not set(route_roles) <= set(self.normalized_spec.services)
+                or any(item.platform != self.platform for item in self.artifact_routes)
+            ):
+                raise ValueError("deployment_artifact_route_invalid")
         for step in self.steps:
             value = self.step_inputs[step.step_id]
             if (step.input_ref != step.step_id or step.input_digest != delivery_digest(value)
@@ -237,6 +261,12 @@ class ReleaseView(Contract):
     value: ReleaseManifest
     created_at: UtcTimestamp
     sequence_number: Annotated[int, Field(strict=True, ge=1)]
+    source_kind: ReleaseSourceKind = "task_merge"
+    source_revision_id: Identifier | None = None
+    valid: StrictBool = True
+    invalid_reasons: tuple[Identifier, ...] = Field(default=(), max_length=32)
+    revoked_at: UtcTimestamp | None = None
+    revoked_reason: Identifier | None = None
     task_title: Annotated[str, Field(max_length=160)] | None = None
     change_summary: Annotated[str, Field(max_length=512)] | None = None
 

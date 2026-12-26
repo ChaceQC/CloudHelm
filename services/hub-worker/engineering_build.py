@@ -1,4 +1,4 @@
-"""Delivery composition: fixed candidate bytes, Runner proof, then one short UoW."""
+"""Worker 构建编排：按来源读取源码字节，复核权限与资源，再在单次短事务中登记内容与结果。"""
 
 import importlib
 import json
@@ -6,18 +6,22 @@ from contextlib import ExitStack, closing, contextmanager, nullcontext
 
 from database.commands import get_by_id
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import lock_task_access
-from modules.delivery.commands import resolve_build_operation_in_uow
-from modules.delivery.queries import build_view, read_build_execution, read_build_intent
-from modules.delivery.receipts import (
-    register_verified_build_content, register_verified_build_observation, verify_build_content, verify_build_observation,
+from modules.agent_runtime.source_context import safe_context_text
+from modules.builds.commands import resolve_build_operation_in_uow
+from modules.builds.queries import build_view, read_build_execution, read_build_intent
+from modules.builds.receipts import (
+    register_verified_build_content,
+    register_verified_build_observation,
+    verify_build_content,
+    verify_build_observation,
 )
+from modules.collaboration.command_support import lock_task_access
 from modules.execution.operation_index import read_operation
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
 from modules.integration.merge_builds import is_integration_build, read_integration_bytes
-from modules.agent_runtime.source_context import safe_context_text
+from modules.repositories.revisions import read_source_revision
 from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at, exists_at, read_regular
 from modules.workspaces.workspace_views import observe
 from packages.contracts.releases.build_records import BuildArtifactLocator
@@ -30,20 +34,37 @@ def _record(runtime, operation_id, *, control_command_id=None, stop=False):
         raise IdentityError("authorization_binding_mismatch")
     with UnitOfWork(runtime.control_engine) as uow:
         _, record = read_build_intent(uow.connection, operation_id)
+        if record.source_kind == "source_revision":
+            if control_command_id is not None:
+                raise IdentityError("authorization_binding_mismatch")
+            actor = actor_for_command(uow, record.command_id)
+            resource = AuthoritativeResource(record.project_id, "project", record.project_id)
+            authorize_current(uow, actor, resource, "project.manage")
+            authorize_current(uow, actor, resource, "resource.read")
+            authorize_current(uow, actor, resource, "operation.query")
+            return record, actor
+
         actor = actor_for_command(uow, control_command_id or record.command_id)
         task, _ = lock_task_access(uow, actor, record.task_id, "resource.read")
         if control_command_id is not None:
             operation = read_operation(uow.connection, operation_id, project_id=record.project_id)
-            if (operation is None or operation["kind"] != "build" or operation["owner_kind"] != "task"
-                    or operation["owner_id"] != record.task_id):
+            if (
+                operation is None
+                or operation["kind"] != "build"
+                or operation["owner_kind"] != "task"
+                or operation["owner_id"] != record.task_id
+            ):
                 raise IdentityError("authorization_binding_mismatch")
             command = get_by_id(uow.connection, control_command_id)
             if task["cancel_requested_at"] is None or command.status_code != 202 or command.envelope.action != "task.cancel":
                 raise IdentityError("authorization_binding_mismatch")
             result = TaskCommandResult.model_validate(command.result)
-            original = (result.outcome == "cancellation_requested" and task["cancel_command_id"] == control_command_id)
-            if (result.task_id != record.task_id or result.control_purpose != "cancellation"
-                    or not (original or result.outcome == "reconciliation_requested")):
+            original = result.outcome == "cancellation_requested" and task["cancel_command_id"] == control_command_id
+            if (
+                result.task_id != record.task_id
+                or result.control_purpose != "cancellation"
+                or not (original or result.outcome == "reconciliation_requested")
+            ):
                 raise IdentityError("authorization_binding_mismatch")
         resource = AuthoritativeResource(record.project_id, "operation", operation_id, task_id=record.task_id)
         authorize_current(uow, actor, resource, "operation.query")
@@ -52,7 +73,34 @@ def _record(runtime, operation_id, *, control_command_id=None, stop=False):
         return record, actor
 
 
-def _candidate_bytes(runtime, storage, record):
+def _source_revision_files_and_bytes(runtime, storage, record):
+    """按已登记的只读 SourceRevision 从裸仓读出全部文件，并核对树 ID 与清单摘要。"""
+    with UnitOfWork(runtime.control_engine) as uow:
+        resolved = read_source_revision(uow.connection, record.project_id, record.source_revision_id)
+    rev = resolved.record
+    if (
+        rev.repository_id != record.source.repository_id
+        or rev.commit_sha != record.source.commit_sha
+        or rev.subdirectory != record.source.subdirectory
+        or rev.tree_id != record.source.tree_id
+        or rev.file_manifest_digest != record.source.file_manifest_digest
+    ):
+        raise WorkspaceFileError("build_source_revision_mismatch")
+    with runtime._git_for_source(storage, resolved.source) as git:
+        with git.open_revision(resolved.source, rev.source_revision_id, rev.commit_sha) as (tree, read_file):
+            if (
+                tree.commit != record.source.commit_sha
+                or tree.tree_id != record.source.tree_id
+                or tree.manifest_digest != record.source.file_manifest_digest
+            ):
+                raise WorkspaceFileError("build_source_content_mismatch")
+            contents = {entry.path: read_file(entry) for entry in tree.files}
+            return tree.files, contents
+
+
+def _source_bytes(runtime, storage, record):
+    if record.source_kind == "source_revision":
+        return _source_revision_files_and_bytes(runtime, storage, record)[1]
     if is_integration_build(record):
         return read_integration_bytes(runtime, storage, record)
     return _workspace_candidate_bytes(runtime, storage, record.fixed_inputs.candidate)
@@ -69,10 +117,15 @@ def _workspace_candidate_bytes(runtime, storage, candidate):
                 observation = observe(files)
                 if observation.digest != candidate.manifest_digest:
                     raise WorkspaceFileError("build_candidate_content_mismatch")
-                contents = {entry.path: read_regular(files, entry.path, MAX_FILE_BYTES)
-                            for entry in observation.manifest.files}
-                if any(content_digest(contents[entry.path]) != entry.content_digest
-                       or len(contents[entry.path]) != entry.size_bytes for entry in observation.manifest.files):
+                contents = {
+                    entry.path: read_regular(files, entry.path, MAX_FILE_BYTES)
+                    for entry in observation.manifest.files
+                }
+                if any(
+                    content_digest(contents[entry.path]) != entry.content_digest
+                    or len(contents[entry.path]) != entry.size_bytes
+                    for entry in observation.manifest.files
+                ):
                     raise WorkspaceFileError("build_candidate_content_mismatch")
                 return contents
         finally:
@@ -86,6 +139,7 @@ def definition_for_snapshot(
     *,
     platform: str = "linux/amd64",
     network_mode: str = "online_cached",
+    build_args=None,
 ):
     definitions = importlib.import_module("services.dev-runner.engineering_definition")
     probe_failure = importlib.import_module("services.dev-runner.toolchain").ProbeFailure
@@ -97,14 +151,45 @@ def definition_for_snapshot(
                 acceptance_ref,
                 platform=platform,
                 network_mode=network_mode,
+                build_args=build_args,
             )
         except probe_failure as failure:
-            # Only fixed category codes may reach the model; never forward diagnostics or details.
+            raise WorkspaceFileError(failure.category) from None
+
+
+def definition_for_source_revision(
+    runtime,
+    project_id: str,
+    source_revision_id: str,
+    *,
+    platform: str = "linux/amd64",
+    network_mode: str = "online_cached",
+    build_args=None,
+):
+    """按只读源码版本解析构建定义，全程不读取开发任务。"""
+    definitions = importlib.import_module("services.dev-runner.engineering_definition")
+    probe_failure = importlib.import_module("services.dev-runner.toolchain").ProbeFailure
+    with UnitOfWork(runtime.control_engine) as uow:
+        resolved = read_source_revision(uow.connection, project_id, source_revision_id)
+    rev = resolved.record
+    with runtime.registry.admit(0) as storage, runtime._git_for_source(storage, resolved.source) as git:
+        with git.open_revision(resolved.source, rev.source_revision_id, rev.commit_sha) as (tree, read_file):
+            if tree.tree_id != rev.tree_id or tree.manifest_digest != rev.file_manifest_digest:
+                raise WorkspaceFileError("build_source_content_mismatch")
+            files = {entry.path: read_file(entry) for entry in tree.files}
+        try:
+            return definitions.definition_for_source_revision(
+                files,
+                platform=platform,
+                network_mode=network_mode,
+                build_args=build_args,
+            )
+        except probe_failure as failure:
             raise WorkspaceFileError(failure.category) from None
 
 
 def read_build_result(runtime, record, *, log_role=None, log_offset=0, max_bytes=65536):
-    """Read the original private journal only; querying never creates a runner."""
+    """只读取原构建操作的私有日志，查询操作本身不创建执行器。"""
     runner_module = importlib.import_module("services.dev-runner.engineering_build_runner")
     definition = record.fixed_inputs.definition
     service = log_role if log_role is not None else (definition.entry_service or definition.output_roles[0])
@@ -124,8 +209,10 @@ def read_build_result(runtime, record, *, log_role=None, log_offset=0, max_bytes
             raise WorkspaceFileError("build_result_binding_mismatch")
         result = json.loads(read_regular(root, "result.json", 1024**2)) if exists_at(root, "result.json") else {}
         report = json.loads(read_regular(root, service + ".json", 1024**2)) if exists_at(root, service + ".json") else {}
-        failures = [{key: safe_context_text(item[key]) for key in ("category", "diagnostic", "detail")
-                     if key in item} for item in report.get("failures", [])]
+        failures = [
+            {key: safe_context_text(item[key]) for key in ("category", "diagnostic", "detail") if key in item}
+            for item in report.get("failures", [])
+        ]
         texts, captures = [], []
         if exists_at(root, service):
             logs = stack.enter_context(directory_at(root, service))
@@ -139,17 +226,25 @@ def read_build_result(runtime, record, *, log_role=None, log_offset=0, max_bytes
         raw = "\n".join(texts).encode("utf-8")
         if log_offset > len(raw):
             raise WorkspaceFileError("build_log_offset_out_of_range")
-        # Offsets address retained UTF-8 bytes; finish at a character boundary.
         start = log_offset
         if start < len(raw) and raw[start] & 0xC0 == 0x80:
             raise WorkspaceFileError("build_log_offset_not_utf8_boundary")
         text = raw[start:start + max_bytes].decode("utf-8", errors="ignore")
         end = start + len(text.encode("utf-8"))
-        return {"available": True, "failure": result.get("failure"), "failures": failures,
-                "log": {"role": service,
-                        "available": bool(captures), "text": text,
-                        "offset": start, "next_offset": end if end < len(raw) else None,
-                        "total_bytes": len(raw), "captures": captures}}
+        return {
+            "available": True,
+            "failure": result.get("failure"),
+            "failures": failures,
+            "log": {
+                "role": service,
+                "available": bool(captures),
+                "text": text,
+                "offset": start,
+                "next_offset": end if end < len(raw) else None,
+                "total_bytes": len(raw),
+                "captures": captures,
+            },
+        }
 
 
 def execute_build(runtime, operation_id, *, recovery_runner_id=None):
@@ -177,6 +272,7 @@ def execute_build(runtime, operation_id, *, recovery_runner_id=None):
                 gate()
                 group = runtime.resources.reserve_build(record, storage)
             with group.context() if group is not None else nullcontext():
+                # 崩溃恢复时如果本地日志已存在，submit 会跳过重复构建直接巡检原操作并核实归档。
                 inspection = runner.submit(
                     prepared,
                     start_resource=lambda: runtime.resources.start_build(group, gate),
@@ -202,10 +298,12 @@ def _prepare_build(runtime, storage, record, gate, runner_module):
     definitions = importlib.import_module("services.dev-runner.engineering_definition")
     definition = record.fixed_inputs.definition
     prepared = definitions.prepare_build(
-        _candidate_bytes(runtime, storage, record),
+        _source_bytes(runtime, storage, record),
         definition.acceptance_assets_ref,
         platform=definition.platform,
         network_mode=definition.network_mode,
+        definition_build_args=definition.build_args,
+        build_args=record.fixed_inputs.build_args,
     )
     if prepared.definition != definition:
         raise runner_module.ProbeFailure("engineering_build_definition_mismatch")
@@ -228,24 +326,36 @@ def _register_inspection(runtime, record, runner, group, inspection, *, actor=No
     observation = physical.observation
     content = None
     if observation.artifacts:
-        content = verify_build_content(record, runner.store, tuple(
-            BuildArtifactLocator(role=item.role, storage_id=item.storage_id) for item in observation.artifacts
-        ))
-    if (finish and not group.stopped and not physically_closed and inspection.stop_requested_at is None
-            and observation.closure not in {"unknown", "running"}):
-        group.stop()  # Whole daemon/descendants close before the business receipt.
+        content = verify_build_content(
+            record,
+            runner.store,
+            tuple(BuildArtifactLocator(role=item.role, storage_id=item.storage_id) for item in observation.artifacts),
+            runner_id=observation.executor_instance_id,
+        )
+    if (
+        finish
+        and not group.stopped
+        and not physically_closed
+        and inspection.stop_requested_at is None
+        and observation.closure not in {"unknown", "running"}
+    ):
+        group.stop()
     with UnitOfWork(runtime.engine) as uow:
         if predecessor is not None:
             register_verified_build_observation(uow, operation_id, predecessor, actor=actor)
         if content is not None:
             register_verified_build_content(uow, operation_id, content, actor=actor)
         register_verified_build_observation(uow, operation_id, physical, actor=actor)
-        if runtime.client is not None:
+        if runtime.client is not None and record.task_id is not None:
             from modules.collaboration.agent_waits import notify_operation_in_uow
 
-            notify_operation_in_uow(uow, runtime.client, operation_id,
+            notify_operation_in_uow(
+                uow,
+                runtime.client,
+                operation_id,
                 engineering_registration=runtime.registry.registration,
-                preview_installation=runtime.preview_installation)
+                preview_installation=runtime.preview_installation,
+            )
         return build_view(uow.connection, record).model_dump(mode="json")
 
 

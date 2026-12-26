@@ -73,6 +73,59 @@ def private_file(directory_fd, name, limit):
             raise RemoteError("remote_archive_file_not_private")
 
 
+def planned_artifact_routes(deployment) -> dict:
+    """核对计划中逐服务的制品读取路径与清单制品身份是否一致。"""
+    raw_routes = getattr(deployment.plan, "artifact_routes", ()) or ()
+    if not raw_routes:
+        return {}
+    artifacts_by_role = {item.role: item for item in deployment.manifest.artifacts}
+    routes_by_role = {}
+    for route in raw_routes:
+        if route.role in routes_by_role:
+            raise RemoteError("remote_archive_store_mismatch")
+        artifact = artifacts_by_role.get(route.role)
+        if artifact is None:
+            raise RemoteError("remote_archive_content_mismatch")
+        expected_storage = "oci-" + route.archive_digest.removeprefix("sha256:")
+        if (
+            route.storage_id != expected_storage
+            or route.storage_id != artifact.storage_id
+            or route.archive_digest != artifact.archive_digest
+            or route.platform != artifact.platform
+        ):
+            raise RemoteError("remote_archive_content_mismatch")
+        if route.mode == "node_local":
+            if not route.archive_store_id:
+                raise RemoteError("remote_archive_store_mismatch")
+        elif route.mode == "hub_pull":
+            if route.archive_store_id is not None or route.runner_id is not None:
+                raise RemoteError("remote_archive_store_mismatch")
+        else:
+            raise RemoteError("remote_archive_store_mismatch")
+        routes_by_role[route.role] = route
+    return routes_by_role
+
+
+def service_route_binding(
+    deployment,
+    artifact,
+    routes_by_role: dict,
+    registry_roles,
+) -> tuple[str, str | None, str | None]:
+    """返回单个服务的读取模式、归档库 ID 和写入方 Runner ID。"""
+    if artifact.role in registry_roles:
+        return "registry", None, None
+    if routes_by_role:
+        route = routes_by_role.get(artifact.role)
+        if route is None:
+            raise RemoteError("remote_archive_store_mismatch")
+        return route.mode, route.archive_store_id, route.runner_id
+    manifest_store_id = getattr(deployment.manifest, "archive_store_id", None)
+    if manifest_store_id is not None:
+        return "node_local", manifest_store_id, getattr(deployment.manifest, "node_runner_id", None)
+    return "hub_pull", None, None
+
+
 def completion_record(deployment):
     steps = [step for step in deployment.plan.steps
              if step.step_id == "artifact_prepare" and step.kind == "artifact_prepare"]
@@ -80,9 +133,27 @@ def completion_record(deployment):
     facts = {item.role: item.archive_digest for item in artifacts}
     if len(steps) != 1 or len(facts) != len(artifacts) or not facts:
         raise RemoteError("remote_archive_completion_binding_invalid")
+    routes_by_role = planned_artifact_routes(deployment)
     result = {"operation_id": deployment.operation_id, "plan_digest": deployment.plan_digest,
         "input_digest": steps[0].input_digest, "archives": facts}
-    if getattr(deployment.manifest, "archive_store_id", None) is not None:
+    if routes_by_role:
+        result["artifact_routes"] = {
+            role: {
+                "mode": route.mode,
+                "location_id": route.location_id,
+                "archive_store_id": route.archive_store_id,
+                "runner_id": route.runner_id,
+                "storage_id": route.storage_id,
+                "archive_digest": route.archive_digest,
+            }
+            for role, route in sorted(routes_by_role.items())
+        }
+        node_stores = {
+            route.archive_store_id for route in routes_by_role.values() if route.mode == "node_local"
+        }
+        if len(node_stores) == 1 and all(route.mode == "node_local" for route in routes_by_role.values()):
+            result["archive_store_id"] = next(iter(node_stores))
+    elif getattr(deployment.manifest, "archive_store_id", None) is not None:
         result["archive_store_id"] = deployment.manifest.archive_store_id
     return result
 

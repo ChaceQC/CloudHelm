@@ -55,6 +55,7 @@ def _check_head(
     *,
     selection: Literal["pinned", "latest", "adoption"] = "pinned",
     target_branch: str | None = None,
+    source_revision_id: str | None = None,
 ) -> tuple[str, tuple[str, ...], tuple[str, ...], ProjectDescriptor | None]:
     registry = import_module("services.dev-runner.engineering_registry")
     effective_source = source.model_copy(update={"target_branch": target_branch}) if target_branch else source
@@ -64,19 +65,24 @@ def _check_head(
             closing(GitObjectStore(storage.git_root)) as git,
         ):
             git.register_source(effective_source)
-            current_tip = MergeGitStore(git).current_tip(effective_source)
             if selection == "adoption":
+                current_tip = MergeGitStore(git).current_tip(effective_source)
                 if current_tip != commit:
                     raise TaskBoundaryError("deployment_source_changed")
                 if not globs:
                     return commit, (), DEFAULT_PROTECTED_GLOBS, None
             elif selection == "latest":
-                commit = current_tip
+                commit = MergeGitStore(git).current_tip(effective_source)
             resolved_globs: tuple[str, ...] = ()
             merged_protected: list[str] = list(DEFAULT_PROTECTED_GLOBS)
             seen_protected = {item.casefold() for item in merged_protected}
             effective_descriptor: ProjectDescriptor | None = None
-            with git.open_commit(effective_source, commit) as (tree, read_file):
+            open_ctx = (
+                git.open_revision(effective_source, source_revision_id, commit)
+                if source_revision_id is not None and selection == "pinned"
+                else git.open_commit(effective_source, commit)
+            )
+            with open_ctx as (tree, read_file):
                 files = {entry.path: entry for entry in tree.files}
                 for folder in dict.fromkeys((".", directory)):
                     path = DESCRIPTOR_FILENAME if folder == "." else folder + "/" + DESCRIPTOR_FILENAME

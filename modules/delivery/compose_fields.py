@@ -6,6 +6,7 @@ import hashlib
 import math
 import re
 import shlex
+from collections.abc import Mapping
 from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
@@ -23,6 +24,7 @@ from packages.contracts.releases.compose import (
 
 DURATION = re.compile(r"^[1-9][0-9]*(?:ns|us|ms|s|m|h)$")
 NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+SLOT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 MEMORY_SIZE = re.compile(r"^([1-9][0-9]{0,11})(b|k|kb|kib|m|mb|mib|g|gb|gib)?$", re.IGNORECASE)
 TMPFS_SIZE = re.compile(r"^([1-9][0-9]{0,11})(k|m|g)?$", re.IGNORECASE)
@@ -528,33 +530,216 @@ def parse_logging(raw: Any, path: str, fail) -> ComposeLogging:
     return ComposeLogging(driver="json-file", max_size=max_size, max_file=max_file)
 
 
-def parse_configs_section(raw: Any, fail) -> dict[str, ComposeConfigObject] | None:
+def _normalize_managed_target(raw_target: Any, default_prefix: str, default_name: str, path: str, fail) -> str:
+    """将 Compose secrets/configs 的目标路径规范为容器绝对路径。"""
+    if raw_target is None:
+        candidate = f"{default_prefix}/{default_name}" if default_prefix else f"/{default_name}"
+        return safe_container_path(candidate, path, fail)
+    if not isinstance(raw_target, str) or not raw_target:
+        fail(path, "nonempty_string_required")
+    if raw_target.startswith("/"):
+        return safe_container_path(raw_target, path, fail)
+    if "/" in raw_target or "\\" in raw_target or raw_target in {".", ".."}:
+        fail(path, "unsafe_container_path")
+    candidate = f"{default_prefix}/{raw_target}" if default_prefix else f"/{raw_target}"
+    return safe_container_path(candidate, path, fail)
+
+
+def _check_safe_host_ref(raw_file: Any, path: str, fail) -> str:
+    """只校验声明文本本身不含高危路径，绝不读取宿主机文件。"""
+    if not isinstance(raw_file, str) or not raw_file.strip():
+        fail(path, "nonempty_string_required")
+    if INTERPOLATION.search(raw_file):
+        fail(path, "interpolation_unsupported")
+    lowered = raw_file.lower()
+    if "docker.sock" in lowered or "/var/run/docker" in lowered:
+        fail(path, "docker_socket_unsupported")
+    return raw_file.strip()
+
+
+def parse_top_level_secrets(raw: Any, fail) -> dict[str, dict[str, Any]]:
+    """解析顶层 Compose secrets 声明，绝不读取宿主机本地路径。"""
     if raw is None:
-        return None
+        return {}
+    if not isinstance(raw, dict) or len(raw) > 32:
+        fail("$.secrets", "secrets_out_of_bounds")
+    result: dict[str, dict[str, Any]] = {}
+    for name, value in raw.items():
+        item_path = f"$.secrets.{name}"
+        if not isinstance(name, str) or not SLOT_NAME.fullmatch(name):
+            fail(item_path, "invalid_slot_name")
+        spec = {} if value is None else value
+        if not isinstance(spec, dict):
+            fail(item_path, "object_required")
+        if "environment" in spec:
+            fail(f"{item_path}.environment", "unsupported_compose_feature")
+        unknown = set(spec) - {"file", "external", "name"}
+        if unknown:
+            fail(f"{item_path}.{sorted(unknown)[0]}", "unknown_compose_field")
+        if "file" in spec and spec["file"] is not None:
+            _check_safe_host_ref(spec["file"], f"{item_path}.file", fail)
+        if "external" in spec and type(spec["external"]) is not bool:
+            fail(f"{item_path}.external", "boolean_required")
+        if "name" in spec and spec["name"] is not None:
+            if not isinstance(spec["name"], str) or not spec["name"] or INTERPOLATION.search(spec["name"]):
+                fail(f"{item_path}.name", "nonempty_string_required")
+        result[name] = dict(spec)
+    return result
+
+
+def parse_service_secrets(
+    raw: Any,
+    path: str,
+    declared: Mapping[str, Any],
+    fail,
+) -> tuple[dict[str, str], ...]:
+    """解析服务级 secrets 挂载，转为容器路径与只读权限清单。"""
+    if not isinstance(raw, list) or not 0 < len(raw) <= 16:
+        fail(path, "service_secrets_invalid")
+    mounts: list[dict[str, str]] = []
+    targets: set[str] = set()
+    for index, item in enumerate(raw):
+        item_path = f"{path}[{index}]"
+        if isinstance(item, str):
+            source = item
+            if source not in declared:
+                fail(item_path, "undeclared_secret_reference")
+            target = _normalize_managed_target(None, "/run/secrets", source, item_path, fail)
+            mode = "0400"
+        elif isinstance(item, dict):
+            for unsupported in ("uid", "gid"):
+                if unsupported in item:
+                    fail(f"{item_path}.{unsupported}", "unsupported_compose_feature")
+            unknown = set(item) - {"source", "target", "mode"}
+            if unknown:
+                fail(f"{item_path}.{sorted(unknown)[0]}", "unknown_compose_field")
+            source = item.get("source")
+            if not isinstance(source, str) or source not in declared:
+                fail(f"{item_path}.source", "undeclared_secret_reference")
+            target = _normalize_managed_target(item.get("target"), "/run/secrets", source, f"{item_path}.target", fail)
+            raw_mode = item.get("mode", "0400")
+            mode = f"{raw_mode:04o}" if type(raw_mode) is int else raw_mode
+            if mode not in {"0400", "0440"}:
+                fail(f"{item_path}.mode", "readonly_secret_mode_required")
+        else:
+            fail(item_path, "object_required")
+            continue
+        if target in targets:
+            fail(item_path, "duplicate_mount_target")
+        targets.add(target)
+        mounts.append({"source": source, "target": target, "mode": mode})
+    return tuple(mounts)
+
+
+def parse_configs_definitions(
+    raw: Any, fail,
+) -> tuple[dict[str, ComposeConfigObject] | None, dict[str, dict[str, Any]]]:
+    """分别解析顶层内联 content 配置和外部 file/external 托管配置声明。"""
+    if raw is None:
+        return None, {}
     if not isinstance(raw, dict) or len(raw) > 32:
         fail("$.configs", "configs_out_of_bounds")
-    result: dict[str, ComposeConfigObject] = {}
+    inline_result: dict[str, ComposeConfigObject] = {}
+    managed_result: dict[str, dict[str, Any]] = {}
     for name, value in raw.items():
-        if not isinstance(name, str) or not NAME.fullmatch(name):
-            fail(f"$.configs.{name}", "invalid_config_name")
+        item_path = f"$.configs.{name}"
+        if not isinstance(name, str) or not SLOT_NAME.fullmatch(name):
+            fail(item_path, "invalid_config_name")
         if not isinstance(value, dict):
-            fail(f"$.configs.{name}", "object_required")
-        if "file" in value or "external" in value:
-            fail(f"$.configs.{name}", "external_or_host_file_config_unsupported")
-        unknown = set(value) - {"content"}
+            fail(item_path, "object_required")
+        if "environment" in value:
+            fail(f"{item_path}.environment", "unsupported_compose_feature")
+        unknown = set(value) - {"content", "file", "external", "name"}
         if unknown:
-            fail(f"$.configs.{name}.{sorted(unknown)[0]}", "unknown_compose_field")
+            fail(f"{item_path}.{sorted(unknown)[0]}", "unknown_compose_field")
+        has_content = "content" in value and value["content"] is not None
+        has_file = "file" in value and value["file"] is not None
+        has_external = "external" in value
+        if has_external and type(value["external"]) is not bool:
+            fail(f"{item_path}.external", "boolean_required")
+        is_external = bool(value.get("external"))
+        if has_content and (has_file or is_external):
+            fail(item_path, "config_source_conflict")
+        if has_file or is_external:
+            if has_file:
+                _check_safe_host_ref(value["file"], f"{item_path}.file", fail)
+            if "name" in value and value["name"] is not None:
+                if not isinstance(value["name"], str) or not value["name"] or INTERPOLATION.search(value["name"]):
+                    fail(f"{item_path}.name", "nonempty_string_required")
+            managed_result[name] = dict(value)
+            continue
+        if not NAME.fullmatch(name):
+            fail(item_path, "invalid_config_name")
         content = value.get("content")
         if not isinstance(content, str):
-            fail(f"$.configs.{name}.content", "inline_config_content_required")
+            fail(f"{item_path}.content", "inline_config_content_required")
         if "\x00" in content or SECRET_MARKER_HINT.search(content):
-            fail(f"$.configs.{name}.content", "config_content_unsafe")
+            fail(f"{item_path}.content", "config_content_unsafe")
         encoded = content.encode("utf-8")
         if len(encoded) > 65536:
-            fail(f"$.configs.{name}.content", "config_content_too_large")
+            fail(f"{item_path}.content", "config_content_too_large")
         digest = "sha256:" + hashlib.sha256(encoded).hexdigest()
-        result[name] = ComposeConfigObject(content_digest=digest, size_bytes=len(encoded), content_utf8=content)
-    return result or None
+        inline_result[name] = ComposeConfigObject(content_digest=digest, size_bytes=len(encoded), content_utf8=content)
+    return inline_result or None, managed_result
+
+
+def parse_configs_section(raw: Any, fail) -> dict[str, ComposeConfigObject] | None:
+    inline, managed = parse_configs_definitions(raw, fail)
+    if managed:
+        first = next(iter(managed))
+        fail(f"$.configs.{first}", "external_or_host_file_config_unsupported")
+    return inline
+
+
+def parse_service_config_entries(
+    raw: Any,
+    path: str,
+    inline_configs: Mapping[str, ComposeConfigObject] | None,
+    managed_configs: Mapping[str, Any] | None,
+    fail,
+) -> tuple[tuple[ComposeConfigMount, ...], tuple[dict[str, str], ...]]:
+    """解析服务级 configs，按内联对象和托管文件分别返回。"""
+    if not isinstance(raw, list) or not 0 < len(raw) <= 16:
+        fail(path, "service_configs_invalid")
+    known_inline = inline_configs or {}
+    known_managed = managed_configs or {}
+    inline_mounts: list[ComposeConfigMount] = []
+    managed_mounts: list[dict[str, str]] = []
+    targets: set[str] = set()
+    for index, item in enumerate(raw):
+        item_path = f"{path}[{index}]"
+        if isinstance(item, str):
+            source = item
+            target = _normalize_managed_target(None, "", source, item_path, fail)
+            mode = "0444"
+        elif isinstance(item, dict):
+            for unsupported in ("uid", "gid"):
+                if unsupported in item:
+                    fail(f"{item_path}.{unsupported}", "unsupported_compose_feature")
+            unknown = set(item) - {"source", "target", "mode"}
+            if unknown:
+                fail(f"{item_path}.{sorted(unknown)[0]}", "unknown_compose_field")
+            source = item.get("source")
+            if not isinstance(source, str) or not source:
+                fail(f"{item_path}.source", "undeclared_config_reference")
+            target = _normalize_managed_target(item.get("target"), "", source, f"{item_path}.target", fail)
+            raw_mode = item.get("mode", "0444")
+            mode = f"{raw_mode:04o}" if type(raw_mode) is int else raw_mode
+            if mode not in {"0400", "0440", "0444"}:
+                fail(f"{item_path}.mode", "readonly_config_mode_required")
+        else:
+            fail(item_path, "object_required")
+            continue
+        if source not in known_inline and source not in known_managed:
+            fail(f"{item_path}.source", "undeclared_config_reference")
+        if target in targets:
+            fail(f"{item_path}.target", "duplicate_config_target")
+        targets.add(target)
+        if source in known_inline:
+            inline_mounts.append(ComposeConfigMount(source=source, target=target, mode=mode))
+        else:
+            managed_mounts.append({"source": source, "target": target, "mode": mode})
+    return tuple(inline_mounts), tuple(managed_mounts)
 
 
 def parse_service_configs(
@@ -563,30 +748,53 @@ def parse_service_configs(
     configs: dict[str, ComposeConfigObject] | None,
     fail,
 ) -> tuple[ComposeConfigMount, ...]:
-    if not isinstance(raw, list) or not 0 < len(raw) <= 16:
-        fail(path, "service_configs_invalid")
-    known = configs or {}
-    mounts, targets = [], set()
-    for index, item in enumerate(raw):
+    inline_mounts, _ = parse_service_config_entries(raw, path, configs, None, fail)
+    return inline_mounts
+
+
+def parse_service_env_files(raw: Any, path: str, fail) -> tuple[str, ...]:
+    """解析服务级 env_file 声明并返回去重后的仓库内相对路径，绝不读取文件。"""
+    items = [raw] if isinstance(raw, str) else raw
+    if not isinstance(items, list) or not 0 < len(items) <= 16:
+        fail(path, "env_file_path_invalid")
+    paths: list[str] = []
+    for index, item in enumerate(items):
         item_path = f"{path}[{index}]"
-        if not isinstance(item, dict):
-            fail(item_path, "object_required")
-        unknown = set(item) - {"source", "target", "mode"}
-        if unknown:
-            fail(f"{item_path}.{sorted(unknown)[0]}", "unknown_compose_field")
-        source = item.get("source")
-        if not isinstance(source, str) or source not in known:
-            fail(f"{item_path}.source", "undeclared_config_reference")
-        target = safe_container_path(item.get("target"), f"{item_path}.target", fail)
-        if target in targets:
-            fail(f"{item_path}.target", "duplicate_config_target")
-        targets.add(target)
-        raw_mode = item.get("mode", "0444")
-        mode = f"{raw_mode:04o}" if type(raw_mode) is int else raw_mode
-        if mode not in {"0400", "0440", "0444"}:
-            fail(f"{item_path}.mode", "readonly_config_mode_required")
-        mounts.append(ComposeConfigMount(source=source, target=target, mode=mode))
-    return tuple(mounts)
+        if isinstance(item, str):
+            raw_path = item
+        elif isinstance(item, dict):
+            unknown = set(item) - {"path", "required", "format"}
+            if unknown:
+                fail(f"{item_path}.{sorted(unknown)[0]}", "unknown_compose_field")
+            if "required" in item and type(item["required"]) is not bool:
+                fail(f"{item_path}.required", "boolean_required")
+            if "format" in item and item["format"] not in (None, "raw"):
+                fail(f"{item_path}.format", "unsupported_compose_feature")
+            raw_path = item.get("path")
+        else:
+            fail(item_path, "env_file_path_invalid")
+            continue
+        if (
+            not isinstance(raw_path, str)
+            or not raw_path.strip()
+            or raw_path.startswith("/")
+            or "\\" in raw_path
+            or INTERPOLATION.search(raw_path)
+        ):
+            fail(item_path, "env_file_path_invalid")
+        cleaned = raw_path.strip()
+        parts = PurePosixPath(cleaned).parts
+        if not parts or ".." in parts:
+            fail(item_path, "env_file_path_invalid")
+        lowered = cleaned.lower()
+        if "docker.sock" in lowered or "/var/run/docker" in lowered:
+            fail(item_path, "docker_socket_unsupported")
+        normalized = "/".join(part for part in parts if part != ".")
+        if not normalized:
+            fail(item_path, "env_file_path_invalid")
+        if normalized not in paths:
+            paths.append(normalized)
+    return tuple(paths)
 
 
 def validate_parameter_value(slot: ComposeParameterSlot, value: str, path: str, fail) -> None:

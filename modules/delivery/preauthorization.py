@@ -12,8 +12,8 @@ from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.deployment_tables import environment_authorizations
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource
 from modules.identity.authorization import authorize_current
-from modules.projects.source_tables import project_git_sources
 from modules.projects.tables import project_deliveries, projects
+from modules.repositories.tables import repositories, source_revisions
 from modules.sync.events import append_event
 from packages.contracts.deployments.preauthorization import EnvironmentAuthorization
 from packages.contracts.deployments.requests import DeliveryCommandBody
@@ -62,8 +62,9 @@ def environment_authorization(engine, actor, project_id, binding_id, request=Non
                 raise TaskBoundaryError("environment_authorization_missing")
             action = "revoked"
         else:
-            source = db.scalar(select(project_git_sources.c.source_id).where(
-                project_git_sources.c.project_id == project_id,
+            source = db.scalar(select(repositories.c.repository_id).where(
+                repositories.c.project_id == project_id,
+                repositories.c.repository_id == scope.source_id,
             ))
             if scope.source_id != source:
                 raise TaskBoundaryError("environment_authorization_source_invalid", status_code=422)
@@ -89,7 +90,38 @@ def environment_authorization(engine, actor, project_id, binding_id, request=Non
         return result
 
 
-def covers_plan(connection, grant, plan, manifest, now, *, for_repair=False):
+def _resolve_plan_delivery(connection, project_id: str, manifest, *, delivery_id: str | None = None):
+    delivery = project_deliveries.c
+    columns = (
+        delivery.delivery_id,
+        delivery.source_id,
+        delivery.target_branch,
+        delivery.binding_ids,
+        delivery.policy_json,
+        delivery.origin,
+    )
+    effective_delivery_id = delivery_id or manifest.delivery_id
+    if effective_delivery_id is not None:
+        row = connection.execute(select(*columns).where(
+            delivery.project_id == project_id,
+            delivery.delivery_id == effective_delivery_id,
+        )).one_or_none()
+        if row is not None:
+            return row
+    if manifest.task_id is not None:
+        row = connection.execute(select(*columns).where(
+            delivery.project_id == project_id,
+            delivery.task_id == manifest.task_id,
+        )).one_or_none()
+        if row is not None:
+            return row
+    return connection.execute(select(*columns).where(
+        delivery.project_id == project_id,
+        delivery.release_id == manifest.release_id,
+    ).order_by(delivery.created_at.desc(), delivery.delivery_id.desc()).limit(1)).one_or_none()
+
+
+def covers_plan(connection, grant, plan, manifest, now, *, for_repair=False, delivery_id=None):
     scope = grant.scope
     if scope is None or now >= scope.expires_at or "deploy" not in scope.actions:
         return False
@@ -133,21 +165,67 @@ def covers_plan(connection, grant, plan, manifest, now, *, for_repair=False):
                 return False
     elif runtime.parameter_contract or runtime.secret_reference_contract or runtime.config_file_contract:
         return False
-    delivery = project_deliveries.c
-    row = connection.execute(select(
-        delivery.source_id, delivery.target_branch, delivery.binding_ids, delivery.policy_json, delivery.origin,
-        projects.c.default_deployment_binding_ids, projects.c.delivery_policy,
-    ).join(projects, projects.c.project_id == delivery.project_id).where(
-        delivery.project_id == grant.project_id, delivery.task_id == manifest.task_id,
-    )).one_or_none()
-    if row is None or row.source_id != scope.source_id or row.target_branch != scope.target_branch:
+
+    project_row = connection.execute(select(
+        projects.c.default_deployment_binding_ids,
+        projects.c.delivery_policy,
+    ).where(projects.c.project_id == grant.project_id)).one_or_none()
+    if project_row is None:
         return False
-    if (for_repair or row.origin in {"incident_repair", "deployment_rework"}) and (
-        "repair" not in scope.actions or "repair" not in row.policy_json["incident_actions"]
-        or "repair" not in row.delivery_policy.get("incident_actions", ())
+
+    row = _resolve_plan_delivery(connection, grant.project_id, manifest, delivery_id=delivery_id)
+    if row is not None:
+        if row.source_id != scope.source_id or row.target_branch != scope.target_branch:
+            return False
+        if (for_repair or row.origin in {"incident_repair", "deployment_rework"}) and (
+            "repair" not in scope.actions or "repair" not in row.policy_json.get("incident_actions", ())
+            or "repair" not in project_row.delivery_policy.get("incident_actions", ())
+        ):
+            return False
+        if row.origin in {"source_revision", "release"}:
+            return bool(
+                grant.binding_id in row.binding_ids
+                and row.policy_json.get("auto_deploy", False)
+                and project_row.delivery_policy.get("auto_deploy", False)
+            )
+        return bool(
+            grant.binding_id in row.binding_ids
+            and grant.binding_id in project_row.default_deployment_binding_ids
+            and row.policy_json.get("auto_deploy", False)
+            and project_row.delivery_policy.get("auto_deploy", False)
+        )
+
+    # 无关联交付记录的直接源码 Release：直接核对 source_revisions 与 repositories。
+    if not manifest.source_revision_id:
+        return False
+    rev = connection.execute(
+        select(
+            source_revisions.c.repository_id,
+            source_revisions.c.branch,
+            repositories.c.repository_id.label("repo_id"),
+        )
+        .select_from(
+            source_revisions.join(
+                repositories,
+                (repositories.c.project_id == source_revisions.c.project_id)
+                & (repositories.c.repository_id == source_revisions.c.repository_id),
+            )
+        )
+        .where(
+            source_revisions.c.project_id == grant.project_id,
+            source_revisions.c.source_revision_id == manifest.source_revision_id,
+        )
+    ).one_or_none()
+    if rev is None or rev.repository_id != manifest.repository_id:
+        return False
+    if rev.repository_id != scope.source_id or rev.branch != scope.target_branch:
+        return False
+    if for_repair and (
+        "repair" not in scope.actions
+        or "repair" not in project_row.delivery_policy.get("incident_actions", ())
     ):
         return False
-    return (
-        grant.binding_id in row.binding_ids and grant.binding_id in row.default_deployment_binding_ids
-        and row.policy_json["auto_deploy"] and row.delivery_policy.get("auto_deploy", False)
+    return bool(
+        grant.binding_id in project_row.default_deployment_binding_ids
+        and project_row.delivery_policy.get("auto_deploy", False)
     )

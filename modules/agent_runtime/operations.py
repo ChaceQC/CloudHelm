@@ -20,7 +20,7 @@ from modules.collaboration.wait_conditions import open_wait
 from modules.identity.actors import actor_for_command
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
-from modules.delivery.queries import build_view, read_build_intent
+from modules.builds.queries import build_view, read_build_intent
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from modules.workspaces.commands import accept_workspace_command_in_uow
 from modules.sandboxes.development_queries import (
@@ -65,6 +65,8 @@ def _result_in_uow(uow, source_command_id, request, operation_id):
     actor = actor_for_command(uow, source_command_id)
     if operation_id.startswith("build-operation-"):
         _, record = read_build_intent(uow.connection, operation_id)
+        if record.fixed_inputs.candidate is None:
+            raise TaskBoundaryError("agent_operation_not_found", status_code=404)
         operation_actor = actor_for_command(uow, record.command_id)
         binding = record.fixed_inputs.candidate.binding
         if (record.task_id != request.runtime_input.task_id

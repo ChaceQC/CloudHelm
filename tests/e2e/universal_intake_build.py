@@ -49,14 +49,14 @@ from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import read_task
 from modules.collaboration.records import read_registered_reference
 from modules.collaboration.writable_paths import read_writable_policy
-from modules.delivery.commands import BuildApplication
-from modules.delivery.queries import read_build_intent
+from modules.builds.commands import BuildApplication
+from modules.builds.queries import read_build_intent
 from modules.execution.docker_endpoint import use_socket
 from modules.projects.commands import ProjectApplication
 from modules.projects.deployment_adoption import create_project_task
 from modules.projects.deployment_analysis import analysis_detail, start_analysis
 from modules.projects.deployment_requirements import read_deployment_requirements
-from modules.projects.source_commands import SourceImportApplication
+from modules.repositories.commands import RepositoryApplication as SourceImportApplication
 from modules.projects.tables import projects
 from modules.workspaces.application import WorkspaceApplication
 from modules.sandboxes.development_application import WorkspaceDevelopmentApplication
@@ -825,11 +825,12 @@ def _stage1_import_detect_analyze_fetch(hub, worker, registry: _IntakeRegistry, 
     assert imported["state"] == "registered", imported
     import_view = sources.query(hub.actor, PROJECT_ID, import_op_id)
     assert import_view.registration.source_ref.revision == initial_commit
+    repository_id = import_view.repository_id
 
     # 1b. read_deployment_requirements 自动探测 suggested_descriptor
     with patch.object(_ENG_REGISTRY_MOD, "EngineeringRegistry", return_value=registry):
         req_before = read_deployment_requirements(
-            hub.api.control, registry.registration, hub.actor, PROJECT_ID, import_op_id,
+            hub.api.control, registry.registration, hub.actor, PROJECT_ID, import_view.source_revision_id,
             DeploymentRequirementsRequest(),
         )
     assert req_before.descriptor_status == "missing", req_before.descriptor_status
@@ -964,7 +965,9 @@ def _stage1_import_detect_analyze_fetch(hub, worker, registry: _IntakeRegistry, 
         expected_project_revision=_project_revision(hub.api.normal, PROJECT_ID),
         git_ref="main",
     )
-    fetch1_acc = sources.fetch_git_repository(hub.actor, PROJECT_ID, fetch1_req, idempotency_key="intake-fetch-1")
+    fetch1_acc = sources.fetch_git_repository(
+        hub.actor, PROJECT_ID, repository_id, fetch1_req, idempotency_key="intake-fetch-1",
+    )
     assert fetch1_acc.status_code == 202, fetch1_acc.body.code
     with _patch_local_git_fetch(repo):
         fetch1_res = worker.source_import(fetch1_acc.body.operation_id)
@@ -983,7 +986,9 @@ def _stage1_import_detect_analyze_fetch(hub, worker, registry: _IntakeRegistry, 
         expected_project_revision=_project_revision(hub.api.normal, PROJECT_ID),
         git_ref="main",
     )
-    fetch2_acc = sources.fetch_git_repository(hub.actor, PROJECT_ID, fetch2_req, idempotency_key="intake-fetch-2")
+    fetch2_acc = sources.fetch_git_repository(
+        hub.actor, PROJECT_ID, repository_id, fetch2_req, idempotency_key="intake-fetch-2",
+    )
     assert fetch2_acc.status_code == 202, fetch2_acc.body.code
     fetch2_op_id = fetch2_acc.body.operation_id
     with _patch_local_git_fetch(repo):
@@ -997,7 +1002,7 @@ def _stage1_import_detect_analyze_fetch(hub, worker, registry: _IntakeRegistry, 
 
     with patch.object(_ENG_REGISTRY_MOD, "EngineeringRegistry", return_value=registry):
         req_after = read_deployment_requirements(
-            hub.api.control, registry.registration, hub.actor, PROJECT_ID, fetch2_op_id,
+            hub.api.control, registry.registration, hub.actor, PROJECT_ID, latest_reg.source_revision_id,
             DeploymentRequirementsRequest(),
         )
     assert req_after.descriptor_status == "valid", (req_after.descriptor_status, req_after.issues)
@@ -1643,12 +1648,14 @@ def _stage5_universal_4service_oci_build(
     # 5b. 通过真实 BuildApplication.request 受理构建意图，获得正式 BuildRunRecord
     builds_app = BuildApplication(hub.api.normal, hub.api.control)
     build_req = RequestBuildRequest(
+        source_kind="candidate",
+        task_id=task_id,
         **guard(hub.tasks.query(hub.actor, task_id)),
         candidate_id=snapshot.candidate_id,
         input_set_ref=input_set_ref,
         definition=prepared.definition,
     )
-    accepted = builds_app.request(hub.actor, task_id, build_req, idempotency_key="intake-build-all-4")
+    accepted = builds_app.request(hub.actor, PROJECT_ID, build_req, idempotency_key="intake-build-all-4")
     assert accepted.status_code == 202, accepted.body
     build_op_id = accepted.body.operation_id
     with UnitOfWork(hub.api.control) as uow:

@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { codeOf, objectPath } from "../api";
+import { codeOf, objectPath, sessionChanged } from "../api";
 import "../styles/deploy.css";
 import type {
   DeliverySummaryItem, EnvironmentConfigFileListView, EnvironmentConfigFileRef,
-  EnvironmentConfigFileView, EnvironmentListView, EnvironmentSecretListView,
-  EnvironmentSecretView, EnvironmentView, Json, ReleaseListItem, ReleaseListView,
-  ResourceVector, TargetListItemView, TargetListView,
+  EnvironmentConfigFileView, EnvironmentConfigPreview, EnvironmentListView,
+  EnvironmentSecretListView, EnvironmentSecretView, EnvironmentView, Json,
+  ReleaseListItem, ReleaseListView, ResourceVector, TargetListItemView, TargetListView,
 } from "../types";
 import type { Hub } from "../useHub";
 import {
@@ -42,6 +42,8 @@ export function CreateDeliveryModal({
   objects,
   initialKind = "release",
   initialBindingId,
+  initialReleaseId,
+  initialDeliveryId = null,
   initialTarget,
   close,
 }: {
@@ -49,6 +51,8 @@ export function CreateDeliveryModal({
   objects: DeliverySummaryItem[];
   initialKind?: DeliveryCreateKind;
   initialBindingId?: string;
+  initialReleaseId?: string;
+  initialDeliveryId?: string | null;
   initialTarget?: { targetId: string; installationId: string };
   close: () => void;
 }) {
@@ -60,6 +64,7 @@ export function CreateDeliveryModal({
   const [kind, setKind] = useState<DeliveryCreateKind>(initialKind);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [adoptedNotice, setAdoptedNotice] = useState("");
 
   const [draft, setDraft] = useState<ReleaseDraft | null>(null);
 
@@ -71,17 +76,21 @@ export function CreateDeliveryModal({
   const [releaseItems, setReleaseItems] = useState<ReleaseListItem[]>([]);
 
   const [bindingId, setBindingId] = useState(initialBindingId || environments[0]?.object_id || "");
-  const [releaseId, setReleaseId] = useState(releases.length === 1 ? releases[0].object_id : "");
+  const [releaseId, setReleaseId] = useState(initialReleaseId || (releases.length === 1 ? releases[0].object_id : ""));
   const [expectedCfgRev, setExpectedCfgRev] = useState(0);
   const [configRevId] = useState(() => `cfg-${crypto.randomUUID()}`);
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
   const [secretValues, setSecretValues] = useState<Record<string, string>>({});
   const [configFileValues, setConfigFileValues] = useState<Record<string, EnvironmentConfigFileRef>>({});
+  const [clearConfigFiles, setClearConfigFiles] = useState<string[]>([]);
   const [resourceDraft, setResourceDraft] = useState<ResourceVector | null>(null);
   const [reload, setReload] = useState(0);
 
   const [envDetail, setEnvDetail] = useState<EnvironmentView | null>(null);
   const [relDetail, setRelDetail] = useState<Json | null>(null);
+  const [configPreview, setConfigPreview] = useState<EnvironmentConfigPreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState("");
   const [hubSecrets, setHubSecrets] = useState<EnvironmentSecretView[]>([]);
   const [hubConfigFiles, setHubConfigFiles] = useState<EnvironmentConfigFileView[]>([]);
   const [envTouched, setEnvTouched] = useState(false);
@@ -108,8 +117,11 @@ export function CreateDeliveryModal({
       void hub.query<ReleaseListView>(`${projectBase}/releases`).then(data => {
         if (!active) return;
         setReleaseItems(data.items);
-        if (!releaseId && data.items.length === 1) {
-          setReleaseId(data.items[0].object_id);
+        if (!releaseId) {
+          const preferred = data.items.find(rel => rel.valid !== false && !rel.revoked_at) ?? data.items[0];
+          if (preferred && data.items.length === 1) {
+            setReleaseId(preferred.object_id);
+          }
         }
       }).catch(() => { if (active) setReleaseItems([]); });
     }
@@ -139,6 +151,18 @@ export function CreateDeliveryModal({
     return () => { active = false; };
   }, [kind, project?.project_id, bindingId, reload]);
 
+  // 切换环境或版本时清空当前编辑值，避免不同环境或版本间串用选项。
+  useEffect(() => {
+    setParamValues({});
+    setSecretValues({});
+    setConfigFileValues({});
+    setClearConfigFiles([]);
+    setConfigTouched(false);
+    setConfigPreview(null);
+    setPreviewError("");
+    setAdoptedNotice("");
+  }, [bindingId, releaseId]);
+
   useEffect(() => {
     if (kind !== "configuration" || !project || !releaseId) { setRelDetail(null); return; }
     let active = true;
@@ -146,18 +170,79 @@ export function CreateDeliveryModal({
     void hub.query<Json>(objectPath(project.project_id, "releases", releaseId)).then(data => {
       if (!active) return;
       setRelDetail(data);
-      const val = (data.value as Json | undefined) ?? data;
-      const runtime = (val.runtime as Json | undefined) ?? {};
-      const pContract = (runtime.parameter_contract as Record<string, ParamSlotSpec> | undefined) ?? {};
-      const verified = (val.verification_configuration as { parameters: Record<string, string> });
-      const nextParams: Record<string, string> = {};
-      for (const [k, slot] of Object.entries(pContract)) {
-        nextParams[k] = verified.parameters[k] ?? slot.default ?? slot.allowed_values?.[0] ?? (slot.kind === "boolean" ? "false" : "");
-      }
-      setParamValues(nextParams);
     }).catch(() => { if (active) setRelDetail(null); });
     return () => { active = false; };
   }, [kind, project?.project_id, releaseId]);
+
+  // 请求只读配置预览接口，按服务端给出的线上复用与声明默认值初始化，不从验证配置借值、也不按名字自动顶替密钥。
+  useEffect(() => {
+    if (kind !== "configuration" || !project || !bindingId || !releaseId) {
+      setConfigPreview(null);
+      setPreviewLoading(false);
+      setPreviewError("");
+      return;
+    }
+    let active = true;
+    setPreviewLoading(true);
+    setPreviewError("");
+    const query = new URLSearchParams({ release_id: releaseId });
+    if (initialDeliveryId) query.set("delivery_id", initialDeliveryId);
+    const route = `/api/projects/${encodeURIComponent(project.project_id)}/environments/${encodeURIComponent(bindingId)}/config-preview?${query.toString()}`;
+    void hub.query<EnvironmentConfigPreview>(route, () => active)
+      .then(data => {
+        if (!active) return;
+        setConfigPreview(data);
+        setExpectedCfgRev(data.expected_config_revision);
+      })
+      .catch(reason => {
+        if (!active || sessionChanged(reason)) return;
+        setPreviewError(codeOf(reason));
+        setConfigPreview(null);
+      })
+      .finally(() => {
+        if (active) setPreviewLoading(false);
+      });
+    return () => { active = false; };
+  }, [kind, project?.project_id, bindingId, releaseId, initialDeliveryId, reload]);
+
+  // 仅根据只读配置预览中明确复用或默认的值初始化表单，用户修改后不再覆盖。
+  useEffect(() => {
+    if (!configPreview || configTouched) return;
+    if (configPreview.binding_id !== bindingId || configPreview.release_id !== releaseId) return;
+    const nextParams: Record<string, string> = {};
+    const nextSecrets: Record<string, string> = {};
+    const nextFiles: Record<string, EnvironmentConfigFileRef> = {};
+    const nextCleared: string[] = [];
+
+    for (const item of configPreview.items) {
+      if (item.scope === "runtime_parameter") {
+        if ((item.status === "reused" || item.status === "defaulted") && item.next_value != null) {
+          nextParams[item.source_name] = item.next_value;
+        }
+      } else if (item.scope === "runtime_secret_env" || item.scope === "runtime_secret_file") {
+        if (item.status === "reused" && item.next_value) {
+          nextSecrets[item.source_name] = item.next_value;
+        }
+      } else if (item.scope === "runtime_config_file") {
+        if (item.status === "reused" && item.next_value) {
+          const matched = hubConfigFiles.find(f => f.file_version_id === item.next_value);
+          if (matched) {
+            nextFiles[item.source_name] = {
+              file_version_id: matched.file_version_id,
+              content_sha256: matched.content_sha256,
+            };
+          }
+        } else if (item.status === "unmounted" && !nextCleared.includes(item.source_name)) {
+          nextCleared.push(item.source_name);
+        }
+      }
+    }
+
+    setParamValues(nextParams);
+    setSecretValues(nextSecrets);
+    setConfigFileValues(nextFiles);
+    setClearConfigFiles(nextCleared);
+  }, [configPreview, hubConfigFiles, bindingId, releaseId, configTouched]);
 
   const relRuntime = ((relDetail?.value as Json | undefined)?.runtime as Json | undefined) ?? {};
   const paramContract = (relRuntime.parameter_contract as Record<string, ParamSlotSpec> | undefined) ?? {};
@@ -170,7 +255,13 @@ export function CreateDeliveryModal({
   const configTarget = registeredTargets.find(t => t.target_id === binding?.target_id && t.installation_id === binding?.installation_id);
   const current = !!configTarget && observation?.executor_instance === configTarget.executor_instance
     && observation?.generation === configTarget.generation && environment?.observation_status === "current";
-  const resources = resourceDraft ?? environment?.resources ?? null;
+  const resources = resourceDraft ?? configPreview?.resources ?? environment?.resources ?? null;
+
+  const selectedReleaseItem = useMemo(
+    () => releaseItems.find(rel => rel.object_id === releaseId) ?? null,
+    [releaseItems, releaseId],
+  );
+  const selectedReleaseInvalid = Boolean(selectedReleaseItem && (selectedReleaseItem.valid === false || selectedReleaseItem.revoked_at));
 
   const pickedBindTarget = useMemo(
     () => registeredTargets.find(t => t.target_id === targetId && (!installId || t.installation_id === installId))
@@ -179,45 +270,22 @@ export function CreateDeliveryModal({
     [registeredTargets, targetId, installId],
   );
 
-  useEffect(() => {
-    const active = hubSecrets.filter(item => !item.revoked_at);
-    setSecretValues(prev => {
-      const next = { ...prev };
-      for (const [slotName, slot] of Object.entries(secretContract)) {
-        if (next[slotName] && active.some(s => s.secret_ref === next[slotName] && s.kind === slot.kind)) continue;
-        const matched = active.find(s => s.name === slotName && s.kind === slot.kind);
-        if (matched) next[slotName] = matched.secret_ref;
-      }
-      return next;
-    });
-  }, [relDetail, hubSecrets]);
-
-  useEffect(() => {
-    setConfigFileValues(prev => {
-      const next = { ...prev };
-      for (const slotName of Object.keys(configFileContract)) {
-        if (next[slotName] && hubConfigFiles.some(f => f.file_version_id === next[slotName].file_version_id)) continue;
-        const matched = hubConfigFiles.find(f => f.slot_name === slotName);
-        if (matched) {
-          next[slotName] = { file_version_id: matched.file_version_id, content_sha256: matched.content_sha256 };
-        }
-      }
-      return next;
-    });
-  }, [relDetail, hubConfigFiles]);
-
   if (!project) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    setAdoptedNotice("");
     let route = "";
     let body: Record<string, unknown> = {};
     try {
       if (kind === "release") {
         if (!draft) throw new Error("请先完成发布验证");
         route = `/api/projects/${encodeURIComponent(project.project_id)}/releases`;
-        body = draft;
+        body = {
+          validation_operation_id: draft.validation_operation_id,
+          ...(draft.delivery_id ? { delivery_id: draft.delivery_id } : {}),
+        };
       } else if (kind === "environment") {
         if (!envId.trim()) throw new Error("请填写环境名称");
         if (!targetId.trim() || !installId.trim()) throw new Error("请先选择已接入的服务器节点");
@@ -229,18 +297,35 @@ export function CreateDeliveryModal({
         };
       } else {
         if (!bindingId || !releaseId) throw new Error("请先选择目标环境与版本");
-        if (!current) throw new Error("请刷新节点状态后重试");
+        if (selectedReleaseInvalid) throw new Error("所选版本已失效或撤销，不能用于配置和部署");
+        if (!resources) throw new Error("请填写目标环境的资源配额");
         route = `/api/projects/${encodeURIComponent(project.project_id)}/environments/${encodeURIComponent(bindingId)}/configurations`;
+        const cleanParams: Record<string, string> = {};
+        for (const [k, v] of Object.entries(paramValues)) {
+          if (v !== "") cleanParams[k] = v;
+        }
+        const cleanSecrets: Record<string, string> = {};
+        for (const [k, v] of Object.entries(secretValues)) {
+          if (v.trim() !== "") cleanSecrets[k] = v.trim();
+        }
+        const cleanFiles: Record<string, EnvironmentConfigFileRef> = {};
+        for (const [k, v] of Object.entries(configFileValues)) {
+          if (!clearConfigFiles.includes(k) && v?.file_version_id) {
+            cleanFiles[k] = v;
+          }
+        }
         body = {
           release_id: releaseId,
           expected_config_revision: expectedCfgRev,
           configuration: {
             config_revision_id: configRevId,
-            parameters: paramValues,
-            secret_refs: secretValues,
-            config_files: configFileValues,
+            parameters: cleanParams,
+            secret_refs: cleanSecrets,
+            config_files: cleanFiles,
           },
           resources,
+          ...(initialDeliveryId ? { delivery_id: initialDeliveryId } : {}),
+          ...(clearConfigFiles.length > 0 ? { clear_config_files: clearConfigFiles } : {}),
         };
       }
     } catch (reason) {
@@ -253,6 +338,10 @@ export function CreateDeliveryModal({
     setSubmitting(false);
     if (outcome.ok) {
       void hub.refresh();
+      void hub.refreshInbox();
+      if (kind === "configuration" && initialDeliveryId) {
+        setAdoptedNotice("已保存并采用配置，后端将自动按原交付和原 Release 续跑。");
+      }
       close();
     } else if (outcome.error) {
       setError(outcome.error);
@@ -260,12 +349,13 @@ export function CreateDeliveryModal({
   };
 
   const disabledReason = hub.whyCannot("project.manage")
-    ?? (kind === "release" && !draft ? "请先选用正式报告并完成发布验证" : undefined)
+    ?? (kind === "release" && !draft ? "请先完成发布验证" : undefined)
     ?? (kind === "environment" && (!targetId || !installId) ? "请先选择已接入的服务器节点" : undefined)
     ?? (kind === "environment" && !envId.trim() ? "请填写环境名称（如 prod 或 staging）" : undefined)
-    ?? (kind === "configuration" && !current ? "请等待目标节点上报最新状态后重试" : undefined)
-    ?? (kind === "configuration" && !relDetail ? "请先选择要发布的版本" : undefined)
-    ?? (kind === "configuration" && (!bindingId || !releaseId) ? "当前项目需先具备环境与已打包版本" : undefined);
+    ?? (kind === "configuration" && (!bindingId || !releaseId) ? "请先选择目标环境与版本" : undefined)
+    ?? (kind === "configuration" && selectedReleaseInvalid ? "所选版本已失效或撤销，请改选有效版本" : undefined)
+    ?? (kind === "configuration" && !relDetail ? "正在读取所选版本的配置要求…" : undefined)
+    ?? (kind === "configuration" && !resources ? "请填写环境资源配额" : undefined);
 
   const isDirty = kind === "release"
     ? Boolean(draft)
@@ -275,7 +365,7 @@ export function CreateDeliveryModal({
 
   return (
     <ModalShell
-      title={kind === "environment" ? "绑定新环境" : kind === "release" ? "手动打包 Release" : "创建配置修订"}
+      title={kind === "environment" ? "绑定新环境" : kind === "release" ? "手动创建 Release" : "编辑环境运行配置"}
       titleId="ch-delivery-create-title"
       size="lg"
       asForm
@@ -292,7 +382,13 @@ export function CreateDeliveryModal({
             disabled={submitting || !hub.can("project.manage") || !!disabledReason}
             disabledReason={disabledReason}
           >
-            {submitting ? "正在提交…" : kind === "release" ? "创建 Release" : kind === "environment" ? "绑定环境" : "创建配置修订"}
+            {submitting
+              ? "正在提交…"
+              : kind === "release"
+                ? "创建 Release"
+                : kind === "environment"
+                  ? "绑定环境"
+                  : "保存并采用配置"}
           </ActionButton>
         </>
       )}
@@ -418,10 +514,13 @@ export function CreateDeliveryModal({
           releaseItems={releaseItems}
           selectedTarget={configTarget ?? null}
           bindingId={bindingId}
-          setBindingId={v => { setBindingId(v); setResourceDraft(null); setConfigTouched(true); }}
+          setBindingId={v => { setBindingId(v); setResourceDraft(null); }}
           releaseId={releaseId}
-          setReleaseId={v => { setReleaseId(v); setConfigTouched(true); }}
+          setReleaseId={v => { setReleaseId(v); }}
           envDetail={environment}
+          preview={configPreview}
+          previewLoading={previewLoading}
+          previewError={previewError}
           paramContract={paramContract}
           secretContract={secretContract}
           configFileContract={configFileContract}
@@ -433,6 +532,8 @@ export function CreateDeliveryModal({
           setSecretValues={next => { setSecretValues(next); setConfigTouched(true); }}
           configFileValues={configFileValues}
           setConfigFileValues={next => { setConfigFileValues(next); setConfigTouched(true); }}
+          clearConfigFiles={clearConfigFiles}
+          setClearConfigFiles={next => { setClearConfigFiles(next); setConfigTouched(true); }}
           resources={resources}
           setResources={next => { setResourceDraft(next); setConfigTouched(true); }}
           current={current}
@@ -441,6 +542,7 @@ export function CreateDeliveryModal({
         />
       )}
 
+      {adoptedNotice && <Callout tone="success">{adoptedNotice}</Callout>}
       {error && <ErrorNotice code={error} prefix="提交未完成" />}
     </ModalShell>
   );

@@ -32,10 +32,10 @@ from modules.delivery.compose import ComposeParseError, bind_environment_config,
 from modules.delivery.compose_compiler import compile_source_compose_to_release
 from modules.delivery.deployment_application import DeliveryApplication
 from modules.delivery.deployment_planning import SUPPORTED_STEPS, plan_steps
-from modules.delivery.deployment_store import write_object
 from modules.delivery.environment_secrets import decrypt_plan_bundle_inputs
 from modules.delivery.permit_clock import ExecutorClock, PermitClock
-from modules.delivery.release_recipe import delivery_digest, parameter_contract_digest
+from modules.releases.validation_recipe import parameter_contract_digest
+from packages.contracts.common.primitives import delivery_digest
 from modules.delivery.remote_application import RemoteApplication
 from modules.delivery.remote_auth import enroll_remote
 from modules.delivery.remote_http import create_app as create_remote_app
@@ -68,7 +68,7 @@ from packages.contracts.releases.compose import (
     EnvironmentConfigFileRef,
 )
 from packages.contracts.workspaces.git import content_digest
-from tests.fixtures.hub import PROJECT, isolated_hub, services
+from tests.fixtures.hub import PROJECT, isolated_hub, seed_release_in_uow, services
 
 remote_backend = import_module("services.remote-agent.backend")
 remote_channel = import_module("services.remote-agent.channel")
@@ -250,60 +250,15 @@ def _seed_api_release(uow, project_id: str, actor, command_id: str, compose_sour
         output_roles=("api",),
     )
     archive_digest = _sha(b"api-archive")
-    storage_id = "oci-" + archive_digest[7:]
-    content_ref = EngineeringRef(
-        kind="artifact", object_id=storage_id, revision="1", authority="artifacts",
-        digest=archive_digest, digest_algorithm="sha256",
-    )
-    artifact = BuildArtifactRecord(
-        role="api",
-        storage_id=storage_id,
-        archive_digest=archive_digest,
-        archive_bytes=4096,
-        content_ref=content_ref,
-        manifest_digest=manifest_digest,
-        config_digest=image_id,
-        image_id=image_id,
-    )
-    compiled = compile_source_compose_to_release(
-        compose_source, {"api": f"cloudhelm-api@{manifest_digest}"},
-    ).release
-    ver_cfg = ComposeEnvironmentConfig(
-        config_revision_id="ver-api-1",
-        parameters={"LOG_LEVEL": "info"},
-        secret_refs={
-            "OPENAI_API_KEY": "secret://validation/OPENAI_API_KEY@v1",
-            "tls_cert": "secret://validation/tls_cert@v1",
-        },
-        config_files={
-            "app_config": EnvironmentConfigFileRef(file_version_id="ver-cfg-1", content_sha256=_sha(b"{}")),
-        },
-    )
-    refs = (_ref("candidate", "cand-api"),)
-    manifest = ReleaseManifest(
-        release_id="release-" + _sha(f"api:{image_id}".encode("utf-8"))[7:],
+    return seed_release_in_uow(
+        uow,
         project_id=project_id,
-        task_id="task-api-1",
-        build_run_id="build-run-1",
-        build_operation_id="build-op-1",
-        build_input_digest=delivery_digest(definition),
-        source_commit="b" * 40,
-        input_set=InputSet(input_set_id="in-api", references=refs, set_digest=input_set_digest(refs)),
+        actor=actor,
         definition=definition,
-        variant=COMPOSE_ARCHIVE_VARIANT,
-        variant_digest=_sha(b"variant-api"),
-        artifacts=(artifact,),
-        runtime=compiled,
-        build_observation_id="obs-build-1",
-        build_method_ref=_ref("method", "build-method"),
-        verification_refs=(_ref("evidence", "ev-api"),),
-        verification_configuration=ver_cfg,
+        artifacts_spec=(("api", archive_digest, manifest_digest, image_id),),
+        release_tag="api-" + image_id[7:19],
+        source_commit="b" * 40,
     )
-    from modules.delivery.deployment_application import delivery_context
-    ctx = delivery_context(uow, actor, project_id, "project.manage")
-    ctx.envelope = SimpleNamespace(command_id=command_id)
-    write_object(ctx, "release", manifest.release_id, manifest)
-    return manifest
 
 
 def _pick_local_image() -> tuple[str, str]:
@@ -601,7 +556,14 @@ x-cloudhelm:
                 )
                 assert r_bad.status_code == 200 and r_bad.json()["outcome"] == "config_needed", r_bad.text
 
-            # C4: 自动按槽位名匹配生成部署计划（含不可变 secret_digests 和 config_files）
+            # C4: 首次上线不自动顶替缺失密钥/配置文件，需返回可选候选；显式指定后生成部署计划
+            prep_implicit = http.post(
+                f"/api/projects/{PROJECT}/environments/{env_a}/prepare-deployment",
+                headers={**hdr, "Idempotency-Key": "prep-implicit-denied"},
+                json={"release_id": manifest.release_id, "resources": target_cap.model_dump(mode="json")},
+            )
+            assert prep_implicit.status_code == 200 and prep_implicit.json()["outcome"] == "config_needed", prep_implicit.text
+
             from modules.delivery import deployment_prepare as dp_mod
             orig_inspect = dp_mod.inspect_delivery
             dp_mod.inspect_delivery = lambda *a, **kw: (
@@ -609,17 +571,23 @@ x-cloudhelm:
                 DeploymentCheck(kind="archive", role="api", passed=True, code="deployment_archive_verified", detail="ok"),
             )
             try:
-                from modules.delivery import deployment_control as dc_mod
-                orig_ver = dc_mod.require_release_verification
-                dc_mod.require_release_verification = lambda *a, **kw: None
-                from modules.delivery import remote_permits as rp_mod
-                orig_rp_ver = rp_mod.require_release_verification
-                rp_mod.require_release_verification = lambda *a, **kw: None
-
                 prep_ok = http.post(
                     f"/api/projects/{PROJECT}/environments/{env_a}/prepare-deployment",
                     headers={**hdr, "Idempotency-Key": "prep-auto-ok"},
-                    json={"release_id": manifest.release_id},
+                    json={
+                        "release_id": manifest.release_id,
+                        "secret_refs": {
+                            "OPENAI_API_KEY": sec_env_json["secret_ref"],
+                            "tls_cert": sec_file_json["secret_ref"],
+                        },
+                        "config_files": {
+                            "app_config": {
+                                "file_version_id": cfg_json["file_version_id"],
+                                "content_sha256": cfg_json["content_sha256"],
+                            },
+                        },
+                        "resources": target_cap.model_dump(mode="json"),
+                    },
                 )
                 assert prep_ok.status_code == 201, prep_ok.text
                 po = prep_ok.json()
@@ -812,8 +780,6 @@ x-cloudhelm:
                             subprocess.run(["docker", "network", "rm", net_name], capture_output=True, check=False)
             finally:
                 dp_mod.inspect_delivery = orig_inspect
-                dc_mod.require_release_verification = orig_ver
-                rp_mod.require_release_verification = orig_rp_ver
 
     return {
         "c3_unconfigured_key_rejected": True,

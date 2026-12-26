@@ -112,6 +112,7 @@ class WorkspaceBinding(Contract):
     owner_user_id: Identifier
     source_id: Identifier
     source_revision: Revision
+    source_revision_id: Identifier
     base_commit: GitObjectId
     workspace_revision: Revision
     write_generation: Revision
@@ -128,8 +129,13 @@ class WorkspaceFiles(Contract):
     total_bytes: int = Field(strict=True, ge=0, le=MAX_SOURCE_BYTES)
 
 
+CandidateKind = Literal["workspace_candidate", "integration_candidate"]
+
+
 class CandidateSnapshot(Contract):
     binding: WorkspaceBinding
+    source_revision_id: Identifier
+    candidate_kind: CandidateKind = "workspace_candidate"
     candidate_id: Identifier
     candidate_commit: GitObjectId
     parent_commit: GitObjectId
@@ -141,6 +147,8 @@ class CandidateSnapshot(Contract):
     def check_object_format(self):
         if len({len(self.binding.base_commit), len(self.candidate_commit), len(self.parent_commit)}) != 1:
             raise ValueError("git_object_format_mismatch")
+        if self.source_revision_id != self.binding.source_revision_id:
+            raise ValueError("candidate_source_revision_mismatch")
         return self
 
 

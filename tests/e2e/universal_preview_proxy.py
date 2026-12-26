@@ -71,15 +71,15 @@ from modules.collaboration.records import (
     contract_digest, read_fact_source, read_registered_reference, reference_key, register_fact_source,
 )
 from modules.collaboration.tables import task_completion_reports, task_inputs, tasks as tasks_table, work_items
-from modules.delivery.commands import BuildApplication
-from modules.delivery.deployment_application import DeliveryApplication
-from modules.delivery.deployment_planning import SUPPORTED_STEPS
-from modules.delivery.environment_secrets import create_environment_secret
-from modules.delivery.queries import build_view, read_build_intent
-from modules.delivery.receipts import (
+from modules.builds.commands import BuildApplication
+from modules.builds.queries import build_view, read_build_intent
+from modules.builds.receipts import (
     _CONTENT_PROOF, _EXECUTION_PROOF, _VerifiedBuildContent, _VerifiedBuildObservation,
     register_verified_build_content, register_verified_build_observation,
 )
+from modules.delivery.deployment_application import DeliveryApplication
+from modules.delivery.deployment_planning import SUPPORTED_STEPS
+from modules.delivery.environment_secrets import create_environment_secret
 from modules.delivery.target_facts import collect_target_registration, register_target
 from modules.execution.docker_endpoint import use_socket
 from modules.identity.actors import AuthoritativeResource
@@ -101,8 +101,8 @@ from modules.integration.verification import (
 )
 from modules.projects.commands import ProjectApplication
 from modules.projects.deployment_adoption import create_project_task
-from modules.projects.source_commands import SourceImportApplication
-from modules.projects.source_tables import project_git_sources
+from modules.repositories.commands import RepositoryApplication as SourceImportApplication
+from modules.repositories.tables import repositories as project_git_sources
 from modules.projects.tables import projects
 from modules.sync.tables import event_log
 from modules.workspaces.application import WorkspaceApplication
@@ -1296,13 +1296,16 @@ def _real_build_integration_snapshot(
         network_mode="online_cached",
     )
     builds_app = BuildApplication(hub.api.normal, hub.api.control)
+    task_view = hub.tasks.query(hub.actor, task_id)
     build_req = RequestBuildRequest(
-        **guard(hub.tasks.query(hub.actor, task_id)),
+        source_kind="candidate",
+        task_id=task_id,
+        **guard(task_view),
         candidate_id=attempt.snapshot.candidate_id,
         input_set_ref=input_set_ref,
         definition=prepared.definition,
     )
-    accepted = builds_app.request(hub.actor, task_id, build_req, idempotency_key=f"build-{tag}")
+    accepted = builds_app.request(hub.actor, task_view.project_id, build_req, idempotency_key=f"build-{tag}")
     assert accepted.status_code == 202, accepted.body
     build_op_id = accepted.body.operation_id
     with UnitOfWork(hub.api.control) as uow:
@@ -1387,7 +1390,7 @@ def _real_build_integration_snapshot(
             uow, build_op_id, _VerifiedBuildObservation(observation=observation, _proof=_EXECUTION_PROOF),
         )
 
-    bview = builds_app.query(hub.actor, task_id, build_op_id)
+    bview = builds_app.query(hub.actor, task_view.project_id, build_op_id)
     assert bview.state == "succeeded" and bview.content_verified
     return build_op_id, bview
 
@@ -1405,7 +1408,7 @@ def _run_real_candidate_verification(
     run_id: str,
 ):
     """锁定候选并启动真实隔离 CandidateVerification 容器栈，执行全部通用验收阶段与报告归档。"""
-    from modules.delivery.release_recipe import delivery_digest
+    from packages.contracts.common.primitives import delivery_digest
     from modules.integration.merge_builds import read_snapshot_bytes
     from packages.contracts.common.references import EvidenceRecord
     from packages.contracts.tasks.facts import EvidenceMetadata
@@ -2406,10 +2409,13 @@ def _register_fast_build(hub, task_id: str, entry: MergeQueueEntry, input_set_re
     definition = _ENG_DEF_MOD.definition_for_candidate(files, acceptance_assets_ref, platform="linux/amd64")
 
     builds_app = BuildApplication(hub.api.normal, hub.api.control)
+    task_view = hub.tasks.query(hub.actor, task_id)
     acc = builds_app.request(
-        hub.actor, task_id,
+        hub.actor, task_view.project_id,
         RequestBuildRequest(
-            **guard(hub.tasks.query(hub.actor, task_id)),
+            source_kind="candidate",
+            task_id=task_id,
+            **guard(task_view),
             candidate_id=attempt.snapshot.candidate_id,
             input_set_ref=input_set_ref,
             definition=definition,
@@ -2472,7 +2478,7 @@ def _register_fast_build(hub, task_id: str, entry: MergeQueueEntry, input_set_re
                 _proof=_EXECUTION_PROOF,
             ),
         )
-    return op_id, builds_app.query(hub.actor, task_id, op_id)
+    return op_id, builds_app.query(hub.actor, task_view.project_id, op_id)
 
 
 def _part2_acceptance_none_lifecycle(hub, worker, registry: _PreviewRegistry, runtime_dir: Path) -> dict:

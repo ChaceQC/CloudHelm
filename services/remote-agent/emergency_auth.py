@@ -16,7 +16,7 @@ from typing import Literal
 
 from pydantic import Field, model_validator
 
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.common.primitives import Contract, Digest, Identifier
 from packages.contracts.common.references import UtcTimestamp
 from packages.contracts.maintenance.emergency import EmergencyAccessProfile

@@ -11,7 +11,7 @@ from sqlalchemy import insert, select
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.execution.operation_index import read_operation
-from modules.delivery.runner_dispatch import dispatch_submission, node_executor, read_dispatch
+from modules.builds.runner_dispatch import dispatch_submission, node_executor, read_dispatch
 from modules.execution.application import read_reservation
 from modules.execution.commands import reserve_in_uow
 from modules.execution.tables import resource_runners, runner_check_steps as steps
@@ -38,7 +38,7 @@ def node_runner(connection, build) -> RunnerRegistration | None:
         resource_runners.c.executor_instance_id == executor.executor_instance_id))
     process = RunnerRegistration.model_validate(registration)
     if (process.resource_generation != executor.resource_generation
-            or process.archive_store_id != build.content.archive_store_id
+            or (build.content.archive_store_id is not None and process.archive_store_id != build.content.archive_store_id)
             or process.hub_incarnation != executor.hub_incarnation
             or process.host_resource_pool_id != executor.host_resource_pool_id
             or process.recipe_digest != executor.resource_group_digest):
@@ -65,7 +65,7 @@ def stop_receipt(row, *, allow_unstarted=False):
     return receipt
 
 
-def recover_node_check(resources, run, progress):
+def recover_node_check(resources, run, progress, *, wait: bool = True):
     """Worker 中断后只向原节点请求清理。没有派发过第一步就没有节点预留。"""
     application = resources.application
     with UnitOfWork(application.control_engine) as uow:
@@ -98,8 +98,8 @@ def recover_node_check(resources, run, progress):
                     reservation_id=reservation, run_id=run.command_id,
                     step_key="close", job_json=close.model_dump(mode="json"),
                 ))
-        # 验收清理由定时维护继续核对，不占用 Worker 等到节点租约到期。
-        if first.step.action == "open" or datetime.now(UTC) >= first.resources.expires_at_utc:
+        # 验收与发布验证清理由定时维护继续核对，不占用 Worker 等到节点租约到期。
+        if not wait or first.step.action == "open" or datetime.now(UTC) >= first.resources.expires_at_utc:
             raise TaskBoundaryError("runner_check_stop_unconfirmed")
         sleep(1)
 

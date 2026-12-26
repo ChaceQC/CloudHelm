@@ -80,15 +80,9 @@ from modules.collaboration.records import (
     register_fact_source,
 )
 from modules.collaboration.tables import work_items
-from modules.delivery.commands import BuildApplication
-from modules.delivery.compose import bind_environment_config
-from modules.delivery.compose_compiler import compile_source_compose_to_release, validate_compose_source
-from modules.delivery.deployment_application import DeliveryApplication, delivery_context
-from modules.delivery.deployment_planning import SUPPORTED_STEPS
-from modules.delivery.deployment_store import write_object
-from modules.delivery.permit_clock import ExecutorClock
-from modules.delivery.queries import read_build_intent
-from modules.delivery.receipts import (
+from modules.builds.commands import BuildApplication
+from modules.builds.queries import read_build_intent
+from modules.builds.receipts import (
     _CONTENT_PROOF,
     _EXECUTION_PROOF,
     _VerifiedBuildContent,
@@ -96,14 +90,19 @@ from modules.delivery.receipts import (
     register_verified_build_content,
     register_verified_build_observation,
 )
-from modules.delivery.release_recipe import delivery_digest
-from modules.delivery.release_validation import build_validation_configuration
+from modules.delivery.compose import bind_environment_config
+from modules.delivery.compose_compiler import compile_source_compose_to_release, validate_compose_source
+from modules.delivery.deployment_application import DeliveryApplication, delivery_context
+from modules.delivery.deployment_planning import SUPPORTED_STEPS
+from modules.delivery.permit_clock import ExecutorClock
 from modules.delivery.remote_application import RemoteApplication
 from modules.delivery.remote_auth import enroll_remote
 from modules.delivery.remote_capacity import remaining_target_capacity
 from modules.delivery.remote_http import create_app as create_remote_app
 from modules.delivery.secret_tables import environment_secret_payloads
 from modules.delivery.target_facts import collect_target_registration, register_target
+from modules.releases.validation import build_validation_configuration
+from packages.contracts.common.primitives import delivery_digest
 from modules.execution.docker_endpoint import use_socket
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
@@ -123,7 +122,7 @@ from modules.integration.verification import (
 from modules.operations.workflows import run_external_probe
 from modules.projects.commands import ProjectApplication
 from modules.projects.deployment_adoption import create_project_task
-from modules.projects.source_commands import SourceImportApplication
+from modules.repositories.commands import RepositoryApplication as SourceImportApplication
 from modules.projects.tables import projects
 from modules.workspaces.application import WorkspaceApplication
 from modules.workspaces.commands import _create as ws_create, _guard as ws_guard, _prepare as ws_prepare
@@ -224,7 +223,7 @@ from packages.contracts.workspaces.requests import (
     MutateWorkspaceFileRequest,
     SubmitWorkspaceCandidateRequest,
 )
-from tests.fixtures.hub import ROOT, guard, isolated_hub, services
+from tests.fixtures.hub import ROOT, guard, isolated_hub, seed_release_in_uow, services
 
 _ENG_REGISTRY_MOD = import_module("services.dev-runner.engineering_registry")
 _ENG_RUNTIME_MOD = import_module("services.hub-worker.engineering_runtime")
@@ -788,35 +787,15 @@ def _seed_release(
     release_tag: str = "v1",
     migration_revisions: tuple[str, ...] = (),
 ) -> ReleaseManifest:
-    """在 Hub 控制面中登记不可变 ReleaseManifest。"""
+    """在 Hub 控制面中按阶段 4 完整校验链登记不可变 ReleaseManifest。"""
+    _ = command_id
     roles = tuple(role_images.keys())
-    built_images_map: dict[str, str] = {}
-    artifacts: list[BuildArtifactRecord] = []
+    artifacts_spec: list[tuple[str, str, str, str]] = []
     for role, (_, image_id) in role_images.items():
         manifest_digest = _sha_text(f"p5:manifest:{project_id}:{platform}:{role}:{image_id}")
         archive_digest = _sha_text(f"p5:archive:{project_id}:{platform}:{role}:{image_id}")
-        storage_id = "oci-" + archive_digest[7:]
-        artifacts.append(BuildArtifactRecord(
-            role=role,
-            storage_id=storage_id,
-            archive_digest=archive_digest,
-            archive_bytes=8192,
-            platform=platform,
-            content_ref=EngineeringRef(
-                kind="artifact", object_id=storage_id, revision="1",
-                authority="artifacts", digest=archive_digest, digest_algorithm="sha256",
-            ),
-            manifest_digest=manifest_digest,
-            config_digest=image_id,
-            image_id=image_id,
-        ))
-        built_images_map[role] = f"cloudhelm-{role}@{manifest_digest}"
+        artifacts_spec.append((role, archive_digest, manifest_digest, image_id))
 
-    compiled = compile_source_compose_to_release(
-        compose_source,
-        built_images_map,
-        descriptor=descriptor,
-    ).release
     compose_digest = content_digest(compose_source.encode("utf-8"))
 
     mig_files: list[BuildFileInput] = []
@@ -852,35 +831,16 @@ def _seed_release(
         acceptance_assets_ref=_ref("acceptance_assets", f"acc-{project_id}-{release_tag}"),
         output_roles=roles,
     )
-    ver_cfg, _ = build_validation_configuration(f"ver-{project_id}-{release_tag}", compiled)
-    refs = (_ref("candidate", f"cand-{project_id}-{release_tag}"),)
-    manifest = ReleaseManifest(
-        release_id="release-" + _sha_text(f"p5:{project_id}:{release_tag}:{delivery_digest(definition)}")[7:],
+    return seed_release_in_uow(
+        uow,
         project_id=project_id,
-        task_id=f"task-{project_id}-{release_tag}",
-        build_run_id=f"build-run-{project_id}-{release_tag}",
-        build_operation_id=f"build-op-{project_id}-{release_tag}",
-        build_input_digest=delivery_digest(definition),
-        source_commit="d" * 40,
-        input_set=InputSet(
-            input_set_id=f"in-{project_id}-{release_tag}",
-            references=refs,
-            set_digest=input_set_digest(refs),
-        ),
+        actor=actor,
         definition=definition,
-        variant=COMPOSE_ARCHIVE_VARIANTS[platform],
-        variant_digest=_sha_text(f"p5:variant:{project_id}:{release_tag}"),
-        artifacts=tuple(artifacts),
-        runtime=compiled,
-        build_observation_id=f"obs-build-{project_id}-{release_tag}",
-        build_method_ref=_ref("method", f"build-method-{project_id}-{release_tag}"),
-        verification_refs=(_ref("evidence", f"ev-{project_id}-{release_tag}"),),
-        verification_configuration=ver_cfg,
+        artifacts_spec=tuple(artifacts_spec),
+        release_tag=release_tag,
+        source_commit="d" * 40,
+        archive_bytes=8192,
     )
-    ctx = delivery_context(uow, actor, project_id, "project.manage")
-    ctx.envelope = SimpleNamespace(command_id=command_id)
-    write_object(ctx, "release", manifest.release_id, manifest)
-    return manifest
 
 
 def _issue_permit(
@@ -1401,11 +1361,14 @@ def _register_prebaked_image_build(
     definition = _ENG_DEF_MOD.definition_for_candidate(files, acceptance_assets_ref, platform="linux/amd64")
 
     builds_app = BuildApplication(hub.api.normal, hub.api.control)
+    task_view = hub.tasks.query(hub.actor, task_id)
     acc = builds_app.request(
         hub.actor,
-        task_id,
+        task_view.project_id,
         RequestBuildRequest(
-            **guard(hub.tasks.query(hub.actor, task_id)),
+            source_kind="candidate",
+            task_id=task_id,
+            **guard(task_view),
             candidate_id=attempt.snapshot.candidate_id,
             input_set_ref=input_set_ref,
             definition=definition,
@@ -1489,7 +1452,7 @@ def _register_prebaked_image_build(
             ),
         )
 
-    bview = builds_app.query(hub.actor, task_id, build_op_id)
+    bview = builds_app.query(hub.actor, task_view.project_id, build_op_id)
     assert bview.state == "succeeded" and bview.content_verified
     return build_op_id, bview
 
@@ -1520,11 +1483,14 @@ def _real_build_integration_snapshot(
         network_mode="online_cached",
     )
     builds_app = BuildApplication(hub.api.normal, hub.api.control)
+    task_view = hub.tasks.query(hub.actor, task_id)
     acc = builds_app.request(
         hub.actor,
-        task_id,
+        task_view.project_id,
         RequestBuildRequest(
-            **guard(hub.tasks.query(hub.actor, task_id)),
+            source_kind="candidate",
+            task_id=task_id,
+            **guard(task_view),
             candidate_id=attempt.snapshot.candidate_id,
             input_set_ref=input_set_ref,
             definition=prepared.definition,
@@ -1617,7 +1583,7 @@ def _real_build_integration_snapshot(
             ),
         )
 
-    bview = builds_app.query(hub.actor, task_id, build_op_id)
+    bview = builds_app.query(hub.actor, task_view.project_id, build_op_id)
     assert bview.state == "succeeded" and bview.content_verified
     return build_op_id, bview
 
@@ -2588,8 +2554,6 @@ def _run_project_a(run_id: str) -> dict[str, object]:
 
             stack.enter_context(patch("modules.delivery.deployment_prepare.inspect_delivery", side_effect=_fake_inspect_delivery))
             stack.enter_context(patch("modules.delivery.deployment_application.inspect_delivery", side_effect=_fake_inspect_delivery))
-            stack.enter_context(patch("modules.delivery.deployment_control.require_release_verification", return_value=None))
-            stack.enter_context(patch("modules.delivery.remote_permits.require_release_verification", return_value=None))
 
             http = stack.enter_context(httpx.Client(base_url=hub_url, timeout=30.0, trust_env=False))
             hdr = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": API_SCHEMA}
@@ -3882,8 +3846,6 @@ def _run_project_b(run_id: str) -> dict[str, object]:
 
             stack.enter_context(patch("modules.delivery.deployment_prepare.inspect_delivery", side_effect=_fake_inspect_delivery))
             stack.enter_context(patch("modules.delivery.deployment_application.inspect_delivery", side_effect=_fake_inspect_delivery))
-            stack.enter_context(patch("modules.delivery.deployment_control.require_release_verification", return_value=None))
-            stack.enter_context(patch("modules.delivery.remote_permits.require_release_verification", return_value=None))
 
             http = stack.enter_context(httpx.Client(base_url=hub_url, timeout=30.0, trust_env=False))
             hdr = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": API_SCHEMA}
@@ -3898,6 +3860,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
                 "-----END CERTIFICATE-----\n"
             ).encode("utf-8")
 
+            go_secret_refs: dict[str, str] = {}
             for slot, val in (
                 ("POSTGRES_PASSWORD", pg_pw),
                 ("DATABASE_URL", db_url),
@@ -3909,6 +3872,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
                 )
                 assert sec_r.status_code == 201, sec_r.text
                 assert val not in sec_r.text
+                go_secret_refs[slot] = sec_r.json()["secret_ref"]
 
             cert_r = http.post(
                 f"/api/projects/{project_id}/environments/{env_go}/secrets",
@@ -3922,6 +3886,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
             )
             assert cert_r.status_code == 201, cert_r.text
             assert cert_r.json()["content_sha256"] == _sha(cert_plain)
+            go_secret_refs["API_CERT_FILE"] = cert_r.json()["secret_ref"]
 
             # 数据库最小权限校验：api 角色读 environment_secret_payloads 必须被拒（使用 begin_nested 保护事务）
             api_secret_blocked = False
@@ -3957,7 +3922,11 @@ def _run_project_b(run_id: str) -> dict[str, object]:
             prep_r = http.post(
                 f"/api/projects/{project_id}/environments/{env_go}/prepare-deployment",
                 headers={**hdr, "Idempotency-Key": "mx-b-prep-deploy"},
-                json={"release_id": manifest_go.release_id, "resources": quota_env.model_dump(mode="json")},
+                json={
+                    "release_id": manifest_go.release_id,
+                    "secret_refs": go_secret_refs,
+                    "resources": quota_env.model_dump(mode="json"),
+                },
             )
             assert prep_r.status_code == 201, prep_r.text
             appr_r = http.post(
@@ -5796,8 +5765,6 @@ def _run_project_d(run_id: str) -> dict[str, object]:
 
             stack.enter_context(patch("modules.delivery.deployment_prepare.inspect_delivery", side_effect=_fake_inspect_delivery))
             stack.enter_context(patch("modules.delivery.deployment_application.inspect_delivery", side_effect=_fake_inspect_delivery))
-            stack.enter_context(patch("modules.delivery.deployment_control.require_release_verification", return_value=None))
-            stack.enter_context(patch("modules.delivery.remote_permits.require_release_verification", return_value=None))
 
             http = stack.enter_context(httpx.Client(base_url=hub_url, timeout=30.0, trust_env=False))
             hdr = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": API_SCHEMA}
@@ -5805,6 +5772,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             # 录入两套环境的加密密钥
             pg_pw = "quad-db-pw-" + secrets.token_hex(8)
             db_url = f"postgresql://quaduser:{pg_pw}@primary-db:5432/quaddb"
+            quad_secret_refs: dict[str, dict[str, str]] = {env_quad_a: {}, env_quad_b: {}}
             for bid in (env_quad_a, env_quad_b):
                 for slot, val in (("POSTGRES_PASSWORD", pg_pw), ("DATABASE_URL", db_url)):
                     r_sec = http.post(
@@ -5812,6 +5780,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
                         headers=hdr, json={"name": slot, "kind": "env", "value": val},
                     )
                     assert r_sec.status_code == 201, r_sec.text
+                    quad_secret_refs[bid][slot] = r_sec.json()["secret_ref"]
 
             empty_state = EnvironmentState(environment_revision=0)
             _observe_and_send(remote_app, tok_quad, reg_quad, env_quad_a, empty_state)
@@ -5841,6 +5810,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
                 json={
                     "release_id": manifest_a_v1.release_id,
                     "parameters": {"QUAD_ENV_TAG": "env-quad-a"},
+                    "secret_refs": quad_secret_refs[env_quad_a],
                     "resources": quota_40.model_dump(mode="json"),
                 },
             )
@@ -5904,6 +5874,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
                 json={
                     "release_id": manifest_b_v1.release_id,
                     "parameters": {"QUAD_ENV_TAG": "env-quad-b"},
+                    "secret_refs": quad_secret_refs[env_quad_b],
                     "resources": quota_40.model_dump(mode="json"),
                 },
             )

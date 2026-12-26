@@ -9,7 +9,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import task_resource
 from modules.collaboration.task_source import task_source
 from modules.identity.authorization import authorize_current
-from modules.projects.source_tables import project_git_sources
+from modules.repositories.tables import repositories
 from modules.workspaces.file_operations import WorkspaceFileService
 from modules.workspaces.git_objects import GitObjectStore
 from modules.workspaces.handoff_gates import read_handoff
@@ -46,10 +46,10 @@ def read_returned_diff(engine, actor, workspace_id, handoff_id):
 
 def read_task_workspace_diff(engine, spec, *, handoff=None):
     with UnitOfWork(engine) as uow:
-        row = uow.connection.execute(select(project_git_sources).where(
-            project_git_sources.c.project_id == spec.binding.project_id,
-            project_git_sources.c.source_id == spec.binding.source_id,
-            project_git_sources.c.source_revision == spec.binding.source_revision)).mappings().one()
+        row = uow.connection.execute(select(repositories).where(
+            repositories.c.project_id == spec.binding.project_id,
+            repositories.c.repository_id == spec.binding.source_id,
+            repositories.c.source_revision == spec.binding.source_revision)).mappings().one()
         source = RegisteredGitSource.model_validate(row["source_json"])
         if workspace_metadata_digest(source) != row["source_digest"]:
             raise TaskBoundaryError("git_source_record_invalid")

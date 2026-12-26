@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEven
 import { pickAttentionPlan } from "./components/DeploymentAttentionCallout";
 import { EnvironmentDeployCard } from "./components/EnvironmentDeployCard";
 import { IconPackage, IconPlus, IconRefresh, IconRocket, IconSearch, IconServer } from "./components/Icons";
-import { ActionButton, EmptyState, ErrorNotice, IdChip, TimeText } from "./components/Primitives";
+import { ActionButton, EmptyState, ErrorNotice, IdChip, StatusBadge, TimeText } from "./components/Primitives";
 import { RemoteSshBootstrapModal } from "./components/RemoteSshBootstrapModal";
 import { ResizablePane } from "./components/ResizablePane";
 import { shortenId } from "./lib/format";
@@ -24,8 +24,17 @@ interface EnvTodoBadge {
 function resolveReleaseTitle(rel: ReleaseListItem, taskTitleMap: Map<string, string>): string {
   const seq = rel.sequence_number != null ? `#${rel.sequence_number}` : "";
   const taskId = typeof rel.value.task_id === "string" ? rel.value.task_id : "";
-  const title = rel.task_title || (taskId ? taskTitleMap.get(taskId) : undefined) || shortenId(rel.object_id, 12, 6);
+  const shortCommit = typeof rel.value.source_commit === "string" ? rel.value.source_commit.slice(0, 8) : "";
+  const srcRev = rel.source_revision_id ?? (typeof rel.value.source_revision_id === "string" ? rel.value.source_revision_id : "");
+  const fallback = !taskId
+    ? `源码提交 ${shortCommit || (srcRev ? shortenId(srcRev, 10) : shortenId(rel.object_id, 12, 6))}`
+    : shortenId(rel.object_id, 12, 6);
+  const title = rel.task_title || (taskId ? taskTitleMap.get(taskId) : undefined) || fallback;
   return seq ? `${seq} ${title}` : title;
+}
+
+function isReleaseDeployable(rel: ReleaseListItem): boolean {
+  return rel.valid !== false && !rel.revoked_at;
 }
 
 export function DeployHubPanel({
@@ -36,6 +45,7 @@ export function DeployHubPanel({
   jumpTarget,
   onBindEnvironment,
   onDeployOther,
+  onConfigureEnvironment,
 }: {
   hub: Hub;
   nav: AppNavigation;
@@ -43,7 +53,8 @@ export function DeployHubPanel({
   onTabChange?: (tab: DeployViewTab) => void;
   jumpTarget?: DeployJumpTarget | null;
   onBindEnvironment: (target?: Pick<TargetListItemView, "target_id" | "installation_id">) => void;
-  onDeployOther: (bindingId?: string) => void;
+  onDeployOther: (bindingId?: string, releaseId?: string) => void;
+  onConfigureEnvironment?: (bindingId: string, releaseId?: string) => void;
 }) {
   const snapshot = hub.snapshot;
   const [localTab, setLocalTab] = useState<DeployViewTab>(tab);
@@ -219,13 +230,14 @@ export function DeployHubPanel({
   };
 
   const releaseCount = releaseItems.length;
-  const latestReleaseId = releaseItems[0]?.object_id;
+  const latestReleaseId = releaseItems.find(isReleaseDeployable)?.object_id ?? releaseItems[0]?.object_id;
   const filteredReleases = useMemo(() => {
     const q = releaseSearch.trim().toLowerCase();
     if (!q) return releaseItems;
     return releaseItems.filter(rel => {
       const displayTitle = resolveReleaseTitle(rel, taskTitleMap);
-      return `${displayTitle} ${rel.change_summary ?? ""} ${rel.object_id} ${String(rel.value.source_commit ?? "")}`
+      const srcRev = rel.source_revision_id ?? (typeof rel.value.source_revision_id === "string" ? rel.value.source_revision_id : "");
+      return `${displayTitle} ${rel.change_summary ?? ""} ${rel.object_id} ${srcRev} ${String(rel.value.source_commit ?? "")}`
         .toLowerCase()
         .includes(q);
     });
@@ -398,7 +410,8 @@ export function DeployHubPanel({
                   <thead>
                     <tr>
                       <th>版本</th>
-                      <th>来源提交</th>
+                      <th>来源与提交</th>
+                      <th>状态</th>
                       <th>打包时间</th>
                       <th style={{ textAlign: "right" }}>操作</th>
                     </tr>
@@ -409,6 +422,18 @@ export function DeployHubPanel({
                       const shortCommit = typeof rel.value.source_commit === "string"
                         ? rel.value.source_commit.slice(0, 8)
                         : "";
+                      const sourceKind = rel.source_kind ?? rel.value.source_kind ?? (rel.value.task_id ? "task_merge" : "source_revision");
+                      const sourceRevId = rel.source_revision_id ?? (typeof rel.value.source_revision_id === "string" ? rel.value.source_revision_id : "");
+                      const revoked = Boolean(rel.revoked_at);
+                      const invalid = rel.valid === false;
+                      const invalidReasons = rel.invalid_reasons ?? [];
+                      const deployBlockedReason = !canManage
+                        ? manageDisabledReason
+                        : revoked
+                          ? `该版本已撤销${rel.revoked_reason ? `（${rel.revoked_reason}）` : ""}，无法部署`
+                          : invalid
+                            ? `该版本已失效${invalidReasons.length ? `（${invalidReasons.join("、")}）` : ""}，无法部署`
+                            : undefined;
                       return (
                         <tr key={rel.object_id}>
                           <td>
@@ -421,7 +446,9 @@ export function DeployHubPanel({
                                 >
                                   <span className="ch-release-main">{heading}</span>
                                 </button>
-                                {shortCommit && <span className="ch-code-inline">{shortCommit}</span>}
+                                <span className="ch-code-tag">
+                                  {sourceKind === "source_revision" ? "源码提交" : "开发任务"}
+                                </span>
                                 {rel.created_at && (
                                   <span className="ch-muted" style={{ fontSize: 12 }}>
                                     · <TimeText value={rel.created_at} relativeOnly />
@@ -436,7 +463,24 @@ export function DeployHubPanel({
                           <td>
                             <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                               {shortCommit && <span className="ch-code-inline">{shortCommit}</span>}
+                              {sourceRevId && <IdChip value={sourceRevId} label="源码" />}
                               <IdChip value={rel.object_id} onClick={() => nav.openRelease(rel.object_id)} />
+                            </div>
+                          </td>
+                          <td>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                              {revoked ? (
+                                <StatusBadge value="revoked" label="已撤销" />
+                              ) : invalid ? (
+                                <StatusBadge value="invalid" label="已失效" />
+                              ) : (
+                                <StatusBadge value="valid" label="有效" />
+                              )}
+                              {(rel.revoked_reason || invalidReasons.length > 0) && (
+                                <span className="ch-muted" style={{ fontSize: 11 }}>
+                                  {rel.revoked_reason || invalidReasons.join("、")}
+                                </span>
+                              )}
                             </div>
                           </td>
                           <td><TimeText value={rel.created_at} fallback="—" /></td>
@@ -449,9 +493,9 @@ export function DeployHubPanel({
                                 <ActionButton
                                   size="sm"
                                   variant="primary"
-                                  disabled={!canManage}
-                                  disabledReason={manageDisabledReason}
-                                  onClick={() => onDeployOther(selectedRow?.envObj.object_id)}
+                                  disabled={Boolean(deployBlockedReason)}
+                                  disabledReason={deployBlockedReason}
+                                  onClick={() => onDeployOther(selectedRow?.envObj.object_id, rel.object_id)}
                                 >
                                   部署
                                 </ActionButton>
@@ -623,6 +667,7 @@ export function DeployHubPanel({
               inboxConfig={selectedRow.config}
               nav={nav}
               onDeployOther={bid => onDeployOther(bid)}
+              onConfigureEnvironment={onConfigureEnvironment}
             />
           )}
         </div>

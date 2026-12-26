@@ -293,10 +293,15 @@ function formatReleaseOptionText(
 ): string {
   const seq = rel.sequence_number != null ? `#${rel.sequence_number}` : "";
   const taskId = typeof rel.value.task_id === "string" ? rel.value.task_id : "";
-  const title = rel.task_title || (taskId ? taskTitleMap.get(taskId) : undefined) || shortenId(rel.object_id, 12, 6);
   const shortCommit = typeof rel.value.source_commit === "string" ? rel.value.source_commit.slice(0, 8) : "";
+  const srcRev = rel.source_revision_id ?? (typeof rel.value.source_revision_id === "string" ? rel.value.source_revision_id : "");
+  const fallback = !taskId
+    ? `源码提交 ${shortCommit || (srcRev ? shortenId(srcRev, 10) : shortenId(rel.object_id, 12, 6))}`
+    : shortenId(rel.object_id, 12, 6);
+  const title = rel.task_title || (taskId ? taskTitleMap.get(taskId) : undefined) || fallback;
   const relTime = rel.created_at ? formatRelativeTime(rel.created_at, nowMs)?.text : "";
-  const parts = [seq ? `${seq} ${title}` : title];
+  const statusTag = rel.revoked_at ? "[已撤销] " : rel.valid === false ? "[已失效] " : "";
+  const parts = [`${statusTag}${seq ? `${seq} ${title}` : title}`];
   if (shortCommit) parts.push(shortCommit);
   if (relTime) parts.push(relTime);
   return parts.join(" · ");
@@ -306,12 +311,14 @@ export function CreatePlanModal({
   hub,
   objects,
   initialBindingId,
+  initialReleaseId,
   onPlanned,
   close,
 }: {
   hub: Hub;
   objects: DeliverySummaryItem[];
   initialBindingId?: string;
+  initialReleaseId?: string;
   onPlanned?: (planId: string) => void;
   close: () => void;
 }) {
@@ -334,14 +341,20 @@ export function CreatePlanModal({
   const initialBinding = initialBindingId || environments[0]?.object_id || "";
   const [bindingId, setBindingId] = useState(initialBinding);
   const [resourceDraft, setResourceDraft] = useState<ResourceVector | null>(null);
-  const [releaseId, setReleaseId] = useState("");
+  const [releaseId, setReleaseId] = useState(initialReleaseId ?? "");
   const [releaseTouched, setReleaseTouched] = useState(false);
   const [allowDatabaseRestart, setAllowDatabaseRestart] = useState(false);
   const [registryRows, setRegistryRows] = useState<RegistrySourceDraft[]>([]);
-  const userSelectedRelease = useRef(false);
+  const userSelectedRelease = useRef(Boolean(initialReleaseId));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [missingResult, setMissingResult] = useState<PrepareDeploymentResult | null>(null);
+
+  useEffect(() => {
+    if (!initialReleaseId) return;
+    userSelectedRelease.current = true;
+    setReleaseId(initialReleaseId);
+  }, [initialReleaseId]);
 
   useEffect(() => {
     if (!projectId || !hub.generation || !canRead) {
@@ -361,7 +374,8 @@ export function CreatePlanModal({
         if (!active) return;
         setServerReleases(data.items);
         if (!userSelectedRelease.current) {
-          setReleaseId(data.items[0]?.object_id ?? "");
+          const preferred = data.items.find(rel => rel.valid !== false && !rel.revoked_at) ?? data.items[0];
+          setReleaseId(preferred?.object_id ?? "");
         }
       })
       .catch(reason => {
@@ -418,6 +432,10 @@ export function CreatePlanModal({
     ?? releaseArtifacts[0]?.platform
     ?? "linux/amd64";
 
+  const selectedReleaseRevoked = Boolean(selectedReleaseItem?.revoked_at);
+  const selectedReleaseInvalid = selectedReleaseItem?.valid === false;
+  const selectedReleaseInvalidReasons = selectedReleaseItem?.invalid_reasons ?? [];
+
   const disabledReason = hub.whyCannot("project.manage")
     ?? (!bindingId
       ? "请先绑定目标环境"
@@ -427,7 +445,11 @@ export function CreatePlanModal({
           ? "读取版本列表失败，请稍后重试"
           : !releaseId
             ? "当前项目还没有可部署的版本 (Release)"
-            : undefined);
+            : selectedReleaseRevoked
+              ? `所选版本已撤销${selectedReleaseItem?.revoked_reason ? `（${selectedReleaseItem.revoked_reason}）` : ""}，无法部署`
+              : selectedReleaseInvalid
+                ? `所选版本已失效${selectedReleaseInvalidReasons.length ? `（${selectedReleaseInvalidReasons.join("、")}）` : ""}，无法部署`
+                : undefined);
 
   let validatedSources: RegistryImageSource[] = [];
   let sourcesError = "";
@@ -575,6 +597,12 @@ export function CreatePlanModal({
           </select>
           {selectedReleaseItem?.change_summary && (
             <span className="ch-field-hint">{selectedReleaseItem.change_summary}</span>
+          )}
+          {(selectedReleaseRevoked || selectedReleaseInvalid) && (
+            <Callout tone="danger" title={selectedReleaseRevoked ? "所选版本已撤销，不能用于部署" : "所选版本已失效，不能用于部署"}>
+              {selectedReleaseItem?.revoked_reason
+                || (selectedReleaseInvalidReasons.length ? selectedReleaseInvalidReasons.join("、") : "请选择其他有效版本。")}
+            </Callout>
           )}
         </label>
         {releasesError && <ErrorNotice code={releasesError} prefix="读取版本列表失败" />}

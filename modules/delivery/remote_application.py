@@ -3,10 +3,15 @@
 from contextlib import contextmanager
 from itertools import count
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 
+from database.commands import commands
 from database.uow import UnitOfWork
+from modules.artifacts.errors import ArtifactContentError
+from modules.artifacts.registry_store import mark_artifact_location_corrupted_in_uow
+from modules.artifacts.tables import artifact_contents, artifact_locations
 from modules.collaboration.errors import TaskBoundaryError
+from modules.delivery.autopilot import enqueue_delivery_advance, make_bounded_dedupe_key
 from modules.delivery.cancel_application import accept_remote_stop, cancellation_status, request_stop
 from modules.delivery.closeout_application import (
     accept_remote_closeout, operation_closed, original_remote_operation, require_open_operation,
@@ -16,7 +21,7 @@ from modules.delivery.deployment_store import lock_binding
 from modules.delivery.deployment_tables import environment_bindings
 from modules.delivery.environment_secrets import decrypt_plan_bundle_inputs
 from modules.delivery.permit_clock import PermitClock
-from modules.delivery.release_recipe import delivery_digest
+from modules.releases.validation_recipe import delivery_digest
 from modules.delivery.remote_auth import authenticate_remote
 from modules.delivery.remote_permits import issue_permit
 from modules.delivery.remote_store import (
@@ -30,6 +35,8 @@ from modules.operations.backups import poll_backup_or_restore, record_backup_res
 from modules.operations.restart_remote import issue_restart, pending_restarts, report_restart
 from modules.operations.evidence_store import record_services
 from modules.operations.sampling import next_remote_probes, record_remote_probes
+from modules.projects.tables import project_deliveries
+from modules.releases.tables import releases
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from packages.contracts.deployments.permits import MAX_UNCERTAINTY_US
@@ -124,7 +131,27 @@ class RemoteApplication:
                     expired = approval.preauthorization_revision is not None and denied in {
                         "deployment_approval_expired", "deployment_plan_expired_or_changed",
                     }
-                    if active and not cancellation and (expired or denied in {
+                    release_invalid = bool(
+                        denied
+                        and (
+                            denied in {
+                                "release_invalid",
+                                "release_revoked",
+                                "release_validation_revoked",
+                                "release_validation_not_succeeded",
+                                "release_validation_missing",
+                                "source_acceptance_revoked",
+                                "source_acceptance_not_passed",
+                                "verification_not_applicable",
+                                "human_test_revoked",
+                                "human_test_not_passed",
+                                "release_verification_incomplete",
+                                "controlled_verification_required",
+                            }
+                            or denied.startswith(("release_", "source_acceptance_"))
+                        )
+                    )
+                    if active and not cancellation and (expired or release_invalid or denied in {
                             "deployment_approval_credential_not_current", "deployment_policy_changed"}):
                         cancellation = request_stop(uow.connection, plan, operation, original["command_id"],
                             denied, active=True).status
@@ -389,15 +416,87 @@ class RemoteApplication:
                 uow.connection.execute(update(environment_bindings).where(
                     environment_bindings.c.binding_id == binding.binding_id,
                     environment_bindings.c.active_operation_id == result.operation_id,
-                ).values(active_operation_id=None))
+                ).values(active_operation_id=None, release_id=plan.value.release_id))
+                if self.client is not None:
+                    self._enqueue_next_target_environments_in_uow(
+                        uow,
+                        project_id=project_id,
+                        release_id=plan.value.release_id,
+                        completed_binding_id=binding.binding_id,
+                        fallback_command_id=command_id,
+                    )
             elif not closed and not cancellation and result.status == "failed_known" and self.client is not None:
                 from modules.delivery.autopilot import enqueue_autopilot
+                from modules.delivery.deployment_rework import should_enqueue_deployment_triage
 
-                enqueue_autopilot(
-                    uow, self.client, "release.deployment_rework",
-                    plan.value.release_id, command_id, f"auto-deploy-failed-{plan.object_id}",
-                )
+                if should_enqueue_deployment_triage(result.step_id, result.reason_code):
+                    enqueue_autopilot(
+                        uow, self.client, "release.deployment_rework",
+                        plan.value.release_id, command_id, f"auto-deploy-failed-{plan.object_id}",
+                    )
             return {"digest": digest, "status": result.status}
+
+    def _enqueue_next_target_environments_in_uow(
+        self,
+        uow,
+        *,
+        project_id: str,
+        release_id: str,
+        completed_binding_id: str,
+        fallback_command_id: str,
+    ) -> None:
+        """当前环境通过上线观察后，在同一短事务内唤醒目标序列中排在后面的下一个环境。"""
+        db = uow.connection
+        rel_row = db.execute(select(
+            releases.c.delivery_id, releases.c.task_id,
+        ).where(
+            releases.c.project_id == project_id,
+            releases.c.release_id == release_id,
+        )).one_or_none()
+        d = project_deliveries.c
+        conditions = [d.release_id == release_id]
+        if rel_row is not None and rel_row.delivery_id is not None:
+            conditions.append(d.delivery_id == rel_row.delivery_id)
+        if rel_row is not None and rel_row.task_id is not None:
+            conditions.append(d.task_id == rel_row.task_id)
+        rows = db.execute(
+            select(d.delivery_id, d.command_id, d.binding_ids)
+            .where(d.project_id == project_id, or_(*conditions))
+            .order_by(d.created_at.desc(), d.delivery_id.desc())
+            .limit(32)
+        ).mappings().all()
+        seen_deliveries: set[str] = set()
+        for row in rows:
+            delivery_id = row["delivery_id"]
+            if delivery_id in seen_deliveries:
+                continue
+            seen_deliveries.add(delivery_id)
+            binding_ids = list(row["binding_ids"] or [])
+            if completed_binding_id not in binding_ids:
+                continue
+            idx = binding_ids.index(completed_binding_id)
+            if idx + 1 >= len(binding_ids):
+                continue
+            next_binding_id = binding_ids[idx + 1]
+            source_cmd = row["command_id"]
+            cmd_ok = db.scalar(select(commands.c.command_id).where(
+                commands.c.command_id == source_cmd,
+                commands.c.project_id == project_id,
+                commands.c.status_code >= 200,
+                commands.c.status_code < 300,
+            ))
+            effective_cmd = source_cmd if cmd_ok is not None else fallback_command_id
+            dedupe_key = make_bounded_dedupe_key("auto-next-env", delivery_id, release_id, next_binding_id)
+            enqueue_delivery_advance(
+                uow,
+                self.client,
+                action="release.prepare_deployments",
+                delivery_id=delivery_id,
+                release_id=release_id,
+                project_id=project_id,
+                source_command_id=effective_cmd,
+                dedupe_key=dedupe_key,
+            )
 
     def open_artifact(self, token, operation, storage_id):
         with UnitOfWork(self.engine) as uow:
@@ -407,28 +506,131 @@ class RemoteApplication:
             require_open_operation(uow.connection, operation)
             check_approval_current(context, plan, approval, uow.connection.scalar(select(func.clock_timestamp())))
             deployment = package_plan(uow.connection, plan, approval)
-            if deployment.manifest.node_runner_id is not None:
-                raise TaskBoundaryError("remote_artifact_node_only", status_code=403)
             registry_roles = {item.role for item in deployment.plan.registry_sources}
-            if storage_id not in {
-                item.storage_id for item in deployment.manifest.artifacts
-                if item.role not in registry_roles
-            }:
+            matched_artifacts = [
+                item for item in deployment.manifest.artifacts
+                if item.role not in registry_roles and item.storage_id == storage_id
+            ]
+            if not matched_artifacts:
                 raise TaskBoundaryError("remote_artifact_not_in_plan", status_code=403)
+            expected_digest = matched_artifacts[0].archive_digest
+            expected_platform = deployment.plan.platform
+            if (
+                storage_id != "oci-" + expected_digest.removeprefix("sha256:")
+                or any(
+                    item.archive_digest != expected_digest or item.platform != expected_platform
+                    for item in matched_artifacts
+                )
+            ):
+                raise TaskBoundaryError("remote_artifact_not_in_plan", status_code=403)
+
+            hub_location_id: str | None = None
+            planned_routes = deployment.plan.artifact_routes
+            if planned_routes:
+                matched_roles = {item.role for item in matched_artifacts}
+                matched_routes = [route for route in planned_routes if route.role in matched_roles]
+                if not matched_routes or any(
+                    route.storage_id != storage_id
+                    or route.archive_digest != expected_digest
+                    or route.platform != expected_platform
+                    for route in matched_routes
+                ):
+                    raise TaskBoundaryError("remote_artifact_not_in_plan", status_code=403)
+                hub_routes = [route for route in matched_routes if route.mode == "hub_pull"]
+                if not hub_routes:
+                    raise TaskBoundaryError("remote_artifact_node_only", status_code=403)
+                content_row = uow.connection.execute(
+                    select(artifact_contents.c.storage_id, artifact_contents.c.platform).where(
+                        artifact_contents.c.project_id == context.project_id,
+                        artifact_contents.c.archive_digest == expected_digest,
+                    )
+                ).mappings().one_or_none()
+                if (
+                    content_row is None
+                    or content_row["storage_id"] != storage_id
+                    or content_row["platform"] != expected_platform
+                ):
+                    raise TaskBoundaryError("remote_execution_gate_closed")
+                route_location_ids = {route.location_id for route in hub_routes}
+                hub_loc = uow.connection.execute(
+                    select(artifact_locations.c.location_id).where(
+                        artifact_locations.c.project_id == context.project_id,
+                        artifact_locations.c.archive_digest == expected_digest,
+                        artifact_locations.c.storage_id == storage_id,
+                        artifact_locations.c.store_kind == "hub",
+                        artifact_locations.c.status == "verified",
+                        artifact_locations.c.location_id.in_(route_location_ids),
+                    )
+                ).mappings().first()
+                if hub_loc is None:
+                    raise TaskBoundaryError("remote_execution_gate_closed")
+                hub_location_id = hub_loc["location_id"]
+            else:
+                locs = uow.connection.execute(
+                    select(
+                        artifact_locations.c.location_id,
+                        artifact_locations.c.store_kind,
+                        artifact_locations.c.status,
+                    ).where(
+                        artifact_locations.c.project_id == context.project_id,
+                        artifact_locations.c.archive_digest == expected_digest,
+                        artifact_locations.c.storage_id == storage_id,
+                    )
+                ).mappings().all()
+                hub_locs = [item for item in locs if item["store_kind"] == "hub"]
+                if not hub_locs:
+                    if any(item["store_kind"] == "node_archive_store" for item in locs):
+                        raise TaskBoundaryError("remote_artifact_node_only", status_code=403)
+                else:
+                    verified_hub = next((item for item in hub_locs if item["status"] == "verified"), None)
+                    if verified_hub is None:
+                        raise TaskBoundaryError("remote_execution_gate_closed")
+                    hub_location_id = verified_hub["location_id"]
+
             project_id, binding_id = context.project_id, plan.value.binding.binding_id
         if self.artifact_store is None:
             raise TaskBoundaryError("remote_artifact_store_unavailable", status_code=503)
-        return self._open_guarded_artifact(project_id, binding_id, operation, storage_id)
+        return self._open_guarded_artifact(
+            project_id,
+            binding_id,
+            operation,
+            storage_id,
+            expected_digest=expected_digest,
+            expected_platform=expected_platform,
+            hub_location_id=hub_location_id,
+        )
 
     @contextmanager
-    def _open_guarded_artifact(self, project_id, binding_id, operation, storage_id):
-        # Validate potentially large archives outside the short database transaction;
-        # check the fence before transferring bytes, retaining the verified inode lock.
-        with self.artifact_store.open_archive(storage_id) as stream:
-            with UnitOfWork(self.engine) as uow:
-                lock_binding(uow.connection, project_id, binding_id)
-                require_open_operation(uow.connection, operation)
-            yield stream
+    def _open_guarded_artifact(
+        self,
+        project_id,
+        binding_id,
+        operation,
+        storage_id,
+        *,
+        expected_digest=None,
+        expected_platform=None,
+        hub_location_id=None,
+    ):
+        # 在数据库短事务外校验归档文件完整性和平台，发现损坏立即标记并拒绝传输。
+        if expected_digest is not None and storage_id != "oci-" + expected_digest.removeprefix("sha256:"):
+            raise TaskBoundaryError("remote_artifact_not_in_plan", status_code=403)
+        try:
+            with self.artifact_store.open_archive(storage_id, expected_platform=expected_platform) as stream:
+                with UnitOfWork(self.engine) as uow:
+                    lock_binding(uow.connection, project_id, binding_id)
+                    require_open_operation(uow.connection, operation)
+                yield stream
+        except ArtifactContentError as error:
+            if hub_location_id is not None:
+                try:
+                    with UnitOfWork(self.engine) as uow:
+                        mark_artifact_location_corrupted_in_uow(
+                            uow, project_id, hub_location_id, error_code=error.code,
+                        )
+                except Exception:
+                    pass
+            raise TaskBoundaryError("remote_artifact_store_unavailable", status_code=503) from None
 
 
 def validate_result(plan, result, grant):

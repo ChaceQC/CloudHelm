@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -12,6 +13,7 @@ from typing import Literal
 import rfc8785
 
 from modules.agent_runtime.source_context import safe_context_text
+from modules.delivery.compose import is_secret_env_name
 from modules.delivery.compose_compiler import validate_compose_source
 from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.common.references import EngineeringRef
@@ -21,8 +23,9 @@ from packages.contracts.releases.build_requests import (
     BuildFileInput,
     BuildNetworkMode,
     BuildPlatform,
+    validate_build_args,
 )
-from packages.contracts.releases.compose import ComposeBuildSpec
+from packages.contracts.releases.compose import ComposeBuildSpec, ServiceConfigRequirement
 from packages.contracts.releases.migrations import (
     MigrationRevision,
     is_revision_script,
@@ -35,6 +38,7 @@ from .toolchain import TOOLCHAIN_DIGEST
 
 _SUPPORTED_PLATFORMS = frozenset({"linux/amd64", "linux/arm64"})
 _SUPPORTED_NETWORK_MODES = frozenset({"online_cached", "strict_offline"})
+_BUILD_ARG_TOKEN_RE = re.compile(r"\$\{([A-Z][A-Z0-9_]{0,63})(?::-([^}$]*))?\}")
 _MAX_LOCKS = 32
 _MAX_MIGRATION_FILES = 128
 _COMMON_LOCK_FILENAMES = frozenset({
@@ -59,6 +63,8 @@ class PreparedBuild:
     files: Mapping[str, bytes]
     compose_dir: PurePosixPath
     services: tuple[PreparedServiceBuild, ...]
+    config_manifest: tuple[ServiceConfigRequirement, ...] = ()
+    build_args: tuple[ServiceConfigRequirement, ...] = ()
 
 
 def _build_dedup_key(spec: ComposeBuildSpec) -> str:
@@ -105,15 +111,57 @@ def _parse_descriptor(files: Mapping[str, bytes]) -> tuple[ProjectDescriptor, Bu
     return descriptor, BuildFileInput(path=DESCRIPTOR_FILENAME, digest=content_digest(raw))
 
 
+def _validate_override_build_args(raw: Mapping[str, str] | None) -> dict[str, str]:
+    if not raw:
+        return {}
+    result = dict(raw)
+    try:
+        validate_build_args(result)
+    except ValueError:
+        raise WorkspaceFileError("build_args_invalid") from None
+    for key, value in result.items():
+        if is_secret_env_name(key) or "secret://" in value or safe_context_text(f"{key}={value}") != f"{key}={value}":
+            raise WorkspaceFileError("build_arg_sensitive_value")
+    return result
+
+
+def _resolve_build_spec_args(spec: ComposeBuildSpec, effective_args: Mapping[str, str]) -> ComposeBuildSpec:
+    if not effective_args and not spec.args:
+        return spec
+    resolved: dict[str, str] = {}
+    for key, raw_value in spec.args.items():
+        if key in effective_args:
+            resolved[key] = effective_args[key]
+            continue
+
+        def _replace(match: re.Match[str]) -> str:
+            var_name, default = match.group(1), match.group(2)
+            if var_name in effective_args:
+                return effective_args[var_name]
+            if default is not None:
+                return default
+            return match.group(0)
+
+        resolved[key] = _BUILD_ARG_TOKEN_RE.sub(_replace, raw_value)
+    for key, value in effective_args.items():
+        resolved.setdefault(key, value)
+    if resolved == spec.args:
+        return spec
+    return spec.model_copy(update={"args": resolved})
+
+
 def _parse_services(
     files: Mapping[str, bytes],
     document: Mapping[str, object],
     build_targets: Mapping[str, ComposeBuildSpec],
     compose_dir: PurePosixPath,
+    *,
+    effective_build_args: Mapping[str, str] = (),
 ) -> tuple[tuple[PreparedServiceBuild, ...], tuple[BuildFileInput, ...]]:
     raw_services = document.get("services")
     if not isinstance(raw_services, dict) or not 1 <= len(raw_services) <= 16:
         raise WorkspaceFileError("service_count_out_of_bounds")
+    args_map = dict(effective_build_args) if effective_build_args else {}
     services: list[PreparedServiceBuild] = []
     recipes: list[BuildFileInput] = []
     seen_recipes: set[str] = set()
@@ -121,7 +169,7 @@ def _parse_services(
         if not isinstance(raw_service, dict):
             raise WorkspaceFileError("object_required")
         if role in build_targets:
-            spec = build_targets[role]
+            spec = _resolve_build_spec_args(build_targets[role], args_map)
             dockerfile_path = _resolve_dockerfile_path(compose_dir, spec)
             recipe = _candidate_input(files, dockerfile_path, missing_code="build_dockerfile_missing")
             if recipe.path.casefold() not in seen_recipes:
@@ -228,7 +276,12 @@ def _collect_migrations(
     return migrations, chain
 
 
-def _parse_compose(files: Mapping[str, bytes], descriptor: ProjectDescriptor):
+def _parse_compose(
+    files: Mapping[str, bytes],
+    descriptor: ProjectDescriptor,
+    *,
+    effective_build_args: Mapping[str, str] = (),
+):
     compose_path = descriptor.compose_path
     compose_input = _candidate_input(files, compose_path, missing_code="build_candidate_compose_missing")
     try:
@@ -247,7 +300,9 @@ def _parse_compose(files: Mapping[str, bytes], descriptor: ProjectDescriptor):
 
     compose_dir = PurePosixPath(compose_path).parent
     build_targets = {target.service: target for target in report.build_targets}
-    services, recipes = _parse_services(files, document, build_targets, compose_dir)
+    services, recipes = _parse_services(
+        files, document, build_targets, compose_dir, effective_build_args=effective_build_args,
+    )
     role_set = {item.role for item in services}
     try:
         descriptor.preview.check_services(role_set)
@@ -264,18 +319,29 @@ def _parse_compose(files: Mapping[str, bytes], descriptor: ProjectDescriptor):
     if descriptor.backup is not None and descriptor.backup.service is not None:
         if descriptor.backup.service not in role_set:
             raise WorkspaceFileError("build_backup_service_missing")
-    return compose_input, compose_source, compose_dir, report.parser_revision, services, recipes
+    return (
+        compose_input,
+        compose_source,
+        compose_dir,
+        report.parser_revision,
+        services,
+        recipes,
+        report.config_manifest,
+        report.build_args,
+    )
 
 
 def prepare_build(
     files: Mapping[str, bytes],
-    acceptance_ref: EngineeringRef,
+    acceptance_ref: EngineeringRef | None = None,
     *,
     platform: BuildPlatform = "linux/amd64",
     network_mode: BuildNetworkMode = "online_cached",
+    build_args: Mapping[str, str] | None = None,
+    definition_build_args: Mapping[str, str] | None = None,
 ) -> PreparedBuild:
-    """按项目描述与 Compose 声明生成通用容器构建定义。"""
-    if acceptance_ref.kind != "acceptance_assets":
+    """按项目描述、Compose 声明与编译参数生成通用容器构建定义。"""
+    if acceptance_ref is not None and acceptance_ref.kind != "acceptance_assets":
         raise WorkspaceFileError("build_acceptance_unsupported")
     if platform not in _SUPPORTED_PLATFORMS:
         raise WorkspaceFileError("build_platform_unsupported")
@@ -284,8 +350,22 @@ def prepare_build(
     if any(not isinstance(path, str) or type(raw) is not bytes for path, raw in files.items()):
         raise WorkspaceFileError("build_candidate_file_invalid")
 
+    def_args = _validate_override_build_args(
+        definition_build_args if definition_build_args is not None else build_args,
+    )
+    effective_args = {**def_args, **_validate_override_build_args(build_args)}
+
     descriptor, descriptor_input = _parse_descriptor(files)
-    compose_input, compose_source, compose_dir, parser_rev, services, recipes = _parse_compose(files, descriptor)
+    (
+        compose_input,
+        compose_source,
+        compose_dir,
+        parser_rev,
+        services,
+        recipes,
+        config_manifest,
+        compose_build_args,
+    ) = _parse_compose(files, descriptor, effective_build_args=effective_args)
     output_roles = tuple(item.role for item in services)
     raw_entry = descriptor.effective_entry_service()
     entry_service = raw_entry if raw_entry in output_roles else None
@@ -308,6 +388,7 @@ def prepare_build(
         base_image_refs=(),
         platform=platform,
         network_mode=network_mode,
+        build_args=def_args,
         descriptor=descriptor_input,
         compose=compose_input,
         runtime_contract_ref=runtime_contract_ref,
@@ -325,15 +406,46 @@ def prepare_build(
         acceptance_assets_ref=acceptance_ref,
         output_roles=output_roles,
     )
-    return PreparedBuild(definition, MappingProxyType(dict(files)), compose_dir, services)
+    return PreparedBuild(
+        definition,
+        MappingProxyType(dict(files)),
+        compose_dir,
+        services,
+        config_manifest=config_manifest,
+        build_args=compose_build_args,
+    )
 
 
 def definition_for_candidate(
     files: Mapping[str, bytes],
-    acceptance_ref: EngineeringRef,
+    acceptance_ref: EngineeringRef | None = None,
     *,
     platform: BuildPlatform = "linux/amd64",
     network_mode: BuildNetworkMode = "online_cached",
+    build_args: Mapping[str, str] | None = None,
 ) -> BuildDefinition:
     """仅返回构建定义，不启动构建。"""
-    return prepare_build(files, acceptance_ref, platform=platform, network_mode=network_mode).definition
+    return prepare_build(
+        files,
+        acceptance_ref,
+        platform=platform,
+        network_mode=network_mode,
+        build_args=build_args,
+    ).definition
+
+
+def definition_for_source_revision(
+    files: Mapping[str, bytes],
+    *,
+    platform: BuildPlatform = "linux/amd64",
+    network_mode: BuildNetworkMode = "online_cached",
+    build_args: Mapping[str, str] | None = None,
+) -> BuildDefinition:
+    """按只读源码版本解析构建定义，不依赖开发任务或任务验收资产。"""
+    return prepare_build(
+        files,
+        None,
+        platform=platform,
+        network_mode=network_mode,
+        build_args=build_args,
+    ).definition

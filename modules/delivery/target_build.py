@@ -8,14 +8,13 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from database.readiness import require_maintenance_role
+from modules.builds.errors import BuildBoundaryError
 from modules.delivery.deployment_tables import delivery_archive_stores, delivery_targets, project_build_bindings
-from modules.delivery.errors import BuildBoundaryError
 from modules.delivery.target_facts import (
     lock_target_execution, read_target, stopped_binding_operations, target_reconciliation_pending,
 )
 from modules.execution.registry import read_runner
 from modules.execution.tables import resource_runners
-from packages.contracts.deployments.records import ReleaseManifest
 from packages.contracts.execution.protocol import DEVELOPMENT_BACKEND
 from packages.contracts.releases.build_requests import BuildPlatform
 
@@ -135,21 +134,3 @@ def required_build_runner(
 ) -> str | None:
     resolved = resolve_build_runner(project_id, connection=connection, installation_id=installation_id, platform=platform)
     return resolved.runner_id if resolved else None
-
-
-def check_target_archive(
-    manifest: ReleaseManifest,
-    *,
-    connection=None,
-    installation_id: str | None = None,
-) -> None:
-    if manifest.node_runner_id is None:
-        if target_build_required():
-            raise BuildBoundaryError("target_build_node_archive_required")
-        return
-    resolved = resolve_build_runner(manifest.project_id, connection=connection, installation_id=installation_id,
-                                    platform=manifest.definition.platform)
-    if resolved is None or resolved.runner_id != manifest.node_runner_id:
-        raise BuildBoundaryError("target_build_runner_mismatch")
-    if resolved.archive_store_id is None or resolved.archive_store_id != manifest.archive_store_id:
-        raise BuildBoundaryError("target_build_archive_store_mismatch")

@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { codeOf, objectPath, sessionChanged } from "../api";
+import { codeOf, sessionChanged } from "../api";
 import type {
   DeploymentRequirements, EngineeringRef, HumanTestEnvironment, PreviewAccessParameters,
   PreviewEntryEndpoint, PreviewMode, ProjectAcceptanceConfig, ProjectPreviewConfig,
-  ProjectPreviewEntry, SourceImportListView,
+  ProjectPreviewEntry, SourceRevisionListView,
 } from "../types";
 import type { Hub } from "../useHub";
 
@@ -23,7 +23,7 @@ export function previewOpenLabel(mode: "web_http" | "api_http"): string {
   return mode === "api_http" ? "打开接口文档/调试页" : "打开隔离预览";
 }
 
-export function useProjectPreview(hub: Hub, source?: EngineeringRef, operationId?: string) {
+export function useProjectPreview(hub: Hub, source?: EngineeringRef, sourceRevisionId?: string) {
   const project = hub.snapshot?.project.project_id;
   const actions = hub.snapshot?.available_actions;
   const canRead = hub.connection === "live" && actions?.includes("project.manage") && actions.includes("resource.read");
@@ -37,18 +37,29 @@ export function useProjectPreview(hub: Hub, source?: EngineeringRef, operationId
   }>({});
 
   useEffect(() => {
-    if (!project || !canRead || !sourceId || !commit) {
+    if (!project || !canRead || (!sourceRevisionId && (!sourceId || !commit))) {
       setResult({});
       return;
     }
     let current = true;
     setResult({ hint: "正在读取所选提交的预览与验收配置…" });
-    const imports = objectPath(project, "source-imports", "").slice(0, -1);
-    const lookup = operationId ? Promise.resolve(operationId)
-      : hub.query<SourceImportListView>(imports, () => current).then(data =>
-        data.items.find(item => item.registration?.source_ref.object_id === sourceId)?.operation_id);
+    const revisionsBase = `/api/projects/${encodeURIComponent(project)}/source-revisions`;
+    const lookup = sourceRevisionId && sourceRevisionId.startsWith("srev-")
+      ? Promise.resolve(sourceRevisionId)
+      : hub.query<SourceRevisionListView>(
+          sourceId ? `${revisionsBase}?repository_id=${encodeURIComponent(sourceId)}` : revisionsBase,
+          () => current,
+        ).then(data => {
+          const matched = (commit ? data.items.find(item => item.commit_sha === commit) : undefined)
+            ?? (sourceId ? data.items.find(item => item.repository_id === sourceId) : undefined)
+            ?? data.items[0];
+          return matched?.source_revision_id;
+        });
     void lookup.then(id => id
-      ? hub.postRead<DeploymentRequirements>(`${imports}/${encodeURIComponent(id)}/deployment-requirements`, { commit })
+      ? hub.postRead<DeploymentRequirements>(
+          `${revisionsBase}/${encodeURIComponent(id)}/deployment-requirements`,
+          commit ? { commit } : {},
+        )
       : undefined,
     ).then(data => {
       if (!current) return;
@@ -65,7 +76,7 @@ export function useProjectPreview(hub: Hub, source?: EngineeringRef, operationId
       if (current && !sessionChanged(reason)) setResult({ error: codeOf(reason) });
     });
     return () => { current = false; };
-  }, [hub.generation, project, sourceId, commit, operationId, canRead]);
+  }, [hub.generation, project, sourceId, commit, sourceRevisionId, canRead]);
 
   return result;
 }

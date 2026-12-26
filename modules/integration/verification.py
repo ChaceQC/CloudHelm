@@ -16,7 +16,7 @@ from modules.collaboration.command_support import TaskCommandContext, lock_task_
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import check_task_revisions, require_ordinary_progress, task_resource
 from modules.collaboration.records import read_fact_source, read_registered_reference, reference_key, register_reference
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from modules.integration.candidates import _current_input, _operation_access, _read, _ref
 from modules.integration.reference_acceptance import CollectedPhase, collect_candidate_phase
 from modules.integration.tables import verification_dependencies
@@ -210,7 +210,7 @@ def check_verification_asset_records(spec: VerificationSpec, acceptance: Registe
 def _assets(connection, project_id, candidate, build=None):
     acceptance, method = read_verification_asset_records(connection, project_id, candidate)
     if build is None:
-        from modules.delivery.queries import read_build_intent
+        from modules.builds.queries import read_build_intent
 
         _, build = read_build_intent(connection, candidate.build_operation_id)
     spec = verification_spec(build)
@@ -374,7 +374,7 @@ class VerificationApplication:
             )
             candidate = _read(uow.connection, task, request.candidate_id)
             _operation_access(uow, actor, task, candidate.build_operation_id)
-            from modules.delivery.queries import read_build_intent
+            from modules.builds.queries import read_build_intent
 
             _, build = read_build_intent(uow.connection, candidate.build_operation_id)
             spec, acceptance, method = _assets(uow.connection, task["project_id"], candidate, build)

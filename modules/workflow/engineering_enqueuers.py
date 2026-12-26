@@ -5,10 +5,10 @@ from packages.contracts.workflow.commands import EngineeringWorkflowDispatch
 
 
 def engineering_enqueuer(client, business_kind):
-    names = {"project": "projects.source_import.v1", "workspace": "workspaces.operation.v1",
-             "build": "delivery.build.v1", "deployment": "delivery.deployment_stage.v1",
+    names = {"project": "repositories.sync.v1", "workspace": "workspaces.operation.v1",
+             "build": "builds.build.v1", "deployment": "delivery.deployment_stage.v1",
              "integration": "integration.merge_queue.v1", "composition": "integration.compose.v1",
-             "final_check": "integration.final_check.v1", "release_check": "delivery.release_check.v1"}
+             "final_check": "integration.final_check.v1", "release_check": "releases.validate.v1"}
     if business_kind not in names:
         raise ValueError("engineering_workflow_domain_invalid")
     project_scoped = business_kind in {"integration", "composition", "final_check", "release_check"}

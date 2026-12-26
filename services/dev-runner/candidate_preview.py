@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from modules.artifacts.content_store import ArtifactStore
-from modules.delivery.release_recipe import build_runtime
+from modules.releases.validation_recipe import build_runtime
 from packages.contracts.integration.candidates import FixedCandidateRecord
 from packages.contracts.integration.human_tests import HumanTestSession
 from packages.contracts.projects.descriptor import ProjectPreviewEntry

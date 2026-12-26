@@ -10,7 +10,7 @@ import type {
   GitPushConfigView,
   Json,
   ReleaseListView,
-  SourceImportListView,
+  RepositoryListView,
   Task,
   VerificationListView,
 } from "../types";
@@ -162,6 +162,7 @@ export function TaskAutoSummary({
     : null;
 
   const pushTargetQuery = useScopedQuery<{
+    repositoryId: string | null;
     remoteUrl: string | null;
     sourceBranch: string;
     remoteBranch: string;
@@ -172,26 +173,27 @@ export function TaskAutoSummary({
     resetKey: `${hub.generation ?? ""}\0${projectId}\0${task.task_id}\0git-push-target`,
     deps: [hub.domainRevs.mergeQueue, hub.domainRevs.project, confirmPushOpen],
     fetcher: async isCurrent => {
-      const [cfg, imports] = await Promise.all([
-        hub.query<GitPushConfigView>(
-          `/api/projects/${encodeURIComponent(projectId)}/git-push-config`,
-          isCurrent,
-        ).catch(() => null),
-        hub.query<SourceImportListView>(
-          `/api/projects/${encodeURIComponent(projectId)}/source-imports`,
-          isCurrent,
-        ).catch(() => null),
-      ]);
-      const registered = (imports?.items ?? []).filter(item => item.state === "registered");
-      const latestRegistered = registered[0];
-      const remoteUrl = cfg?.repository_url
-        || registered.find(item => item.repository_url)?.repository_url
-        || null;
-      const registeredBranch = shortBranch(latestRegistered?.source?.target_branch);
+      const repos = await hub.query<RepositoryListView>(
+        `/api/projects/${encodeURIComponent(projectId)}/repositories`,
+        isCurrent,
+      ).catch(() => null);
+      const targetSourceId = task.declaration.source_ref.object_id;
+      const repo = repos?.items.find(item => item.repository_id === targetSourceId || item.source.source_id === targetSourceId)
+        ?? repos?.items[0]
+        ?? null;
+      const cfg = repo
+        ? await hub.query<GitPushConfigView>(
+            `/api/projects/${encodeURIComponent(projectId)}/repositories/${encodeURIComponent(repo.repository_id)}/push-config`,
+            isCurrent,
+          ).catch(() => null)
+        : null;
+      const remoteUrl = cfg?.repository_url || repo?.repository_url || null;
+      const registeredBranch = shortBranch(repo?.target_branch);
       const sourceBranch = shortBranch(task.declaration.target_branch ?? registeredBranch);
       const remoteBranch = sourceBranch === registeredBranch && cfg?.remote_branch
         ? shortBranch(cfg.remote_branch) : sourceBranch;
       return {
+        repositoryId: repo?.repository_id ?? null,
         remoteUrl,
         sourceBranch,
         remoteBranch,
@@ -205,11 +207,12 @@ export function TaskAutoSummary({
 
   const handleQuickPushRemote = async () => {
     const project = hub.snapshot?.project;
-    if (!project || pushingRemote) return;
+    const repoId = pushTargetInfo?.repositoryId;
+    if (!project || !repoId || pushingRemote) return;
     setPushNotice("");
     const expectedProjectRevision = Math.max(project.revision, pushTargetInfo?.projectRevision ?? 0);
     const outcome = await pushAction.run(
-      `/api/projects/${encodeURIComponent(project.project_id)}/git-source-pushes`,
+      `/api/projects/${encodeURIComponent(project.project_id)}/repositories/${encodeURIComponent(repoId)}/pushes`,
       { expected_project_revision: expectedProjectRevision, delivery_id: task.delivery_id, source_branch: task.declaration.target_branch },
       "POST",
       { actionKey: "push", lockKey: pushLockKey },
@@ -678,8 +681,8 @@ export function TaskAutoSummary({
         confirmLabel="确认推送"
         danger
         busy={pushingRemote}
-        confirmDisabled={pushTargetLoading}
-        confirmDisabledReason="正在读取远端仓库与分支配置"
+        confirmDisabled={pushTargetLoading || !pushTargetInfo?.repositoryId}
+        confirmDisabledReason={pushTargetLoading ? "正在读取远端仓库与分支配置" : "当前项目尚未登记代码仓库"}
         description={
           <div className="ch-form-stack">
             <p style={{ margin: 0 }}>

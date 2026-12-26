@@ -10,13 +10,14 @@ from sqlalchemy import func, select
 from modules.agent_runtime.source_context import safe_context_text, secret_context_path
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.collaboration.tables import task_declarations, tasks, work_items
-from modules.delivery.deployment_prepare import (
-    analyze_config_compatibility, latest_binding_config, latest_plan_readiness,
-)
-from modules.delivery.environment_secrets import active_binding_secrets, binding_config_files
+from modules.delivery.deployment_prepare import latest_plan_readiness
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import (
-    deployment_approvals, deployment_plans, environment_bindings, releases,
+    delivery_config_todos,
+    delivery_targets,
+    deployment_approvals,
+    deployment_plans,
+    environment_bindings,
 )
 from modules.delivery.target_facts import latest_observation
 from modules.identity.policy import OWNER_ACTIONS, validate_role_actions
@@ -24,10 +25,17 @@ from modules.identity.tables import role_bindings
 from modules.integration.human_test_tables import human_test_sessions
 from modules.operations.investigation_tables import incident_investigations
 from modules.operations.tables import incidents
+from modules.releases.tables import releases
+from modules.repositories.tables import source_revisions
 from modules.sync.snapshot import task_views
 from modules.sync.tables import event_log
 from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.workspaces.tables import current_workspaces as workspaces
+from packages.contracts.deployments.prepare import (
+    MissingConfigFileSlot,
+    MissingParameterSlot,
+    MissingSecretSlot,
+)
 from packages.contracts.deployments.records import EnvironmentBinding, ReleaseManifest
 from packages.contracts.operations.incidents import Incident
 from packages.contracts.operations.investigation import DiagnosisReport
@@ -293,9 +301,6 @@ def _collect_delivery_sections(
         seen_bindings.add(binding_id)
         pending_binding_releases.add((binding_id, plan.release_id))
         manifest = _read_release_cached(connection, project.project_id, plan.release_id, release_cache)
-        task_title, task_goal_summary, change_highlights, changed_paths = _task_change_context(
-            connection, project.project_id, manifest.task_id, title_cache, detail_cache,
-        )
         services = tuple(
             plan.step_inputs.get("service_update", {}).get("order") or sorted(plan.normalized_spec.services)
         )
@@ -305,10 +310,28 @@ def _collect_delivery_sections(
         has_migration = bool(target_rev is not None and target_rev != from_rev)
         action_label = "首次部署" if not binding_row["release_id"] else "版本升级"
         mig_label = "，包含数据库迁移" if has_migration else "，无数据库迁移"
-        summary = _trim(
-            f"需求《{task_title}》（提交 {manifest.source_commit[:8]}）：{action_label}，涉及 {len(services)} 个服务{mig_label}。",
-            512,
-        )
+        if manifest.task_id is not None:
+            task_title, task_goal_summary, change_highlights, changed_paths = _task_change_context(
+                connection, project.project_id, manifest.task_id, title_cache, detail_cache,
+            )
+            summary = _trim(
+                f"需求《{task_title}》（提交 {manifest.source_commit[:8]}）：{action_label}，涉及 {len(services)} 个服务{mig_label}。",
+                512,
+            )
+        else:
+            task_title = None
+            task_goal_summary = None
+            change_highlights = ()
+            changed_paths = ()
+            branch = connection.scalar(select(source_revisions.c.branch).where(
+                source_revisions.c.project_id == project.project_id,
+                source_revisions.c.source_revision_id == manifest.source_revision_id,
+            ))
+            branch_label = f"分支 {branch} · " if branch else ""
+            summary = _trim(
+                f"{branch_label}源码版本 {manifest.source_revision_id}（提交 {manifest.source_commit[:8]}）：{action_label}，涉及 {len(services)} 个服务{mig_label}。",
+                512,
+            )
         readiness = latest_plan_readiness(connection, project.project_id, plan.plan_id)
         pending_approvals.append(InboxPendingApproval(
             plan_id=plan.plan_id,
@@ -318,6 +341,8 @@ def _collect_delivery_sections(
             target_id=plan.binding.target_id,
             release_id=plan.release_id,
             current_release_id=binding_row["release_id"],
+            delivery_id=manifest.delivery_id,
+            source_revision_id=manifest.source_revision_id,
             task_id=manifest.task_id,
             task_title=task_title,
             task_goal_summary=task_goal_summary,
@@ -336,39 +361,62 @@ def _collect_delivery_sections(
             can_approve=can_approve,
         ))
 
+    # 缺配置待办直接读持久化表 delivery_config_todos(state == "open")，
+    # 不会因后续发了新 Release 而消失，也不会因节点暂时离线而被隐藏。
     config_needed: list[InboxConfigNeeded] = []
-    latest_release_id = connection.scalar(select(releases.c.release_id).where(
-        releases.c.project_id == project.project_id,
-    ).order_by(releases.c.created_at.desc(), releases.c.release_id.desc()).limit(1))
-    if latest_release_id is not None:
-        manifest = _read_release_cached(connection, project.project_id, latest_release_id, release_cache)
-        task_title = _task_title(connection, manifest.task_id, title_cache)
-        from modules.projects.deliveries import delivery_targets
-
-        default_ids = delivery_targets(connection, manifest.task_id)
-        target_rows = [bindings_by_id[bid] for bid in default_ids if bid in bindings_by_id]
-        for binding_row in target_rows:
-            binding_id = binding_row["binding_id"]
-            if (binding_row["release_id"] == latest_release_id
-                    or binding_row["active_operation_id"] is not None
-                    or (binding_id, latest_release_id) in pending_binding_releases):
-                continue
-            binding = EnvironmentBinding.model_validate(binding_row["value_json"])
-            observed = latest_observation(connection, binding, current_only=True)
-            if observed is None:
-                continue
-            hub_secrets = active_binding_secrets(connection, project.project_id, binding_id)
-            hub_config_files = binding_config_files(connection, project.project_id, binding_id)
-            prev_config = latest_binding_config(
-                connection, project.project_id, binding_id, binding_row["config_revision_id"],
+    todos, rels, envs, tgts = (
+        delivery_config_todos.c,
+        releases.c,
+        environment_bindings.c,
+        delivery_targets.c,
+    )
+    todo_rows = connection.execute(
+        select(
+            todos.todo_id,
+            todos.delivery_id,
+            todos.binding_id,
+            todos.release_id,
+            todos.missing_json,
+            rels.source_revision_id,
+            rels.task_id,
+            envs.value_json.label("binding_json"),
+            tgts.target_id.label("registered_target_id"),
+        )
+        .select_from(
+            delivery_config_todos
+            .join(releases, (rels.release_id == todos.release_id) & (rels.project_id == todos.project_id))
+            .join(environment_bindings, (envs.binding_id == todos.binding_id) & (envs.project_id == todos.project_id))
+            .outerjoin(
+                delivery_targets,
+                (tgts.project_id == todos.project_id)
+                & (tgts.target_id == envs.value_json["target_id"].astext),
             )
-            analysis = analyze_config_compatibility(manifest, prev_config, hub_secrets, hub_config_files)
-            missing_params = analysis.missing_parameters
-            missing_secrets = analysis.missing_secret_slots
-            missing_configs = analysis.missing_config_files
-            missing_resources = prev_config is None and project.automation.delivery_policy.default_resources is None
-            if analysis.compatible and not missing_resources:
-                continue
+        )
+        .where(
+            todos.project_id == project.project_id,
+            todos.state == "open",
+        )
+        .order_by(todos.updated_at.desc(), todos.todo_id.desc())
+        .limit(64)
+    ).mappings().all()
+
+    for todo_row in todo_rows:
+        binding = EnvironmentBinding.model_validate(todo_row["binding_json"])
+        missing = todo_row["missing_json"] if isinstance(todo_row["missing_json"], Mapping) else {}
+        missing_resources = bool(missing.get("missing_resources", False))
+        missing_params = tuple(
+            MissingParameterSlot.model_validate(item) for item in (missing.get("missing_parameters") or ())
+        )
+        missing_secrets = tuple(
+            MissingSecretSlot.model_validate(item) for item in (missing.get("missing_secret_slots") or ())
+        )
+        missing_configs = tuple(
+            MissingConfigFileSlot.model_validate(item) for item in (missing.get("missing_config_files") or ())
+        )
+        task_id = todo_row["task_id"]
+        task_title = _task_title(connection, task_id, title_cache) if task_id is not None else None
+        raw_summary = missing.get("summary")
+        if not raw_summary:
             parts: list[str] = []
             if missing_resources:
                 parts.append("资源配额")
@@ -378,24 +426,27 @@ def _collect_delivery_sections(
                 parts.append(f"{len(missing_secrets)} 个密钥槽位")
             if missing_configs:
                 parts.append(f"{len(missing_configs)} 个环境配置文件")
-            summary = _trim(
-                f"环境 {binding.environment_id} 准备新版本还缺少{'、'.join(parts)}，补充后即可生成部署计划。",
-                512,
+            detail = "、".join(parts) if parts else "运行配置"
+            raw_summary = (
+                f"环境 {binding.environment_id} 准备版本 {todo_row['release_id']} 还缺少或需确认{detail}，补齐并采用后将继续部署。"
             )
-            config_needed.append(InboxConfigNeeded(
-                binding_id=binding_id,
-                environment_id=binding.environment_id,
-                target_id=binding.target_id,
-                release_id=latest_release_id,
-                task_id=manifest.task_id,
-                task_title=task_title,
-                missing_resources=missing_resources,
-                missing_parameters=missing_params,
-                missing_secret_slots=missing_secrets,
-                missing_config_files=missing_configs,
-                summary=summary,
-                can_manage=can_manage,
-            ))
+        config_needed.append(InboxConfigNeeded(
+            todo_id=todo_row["todo_id"],
+            delivery_id=todo_row["delivery_id"],
+            binding_id=todo_row["binding_id"],
+            environment_id=binding.environment_id,
+            target_id=todo_row["registered_target_id"] or binding.target_id,
+            release_id=todo_row["release_id"],
+            source_revision_id=todo_row["source_revision_id"],
+            task_id=task_id,
+            task_title=task_title,
+            missing_resources=missing_resources,
+            missing_parameters=missing_params,
+            missing_secret_slots=missing_secrets,
+            missing_config_files=missing_configs,
+            summary=_trim(str(raw_summary), 512),
+            can_manage=can_manage,
+        ))
 
     return pending_approvals, config_needed
 

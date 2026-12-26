@@ -54,7 +54,10 @@ export function WorkItemAcceptModal({
         .catch(reason => { if (!sessionChanged(reason)) setError(codeOf(reason)); });
     } else if (buildOpId) {
       void Promise.all([
-        hub.query<BuildView>(`${taskPath(task.task_id)}/builds/${encodeURIComponent(buildOpId)}`, () => current),
+        hub.query<BuildView>(
+          `/api/projects/${encodeURIComponent(task.project_id)}/builds/${encodeURIComponent(buildOpId)}`,
+          () => current,
+        ),
         hub.query<MergeQueueView>(`/api/merge-queue/${encodeURIComponent(entry.entry_id)}`, () => current),
       ]).then(([b, m]) => {
         if (!current) return;
@@ -65,10 +68,11 @@ export function WorkItemAcceptModal({
       });
     }
     return () => { current = false; };
-  }, [task.task_id, entry?.entry_id, reportId, buildOpId]);
+  }, [task.project_id, task.task_id, entry?.entry_id, reportId, buildOpId]);
 
   const buildInputSetRef = mergeDetail?.review?.input_set_ref
-    ?? buildView?.record.fixed_inputs.source_input_set_ref
+    ?? buildView?.record.task_context?.source_input_set_ref
+    ?? buildView?.record.fixed_inputs.task_context?.source_input_set_ref
     ?? entry?.source_input_set_ref;
   const buildReady = Boolean(buildView && buildView.state === "succeeded" && buildInputSetRef);
 
@@ -223,7 +227,11 @@ export function WorkItemAcceptModal({
             { label: "本项候选", value: <IdChip value={match.source.candidate_id} /> },
             { label: "本项原始提交", value: <IdChip value={match.source.candidate_commit} /> },
             { label: "合入记录", value: <IdChip value={match.entry.entry_id} /> },
-            { label: "最终提交", value: <IdChip value={mergeDetail?.attempt?.snapshot?.candidate_commit ?? buildView.record.fixed_inputs.candidate.candidate_commit} /> },
+            { label: "最终提交", value: <IdChip value={
+              mergeDetail?.attempt?.snapshot?.candidate_commit
+              ?? buildView.record.task_context?.candidate.candidate_commit
+              ?? buildView.record.source.commit_sha
+            } /> },
             { label: "构建操作", value: <IdChip value={buildOpId} /> },
             { label: "构建状态", value: <StatusBadge value={buildView.state} /> },
             { label: "绑定输入集", value: <IdChip value={buildInputSetRef.object_id} /> },

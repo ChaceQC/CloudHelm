@@ -17,8 +17,8 @@ from modules.execution.tables import resource_pools, resource_runners
 from modules.identity.actors import Actor, AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
-from modules.projects.source_operations import SourceImportError
-from modules.projects.source_receipts import latest_registered_import_row, read_source_registration
+from modules.repositories.operations import SourceImportError
+from modules.repositories.receipts import latest_registered_import_row, read_source_registration
 from modules.sandboxes.preview_environments import PreviewInstallation
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.execution.protocol import (
@@ -58,7 +58,7 @@ def _current_permission(uow: UnitOfWork, actor: Actor, resource: AuthoritativeRe
 
 def _registered_source_reason(connection, task, source_ref: EngineeringRef) -> str:
     project_id = task["project_id"]
-    row = latest_registered_import_row(connection, project_id)
+    row = latest_registered_import_row(connection, project_id, repository_id=source_ref.object_id)
     try:
         registration = read_source_registration(connection, row) if row is not None else None
     except SourceImportError:

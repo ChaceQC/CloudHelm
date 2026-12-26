@@ -34,7 +34,7 @@
 
 1. 让资源预留直接挂到已登记的 `operation_id`，去掉必填的 `task_id`。分清业务操作、资源组和执行器核对用的预留 ID；长期存储由独立操作持有，同一块磁盘只算一次占用。同步修改 `ReserveResourcesRequest`、资源查询路由、[Worker 资源申请](../../../services/hub-worker/engineering_resources.py)和 Runner 上报。事件从操作取项目，任务页按关联查询。
 2. 在 `reserve_in_uow` 里同时锁住操作归属对象（任务、项目或环境）和资源池，一次性检查 CPU、内存、进程数、磁盘、槽位和冲突项，只要有一项不够就整组拒绝，提交事务后再联系执行器。启动前按操作归属复核权限、输入版本、取消请求和期限（开发任务继续检查 `control_revision`）。
-3. 删掉[发布验证](../../../modules/integration/product_checks.py)的 `_resource_draft`、`resource_task_id` 和[授权模块](../../../modules/identity/authorization.py)的 `_allow_bound_internal_resource_task`。同步调整自动发布、[验证执行](../../../modules/delivery/release_validation.py)和[独立 Runner 检查](../../../modules/execution/node_checks.py)，改用验证操作自己申请资源，来源任务只提供追溯依据。
+3. 删掉[发布验证](../../../modules/integration/product_checks.py)的 `_resource_draft`、`resource_task_id` 和[授权模块](../../../modules/identity/authorization.py)的 `_allow_bound_internal_resource_task`。同步调整自动发布、[验证执行](../../../modules/releases/validation.py)（原 `modules/delivery/release_validation.py`）和[独立 Runner 检查](../../../modules/execution/node_checks.py)，改用验证操作自己申请资源，来源任务只提供追溯依据。
 4. 人工预览改由人工测试会话授权，绑定发起人、已验证候选和期限，删掉资源层对已完成任务的特判（`modules/execution/preview_admission.py`）。按 `DEV-05` 拆好的环境接入工程沙箱：开发环境、独立预览和验收实例各申请一组资源，借用开发环境的预览和[沙箱命令](../../../modules/agent_runtime/workspace_sandbox.py)沿用原组，结束时分别确认进程停止和磁盘回收。
 
 **怎么验证**

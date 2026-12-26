@@ -116,7 +116,9 @@ class CandidateStore:
     def _verified(self, stored, intent, *, require_ref):
         receipt, manifest = candidate_content.verify(stored, intent)
         source = self._source(intent.spec)
-        with self._git.candidate_repository(source, intent.spec.binding.base_commit) as (metadata, _):
+        with self._git.candidate_repository(
+            source, intent.spec.binding.base_commit, source_revision_id=intent.spec.binding.source_revision_id,
+        ) as (metadata, _):
             candidate_git.verify(metadata, source, manifest, intent.spec, intent.operation_id,
                                  receipt.snapshot.candidate_commit, require_ref=require_ref)
         return receipt
@@ -132,7 +134,9 @@ class CandidateStore:
                 receipt = self._verified(stored, intent, require_ref=False)
             self._still_current(intent.operation_id, intent.spec)
             source = self._source(intent.spec)
-            with self._git.candidate_repository(source, intent.spec.binding.base_commit) as (metadata, _):
+            with self._git.candidate_repository(
+                source, intent.spec.binding.base_commit, source_revision_id=intent.spec.binding.source_revision_id,
+            ) as (metadata, _):
                 candidate_git.retain(metadata, intent.operation_id, receipt.snapshot.candidate_commit)
             self._still_current(intent.operation_id, intent.spec)
             os.rename(intent.stage_name, intent.storage_id, src_dir_fd=candidates, dst_dir_fd=candidates)
@@ -190,7 +194,9 @@ class CandidateStore:
                     if observe(files) != observation:
                         raise WorkspaceFileError("candidate_content_changed")
                     source = self._source(spec)
-                    with self._git.candidate_repository(source, spec.binding.base_commit) as (metadata, _):
+                    with self._git.candidate_repository(
+                        source, spec.binding.base_commit, source_revision_id=spec.binding.source_revision_id,
+                    ) as (metadata, _):
                         commit = candidate_git.prepare(metadata, source, saved, observation.manifest, spec, intent.operation_id)
                 self._still_current(intent.operation_id, spec)
                 self._freeze.validate(handle, root, files)
@@ -198,10 +204,17 @@ class CandidateStore:
                     raise WorkspaceFileError("candidate_content_changed")
                 receipt = CandidateFreezeReceipt(
                     operation_id=intent.operation_id, request_digest=intent.request_digest,
-                    snapshot=CandidateSnapshot(binding=spec.binding, candidate_id=spec.candidate_id,
-                        candidate_commit=commit, parent_commit=spec.binding.base_commit,
-                        freeze_operation_id=intent.operation_id, storage_id=intent.storage_id,
-                        manifest_digest=spec.expected_manifest_digest),
+                    snapshot=CandidateSnapshot(
+                        binding=spec.binding,
+                        source_revision_id=spec.binding.source_revision_id,
+                        candidate_kind="workspace_candidate",
+                        candidate_id=spec.candidate_id,
+                        candidate_commit=commit,
+                        parent_commit=spec.binding.base_commit,
+                        freeze_operation_id=intent.operation_id,
+                        storage_id=intent.storage_id,
+                        manifest_digest=spec.expected_manifest_digest,
+                    ),
                     materialization_operation_id=spec.materialization_operation_id, runtime_scope_id=spec.runtime_scope_id,
                     writer_scope_digest=handle.proof.writer_scope_digest, file_count=len(observation.manifest.files),
                     total_bytes=sum(item.size_bytes for item in observation.manifest.files), observed_at=handle.proof.observed_at,

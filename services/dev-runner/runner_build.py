@@ -33,18 +33,20 @@ def run_session(session) -> None:
 
 
 def _fixed_inputs(session):
-    """Fetch once, verify against the manifest fixed in the BuildRun, and derive the definition."""
+    """按构建记录中锁定的文件清单摘要拉取一次源码，再校验并生成构建定义。"""
     record = session.record
     definition = record.fixed_inputs.definition
     try:
         if session.source is None:
             session.source = session.host.hub.source(
-                session.host.binding(), record.operation_id, record.fixed_inputs.candidate.manifest_digest)
+                session.host.binding(), record.operation_id, record.fixed_inputs.source_manifest_digest)
         prepared = prepare_build(
             session.source,
             definition.acceptance_assets_ref,
             platform=definition.platform,
             network_mode=definition.network_mode,
+            definition_build_args=definition.build_args,
+            build_args=record.fixed_inputs.build_args,
         )
     except OSError:
         raise

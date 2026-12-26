@@ -11,7 +11,11 @@ from modules.projects.delivery_progress import delivery_progress
 from packages.contracts.common.primitives import Identifier
 from packages.contracts.deployments.cancellation import CancelDeploymentRequest, DeploymentCancellation
 from packages.contracts.deployments.preauthorization import EnvironmentAuthorization, SetEnvironmentAuthorization
-from packages.contracts.deployments.prepare import PrepareDeploymentRequest, PrepareDeploymentResult
+from packages.contracts.deployments.prepare import (
+    EnvironmentConfigPreview,
+    PrepareDeploymentRequest,
+    PrepareDeploymentResult,
+)
 from packages.contracts.deployments.readiness import DeploymentReadiness
 from packages.contracts.deployments.records import (
     DeliveryObject,
@@ -20,8 +24,6 @@ from packages.contracts.deployments.records import (
     DeploymentView,
     EnvironmentListView,
     EnvironmentView,
-    ReleaseListView,
-    ReleaseView,
 )
 from packages.contracts.deployments.requests import (
     ApproveDeploymentPlanRequest,
@@ -31,7 +33,6 @@ from packages.contracts.deployments.requests import (
     CreateDeploymentReworkRequest,
     CreateEnvironmentConfigRequest,
     CreateEnvironmentRequest,
-    CreateReleaseRequest,
     DeliveryCommandResult,
     DeploymentReworkResult,
 )
@@ -170,22 +171,6 @@ def reconcile_executor(request: Request, project_id: Identifier, target_id: Iden
     return get_runtime(request).remote_bootstrap.reconcile_executor(actor, project_id, target_id, body)
 
 
-@router.get("/releases", response_model=ReleaseListView, name="delivery.releases.list")
-def list_releases(request: Request, project_id: Identifier, actor: ControlActor):
-    return get_runtime(request).delivery.list_releases(actor, project_id)
-
-
-@router.post("/releases", response_model=DeliveryCommandResult, status_code=201, name="delivery.release.create")
-def create_release(request: Request, project_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
-                   body: CreateReleaseRequest = Depends(strict_body(CreateReleaseRequest))):
-    return _command(request, actor, project_id, body, idempotency_key)
-
-
-@router.get("/releases/{release_id}", response_model=ReleaseView, name="delivery.release.query")
-def release(request: Request, project_id: Identifier, release_id: Identifier, actor: ControlActor):
-    return get_runtime(request).delivery.query(actor, project_id, "release", release_id)
-
-
 @router.get("/environments", response_model=EnvironmentListView, name="delivery.environments.list")
 def list_environments(request: Request, project_id: Identifier, actor: ControlActor):
     return get_runtime(request).delivery.list_environments(actor, project_id)
@@ -200,6 +185,24 @@ def create_environment(request: Request, project_id: Identifier, actor: NormalAc
 @router.get("/environments/{binding_id}", response_model=EnvironmentView, name="delivery.environment.query")
 def environment(request: Request, project_id: Identifier, binding_id: Identifier, actor: ControlActor):
     return get_runtime(request).delivery.query(actor, project_id, "environment", binding_id)
+
+
+@router.get(
+    "/environments/{binding_id}/config-preview",
+    response_model=EnvironmentConfigPreview,
+    name="delivery.environment.config_preview",
+)
+def preview_environment_config(
+    request: Request,
+    project_id: Identifier,
+    binding_id: Identifier,
+    release_id: Identifier,
+    actor: ControlActor,
+    delivery_id: Identifier | None = None,
+):
+    return get_runtime(request).delivery.preview_config(
+        actor, project_id, binding_id, release_id, delivery_id=delivery_id,
+    )
 
 
 @router.post("/environments/{binding_id}/secrets", response_model=EnvironmentSecretView, status_code=201,

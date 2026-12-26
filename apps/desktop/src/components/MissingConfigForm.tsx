@@ -4,14 +4,14 @@ import { clearDraft, makeDraftKey, readDraft, writeDraft } from "../lib/drafts";
 import { formatBytes } from "../lib/format";
 import type {
   EnvironmentConfigFileListView, EnvironmentConfigFileRef, EnvironmentConfigFileView,
-  EnvironmentSecretListView, EnvironmentSecretView,
+  EnvironmentConfigPreview, EnvironmentSecretListView, EnvironmentSecretView,
   MissingConfigFileSlot, MissingParameterSlot, MissingSecretSlot,
   PrepareDeploymentResult, RegistryImageSource, ResourceVector,
 } from "../types";
 import type { Hub } from "../useHub";
 import { DeploymentResourceFields } from "./DeploymentResourceFields";
 import { bytesToBase64 } from "./EnvironmentSecretsPanel";
-import { ActionButton, ErrorNotice } from "./Primitives";
+import { ActionButton, Callout, ErrorNotice } from "./Primitives";
 
 /**
  * 仅持久化非敏感的配置选择草稿：参数值、已选 secret_ref 引用名、已选配置文件版本引用。
@@ -32,7 +32,8 @@ type MissingConfigFormState = {
 function buildDefaultParams(slots: MissingParameterSlot[]): Record<string, string> {
   const init: Record<string, string> = {};
   for (const slot of slots) {
-    init[slot.name] = slot.allowed_values?.[0] ?? (slot.kind === "boolean" ? "false" : "");
+    // 缺项不自动填充枚举首项或默认布尔值，需用户主动确认。
+    init[slot.name] = "";
   }
   return init;
 }
@@ -135,6 +136,8 @@ export function MissingConfigForm({
   projectId,
   bindingId,
   releaseId,
+  deliveryId = null,
+  todoId = null,
   missingParameters,
   missingSecretSlots,
   missingConfigFiles = [],
@@ -144,13 +147,15 @@ export function MissingConfigForm({
   registrySources,
   allowDatabaseRestart = false,
   disabledReason,
-  submitLabel = "保存并生成计划",
+  submitLabel,
   onPrepared,
 }: {
   hub: Hub;
   projectId: string;
   bindingId: string;
   releaseId: string;
+  deliveryId?: string | null;
+  todoId?: string | null;
   missingParameters: MissingParameterSlot[];
   missingSecretSlots: MissingSecretSlot[] | undefined;
   missingConfigFiles?: MissingConfigFileSlot[];
@@ -165,9 +170,10 @@ export function MissingConfigForm({
 }) {
   const secretSlots = missingSecretSlots ?? [];
   const configSlots = missingConfigFiles ?? [];
+  const effectiveSubmitLabel = submitLabel ?? (deliveryId && !onPrepared ? "保存并采用配置" : "保存并生成计划");
   const draftKey = useMemo(
-    () => makeDraftKey("missing-config", projectId, bindingId, releaseId),
-    [projectId, bindingId, releaseId],
+    () => makeDraftKey("missing-config", projectId, bindingId, releaseId, deliveryId ?? "", todoId ?? ""),
+    [projectId, bindingId, releaseId, deliveryId, todoId],
   );
   const initialDraft = useMemo(
     () => loadMissingConfigDraft(draftKey, missingParameters, secretSlots, configSlots),
@@ -175,11 +181,13 @@ export function MissingConfigForm({
   );
   const [formState, setFormState] = useState<MissingConfigFormState>(initialDraft.state);
   const [resourceDraft, setResourceDraft] = useState<ResourceVector | null>(null);
-  const resources = resourceDraft ?? initialResources;
+  const [configPreview, setConfigPreview] = useState<EnvironmentConfigPreview | null>(null);
+  const resources = resourceDraft ?? initialResources ?? configPreview?.resources ?? null;
   const [restoredDraft, setRestoredDraft] = useState<boolean>(initialDraft.restored);
   const [hubSecrets, setHubSecrets] = useState<EnvironmentSecretView[]>([]);
   const [hubConfigFiles, setHubConfigFiles] = useState<EnvironmentConfigFileView[]>([]);
   const [reloadInputs, setReloadInputs] = useState(0);
+  const [adoptedMessage, setAdoptedMessage] = useState("");
 
   const [quickSecretSlot, setQuickSecretSlot] = useState<string | null>(null);
   const [quickSecretText, setQuickSecretText] = useState("");
@@ -303,8 +311,16 @@ export function MissingConfigForm({
     void hub.query<EnvironmentConfigFileListView>(`${basePath}/config-files`, () => active)
       .then(data => { if (active) setHubConfigFiles(data.items); })
       .catch(() => {});
+    if (releaseId && deliveryId && !onPrepared) {
+      const q = new URLSearchParams({ release_id: releaseId, delivery_id: deliveryId });
+      void hub.query<EnvironmentConfigPreview>(`${basePath}/config-preview?${q.toString()}`, () => active)
+        .then(data => { if (active) setConfigPreview(data); })
+        .catch(() => { if (active) setConfigPreview(null); });
+    } else {
+      setConfigPreview(null);
+    }
     return () => { active = false; };
-  }, [basePath, projectId, bindingId, reloadInputs]);
+  }, [basePath, projectId, bindingId, releaseId, deliveryId, onPrepared, reloadInputs]);
 
   const incomplete = useMemo(() => {
     for (const slot of missingParameters) {
@@ -375,8 +391,77 @@ export function MissingConfigForm({
     e.preventDefault();
     if (disabledReason || incomplete) return;
     setError("");
+    setAdoptedMessage("");
     setSubmitting(true);
     const submitKey = draftKeyRef.current;
+
+    // 自动交付的缺配置待办：优先将已有复用配置与本次补齐合并，走 POST /configurations（带 delivery_id）保存并采用，由后端自动按原交付和原 Release 续跑。
+    if (deliveryId && !onPrepared && configPreview && resources) {
+      const mergedParams: Record<string, string> = {};
+      const mergedSecrets: Record<string, string> = {};
+      const mergedFiles: Record<string, EnvironmentConfigFileRef> = {};
+      const clearedFiles: string[] = [];
+      let canAdoptDirect = true;
+
+      for (const item of configPreview.items) {
+        if (item.scope === "runtime_parameter") {
+          if ((item.status === "reused" || item.status === "defaulted") && item.next_value != null) {
+            mergedParams[item.source_name] = item.next_value;
+          }
+        } else if (item.scope === "runtime_secret_env" || item.scope === "runtime_secret_file") {
+          if (item.status === "reused" && item.next_value) {
+            mergedSecrets[item.source_name] = item.next_value;
+          }
+        } else if (item.scope === "runtime_config_file") {
+          if (item.status === "reused" && item.next_value) {
+            const matched = hubConfigFiles.find(f => f.file_version_id === item.next_value);
+            if (matched) {
+              mergedFiles[item.source_name] = {
+                file_version_id: matched.file_version_id,
+                content_sha256: matched.content_sha256,
+              };
+            } else {
+              canAdoptDirect = false;
+            }
+          } else if (item.status === "unmounted" && !clearedFiles.includes(item.source_name)) {
+            clearedFiles.push(item.source_name);
+          }
+        }
+      }
+
+      if (canAdoptDirect) {
+        Object.assign(mergedParams, params);
+        Object.assign(mergedSecrets, secrets);
+        Object.assign(mergedFiles, configFiles);
+        const adoptOutcome = await hub.command(`${basePath}/configurations`, {
+          release_id: releaseId,
+          expected_config_revision: configPreview.expected_config_revision,
+          configuration: {
+            config_revision_id: `cfg-${crypto.randomUUID()}`,
+            parameters: mergedParams,
+            secret_refs: mergedSecrets,
+            config_files: mergedFiles,
+          },
+          resources,
+          delivery_id: deliveryId,
+          ...(clearedFiles.length > 0 ? { clear_config_files: clearedFiles } : {}),
+        });
+        setSubmitting(false);
+        if (adoptOutcome.ok) {
+          clearDraft(submitKey);
+          if (draftKeyRef.current === submitKey) {
+            setRestoredDraft(false);
+          }
+          setAdoptedMessage("已保存并采用配置，后端将自动按原交付和原 Release 续跑部署准备。");
+          void hub.refresh();
+          void hub.refreshInbox();
+        } else if (adoptOutcome.error) {
+          setError(adoptOutcome.error);
+        }
+        return;
+      }
+    }
+
     const route = `${basePath}/prepare-deployment`;
     const body: Record<string, unknown> = {
       release_id: releaseId,
@@ -385,6 +470,9 @@ export function MissingConfigForm({
       secret_refs: secrets,
       config_files: configFiles,
     };
+    if (deliveryId) {
+      body.delivery_id = deliveryId;
+    }
     if (registrySources && registrySources.length > 0) {
       body.registry_sources = registrySources;
     }
@@ -399,6 +487,9 @@ export function MissingConfigForm({
         clearDraft(submitKey);
         if (draftKeyRef.current === submitKey) {
           setRestoredDraft(false);
+        }
+        if (deliveryId && !onPrepared) {
+          setAdoptedMessage("已保存配置并完成部署准备，后端将按原交付和原 Release 继续推进。");
         }
         void hub.refreshInbox();
         onPrepared?.(result);
@@ -446,18 +537,20 @@ export function MissingConfigForm({
                 }}
                 required
               >
+                <option value="">请选择参数值…</option>
                 {slot.allowed_values.map(val => <option key={val} value={val}>{val}</option>)}
               </select>
             ) : slot.kind === "boolean" ? (
               <select
                 className="ch-select"
-                value={params[slot.name] ?? "false"}
+                value={params[slot.name] ?? ""}
                 onChange={e => {
                   const value = e.target.value;
                   updateFormState(prev => ({ ...prev, params: { ...prev.params, [slot.name]: value } }));
                 }}
                 required
               >
+                <option value="">请选择 true / false…</option>
                 <option value="false">false</option>
                 <option value="true">true</option>
               </select>
@@ -705,7 +798,8 @@ export function MissingConfigForm({
         })}
       </div>
 
-      {error && <ErrorNotice code={error} prefix="生成部署计划失败" />}
+      {adoptedMessage && <Callout tone="success">{adoptedMessage}</Callout>}
+      {error && <ErrorNotice code={error} prefix="提交配置失败" />}
 
       <div className="ch-btn-group" style={{ justifyContent: "flex-end" }}>
         <ActionButton
@@ -715,7 +809,7 @@ export function MissingConfigForm({
           disabled={submitting || !!disabledReason || !!incomplete}
           disabledReason={disabledReason ?? incomplete}
         >
-          {submitting ? "正在生成并预检…" : submitLabel}
+          {submitting ? "正在提交…" : effectiveSubmitLabel}
         </ActionButton>
       </div>
     </form>

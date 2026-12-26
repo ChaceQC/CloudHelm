@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sys
 
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from modules.identity.cli import SafeArgumentParser
 from modules.workflow.recovery_compare import TargetInventory, TargetRequest
 from packages.contracts.deployments.records import TargetRegistration

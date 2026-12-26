@@ -12,14 +12,14 @@ from sqlalchemy import select
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.tables import tasks
-from modules.delivery import release_validation
 from modules.execution.operation_index import read_operation
-from modules.integration.product_checks import last_check
-from modules.projects import source_push_git
 from modules.projects.commands import ProjectApplication
 from modules.projects.deployment_adoption import create_project_task
 from modules.projects.delivery_progress import delivery_progress
-from modules.projects.source_commands import SourceImportApplication
+from modules.releases import validation as release_validation
+from modules.releases.tables import release_validations
+from modules.repositories import push_git as source_push_git
+from modules.repositories.commands import RepositoryApplication as SourceImportApplication
 from modules.sync.tables import event_log
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from modules.workflow.tables import autopilot_jobs
@@ -43,8 +43,9 @@ def _submit(hub, app, case):
     site = patch.object(task_fixture, "start", _start_site) if case == "push_first" else nullcontext()
     with site, task_project(hub) as body:
         revision = body.expected_project_revision
+        repository_id = body.source_ref.object_id
         if case == "push_first":
-            config = app.update_push_config(hub.actor, PROJECT, UpdateGitPushConfigRequest(
+            config = app.update_push_config(hub.actor, PROJECT, repository_id, UpdateGitPushConfigRequest(
                 expected_project_revision=revision, auto_push_on_merge=True, remote_branch="publish",
             ), idempotency_key="configure")
             revision = config.project_revision
@@ -57,15 +58,15 @@ def _submit(hub, app, case):
         body = body.model_copy(update={"expected_project_revision": updated.body.project.revision,
                                        "human_test": "required" if case == "push_first" else "disabled",
                                        "writable_globs": (PAGE,)})
-        return create_project_task(hub.agents, hub.actor, PROJECT, body, "develop")
+        return create_project_task(hub.agents, hub.actor, PROJECT, body, "develop"), repository_id
 
 
-def _manual_push(hub, app, branch, *, delivery_id=None):
-    request = PushGitSourceRequest(expected_project_revision=app.get_push_config(hub.actor, PROJECT).project_revision,
+def _manual_push(hub, app, repository_id, branch, *, delivery_id=None):
+    request = PushGitSourceRequest(expected_project_revision=app.get_push_config(hub.actor, PROJECT, repository_id).project_revision,
                                    remote_branch=branch, delivery_id=delivery_id)
     registry = import_module("services.dev-runner.engineering_registry")
     with engineering(hub) as executor, patch.object(registry, "EngineeringRegistry", return_value=executor.registry):
-        push = app.push_git_repository(hub.actor, PROJECT, request, idempotency_key=branch).body
+        push = app.push_git_repository(hub.actor, PROJECT, repository_id, request, idempotency_key=branch).body
     assert push.outcome == "accepted", push.code
     return hub.client.retrieve_workflow("engineering-" + push.operation_id).get_result(polling_interval_sec=0.1)
 
@@ -73,7 +74,7 @@ def _manual_push(hub, app, branch, *, delivery_id=None):
 def check(fixture, hub, case):
     app = SourceImportApplication(hub.api.normal, hub.api.control,
                                   enqueue_operation=engineering_enqueuer(hub.client, "project"))
-    created = _submit(hub, app, case)
+    created, repository_id = _submit(hub, app, case)
     task_id = created.task.task_id
     remote = hub.directory / "remote.git"
     git(hub.directory, "init", "--quiet", "--bare", str(remote))
@@ -92,13 +93,23 @@ def check(fixture, hub, case):
 
     def release_finished():
         with hub.api.control.connect() as db:
-            run = last_check(db, event_log.c.payload["task_id"].astext == task_id,
-                             event_log.c.payload["request"]["build_operation_id"].astext.is_not(None))
-        return run if run and run.state == "failed" else None
+            row = db.execute(
+                select(release_validations)
+                .where(
+                    release_validations.c.project_id == PROJECT,
+                    release_validations.c.task_id == task_id,
+                )
+                .order_by(release_validations.c.created_at.desc(), release_validations.c.operation_id.desc())
+                .limit(1)
+            ).mappings().one_or_none()
+            if row is None:
+                return None
+            run = release_validation._row_to_validation(row)
+        return run if run.state == "failed" else None
 
     # after_acceptance 继续走到资源预留和启动检查，其他用例只检查发布顺序。
     validation = validation_runner(fixture, hub) if case == "after_acceptance" else patch.object(
-        release_validation, "validate_release", side_effect=TaskBoundaryError("test_release_failed"))
+        release_validation, "_execute_local", side_effect=TaskBoundaryError("test_release_failed"))
     with (
         patch.object(TemporaryRegistry, "pin", lambda self: self.admit(0)),
         patch.object(source_push_git, "_run_controlled_git", local_git),
@@ -107,7 +118,7 @@ def check(fixture, hub, case):
     ):
         if case == "push_first":
             _wait(hub, task_id, human=True)
-            _wait_until(lambda: any(item.state == "pushed" for item in app.list_pushes(hub.actor, PROJECT).items),
+            _wait_until(lambda: any(item.state == "pushed" for item in app.list_pushes(hub.actor, PROJECT, repository_id).items),
                         label="auto_push")
             assert not jobs()
             _human_test(hub, task_id)
@@ -129,7 +140,7 @@ def check(fixture, hub, case):
         assert event.event_type == "delivery.release_requested"
         if case == "push_last":
             assert not jobs()
-            assert _manual_push(hub, app, "other")["pushed_commit"] == commit
+            assert _manual_push(hub, app, repository_id, "other")["pushed_commit"] == commit
             assert not jobs()
             progress = delivery_progress(hub.api.control, hub.actor, PROJECT, created.delivery_id)
             assert progress.current.kind == "git_push" and progress.current.reason_code == "git_push_required"
@@ -139,12 +150,12 @@ def check(fixture, hub, case):
             git(bare, "update-ref", "refs/heads/main", newer, commit)
             assert git(bare, "rev-parse", "refs/heads/main") == newer != commit
             invalid = PushGitSourceRequest(
-                expected_project_revision=app.get_push_config(hub.actor, PROJECT).project_revision,
+                expected_project_revision=app.get_push_config(hub.actor, PROJECT, repository_id).project_revision,
                 delivery_id=created.delivery_id, source_branch="dev",
             )
-            rejected = app.push_git_repository(hub.actor, PROJECT, invalid, idempotency_key="wrong-branch")
+            rejected = app.push_git_repository(hub.actor, PROJECT, repository_id, invalid, idempotency_key="wrong-branch")
             assert rejected.status_code == 409 and rejected.body.code == "git_push_delivery_mismatch"
-            pushed = _manual_push(hub, app, "main", delivery_id=created.delivery_id)
+            pushed = _manual_push(hub, app, repository_id, "main", delivery_id=created.delivery_id)
             assert pushed["pushed_commit"] == commit
             with engineering(hub) as recovered:
                 assert recovered.source_import(pushed["operation_id"]) == pushed
@@ -154,7 +165,10 @@ def check(fixture, hub, case):
         run = _wait_until(release_finished, timeout=15, label="release", on_timeout=jobs)
         assert run.reason_code == "test_release_failed", run.reason_code
         verify.assert_called_once()
-        assert verify.call_args.kwargs["operation_id"] == run.operation_id
+        if case == "after_acceptance":
+            assert verify.call_args.args[1] == run.operation_id
+        else:
+            assert verify.call_args.args[2] == run.operation_id
         with hub.api.control.connect() as db:
             op = read_operation(db, run.operation_id)
             assert op["kind"] == "release_check" and op["owner_kind"] == "project" and op["owner_id"] == PROJECT

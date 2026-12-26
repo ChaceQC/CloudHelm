@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.queries import read_build_intent
+from modules.builds.queries import read_build_intent
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.execution.protocol import canonical_digest
 from packages.contracts.projects.descriptor import (

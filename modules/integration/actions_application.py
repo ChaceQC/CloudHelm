@@ -19,9 +19,10 @@ from modules.identity.authorization import _current_role, authorize_current
 from modules.identity.errors import IdentityError
 from modules.integration import github_actions
 from modules.integration.actions_tables import github_actions_operations as operations
-from modules.projects.source_operations import SourceImportError
-from modules.projects.source_receipts import latest_registered_import_row, read_source_registration
 from modules.projects.tables import projects
+from modules.repositories.operations import SourceImportError
+from modules.repositories.receipts import latest_registered_import_row, read_source_registration
+from modules.repositories.tables import source_revisions
 from modules.sync.events import append_event
 from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
@@ -73,13 +74,18 @@ def _target(db, project_id):
         target = ActionsTarget(**kwargs)
     except (KeyError, ValueError, TypeError):
         return None, "invalid_configuration"
-    row = latest_registered_import_row(db, project_id)
-    try:
-        registration = read_source_registration(db, row) if row else None
-    except SourceImportError:
-        return None, "source_mismatch"
-    if registration is None or registration.source_ref.revision != target.commit:
-        return None, "source_mismatch"
+    matched_revision = db.scalar(select(source_revisions.c.source_revision_id).where(
+        source_revisions.c.project_id == project_id,
+        source_revisions.c.commit_sha == target.commit,
+    ).limit(1))
+    if matched_revision is None:
+        row = latest_registered_import_row(db, project_id)
+        try:
+            registration = read_source_registration(db, row) if row else None
+        except SourceImportError:
+            return None, "source_mismatch"
+        if registration is None or registration.source_ref.revision != target.commit:
+            return None, "source_mismatch"
     return target, "ready"
 
 

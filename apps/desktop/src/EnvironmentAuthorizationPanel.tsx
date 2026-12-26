@@ -9,7 +9,7 @@ import {
 import { formatBytes, formatLocalTime, shortenId } from "./lib/format";
 import { useHubTime } from "./lib/hubTime";
 import { useScopedQuery } from "./lib/useScopedQuery";
-import type { DeliverySummaryItem, SourceImportListView, SourceImportView } from "./types";
+import type { DeliverySummaryItem, RepositoryListView, RepositoryView } from "./types";
 import type { Hub } from "./useHub";
 import "./styles/environment-authorization.css";
 
@@ -146,11 +146,11 @@ function AuthorizationEditor({ hub, draft, busy, blocked, onCancel, onSave }: {
 }) {
   const scope = draft.scope;
   const [error, setError] = useState("");
-  const sources = useScopedQuery<SourceImportListView>({
-    hub, route: `/api/projects/${encodeURIComponent(draft.project_id)}/source-imports`,
+  const repos = useScopedQuery<RepositoryListView>({
+    hub, route: `/api/projects/${encodeURIComponent(draft.project_id)}/repositories`,
     deps: [hub.domainRevs.project],
   });
-  const source = sources.data?.items.find(item => item.state === "registered");
+  const source = repos.data?.items[0];
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -181,12 +181,12 @@ function AuthorizationEditor({ hub, draft, busy, blocked, onCancel, onSave }: {
 
   return (
     <form onSubmit={submit} className="ch-form-stack">
-      {(sources.error || sources.refreshError) && (
-        <ErrorNotice code={sources.error || sources.refreshError} prefix="读取仓库失败"
-          action={<ActionButton type="button" size="sm" onClick={sources.reload}>重试</ActionButton>} />
+      {(repos.error || repos.refreshError) && (
+        <ErrorNotice code={repos.error || repos.refreshError} prefix="读取仓库失败"
+          action={<ActionButton type="button" size="sm" onClick={repos.reload}>重试</ActionButton>} />
       )}
-      {!source && !sources.error && <span className="ch-muted">
-        {sources.data ? "请先在「代码仓库」中接入项目仓库。" : "正在读取仓库…"}
+      {!source && !repos.error && <span className="ch-muted">
+        {repos.data ? "请先在「代码仓库」中接入项目仓库。" : "正在读取仓库…"}
       </span>}
       {source && <fieldset className="ch-form-stack" disabled={busy || !!blocked}>
         <ScopeFields hub={hub} draft={draft} source={source} />
@@ -213,13 +213,13 @@ function AuthorizationEditor({ hub, draft, busy, blocked, onCancel, onSave }: {
 }
 
 function ScopeFields({ hub, draft, source }: {
-  hub: Hub; draft: EnvironmentAuthorization; source: SourceImportView;
+  hub: Hub; draft: EnvironmentAuthorization; source: RepositoryView;
 }) {
   const { scope } = draft;
   const plans = (hub.snapshot?.objects ?? []).filter(item => item.kind === "plan" && item.binding_id === draft.binding_id);
   const planId = scope?.configuration_plan_id;
   const branch = scope?.target_branch ?? hub.snapshot?.project.automation.delivery_policy.target_branch
-    ?? source.source.target_branch;
+    ?? source.target_branch;
 
   return (
     <>

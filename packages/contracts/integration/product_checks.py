@@ -1,10 +1,9 @@
-"""桌面端提交已选输入。构建参数、验证结论和发布证据只能由执行端产生。"""
+"""任务级集成验收契约。发布验证已拆出至 packages.contracts.releases.validations。"""
 
 from typing import Literal
 
 from packages.contracts.common.primitives import Contract, Identifier, Revision
-from packages.contracts.deployments.requests import CreateReleaseRequest
-from packages.contracts.releases.compose import RuntimeInput
+from packages.contracts.releases.compose import ComposeRuntimeInput, ServiceConfigRequirement
 from packages.contracts.workspaces.git import GitObjectId
 
 
@@ -14,16 +13,11 @@ class FinalCheckRequest(Contract):
     attempt_id: Identifier
 
 
-class ReleaseCheckRequest(Contract):
-    build_operation_id: Identifier
-    report_id: Identifier | None
-    expected_project_revision: Revision
-
-
 class CandidateConfiguration(Contract):
     commit: GitObjectId
     compose_path: str
-    inputs: tuple[RuntimeInput, ...]
+    inputs: tuple[ComposeRuntimeInput, ...]
+    config_manifest: tuple[ServiceConfigRequirement, ...] = ()
 
 
 class ProductCheck(Contract):
@@ -32,7 +26,7 @@ class ProductCheck(Contract):
     project_id: Identifier
     task_id: Identifier
     subject_id: Identifier
-    request: FinalCheckRequest | ReleaseCheckRequest
+    request: FinalCheckRequest
     sequence: Revision = 1
     state: Literal["queued", "running", "succeeded", "failed", "unknown"] = "queued"
     stage: Identifier = "queued"
@@ -43,7 +37,6 @@ class ProductCheck(Contract):
     reason_code: Identifier | None = None
     passed_count: Revision | None = None
     failed_count: Revision | None = None
-    release_request: CreateReleaseRequest | None = None
 
 
 class CheckStatus(Contract):

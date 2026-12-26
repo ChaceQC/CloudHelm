@@ -249,14 +249,22 @@ class BuildSession:
     def _post(self, storage, runner, inspection) -> None:
         observation = inspection.observation
         node_artifacts = ()
+        node_contents = ()
         if self._node_artifacts is not None and observation is not None and observation.artifacts:
-            node_artifacts = tuple(build_artifact_record(item.role, runner.query_retained(item.storage_id))
-                                   for item in observation.artifacts)
+            retained = {}
+            built = []
+            for item in observation.artifacts:
+                if item.storage_id not in retained:
+                    retained[item.storage_id] = runner.query_retained(item.storage_id)
+                built.append(build_artifact_record(item.role, retained[item.storage_id]))
+            node_artifacts = tuple(built)
+            node_contents = tuple(retained.values())
         value = RunnerBuildInspection(
             **self.reference, accepted_at=inspection.accepted_at, stop_requested_at=inspection.stop_requested_at,
             observation=observation, predecessor=inspection.predecessor,
             archive_store_id=self.host.process.archive_store_id if node_artifacts else None,
-            resource_receipt=inspection.resource_receipt, node_artifacts=node_artifacts)
+            resource_receipt=inspection.resource_receipt, node_artifacts=node_artifacts,
+            node_contents=node_contents)
         if value == self._posted and (observation is None or observation == self._registered):
             return
         status = self.host.hub.inspection(value)

@@ -8,12 +8,14 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import hashlib
 from http.client import HTTPException, HTTPSConnection
 import io
 import json
+import os
 import re
 import ssl
 import tarfile
@@ -22,12 +24,19 @@ from typing import BinaryIO, Literal
 from urllib.parse import urlencode, urljoin, urlsplit
 import zlib
 
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
+from modules.artifacts.content_store import ArtifactStore
 from modules.artifacts.errors import ArtifactContentError
 from modules.artifacts.oci_archive import inspect_oci_archive
 from packages.contracts.nodes.remote_channel import RemoteRegistryCredentialItem
-from packages.contracts.releases.artifacts import ArtifactContent, ArtifactLimits, OCI_MANIFEST, OciDescriptor
+from packages.contracts.releases.artifacts import (
+    ArtifactContent,
+    ArtifactLimits,
+    ArtifactLocationRecord,
+    OCI_MANIFEST,
+    OciDescriptor,
+)
 from packages.contracts.releases.build_records import BuildArtifactRecord, build_artifact_record
 from packages.contracts.releases.registry import RegistryImageSource
 from packages.contracts.workspaces.git import content_digest
@@ -747,7 +756,7 @@ def verify_registry_image(
     timeout: float = 30.0,
     ssl_context: ssl.SSLContext | None = None,
 ) -> bool:
-    """核对镜像清单与配置摘要。仅清单返回 404 时返回 False，其他异常抛出 RegistryError。"""
+    """核对镜像清单与配置摘要。仅用于远端探测，不会写入已验证制品或副本位置。"""
     if full_download:
         with tempfile.TemporaryFile() as output:
             try:
@@ -785,3 +794,118 @@ def verify_registry_image(
     if config_json.get("os") != os_name or config_json.get("architecture") != arch_name:
         raise RegistryError("registry_config_mismatch")
     return True
+
+
+def _resolve_registry_credential(
+    source: RegistryImageSource,
+    credentials,
+) -> RegistryCredential | None:
+    if credentials is None:
+        return None
+    if isinstance(credentials, RegistryCredential):
+        return credentials
+    if isinstance(credentials, RemoteRegistryCredentialItem):
+        return credential_from_bundle_item(credentials)
+    if isinstance(credentials, Mapping):
+        if source.credential_id is None:
+            return None
+        matched = credentials.get(source.credential_id)
+        if matched is None:
+            raise RegistryError("registry_credential_mismatch")
+        if isinstance(matched, RegistryCredential):
+            return matched
+        if isinstance(matched, RemoteRegistryCredentialItem):
+            return credential_from_bundle_item(matched)
+    raise RegistryError("registry_credential_mismatch")
+
+
+def fetch_and_register_registry_artifact(
+    uow_factory,
+    *,
+    project_id: str,
+    source: RegistryImageSource,
+    artifact_store: ArtifactStore,
+    credentials=None,
+    source_operation_id: str | None = None,
+    artifact: BuildArtifactRecord | None = None,
+    timeout: float = 30.0,
+    ssl_context: ssl.SSLContext | None = None,
+) -> tuple[ArtifactContent, ArtifactLocationRecord]:
+    """按摘要拉回镜像、完成 OCI 校验和原子发布后，再开短事务登记制品和 Hub 副本。"""
+    from modules.artifacts.registry_store import register_artifact_location_in_uow
+
+    if not isinstance(project_id, str) or not project_id.strip() or len(project_id) > 160:
+        raise RegistryError("registry_project_invalid")
+    if not isinstance(source, RegistryImageSource):
+        raise RegistryError("registry_source_invalid")
+    try:
+        validated_source = RegistryImageSource.model_validate(source.model_dump(mode="python"))
+    except ValidationError:
+        raise RegistryError("registry_source_invalid") from None
+    if not isinstance(artifact_store, ArtifactStore):
+        raise RegistryError("registry_artifact_store_required")
+
+    credential = _resolve_registry_credential(validated_source, credentials)
+
+    # 先在事务外完成网络拉取、OCI 归档校验与 Hub 盘面原子发布。
+    with tempfile.TemporaryDirectory(prefix="cloudhelm-registry-fetch-") as tmpdir:
+        os.chmod(tmpdir, 0o700)
+        archive_path = os.path.join(tmpdir, "image.oci.tar")
+        flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(archive_path, flags, 0o600)
+        with os.fdopen(descriptor, "w+b") as stream:
+            downloaded = download_registry_image(
+                validated_source,
+                stream,
+                credential,
+                artifact=artifact,
+                timeout=timeout,
+                ssl_context=ssl_context,
+            )
+            stream.flush()
+            stream.seek(0)
+            try:
+                inspected = inspect_oci_archive(
+                    stream, _LIMITS, expected_platform=validated_source.platform,
+                )
+            except ArtifactContentError:
+                raise RegistryError("registry_archive_invalid") from None
+            if (
+                inspected != downloaded
+                or inspected.platform != validated_source.platform
+                or inspected.manifest.digest != validated_source.manifest_digest
+                or inspected.config.digest != validated_source.config_digest
+                or inspected.image_id != validated_source.config_digest
+            ):
+                raise RegistryError("registry_artifact_mismatch")
+        try:
+            published = artifact_store.publish(
+                archive_path,
+                expected_archive_digest=downloaded.archive_digest,
+                expected_platform=validated_source.platform,
+            )
+        except ArtifactContentError as error:
+            raise RegistryError("registry_archive_invalid", error.code) from None
+        if published != downloaded:
+            raise RegistryError("registry_archive_invalid")
+
+    metadata = {
+        "registry_verified": True,
+        "registry_host": validated_source.registry_host,
+        "repository": validated_source.repository,
+        "reference": validated_source.reference,
+        "manifest_digest": validated_source.manifest_digest,
+        "config_digest": validated_source.config_digest,
+        "registry_references": [validated_source.reference],
+    }
+    with uow_factory() as uow:
+        location = register_artifact_location_in_uow(
+            uow,
+            project_id,
+            published,
+            store_kind="hub",
+            source_kind="registry_download",
+            source_operation_id=source_operation_id,
+            metadata=metadata,
+        )
+    return published, location

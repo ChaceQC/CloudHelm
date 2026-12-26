@@ -1,10 +1,11 @@
 """按分支队首执行有界集成准备与原子 Git 发布。"""
 
+from dataclasses import dataclass
 import time
 from contextlib import contextmanager
 from typing import Literal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from database.commands import get_by_id
 from database.uow import UnitOfWork
@@ -27,13 +28,16 @@ from modules.integration.merge_validity import verified_final, verified_final_bu
 from modules.operations.backmerge import BackmergeSource, create_backmerge
 from modules.operations.repair_source import register_task_commit
 from modules.operations.repair_tables import incident_repairs
-from modules.projects.source_push import enqueue_auto_push_after_merge_in_uow
+from modules.repositories.push import enqueue_auto_push_after_merge_in_uow
+from modules.repositories.revisions import register_source_revision_in_uow
+from modules.repositories.tables import repositories
 from modules.sync.tables import event_log
 from modules.workspaces.candidate_view import retain_candidate_manifest
 from modules.workspaces.git_objects import GitTreeEntry, read_commit_entries, read_commit_files
 from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.integration.merge_queue import IntegrationAttempt
+from packages.contracts.projects.sources import make_source_revision_id
 from packages.contracts.workspaces.git import CandidateSnapshot, MAX_SOURCE_BYTES, content_digest
 
 
@@ -48,6 +52,27 @@ class _MergeOutcomeUnknown(Contract):
     attempt_id: Identifier
     phase: Literal["prepare", "apply"]
     reason_code: Identifier
+
+
+@dataclass(frozen=True, slots=True)
+class _MergedRevisionInfo:
+    source_revision_id: str
+    tree_id: str
+    file_manifest_digest: str
+
+
+def _retain_merged_revision(git, source, integrated_commit: str | None) -> _MergedRevisionInfo | None:
+    """合入成功后校验提交树并在裸仓写入私有保活引用，供只读源码版本长期复用。"""
+    if not integrated_commit:
+        return None
+    tree = git.inspect_commit(source, integrated_commit, require_branch_ancestor=False)
+    source_revision_id = make_source_revision_id(source.source_id, integrated_commit, source.source_prefix)
+    git.retain_revision_ref(source, source_revision_id, integrated_commit)
+    return _MergedRevisionInfo(
+        source_revision_id=source_revision_id,
+        tree_id=tree.tree_id,
+        file_manifest_digest=tree.manifest_digest,
+    )
 
 
 def _lock_merge_task(uow, entry, command_id):
@@ -184,8 +209,14 @@ def execute_merge(runtime, operation_id):
                     outcome = "closed"
                 else:
                     outcome = "unknown"
+                merged_revision = (
+                    _retain_merged_revision(git, source, fixed.integrated_commit)
+                    if outcome == "merged" and fixed is not None else None
+                )
                 return _finish_apply(
-                    application, entry, outcome, command_id, integrated_commit=fixed.integrated_commit if fixed else None,
+                    application, entry, outcome, command_id,
+                    integrated_commit=fixed.integrated_commit if fixed else None,
+                    merged_revision=merged_revision,
                 )
             if phase == "prepare":
                 if fixed is None:
@@ -201,7 +232,7 @@ def execute_merge(runtime, operation_id):
                 if fixed.state == "pending":
                     return _record_unknown(application, entry, command_id)
                 return _finish_prepare(application, entry, _integration_attempt(git, entry, fixed), command_id)
-            return _execute_apply(runtime, entry, fixed, store, storage, reconcile_command_id, incident_id)
+            return _execute_apply(runtime, entry, fixed, store, storage, git, reconcile_command_id, incident_id)
 
 
 def _integration_attempt(git, entry, fixed):
@@ -218,10 +249,17 @@ def _integration_attempt(git, entry, fixed):
             changed = tuple(sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path)))
             manifest_digest = retain_candidate_manifest(directory, files)
         suffix = content_digest(attempt_id.encode("utf-8"))[7:]
-        snapshot = CandidateSnapshot(binding=entry.candidate.binding,
-            candidate_id="integration-candidate-" + suffix, candidate_commit=fixed.integrated_commit,
-            parent_commit=fixed.base_commit, freeze_operation_id=attempt_id,
-            storage_id="candidate-" + suffix, manifest_digest=manifest_digest)
+        snapshot = CandidateSnapshot(
+            binding=entry.candidate.binding,
+            source_revision_id=entry.candidate.binding.source_revision_id,
+            candidate_kind="integration_candidate",
+            candidate_id="integration-candidate-" + suffix,
+            candidate_commit=fixed.integrated_commit,
+            parent_commit=fixed.base_commit,
+            freeze_operation_id=attempt_id,
+            storage_id="candidate-" + suffix,
+            manifest_digest=manifest_digest,
+        )
     return IntegrationAttempt(attempt_id=attempt_id, entry_id=entry.entry_id,
         project_id=entry.project_id, task_id=entry.task_id, base_commit=fixed.base_commit,
         candidate_commit=fixed.candidate_commit, state=fixed.state, snapshot=snapshot, changed_paths=changed,
@@ -229,7 +267,7 @@ def _integration_attempt(git, entry, fixed):
         reason_code=fixed.reason_code)
 
 
-def _execute_apply(runtime, entry, fixed, store, storage, reconcile_command_id, incident_id):
+def _execute_apply(runtime, entry, fixed, store, storage, git, reconcile_command_id, incident_id):
     application, source = runtime.merges, entry.source
     command_id = reconcile_command_id or entry.apply_command_id
     if fixed is None or fixed.state != "prepared":
@@ -257,16 +295,18 @@ def _execute_apply(runtime, entry, fixed, store, storage, reconcile_command_id, 
                 raise
             outcome = store.close_apply(source, entry.attempt_id)
     tip = store.current_tip(source) if outcome == "baseline_changed" else None
+    merged_revision = _retain_merged_revision(git, source, fixed.integrated_commit) if outcome == "merged" else None
     backmerge = None
     if outcome == "merged" and incident_id:
         # 只有回合并任务从项目主分支取起点，维护分支的所有操作都用入队时登记的来源。
-        with runtime._git(storage, entry.project_id, source_id=source.source_id) as git:
-            main = git.resolve_source(entry.project_id, source.source_id, source.source_revision)
-            backmerge = BackmergeSource(incident_id=incident_id, main_commit=MergeGitStore(git).current_tip(main),
+        with runtime._git(storage, entry.project_id, source_id=source.source_id) as main_git:
+            main = main_git.resolve_source(entry.project_id, source.source_id, source.source_revision)
+            backmerge = BackmergeSource(incident_id=incident_id, main_commit=MergeGitStore(main_git).current_tip(main),
                 main_branch=main.target_branch, integrated_commit=fixed.integrated_commit)
     return _finish_apply(
         application, entry, outcome, command_id, tip, backmerge,
         integrated_commit=fixed.integrated_commit,
+        merged_revision=merged_revision,
     )
 
 
@@ -323,7 +363,17 @@ def _finish_prepare(application, original, attempt, command_id):
         return {"entry_id": entry.entry_id, "state": entry.state}
 
 
-def _finish_apply(application, original, outcome, command_id, tip=None, backmerge=None, *, integrated_commit=None):
+def _finish_apply(
+    application,
+    original,
+    outcome,
+    command_id,
+    tip=None,
+    backmerge=None,
+    *,
+    integrated_commit=None,
+    merged_revision: _MergedRevisionInfo | None = None,
+):
     if outcome == "unknown":
         return _record_unknown(application, original, command_id)
     with UnitOfWork(application.engine) as uow:
@@ -339,6 +389,32 @@ def _finish_apply(application, original, outcome, command_id, tip=None, backmerg
             entry = finish_entry(uow, entry, state, command_id, task["version"])
             if outcome == "merged" and integrated_commit:
                 observed_at = uow.connection.scalar(select(func.clock_timestamp()))
+                if merged_revision is not None:
+                    revision_record = register_source_revision_in_uow(
+                        uow.connection,
+                        project_id=entry.project_id,
+                        repository_id=entry.source.source_id,
+                        branch=entry.source.target_branch,
+                        commit_sha=integrated_commit,
+                        subdirectory=entry.source.source_prefix,
+                        tree_id=merged_revision.tree_id,
+                        file_manifest_digest=merged_revision.file_manifest_digest,
+                        origin_kind="merge",
+                        origin_operation_id=original.attempt_id,
+                        command_id=command_id,
+                        authorization_decision_id=authorization.envelope.decision_id,
+                        created_at=observed_at,
+                    )
+                    # 仅当合入的是仓库默认主分支时刷新仓库的最新版本指针，维护分支不覆盖主分支。
+                    uow.connection.execute(update(repositories).where(
+                        repositories.c.project_id == entry.project_id,
+                        repositories.c.repository_id == entry.source.source_id,
+                        repositories.c.target_branch == entry.source.target_branch,
+                    ).values(
+                        latest_source_revision_id=revision_record.source_revision_id,
+                        latest_commit=integrated_commit,
+                        updated_at=func.now(),
+                    ))
                 register_task_commit(
                     uow.connection, entry.project_id, entry.source.source_id,
                     integrated_commit, observed_at, authorization.envelope,

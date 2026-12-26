@@ -38,8 +38,8 @@ from modules.collaboration.workflows import register_task_workflows
 from modules.projects.commands import ProjectApplication
 from modules.projects.deployment_adoption import create_project_task
 from modules.projects.queries import get_project_automation
-from modules.projects.source_commands import SourceImportApplication
-from modules.projects.workflows import register_source_workflows
+from modules.repositories.commands import RepositoryApplication as SourceImportApplication
+from modules.repositories.workflows import register_repository_workflows as register_source_workflows
 from modules.tool_gateway.url_safety import (
     UrlSafetyError,
     safe_http_get,
@@ -915,13 +915,13 @@ def _check_live_quota_revoke_and_cancel(
 
 
 def _wait_source_ready(hub, operation_id: str) -> None:
-    from modules.projects.source_import_tables import project_source_imports
-    from modules.projects.source_receipts import read_source_registration
+    from modules.repositories.tables import repository_operations
+    from modules.repositories.receipts import read_source_registration
 
     def done() -> bool:
         with UnitOfWork(hub.api.control) as uow:
             row = uow.connection.execute(
-                select(project_source_imports).where(project_source_imports.c.operation_id == operation_id)
+                select(repository_operations).where(repository_operations.c.operation_id == operation_id)
             ).mappings().one_or_none()
             return row is not None and read_source_registration(uow.connection, row) is not None
 

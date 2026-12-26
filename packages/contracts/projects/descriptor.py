@@ -134,9 +134,6 @@ class ProjectServiceSpec(Contract):
     healthcheck: ProjectServiceHealthcheck = Field(default_factory=ProjectServiceHealthcheck)
     depends_on: tuple[ServiceKey, ...] = Field(default=(), max_length=16)
     volumes: tuple[str, ...] = Field(default=(), max_length=32)
-    environment: dict[str, str] = Field(default_factory=dict, max_length=128)
-    secrets: tuple[str, ...] = Field(default=(), max_length=64)
-    config_files: tuple[str, ...] = Field(default=(), max_length=64)
 
     @field_validator("image")
     @classmethod
@@ -674,10 +671,11 @@ def diagnose_project_descriptor_bytes(raw: bytes) -> list[dict[str, str]]:
 PROJECT_DESCRIPTOR_SCHEMA_HINT = (
     "ProjectDescriptor (project-descriptor-r2) fields: "
     "schema_revision='project-descriptor-r2', project_kind, compose_path, entry_service?, "
-    "services{<name>:{build?{context,dockerfile,target?,args?},image?,ports[],healthcheck{kind('http'|'tcp'|'exec'|'none'),path?,port?,status_min?,status_max?,command?},depends_on[],volumes[],environment{},secrets[],config_files[]}}, "
+    "services{<name>:{build?{context,dockerfile,target?,args?},image?,ports[],healthcheck{kind('http'|'tcp'|'exec'|'none'),path?,port?,status_min?,status_max?,command?},depends_on[],volumes[]}}, "
     "dev_environment?{image?,dockerfile?,setup_commands[][],start_services[],test_commands[{id,command[],working_dir,service?,timeout_seconds}],lint_commands[],build_commands[],http_probe_services[{service,host,port,allowed_methods}],sandbox_exec_enabled,allowed_executables[]}, "
     "preview{mode('web_http'|'api_http'|'none'),entry_service?,container_port?,health_path?,docs_path?,entries?[],resources?{},default_resources?,env_binding_id?,parameters?{},seed_command?}, "
     "acceptance{mode('none'|'commands'|'http_checks'),commands[],http_checks[{id,service?,url?,path,method,headers?,expected_statuses[],body_contains?,json_path?,json_equals?}],protected_paths[]}, "
     "migrations?{service,command[],version_command?,database_service?}, "
-    "mutable_path_globs[], protected_path_globs[], dependency_manifests[{ecosystem,manifest_path,lock_path?}], sandbox_exec_enabled."
+    "mutable_path_globs[], protected_path_globs[], dependency_manifests[{ecosystem,manifest_path,lock_path?}], sandbox_exec_enabled. "
+    "Runtime environment variables, secrets, and config files must be declared in Compose rather than in ProjectServiceSpec."
 )

@@ -1,105 +1,330 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { codeOf, sessionChanged, taskPath } from "../api";
 import { shortenId } from "../lib/format";
+import { useScopedQuery } from "../lib/useScopedQuery";
 import { useTaskMergeQueue } from "../lib/useTaskMergeQueue";
-import type { VerificationListView, VerificationSummaryItem } from "../types";
+import type {
+  BuildListView,
+  ReleaseSourceKind,
+  SourceAcceptanceRecord,
+  SourceRevisionListView,
+  VerificationListView,
+  VerificationSummaryItem,
+} from "../types";
 import type { Hub } from "../useHub";
-import { CheckProgress, useProductCheck, type ReleaseDraft } from "./ProductCheck";
-import { ActionButton, Callout, ErrorNotice, IdChip } from "./Primitives";
+import {
+  ReleaseValidationProgress,
+  useReleaseValidation,
+  type ReleaseDraft,
+} from "./ProductCheck";
+import { ActionButton, Callout, ErrorNotice, IdChip, SegmentedControl } from "./Primitives";
 
 export function ReleasePreparation({ hub, setDraft }: {
   hub: Hub; setDraft: (value: ReleaseDraft | null) => void;
 }) {
+  const project = hub.snapshot?.project;
+  const projectId = project?.project_id ?? "";
+  const projectBase = projectId ? `/api/projects/${encodeURIComponent(projectId)}` : "";
+
+  const [sourceKind, setSourceKind] = useState<ReleaseSourceKind>(() =>
+    hub.tasks.length > 0 ? "task_merge" : "source_revision",
+  );
   const [taskId, setTaskId] = useState(() =>
     (hub.tasks.find(t => t.state === "completed") ?? hub.tasks[0])?.task_id ?? "");
   const [reportId, setReportId] = useState("");
-  const [buildOpId, setBuildOpId] = useState("");
+  const [taskBuildOpId, setTaskBuildOpId] = useState("");
   const [reports, setReports] = useState<VerificationSummaryItem[]>([]);
-  const [error, setError] = useState("");
+  const [reportsError, setReportsError] = useState("");
+
+  const [sourceRevisionId, setSourceRevisionId] = useState("");
+  const [sourceBuildOpId, setSourceBuildOpId] = useState("");
+  const [sourceAcceptanceId, setSourceAcceptanceId] = useState("");
+
   const task = hub.tasks.find(t => t.task_id === taskId);
-  const queue = useTaskMergeQueue(hub, task);
+  const queue = useTaskMergeQueue(hub, sourceKind === "task_merge" ? task : undefined);
   const merged = queue.view?.entries.filter(e => e.task_id === taskId && e.state === "merged") ?? [];
   const eligibleReports = reports.filter(r => r.usable && merged.some(e => e.verification_report_id === r.report_id));
   const selectedReport = eligibleReports.find(r => r.report_id === reportId)
     ?? eligibleReports.find(r => r.report_id === queue.view?.selected_report_id) ?? eligibleReports[0];
-  const eligibleBuilds = merged.filter(e => !e.verification_report_id && !!e.build_operation_id);
-  const selectedBuild = !selectedReport
-    ? (eligibleBuilds.find(e => e.build_operation_id === buildOpId)
-      ?? eligibleBuilds.find(e => e.build_operation_id === queue.view?.selected_build_operation_id)
-      ?? eligibleBuilds[0])
+  const eligibleTaskBuilds = merged.filter(e => !e.verification_report_id && !!e.build_operation_id);
+  const selectedTaskBuild = !selectedReport
+    ? (eligibleTaskBuilds.find(e => e.build_operation_id === taskBuildOpId)
+      ?? eligibleTaskBuilds.find(e => e.build_operation_id === queue.view?.selected_build_operation_id)
+      ?? eligibleTaskBuilds[0])
     : undefined;
-  const subjectId = selectedReport?.report_id ?? selectedBuild?.build_operation_id ?? "";
-  const buildOperationId = selectedReport
-    ? merged.find(entry => entry.verification_report_id === selectedReport.report_id)?.build_operation_id
-    : selectedBuild?.build_operation_id;
-  const check = useProductCheck(hub, taskId, subjectId, "release");
-  const draft = check.run?.state === "succeeded" ? check.run.release_request : null;
-  useEffect(() => { setDraft(draft); }, [draft, setDraft]);
+  const taskBuildOperationId = selectedReport
+    ? merged.find(entry => entry.verification_report_id === selectedReport.report_id)?.build_operation_id ?? ""
+    : selectedTaskBuild?.build_operation_id ?? "";
+
+  const revisionsQuery = useScopedQuery<SourceRevisionListView>({
+    hub,
+    route: projectBase ? `${projectBase}/source-revisions` : undefined,
+    enabled: Boolean(projectBase && sourceKind === "source_revision"),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0release-prep-revs`,
+    deps: [hub.domainRevs.project],
+  });
+  const revisions = revisionsQuery.data?.items ?? [];
+  const effectiveRevisionId = sourceRevisionId && revisions.some(r => r.source_revision_id === sourceRevisionId)
+    ? sourceRevisionId
+    : revisions[0]?.source_revision_id ?? "";
+
+  const sourceBuildsQuery = useScopedQuery<BuildListView>({
+    hub,
+    route: projectBase && effectiveRevisionId
+      ? `${projectBase}/builds?source_revision_id=${encodeURIComponent(effectiveRevisionId)}&limit=50`
+      : undefined,
+    enabled: Boolean(projectBase && sourceKind === "source_revision" && effectiveRevisionId),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0${effectiveRevisionId}\0release-prep-builds`,
+    deps: [hub.domainRevs.delivery, hub.domainRevs.tasks],
+  });
+  const succeededSourceBuilds = useMemo(
+    () => (sourceBuildsQuery.data?.items ?? []).filter(b => b.state === "succeeded"),
+    [sourceBuildsQuery.data],
+  );
+  const selectedSourceBuild = succeededSourceBuilds.find(b => b.record.operation_id === sourceBuildOpId)
+    ?? succeededSourceBuilds[0];
+
+  const acceptancesQuery = useScopedQuery<{ items: SourceAcceptanceRecord[] }>({
+    hub,
+    route: projectBase && effectiveRevisionId
+      ? `${projectBase}/source-acceptances?source_revision_id=${encodeURIComponent(effectiveRevisionId)}`
+      : undefined,
+    enabled: Boolean(projectBase && sourceKind === "source_revision" && effectiveRevisionId),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0${effectiveRevisionId}\0release-prep-acceptances`,
+    deps: [hub.domainRevs.delivery, hub.domainRevs.project],
+  });
+  const passedAcceptances = useMemo(
+    () => (acceptancesQuery.data?.items ?? []).filter(
+      item => item.status === "passed" && !item.revoked_at
+        && (!selectedSourceBuild || item.build_operation_id === selectedSourceBuild.record.operation_id),
+    ),
+    [acceptancesQuery.data, selectedSourceBuild],
+  );
+  const effectiveAcceptanceId = sourceAcceptanceId && passedAcceptances.some(a => a.acceptance_id === sourceAcceptanceId)
+    ? sourceAcceptanceId
+    : passedAcceptances[0]?.acceptance_id ?? "";
+
+  const activeBuildOperationId = sourceKind === "task_merge"
+    ? taskBuildOperationId
+    : selectedSourceBuild?.record.operation_id ?? "";
+
+  const validation = useReleaseValidation(hub, activeBuildOperationId || undefined);
+  const readyRecord = validation.record?.state === "succeeded" && !validation.record.revoked_at
+    ? validation.record
+    : null;
+  const draft: ReleaseDraft | null = useMemo(
+    () => (readyRecord
+      ? {
+          validation_operation_id: readyRecord.operation_id,
+          delivery_id: readyRecord.delivery_id ?? null,
+          validation: readyRecord,
+        }
+      : null),
+    [readyRecord],
+  );
+
   useEffect(() => {
-    setReports([]); setError("");
-    if (!taskId) return;
+    setDraft(draft);
+  }, [draft, setDraft]);
+
+  useEffect(() => {
+    setReports([]);
+    setReportsError("");
+    if (sourceKind !== "task_merge" || !taskId) return;
     let current = true;
     void hub.query<VerificationListView>(`${taskPath(taskId)}/verifications`, () => current)
       .then(result => { if (current) setReports(result.items); })
-      .catch(reason => { if (current && !sessionChanged(reason)) setError(codeOf(reason)); });
+      .catch(reason => { if (current && !sessionChanged(reason)) setReportsError(codeOf(reason)); });
     return () => { current = false; };
-  }, [taskId, task?.version, hub.generation]);
+  }, [sourceKind, taskId, task?.version, hub.generation]);
 
   const reason = hub.whyCannot("project.manage") ?? hub.whyCannot("resource.read")
     ?? hub.whyCannot("fact.archive") ?? hub.whyCannot("operation.query")
-    ?? (!buildOperationId ? "需要已合入的正式验收报告或成功构建记录。" : check.active ? "请等待原验证结束。"
-      : check.run?.state === "unknown" ? "请核对原操作。" : undefined);
-  return <>
-    <label className="ch-field">
-      <span className="ch-field-label">来源任务</span>
-      <select className="ch-select" value={taskId} onChange={e => { setTaskId(e.target.value); setReportId(""); setBuildOpId(""); }}>
-        {hub.tasks.map(t => <option key={t.task_id} value={t.task_id}>{t.declaration.title} · {shortenId(t.task_id)}</option>)}
-      </select>
-    </label>
-    {(error || queue.error) && <ErrorNotice code={error || queue.error} />}
-    {selectedReport ? (
-      <label className="ch-field">
-        <span className="ch-field-label">已合入的正式报告</span>
-        <select className="ch-select" value={selectedReport.report_id} onChange={e => setReportId(e.target.value)}>
-          {eligibleReports.map(r => <option key={r.report_id} value={r.report_id}>
-            通过 {r.passed_count} 项 · {r.report_id}
-          </option>)}
-        </select>
-      </label>
-    ) : selectedBuild ? (
-      <label className="ch-field">
-        <span className="ch-field-label">已合入的构建操作（无自动验收）</span>
-        <select className="ch-select ch-input-mono" value={selectedBuild.build_operation_id ?? ""} onChange={e => setBuildOpId(e.target.value)}>
-          {eligibleBuilds.map(entry => (
-            <option key={entry.build_operation_id!} value={entry.build_operation_id!}>
-              {entry.build_operation_id} · {shortenId(entry.candidate.candidate_commit, 10)}
-            </option>
-          ))}
-        </select>
-      </label>
-    ) : <Callout tone="info">请选择已完成构建验收并合入的任务。</Callout>}
-    {!draft && <ActionButton type="button" variant="primary" disabled={!!reason} disabledReason={reason}
-      onClick={() => void check.start({
-        build_operation_id: buildOperationId,
-        report_id: selectedReport?.report_id ?? null,
-        expected_project_revision: hub.snapshot!.project.revision,
-      })}>{check.active ? "正在验证服务镜像…" : "验证并准备发布"}</ActionButton>}
-    <CheckProgress check={check} />
-    {draft && <div className="ch-card-subtle">
-      <strong>已核对运行证据，请确认发布内容</strong>
-      <IdChip value={draft.build_operation_id} label="构建" />
-      <IdChip value={draft.variant_digest} label="变体摘要" />
-      {draft.verification_refs.map(ref => <IdChip key={ref.object_id} value={ref.object_id}
-        label={selectedReport && ref.object_id === selectedReport.report_id ? "正式验收" : "运行验证"} />)}
-      <IdChip value={draft.verification_configuration.config_revision_id} label="验证配置" />
-      {Object.entries({ ...draft.verification_configuration.parameters, ...draft.verification_configuration.secret_refs })
-        .map(([name, value]) => <span className="ch-mono" key={name}>{name} = {value}</span>)}
-      {Object.entries(draft.verification_configuration.config_files ?? {})
-        .map(([slot, ref]) => (
-          <span className="ch-mono" key={`config-file-${slot}`}>
-            配置文件 {slot} = {ref.file_version_id} ({shortenId(ref.content_sha256, 12, 6)})
+    ?? (!activeBuildOperationId
+      ? (sourceKind === "task_merge"
+        ? "需要已合入的正式验收报告或成功构建记录。"
+        : "所选源码版本还没有已成功的构建记录。")
+      : validation.active
+        ? "请等待原发布验证结束。"
+        : undefined);
+
+  const handleStartValidation = () => {
+    if (!project || !activeBuildOperationId) return;
+    const body: Record<string, unknown> = {
+      build_operation_id: activeBuildOperationId,
+      source_kind: sourceKind,
+      expected_project_revision: project.revision,
+    };
+    if (sourceKind === "task_merge") {
+      if (selectedReport?.report_id) body.report_id = selectedReport.report_id;
+    } else if (effectiveAcceptanceId) {
+      body.source_acceptance_id = effectiveAcceptanceId;
+    }
+    void validation.start(body);
+  };
+
+  return (
+    <div className="ch-form-stack">
+      <SegmentedControl<ReleaseSourceKind>
+        ariaLabel="发布版本来源"
+        value={sourceKind}
+        onChange={next => {
+          setSourceKind(next);
+          setDraft(null);
+        }}
+        options={[
+          { value: "task_merge", label: "开发任务合入构建" },
+          { value: "source_revision", label: "已有源码提交构建" },
+        ]}
+      />
+
+      {sourceKind === "task_merge" ? (
+        <>
+          <label className="ch-field">
+            <span className="ch-field-label">来源任务</span>
+            <select
+              className="ch-select"
+              value={taskId}
+              onChange={e => { setTaskId(e.target.value); setReportId(""); setTaskBuildOpId(""); }}
+            >
+              {hub.tasks.length === 0 && <option value="">当前项目暂无开发任务</option>}
+              {hub.tasks.map(t => (
+                <option key={t.task_id} value={t.task_id}>
+                  {t.declaration.title} · {shortenId(t.task_id)}
+                </option>
+              ))}
+            </select>
+          </label>
+          {(reportsError || queue.error) && <ErrorNotice code={reportsError || queue.error} />}
+          {selectedReport ? (
+            <label className="ch-field">
+              <span className="ch-field-label">已合入的正式报告</span>
+              <select className="ch-select" value={selectedReport.report_id} onChange={e => setReportId(e.target.value)}>
+                {eligibleReports.map(r => (
+                  <option key={r.report_id} value={r.report_id}>
+                    通过 {r.passed_count} 项 · {r.report_id}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : selectedTaskBuild ? (
+            <label className="ch-field">
+              <span className="ch-field-label">已合入的构建操作（无自动验收）</span>
+              <select
+                className="ch-select ch-input-mono"
+                value={selectedTaskBuild.build_operation_id ?? ""}
+                onChange={e => setTaskBuildOpId(e.target.value)}
+              >
+                {eligibleTaskBuilds.map(entry => (
+                  <option key={entry.build_operation_id!} value={entry.build_operation_id!}>
+                    {entry.build_operation_id} · {shortenId(entry.candidate.candidate_commit, 10)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <Callout tone="info">请选择已完成构建验收并合入的任务，或切换到「已有源码提交构建」。</Callout>
+          )}
+        </>
+      ) : (
+        <>
+          {revisionsQuery.error && <ErrorNotice code={revisionsQuery.error} prefix="读取源码版本失败" />}
+          <label className="ch-field">
+            <span className="ch-field-label">已登记源码版本</span>
+            <select
+              className="ch-select ch-input-mono"
+              value={effectiveRevisionId}
+              onChange={e => { setSourceRevisionId(e.target.value); setSourceBuildOpId(""); setSourceAcceptanceId(""); }}
+            >
+              {revisions.length === 0 && <option value="">当前项目尚无已登记的源码版本</option>}
+              {revisions.map(rev => (
+                <option key={rev.source_revision_id} value={rev.source_revision_id}>
+                  {rev.commit_sha.slice(0, 8)} · {rev.branch.replace(/^refs\/heads\//, "")}
+                  {rev.commit_summary?.subject ? ` · ${rev.commit_summary.subject.slice(0, 32)}` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {sourceBuildsQuery.error && <ErrorNotice code={sourceBuildsQuery.error} prefix="读取构建列表失败" />}
+          {succeededSourceBuilds.length > 0 ? (
+            <label className="ch-field">
+              <span className="ch-field-label">已成功的构建记录</span>
+              <select
+                className="ch-select ch-input-mono"
+                value={selectedSourceBuild?.record.operation_id ?? ""}
+                onChange={e => { setSourceBuildOpId(e.target.value); setSourceAcceptanceId(""); }}
+              >
+                {succeededSourceBuilds.map(item => (
+                  <option key={item.record.operation_id} value={item.record.operation_id}>
+                    {shortenId(item.record.operation_id, 18, 6)} · {item.record.source.commit_sha.slice(0, 8)}
+                    {item.record.source_kind === "source_revision" ? " · 源码构建" : " · 候选构建"}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : effectiveRevisionId && !sourceBuildsQuery.loading ? (
+            <Callout tone="info">该源码版本还没有已成功的构建记录，请先对所选源码版本完成构建。</Callout>
+          ) : null}
+
+          {passedAcceptances.length > 0 && (
+            <label className="ch-field">
+              <span className="ch-field-label">源码验收记录（可选）</span>
+              <select
+                className="ch-select ch-input-mono"
+                value={effectiveAcceptanceId}
+                onChange={e => setSourceAcceptanceId(e.target.value)}
+              >
+                <option value="">不指定独立源码验收记录</option>
+                {passedAcceptances.map(acc => (
+                  <option key={acc.acceptance_id} value={acc.acceptance_id}>
+                    {shortenId(acc.acceptance_id, 14, 6)} · 通过 {acc.passed_checks.length} 项
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </>
+      )}
+
+      {!draft && (
+        <ActionButton
+          type="button"
+          variant="primary"
+          disabled={!!reason}
+          disabledReason={reason}
+          onClick={handleStartValidation}
+        >
+          {validation.active ? "正在验证服务镜像…" : "发起发布验证"}
+        </ActionButton>
+      )}
+
+      <ReleaseValidationProgress validation={validation} />
+
+      {draft && (
+        <div className="ch-card-subtle">
+          <strong>发布验证已通过，可提交创建 Release</strong>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <IdChip value={draft.validation_operation_id} label="发布验证" />
+            <IdChip value={draft.validation.build_operation_id} label="构建" />
+            <IdChip value={draft.validation.source_revision_id} label="源码版本" />
+            {draft.validation.variant_digest && <IdChip value={draft.validation.variant_digest} label="变体摘要" />}
+            {draft.validation.artifacts.length > 0 && (
+              <span className="ch-code-tag">已核验 {draft.validation.artifacts.length} 个制品</span>
+            )}
+          </div>
+          {draft.validation.verification_refs.length > 0 && (
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              {draft.validation.verification_refs.map(ref => (
+                <IdChip key={ref.object_id} value={ref.object_id} label="验证证据" />
+              ))}
+            </div>
+          )}
+          <span className="ch-field-hint">
+            发布验证仅使用隔离测试输入验证镜像启动与健康状态，不会把测试参数带入正式部署环境。
           </span>
-        ))}
-    </div>}
-  </>;
+        </div>
+      )}
+    </div>
+  );
 }

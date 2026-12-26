@@ -12,7 +12,7 @@ from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.records import reference_key
 from modules.collaboration.tables import work_items
-from modules.delivery.queries import read_build_intent
+from modules.builds.queries import read_build_intent
 from modules.integration.candidates import _current_input, _operation_access, _read
 from modules.integration.validity import verification_view
 from modules.workspaces.tables import current_workspaces as workspaces

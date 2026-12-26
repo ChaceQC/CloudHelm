@@ -62,7 +62,7 @@ Desktop 端不计算任何摘要：Rust 侧的命令日志直接比较原请求�
 ### 4.2 同库对象之间用摘要互相绑定，并在每次读取时复验
 
 - 读一条开发环境操作要重算 3 个摘要，在 43 个条件里做 59 次比较（[development_queries.py:178](../../modules/sandboxes/development_queries.py#L178)）。
-- 读一条工作区操作要重算 2 个摘要，在 24 个条件里做 26 次比较（[operations.py:140](../../modules/workspaces/operations.py#L140)）。构建意图同理（[queries.py:49](../../modules/delivery/queries.py#L49)）。
+- 读一条工作区操作要重算 2 个摘要，在 24 个条件里做 26 次比较（[operations.py:140](../../modules/workspaces/operations.py#L140)）。构建意图同理（[queries.py](../../modules/builds/queries.py)，原 `modules/delivery/queries.py`）。
 - 这些校验要证明的是“命令行、事件行、操作行仍然互相对应”。三者在同一事务写入，靠 `command_id` 外键和只增权限关联，没有需要摘要才能发现的失配。
 - `build_runs`、`project_source_imports`、开发环境操作表里的 `command_request_digest` 是 `commands.request_digest` 的副本。`workflow_bindings.request_digest` 也只与同库的命令或意图比较（[step_commands.py:41](../../modules/collaboration/step_commands.py#L41)、[engineering_previews.py:55](../../services/hub-worker/engineering_previews.py#L55)）。
 
@@ -72,7 +72,7 @@ Desktop 端不计算任何摘要：Rust 侧的命令日志直接比较原请求�
 - `PermitBinding.input_digest` 和 `RemoteStepResult.input_digest`：许可与结果已绑定 `plan_digest` 和 `step_id`，步骤输入由这两者唯一确定。
 - `RemoteCloseoutReceipt.fence_digest`：回执已带全部围栏字段，Hub 逐字段比较后又比较这些字段的摘要（[closeout_application.py:52](../../modules/delivery/closeout_application.py#L52)）。
 - `InputSet.set_digest`、`OperationObservation.effect_scope_digest`、Compose 计划的 `plan_digest`：对象带着自己字段的摘要，校验器再用同一批字段重算（[references.py:85](../../packages/contracts/common/references.py#L85)、[compose.py:499](../../modules/delivery/compose.py#L499)）。用这些摘要派生 ID 属于命名，是正当用途；自我核对不是。
-- `variant_digest`：创建 Release 时由调用方提交，Hub 再从自己的构建记录完整重算并比较（[release_commands.py:80](../../modules/delivery/release_commands.py#L80)）。调用方不可能提供 Hub 没有的信息。
+- `variant_digest`：改前创建 Release 时由调用方提交，Hub 再从自己的构建记录完整重算并比较（[commands.py](../../modules/releases/commands.py)，原 `modules/delivery/release_commands.py`，阶段 4 已改为仅传验证记录 ID）。调用方不可能提供 Hub 没有的信息。
 
 ### 4.4 对常量或对摘要再取摘要
 
@@ -93,7 +93,7 @@ Desktop 端不计算任何摘要：Rust 侧的命令日志直接比较原请求�
 
 | 列 | 值的用途 | 可由何处现算 |
 |---|---|---|
-| `build_runs.build_input_digest`、`build_runs.request_digest` | 发给 Runner 的构建身份；进入 Release | `fixed_inputs_json`（[commands.py:102](../../modules/delivery/commands.py#L102)） |
+| `build_runs.build_input_digest`、`build_runs.request_digest` | 发给 Runner 的构建身份；进入 Release | `fixed_inputs_json`（[commands.py](../../modules/builds/commands.py)，原 `modules/delivery/commands.py`） |
 | `project_source_imports.request_digest` | 发给来源导入器 | `spec_json` |
 | 开发环境操作 `request_digest` | 发给 Runner，Runner 日志按它核对 | `request_json` |
 | `deployment_plans.digest`、`releases.digest` | 人批准时引用；发给 Remote Agent | `value_json` |

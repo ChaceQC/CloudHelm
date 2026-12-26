@@ -8,19 +8,23 @@ from importlib import import_module
 from sqlalchemy import select
 
 from modules.collaboration.errors import TaskBoundaryError
+from modules.collaboration.writable_paths import DEFAULT_PROTECTED_GLOBS, project_writable_globs
+from modules.builds.queries import read_build_intent
 from modules.delivery.closeout_application import original_deployment
 from modules.delivery.deployment_planning import _database_service_role
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import environment_revisions, target_observations
-from modules.delivery.queries import read_build_intent
 from modules.delivery.target_facts import fresh_target, latest_observation, target_reconciliation_pending
 from modules.integration.git_merge import _create_ref, _reference, _target
 from modules.integration.merge_builds import read_registered_candidate_source
 from modules.operations.drift import effective_plan_id
 from modules.operations.restart_tables import restart_unconfirmed
+from modules.projects.deployment_inventory import _read_descriptor
+from modules.repositories.revisions import read_source_revision
 from modules.workspaces.git_objects import GitObjectStore
 from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.operations.repair import RepairSource
+from packages.contracts.projects.descriptor import DESCRIPTOR_FILENAME, ProjectDescriptor
 
 
 def _current_downtime_services(db, project_id, binding_id, environment_revision):
@@ -133,12 +137,17 @@ def live_source(db, row, binding, *, requested=None):
         raise TaskBoundaryError("repair_configuration_mismatch")
 
     _, build = read_build_intent(db, release.build_operation_id)
-    candidate = build.fixed_inputs.candidate
     if (build.project_id != project_id or build.task_id != release.task_id
+            or build.source_revision_id != release.source_revision_id
             or build.build_run_id != release.build_run_id or build.build_input_digest != release.build_input_digest
-            or candidate.candidate_commit != release.source_commit):
+            or build.fixed_inputs.source_commit != release.source_commit):
         raise TaskBoundaryError("repair_repository_mismatch")
-    repository = read_registered_candidate_source(db, candidate.binding)
+    if build.source_kind == "source_revision" or release.task_id is None:
+        repository = read_source_revision(db, project_id, release.source_revision_id).source
+    else:
+        repository = read_registered_candidate_source(db, build.fixed_inputs.candidate.binding)
+    if repository.source_id != release.repository_id:
+        raise TaskBoundaryError("repair_repository_mismatch")
     if repository.access_mode != "read_write":
         raise TaskBoundaryError("managed_source_read_only")
     source = RepairSource(
@@ -152,11 +161,28 @@ def live_source(db, row, binding, *, requested=None):
         database_revision=state.database_revision,
         services=state.services,
         original_task_id=release.task_id,
+        source_revision_id=release.source_revision_id,
         build_operation_id=release.build_operation_id,
         repository_id=repository.source_id,
         source_commit=release.source_commit,
     )
-    return source, repository, candidate.manifest_digest
+    return source, repository, build.fixed_inputs.source_manifest_digest
+
+
+def read_commit_descriptor(
+    git, repository, commit: str,
+) -> tuple[tuple[str, ...], tuple[str, ...], ProjectDescriptor | None]:
+    """从线上实际运行的提交读取项目描述和允许写入路径，供无原任务的故障修复使用。"""
+    try:
+        with git.open_commit(repository, commit) as (tree, read_file):
+            files = {entry.path: entry for entry in tree.files}
+            state, descriptor = _read_descriptor(files.get(DESCRIPTOR_FILENAME), read_file, [])
+            if state in ("invalid", "restricted"):
+                raise TaskBoundaryError("project_descriptor_unavailable")
+            writable_globs, protected_globs = project_writable_globs(descriptor, None, app_directory=".")
+            return writable_globs, protected_globs, descriptor
+    except WorkspaceFileError:
+        raise TaskBoundaryError("repair_commit_unavailable") from None
 
 
 @contextmanager

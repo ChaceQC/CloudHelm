@@ -57,7 +57,7 @@ autopilot_jobs = Table(
     Column("attempts", Integer, nullable=False, server_default="0"),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("finished_at", DateTime(timezone=True)),
-    CheckConstraint("subject_kind IN ('task', 'release', 'incident')", name="autopilot_subject_kind"),
+    CheckConstraint("subject_kind IN ('task', 'release', 'incident', 'delivery')", name="autopilot_subject_kind"),
     CheckConstraint(
         "state IN ('queued', 'running', 'waiting_user', 'waiting_external', 'ready', 'failed', 'completed')",
         name="autopilot_state",

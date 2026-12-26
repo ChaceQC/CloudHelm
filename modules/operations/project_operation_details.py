@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
-from modules.delivery.queries import build_view, read_build_intent
+from modules.builds.queries import build_view, read_build_intent
 from modules.integration.actions_tables import github_actions_operations
 from modules.integration.product_checks import last_check
-from modules.operations.project_operation_collectors import check_summary
+from modules.operations.project_operation_collectors import check_summary, release_validation_summary
 from modules.operations.project_operation_support import (
     clean_identifier,
     clean_text,
@@ -17,9 +17,10 @@ from modules.operations.project_operation_support import (
     operation_fields,
     to_utc,
 )
-from modules.projects.source_operations import import_view, read_import_intent
-from modules.projects.source_push import read_push_views
-from modules.projects.source_receipts import read_source_registration
+from modules.releases.tables import release_validations
+from modules.repositories.operations import import_view, read_import_intent
+from modules.repositories.push import read_push_views
+from modules.repositories.receipts import read_source_registration
 from modules.sync.tables import event_log
 from modules.sandboxes.development_queries import read_development_operation_record
 from modules.sandboxes.development_tables import (
@@ -31,6 +32,7 @@ from modules.workspaces.queries import WorkspaceOperationView
 from modules.workspaces.receipts import read_workspace_registration
 from packages.contracts.integration.actions import ActionsOperation
 from packages.contracts.queries.project_operations import ProjectOperationDetailView, ProjectOperationSummary
+from packages.contracts.releases.validations import ReleaseValidationRecord
 from packages.contracts.sandboxes.development import WorkspaceDevelopmentEnvironmentObservation
 from packages.contracts.sandboxes.development_requests import WorkspaceDevelopmentOperationView
 
@@ -39,17 +41,26 @@ def detail_build(db, operation) -> ProjectOperationDetailView:
     project_id = operation["project_id"]
     _, record = read_build_intent(db, operation["operation_id"])
     view = build_view(db, record)
-    titles = fetch_task_titles(db, project_id, (record.task_id,))
     obs = view.execution.observation if view.execution else None
     code = clean_text(obs.closure, 128) if obs else ("build_awaiting_executor" if view.state == "accepted" else None)
     updated = latest_utc(obs.observed_at if obs else None, view.content.observed_at if view.content else None)
-    candidate_id = record.fixed_inputs.candidate.candidate_id
+    platform = record.fixed_inputs.definition.platform
+    if record.source_kind == "source_revision":
+        owner_name = fetch_project_name(db, project_id)
+        obj_name = clean_text(record.source_revision_id, 160)
+        summary_text = f"源码版本 {record.source_revision_id}（{record.source_commit[:12]}）镜像构建（{platform}）"
+    else:
+        titles = fetch_task_titles(db, project_id, (record.task_id,))
+        owner_name = titles.get(record.task_id)
+        candidate_id = record.fixed_inputs.candidate.candidate_id
+        obj_name = clean_text(candidate_id, 160)
+        summary_text = f"候选 {candidate_id} 镜像构建（{platform}）"
     summary = ProjectOperationSummary(
         **operation_fields(operation),
-        owner_name=titles.get(record.task_id), object_id=record.build_run_id,
-        object_name=clean_text(candidate_id, 160), action="build",
+        owner_name=owner_name, object_id=record.build_run_id,
+        object_name=obj_name, action="build",
         state=view.state, code=code,
-        summary=clean_text(f"候选 {candidate_id} 镜像构建（{record.fixed_inputs.definition.platform}）", 512),
+        summary=clean_text(summary_text, 512),
         created_at=to_utc(record.accepted_at), updated_at=updated,
     )
     return ProjectOperationDetailView(summary=summary, detail=view.model_dump(mode="json"))
@@ -208,5 +219,39 @@ def detail_check(db, operation) -> ProjectOperationDetailView | None:
         owner_name = fetch_project_name(db, run.project_id)
     return ProjectOperationDetailView(
         summary=check_summary(operation, run, owner_name),
-        detail=run.model_dump(mode="json", exclude={"configuration", "release_request"}),
+        detail=run.model_dump(mode="json", exclude={"configuration"}),
+    )
+
+
+def detail_release_validation(db, operation) -> ProjectOperationDetailView | None:
+    rv = release_validations.c
+    row = db.execute(
+        select(release_validations).where(
+            rv.project_id == operation["project_id"],
+            or_(
+                rv.operation_id == operation["operation_id"],
+                rv.operation_id == operation["record_id"],
+                rv.command_id == operation["record_id"],
+            ),
+        ).limit(1)
+    ).mappings().one_or_none()
+    if row is None:
+        return None
+    payload = dict(row["value_json"])
+    payload.update({
+        "state": row["state"],
+        "stage": row["stage"],
+        "revoked_at": row["revoked_at"],
+        "revoked_reason": row["revoked_reason"],
+        "updated_at": row["updated_at"],
+        "finished_at": row["finished_at"],
+    })
+    record = ReleaseValidationRecord.model_validate(payload)
+    if operation["owner_kind"] == "task" and record.task_id is not None:
+        owner_name = fetch_task_titles(db, record.project_id, (record.task_id,)).get(record.task_id)
+    else:
+        owner_name = fetch_project_name(db, record.project_id)
+    return ProjectOperationDetailView(
+        summary=release_validation_summary(operation, record, owner_name),
+        detail=record.model_dump(mode="json", exclude={"verification_configuration"}),
     )

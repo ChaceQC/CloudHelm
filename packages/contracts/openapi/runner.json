@@ -892,6 +892,72 @@
         ],
         "title": "AllocationIdentity"
       },
+      "ArtifactContent": {
+        "properties": {
+          "schema_revision": {
+            "type": "string",
+            "const": "artifact-content-r1",
+            "title": "Schema Revision",
+            "default": "artifact-content-r1"
+          },
+          "storage_id": {
+            "type": "string",
+            "pattern": "^oci-[0-9a-f]{64}$",
+            "title": "Storage Id"
+          },
+          "archive_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Archive Digest"
+          },
+          "archive_bytes": {
+            "type": "integer",
+            "maximum": 2147483648.0,
+            "minimum": 1024.0,
+            "title": "Archive Bytes"
+          },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "linux/amd64",
+              "linux/arm64"
+            ],
+            "title": "Platform",
+            "default": "linux/amd64"
+          },
+          "manifest": {
+            "$ref": "#/components/schemas/OciDescriptor"
+          },
+          "config": {
+            "$ref": "#/components/schemas/OciDescriptor"
+          },
+          "image_id": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Image Id"
+          },
+          "layers": {
+            "items": {
+              "$ref": "#/components/schemas/OciDescriptor"
+            },
+            "type": "array",
+            "maxItems": 2048,
+            "title": "Layers"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "storage_id",
+          "archive_digest",
+          "archive_bytes",
+          "manifest",
+          "config",
+          "image_id",
+          "layers"
+        ],
+        "title": "ArtifactContent"
+      },
       "BuildArtifactRecord": {
         "properties": {
           "role": {
@@ -1011,7 +1077,8 @@
           "observed_at",
           "applicable"
         ],
-        "title": "BuildContentRegistration"
+        "title": "BuildContentRegistration",
+        "description": "按服务角色映射已核验的 OCI 制品内容，多个服务允许共用同一份归档。"
       },
       "BuildDefinition": {
         "properties": {
@@ -1074,6 +1141,14 @@
             ],
             "title": "Network Mode",
             "default": "online_cached"
+          },
+          "build_args": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 64,
+            "title": "Build Args"
           },
           "descriptor": {
             "$ref": "#/components/schemas/BuildFileInput"
@@ -1183,7 +1258,14 @@
             "title": "Migration Chain"
           },
           "acceptance_assets_ref": {
-            "$ref": "#/components/schemas/EngineeringRef"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EngineeringRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "parameter_set_ref": {
             "anyOf": [
@@ -1213,7 +1295,6 @@
           "compose",
           "runtime_contract_ref",
           "compose_source",
-          "acceptance_assets_ref",
           "output_roles"
         ],
         "title": "BuildDefinition"
@@ -1274,7 +1355,7 @@
           "loaded_image_id"
         ],
         "title": "BuildExecutionArtifact",
-        "description": "Trusted exporter/loader inspection, separately compared with retained OCI."
+        "description": "由构建执行器核对导出的镜像摘要与平台信息，与留存归档分别比对。"
       },
       "BuildExecutionObservation": {
         "properties": {
@@ -1381,7 +1462,7 @@
           "observed_at"
         ],
         "title": "BuildExecutionObservation",
-        "description": "Internal trusted-producer protocol, never an HTTP request or a passed flag."
+        "description": "可信构建执行器上报的运行观测结果，不开放给普通 HTTP 写入。"
       },
       "BuildFileInput": {
         "properties": {
@@ -1389,6 +1470,7 @@
             "type": "string",
             "enum": [
               "candidate",
+              "source_revision",
               "controlled_recipe"
             ],
             "title": "Origin",
@@ -1411,36 +1493,58 @@
           "digest"
         ],
         "title": "BuildFileInput",
-        "description": "候选提交或内置构建配方中的相对文件引用。"
+        "description": "源码版本、开发候选或内置构建配方中的相对文件引用。"
       },
       "BuildFixedInputs": {
         "properties": {
-          "source_input_set_ref": {
-            "$ref": "#/components/schemas/EngineeringRef"
+          "source_kind": {
+            "type": "string",
+            "enum": [
+              "source_revision",
+              "candidate"
+            ],
+            "title": "Source Kind"
           },
-          "source_input_set": {
-            "$ref": "#/components/schemas/InputSet"
-          },
-          "candidate": {
-            "$ref": "#/components/schemas/CandidateSnapshot"
+          "source": {
+            "$ref": "#/components/schemas/BuildSourceSpec"
           },
           "definition": {
             "$ref": "#/components/schemas/BuildDefinition"
           },
-          "input_set": {
-            "$ref": "#/components/schemas/InputSet"
+          "build_args": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 64,
+            "title": "Build Args"
+          },
+          "variant_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Variant Digest"
+          },
+          "task_context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildTaskContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "source_input_set_ref",
-          "source_input_set",
-          "candidate",
+          "source_kind",
+          "source",
           "definition",
-          "input_set"
+          "variant_digest"
         ],
-        "title": "BuildFixedInputs"
+        "title": "BuildFixedInputs",
+        "description": "构建受理时锁定的全部输入，区分直接源码版本构建与开发候选构建。"
       },
       "BuildObservationRegistration": {
         "properties": {
@@ -1486,29 +1590,31 @@
             "minLength": 1,
             "title": "Project Id"
           },
-          "task_id": {
+          "source_kind": {
             "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Task Id"
+            "enum": [
+              "source_revision",
+              "candidate"
+            ],
+            "title": "Source Kind"
           },
-          "accepted_task_version": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Accepted Task Version"
+          "source": {
+            "$ref": "#/components/schemas/BuildSourceSpec"
           },
-          "control_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Control Revision"
+          "variant_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Variant Digest"
           },
-          "input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Input Validity Revision"
+          "task_context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildTaskContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "request_digest": {
             "type": "string",
@@ -1536,16 +1642,139 @@
           "operation_id",
           "command_id",
           "project_id",
-          "task_id",
-          "accepted_task_version",
-          "control_revision",
-          "input_validity_revision",
+          "source_kind",
+          "source",
+          "variant_digest",
           "request_digest",
           "fixed_inputs",
           "build_input_digest",
           "accepted_at"
         ],
-        "title": "BuildRunRecord"
+        "title": "BuildRunRecord",
+        "description": "一次已受理构建运行的不可变记录。"
+      },
+      "BuildSourceSpec": {
+        "properties": {
+          "source_kind": {
+            "type": "string",
+            "enum": [
+              "source_revision",
+              "candidate"
+            ],
+            "title": "Source Kind"
+          },
+          "repository_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Repository Id"
+          },
+          "source_revision_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Source Revision Id"
+          },
+          "commit_sha": {
+            "type": "string",
+            "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+            "title": "Commit Sha"
+          },
+          "subdirectory": {
+            "type": "string",
+            "title": "Subdirectory",
+            "default": ""
+          },
+          "tree_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tree Id"
+          },
+          "file_manifest_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "File Manifest Digest"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_kind",
+          "repository_id",
+          "source_revision_id",
+          "commit_sha",
+          "file_manifest_digest"
+        ],
+        "title": "BuildSourceSpec",
+        "description": "构建绑定的确定源码来源（已登记只读源码版本或开发候选快照）。"
+      },
+      "BuildTaskContext": {
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Task Id"
+          },
+          "candidate": {
+            "$ref": "#/components/schemas/CandidateSnapshot"
+          },
+          "expected_task_version": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Task Version"
+          },
+          "accepted_task_version": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Accepted Task Version"
+          },
+          "control_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Control Revision"
+          },
+          "input_validity_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Input Validity Revision"
+          },
+          "source_input_set_ref": {
+            "$ref": "#/components/schemas/EngineeringRef"
+          },
+          "source_input_set": {
+            "$ref": "#/components/schemas/InputSet"
+          },
+          "input_set": {
+            "$ref": "#/components/schemas/InputSet"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "task_id",
+          "candidate",
+          "expected_task_version",
+          "accepted_task_version",
+          "control_revision",
+          "input_validity_revision",
+          "source_input_set_ref",
+          "source_input_set",
+          "input_set"
+        ],
+        "title": "BuildTaskContext",
+        "description": "开发候选构建所绑定的任务版本、控制版本与输入集合上下文。"
       },
       "BuildView": {
         "properties": {
@@ -1629,6 +1858,21 @@
           "binding": {
             "$ref": "#/components/schemas/WorkspaceBinding"
           },
+          "source_revision_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Source Revision Id"
+          },
+          "candidate_kind": {
+            "type": "string",
+            "enum": [
+              "workspace_candidate",
+              "integration_candidate"
+            ],
+            "title": "Candidate Kind",
+            "default": "workspace_candidate"
+          },
           "candidate_id": {
             "type": "string",
             "maxLength": 160,
@@ -1666,6 +1910,7 @@
         "type": "object",
         "required": [
           "binding",
+          "source_revision_id",
           "candidate_id",
           "candidate_commit",
           "parent_commit",
@@ -2914,6 +3159,39 @@
         ],
         "title": "ObservedService"
       },
+      "OciDescriptor": {
+        "properties": {
+          "media_type": {
+            "type": "string",
+            "enum": [
+              "application/vnd.oci.image.manifest.v1+json",
+              "application/vnd.oci.image.config.v1+json",
+              "application/vnd.oci.image.layer.v1.tar",
+              "application/vnd.oci.image.layer.v1.tar+gzip"
+            ],
+            "title": "Media Type"
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Digest"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "maximum": 2147483648.0,
+            "minimum": 0.0,
+            "title": "Size Bytes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "media_type",
+          "digest",
+          "size_bytes"
+        ],
+        "title": "OciDescriptor"
+      },
       "PoolRegistration": {
         "properties": {
           "protocol_revision": {
@@ -3668,32 +3946,6 @@
             "maxItems": 32,
             "title": "Volumes",
             "default": []
-          },
-          "environment": {
-            "additionalProperties": {
-              "type": "string"
-            },
-            "type": "object",
-            "maxProperties": 128,
-            "title": "Environment"
-          },
-          "secrets": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "maxItems": 64,
-            "title": "Secrets",
-            "default": []
-          },
-          "config_files": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "maxItems": 64,
-            "title": "Config Files",
-            "default": []
           }
         },
         "additionalProperties": false,
@@ -4148,6 +4400,15 @@
             "type": "array",
             "maxItems": 16,
             "title": "Node Artifacts",
+            "default": []
+          },
+          "node_contents": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactContent"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Node Contents",
             "default": []
           }
         },
@@ -4778,6 +5039,12 @@
             "minimum": 0.0,
             "title": "Source Revision"
           },
+          "source_revision_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Source Revision Id"
+          },
           "base_commit": {
             "type": "string",
             "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
@@ -4806,6 +5073,7 @@
           "owner_user_id",
           "source_id",
           "source_revision",
+          "source_revision_id",
           "base_commit",
           "workspace_revision",
           "write_generation"

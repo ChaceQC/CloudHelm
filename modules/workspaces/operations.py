@@ -20,7 +20,8 @@ from modules.collaboration.work_item_mutations import workspace_operation_item
 from modules.collaboration.writable_paths import DEFAULT_PROTECTED_GLOBS, is_path_allowed
 from modules.execution.operation_index import engineering_operations
 from modules.identity.actors import actor_for_command
-from modules.projects.source_receipts import latest_registered_import_row, read_source_registration
+from modules.repositories.receipts import latest_registered_import_row, read_source_registration
+from modules.repositories.revisions import find_source_revision_by_commit
 from modules.sync.tables import event_log
 from modules.workspaces.tables import workspaces
 from packages.contracts.common.primitives import Contract, Identifier, Revision
@@ -193,6 +194,7 @@ def read_workspace_row(connection, workspace_id, *, for_update=False):
 class EngineeringSource(NamedTuple):
     source: RegisteredGitSource
     source_ref: EngineeringRef
+    source_revision_id: str
     writable_globs: tuple[str, ...]
     protected_globs: tuple[str, ...] = DEFAULT_PROTECTED_GLOBS
 
@@ -217,12 +219,30 @@ def current_engineering_input(connection, task, input_set_ref):
         raise WorkspaceError("workspace_write_not_authorized", status_code=403)
     if row["source_key"] != reference_key(task["project_id"], source.reference):
         raise WorkspaceError("workspace_source_input_mismatch")
-    imported = latest_registered_import_row(connection, task["project_id"])
+    imported = latest_registered_import_row(
+        connection, task["project_id"], repository_id=source.reference.object_id,
+    )
     registration = read_source_registration(connection, imported) if imported is not None else None
     if registration is None or not matches_task_source(connection, task["task_id"], registration, source.reference):
         raise WorkspaceError("workspace_registered_source_required")
-    return EngineeringSource(task_source(connection, task["task_id"], registration.source_record.source),
-                             source.reference, policy.writable_globs, policy.protected_globs)
+    resolved_source = task_source(connection, task["task_id"], registration.source_record.source)
+    base_commit = task["rework_base_commit"] or source.reference.revision
+    source_rev = find_source_revision_by_commit(
+        connection,
+        task["project_id"],
+        resolved_source.source_id,
+        base_commit,
+        subdirectory=resolved_source.source_prefix,
+    )
+    if source_rev is None:
+        raise WorkspaceError("workspace_source_revision_not_registered")
+    return EngineeringSource(
+        resolved_source,
+        source.reference,
+        source_rev.source_revision_id,
+        policy.writable_globs,
+        policy.protected_globs,
+    )
 
 
 def require_assigned_path(

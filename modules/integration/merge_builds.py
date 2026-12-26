@@ -12,7 +12,8 @@ from modules.collaboration.records import reference_key
 from modules.collaboration.tables import task_inputs
 from modules.collaboration.task_source import task_source
 from modules.integration.merge_records import read_attempt, read_entry
-from modules.projects.source_tables import project_git_sources
+from modules.repositories.revisions import read_source_revision
+from modules.repositories.tables import repositories
 from modules.sync.tables import event_log
 from packages.contracts.integration.merge_queue import IntegrationAttempt, MergeQueueEntry
 from packages.contracts.workspaces.git import (
@@ -25,11 +26,22 @@ from packages.contracts.workspaces.records import workspace_metadata_digest
 
 
 def is_integration_build(record) -> bool:
-    candidate_id = record.fixed_inputs.candidate.candidate_id
-    return any(
-        ref.kind == "candidate" and ref.object_id == candidate_id and ref.authority == "integration"
-        for ref in record.fixed_inputs.input_set.references
-    ) or record.fixed_inputs.candidate.freeze_operation_id.startswith("merge-attempt-")
+    candidate = record.fixed_inputs.candidate
+    if candidate is None:
+        return False
+    candidate_id = candidate.candidate_id
+    input_set = record.fixed_inputs.input_set
+    return (
+        candidate.candidate_kind == "integration_candidate"
+        or (
+            input_set is not None
+            and any(
+                ref.kind == "candidate" and ref.object_id == candidate_id and ref.authority == "integration"
+                for ref in input_set.references
+            )
+        )
+        or candidate.freeze_operation_id.startswith("merge-attempt-")
+    )
 
 
 def integration_candidate(connection, task, candidate_id):
@@ -52,10 +64,19 @@ def candidate_source_input_is_current(connection, task, reference):
 
 
 def read_registered_candidate_source(connection, binding: WorkspaceBinding) -> RegisteredGitSource:
-    row = connection.execute(select(project_git_sources.c.source_json, project_git_sources.c.source_digest).where(
-        project_git_sources.c.project_id == binding.project_id,
-        project_git_sources.c.source_id == binding.source_id,
-        project_git_sources.c.source_revision == binding.source_revision,
+    try:
+        resolved = read_source_revision(connection, binding.project_id, binding.source_revision_id)
+    except TaskBoundaryError:
+        raise TaskBoundaryError("candidate_read_git_source_unregistered") from None
+    if (
+        resolved.record.repository_id != binding.source_id
+        or resolved.record.commit_sha != binding.base_commit
+    ):
+        raise TaskBoundaryError("candidate_read_git_source_unregistered")
+    row = connection.execute(select(repositories.c.source_json, repositories.c.source_digest).where(
+        repositories.c.project_id == binding.project_id,
+        repositories.c.repository_id == binding.source_id,
+        repositories.c.source_revision == binding.source_revision,
     )).mappings().one_or_none()
     if row is not None:
         try:
@@ -64,7 +85,8 @@ def read_registered_candidate_source(connection, binding: WorkspaceBinding) -> R
             raise TaskBoundaryError("candidate_read_git_source_unregistered") from None
         if (source.kind == "managed_bare"
                 and row["source_json"] == source.model_dump(mode="json")
-                and row["source_digest"] == workspace_metadata_digest(source)):
+                and row["source_digest"] == workspace_metadata_digest(source)
+                and source.source_prefix == resolved.record.subdirectory):
             return task_source(connection, binding.task_id, source)
     raise TaskBoundaryError("candidate_read_git_source_unregistered")
 
@@ -94,6 +116,8 @@ def read_current_integration_snapshot(
     if (entry.state not in {"awaiting_evidence", "applying", "merged"}
             or entry.control_revision != task["control_revision"]
             or entry.input_validity_revision != task["input_validity_revision"]
+            or snapshot.candidate_kind != "integration_candidate"
+            or snapshot.source_revision_id != binding.source_revision_id
             or not attempt.attempt_id.startswith("merge-attempt-")
             or snapshot.candidate_id != "integration-candidate-" + suffix
             or snapshot.storage_id != "candidate-" + suffix

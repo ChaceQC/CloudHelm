@@ -13,11 +13,14 @@ from modules.delivery.cancel_application import cancellation_status
 from modules.delivery.closeout_application import closeout_matches_results
 from modules.delivery.deployment_prepare import latest_plan_readiness
 from modules.delivery.deployment_store import lock_binding, read_object
-from modules.delivery.deployment_tables import deployment_approvals, deployment_closeouts, environment_revisions, releases
-from modules.delivery.release_recipe import delivery_digest
+from modules.delivery.deployment_tables import deployment_approvals, deployment_closeouts, environment_revisions
+from modules.releases.validation_recipe import delivery_digest
 from modules.delivery.remote_tables import remote_closeouts, remote_grants
 from modules.delivery.target_facts import latest_observation
 from modules.identity.tables import users
+from modules.releases.tables import releases
+from modules.releases.validity import check_release_validity
+from modules.repositories.tables import source_revisions
 from packages.contracts.deployments.closeout import RemoteCloseoutReceipt
 from packages.contracts.deployments.records import (
     DeploymentApprovalView,
@@ -44,6 +47,11 @@ def _ranked_releases_subquery(project_id: str):
             releases.c.release_id,
             releases.c.digest,
             releases.c.value_json,
+            releases.c.source_kind,
+            releases.c.source_revision_id,
+            releases.c.task_id,
+            releases.c.revoked_at,
+            releases.c.revoked_reason,
             releases.c.created_at,
             func.row_number().over(
                 partition_by=releases.c.project_id,
@@ -53,6 +61,34 @@ def _ranked_releases_subquery(project_id: str):
         .where(releases.c.project_id == project_id)
         .subquery()
     )
+
+
+def _load_release_source_summaries(
+    connection, project_id: str, manifests: Sequence[ReleaseManifest],
+) -> dict[str, str]:
+    rev_ids = tuple(dict.fromkeys(
+        m.source_revision_id for m in manifests if m.task_id is None and m.source_revision_id
+    ))
+    branches: dict[str, str] = {}
+    if rev_ids:
+        rows = connection.execute(
+            select(source_revisions.c.source_revision_id, source_revisions.c.branch).where(
+                source_revisions.c.project_id == project_id,
+                source_revisions.c.source_revision_id.in_(rev_ids),
+            )
+        ).all()
+        branches = {rev_id: branch for rev_id, branch in rows}
+    result: dict[str, str] = {}
+    for manifest in manifests:
+        if manifest.task_id is not None:
+            continue
+        branch = branches.get(manifest.source_revision_id)
+        prefix = f"分支 {branch} · " if branch else ""
+        result[manifest.release_id] = _clean_release_text(
+            f"{prefix}源码版本 {manifest.source_revision_id}（提交 {manifest.source_commit[:12]}）",
+            512,
+        ) or manifest.source_revision_id
+    return result
 
 
 def _load_release_task_context(
@@ -116,20 +152,34 @@ def _build_release_views(connection, project_id: str, rows) -> tuple[ReleaseView
     if not parsed:
         return ()
     titles, summaries = _load_release_task_context(
-        connection, project_id, [manifest.task_id for _, manifest in parsed],
+        connection, project_id, [manifest.task_id for _, manifest in parsed if manifest.task_id is not None],
     )
-    return tuple(
-        ReleaseView(
+    source_summaries = _load_release_source_summaries(
+        connection, project_id, [manifest for _, manifest in parsed],
+    )
+    views: list[ReleaseView] = []
+    for row, manifest in parsed:
+        validity = check_release_validity(connection, project_id, row["release_id"])
+        views.append(ReleaseView(
             object_id=row["release_id"],
             digest=row["digest"],
             value=manifest,
             created_at=row["created_at"],
             sequence_number=int(row["sequence_number"]),
-            task_title=titles.get(manifest.task_id),
-            change_summary=summaries.get(manifest.task_id),
-        )
-        for row, manifest in parsed
-    )
+            source_kind=manifest.source_kind,
+            source_revision_id=manifest.source_revision_id,
+            valid=validity.valid,
+            invalid_reasons=validity.reasons,
+            revoked_at=row["revoked_at"] or validity.revoked_at,
+            revoked_reason=row["revoked_reason"] or validity.revoked_reason,
+            task_title=titles.get(manifest.task_id) if manifest.task_id is not None else None,
+            change_summary=(
+                summaries.get(manifest.task_id)
+                if manifest.task_id is not None
+                else source_summaries.get(manifest.release_id)
+            ),
+        ))
+    return tuple(views)
 
 
 def list_release_views(connection, project_id: str) -> ReleaseListView:
@@ -276,9 +326,9 @@ def deployment_view(connection, project_id, plan_id, *, display_names: Mapping[s
             except TaskBoundaryError:
                 continue
             recoverable.append(release_id)
-    node_runner_id, archive_store_id = connection.execute(select(
-        releases.c.value_json["node_runner_id"].astext, releases.c.value_json["archive_store_id"].astext,
-    ).where(releases.c.project_id == project_id, releases.c.release_id == plan.value.release_id)).one()
+    node_route = next((route for route in plan.value.artifact_routes if route.mode == "node_local"), None)
+    node_runner_id = node_route.runner_id if node_route is not None else None
+    archive_store_id = node_route.archive_store_id if node_route is not None else None
     return DeploymentView(plan=plan, approval=approval, operation_id=operation_id, status=status,
         node_runner_id=node_runner_id, archive_store_id=archive_store_id,
         observed_state=observation.state if observation else None, observed_at=observation.observed_at if observation else None,

@@ -24,7 +24,8 @@ class RepairSource(Contract):
     config_revision_id: Identifier
     database_revision: DatabaseRevisionId | None = None
     services: dict[str, ObservedService]
-    original_task_id: Identifier
+    original_task_id: Identifier | None = None
+    source_revision_id: Identifier | None = None
     build_operation_id: Identifier
     repository_id: Identifier
     source_commit: GitObjectId

@@ -11,7 +11,7 @@ from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import (
     deployment_approvals, deployment_closeouts, deployment_plans, environment_bindings,
 )
-from modules.delivery.release_recipe import delivery_digest
+from modules.releases.validation_recipe import delivery_digest
 from modules.delivery.remote_tables import remote_closeouts, remote_results
 from modules.identity.actors import actor_for_command
 from modules.identity.errors import IdentityError

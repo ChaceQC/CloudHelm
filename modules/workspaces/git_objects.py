@@ -46,6 +46,18 @@ _SAFE_ATTRIBUTES = frozenset({
 _SAFE_ATTRIBUTE_PREFIXES = ("eol=", "diff=", "merge=", "linguist-", "-linguist-", "!linguist-")
 _COMMIT_IDENTITY_TS_RE = re.compile(rb">\s+(-?\d+)\s+[+-]\d{4}\s*$")
 _EMPTY_COMMIT_SUBJECT = "（无提交说明）"
+_REVISION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$")
+_REVISION_REF_PREFIX = "refs/cloudhelm/revisions/"
+
+
+def _revision_ref(source_revision_id: str) -> str:
+    if (
+        not isinstance(source_revision_id, str)
+        or not _REVISION_ID_RE.fullmatch(source_revision_id)
+        or ".." in source_revision_id
+    ):
+        raise WorkspaceFileError("git_revision_id_invalid")
+    return _REVISION_REF_PREFIX + source_revision_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -310,21 +322,48 @@ def read_commit_files(directory: int, base_commit: str, prefix: str, deadline: f
     )
 
 
-def _inspect(directory: int, source: RegisteredGitSource, base_commit: str, deadline: float) -> SourceTree:
-    code, _ = run_git(directory, ("symbolic-ref", "--quiet", source.target_branch),
-                      limit=256, deadline=deadline, accepted_codes=(0, 1))
-    if code == 0:
-        raise WorkspaceFileError("git_target_branch_symbolic")
-    _, target = run_git(directory, ("rev-parse", "--verify", "--end-of-options",
-                                   source.target_branch + "^{commit}"), limit=80, deadline=deadline)
+def _read_exact_ref(directory: int, ref: str, object_format: str, deadline: float) -> str | None:
+    code, raw = run_git(
+        directory,
+        ("rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"),
+        limit=80, deadline=deadline, accepted_codes=(0, 1),
+    )
+    if code == 1:
+        return None
     try:
-        tip = _object_id(target.decode("ascii").strip(), source.object_format)
+        return _object_id(raw.decode("ascii").strip(), object_format)
     except UnicodeError:
-        raise WorkspaceFileError("git_target_branch_unavailable") from None
-    code, _ = run_git(directory, ("merge-base", "--is-ancestor", base_commit, tip),
-                      limit=0, deadline=deadline, accepted_codes=(0, 1))
-    if code != 0:
-        raise WorkspaceFileError("git_commit_outside_target")
+        raise WorkspaceFileError("git_revision_ref_mismatch") from None
+
+
+def _inspect(
+    directory: int,
+    source: RegisteredGitSource,
+    base_commit: str,
+    deadline: float,
+    *,
+    require_branch_ancestor: bool = True,
+    expected_revision_ref: str | None = None,
+) -> SourceTree:
+    if expected_revision_ref is not None:
+        pinned = _read_exact_ref(directory, expected_revision_ref, source.object_format, deadline)
+        if pinned != base_commit:
+            raise WorkspaceFileError("git_revision_ref_mismatch")
+    if require_branch_ancestor:
+        code, _ = run_git(directory, ("symbolic-ref", "--quiet", source.target_branch),
+                          limit=256, deadline=deadline, accepted_codes=(0, 1))
+        if code == 0:
+            raise WorkspaceFileError("git_target_branch_symbolic")
+        _, target = run_git(directory, ("rev-parse", "--verify", "--end-of-options",
+                                       source.target_branch + "^{commit}"), limit=80, deadline=deadline)
+        try:
+            tip = _object_id(target.decode("ascii").strip(), source.object_format)
+        except UnicodeError:
+            raise WorkspaceFileError("git_target_branch_unavailable") from None
+        code, _ = run_git(directory, ("merge-base", "--is-ancestor", base_commit, tip),
+                          limit=0, deadline=deadline, accepted_codes=(0, 1))
+        if code != 0:
+            raise WorkspaceFileError("git_commit_outside_target")
     gitlinks: dict[str, str] = {}
     symlinks: dict[str, str] = {}
     tree, files = read_commit_files(
@@ -467,7 +506,14 @@ class GitObjectStore:
         return matches[-1]
 
     @contextmanager
-    def open_commit(self, source: RegisteredGitSource, base_commit: str):
+    def open_commit(
+        self,
+        source: RegisteredGitSource,
+        base_commit: str,
+        *,
+        require_branch_ancestor: bool = True,
+        revision_ref: str | None = None,
+    ):
         if type(source) is not RegisteredGitSource:
             raise WorkspaceFileError("git_source_invalid")
         registered = self.resolve_source(source.project_id, source.source_id, source.source_revision)
@@ -478,7 +524,11 @@ class GitObjectStore:
             with directory_at(root, managed_repository_slot(source)) as directory:
                 validate_bare_metadata(directory, source.object_format)
                 deadline = time.monotonic() + _OPERATION_SECONDS
-                tree = _inspect(directory, source, base_commit, deadline)
+                tree = _inspect(
+                    directory, source, base_commit, deadline,
+                    require_branch_ancestor=require_branch_ancestor,
+                    expected_revision_ref=revision_ref,
+                )
                 allowed = {item.path: item for item in tree.files}
                 active = [True]
 
@@ -495,9 +545,99 @@ class GitObjectStore:
                 finally:
                     active[0] = False
 
-    def inspect_commit(self, source: RegisteredGitSource, base_commit: str) -> SourceTree:
-        with self.open_commit(source, base_commit) as (tree, _):
+    def inspect_commit(
+        self,
+        source: RegisteredGitSource,
+        base_commit: str,
+        *,
+        require_branch_ancestor: bool = True,
+        revision_ref: str | None = None,
+    ) -> SourceTree:
+        with self.open_commit(
+            source, base_commit,
+            require_branch_ancestor=require_branch_ancestor,
+            revision_ref=revision_ref,
+        ) as (tree, _):
             return tree
+
+    def retain_revision_ref(
+        self,
+        source: RegisteredGitSource,
+        source_revision_id: str,
+        commit_sha: str,
+    ) -> str:
+        """在托管裸仓中写入私有保活引用，确保远端分支前进或强推后旧版本对象仍可读。"""
+        if type(source) is not RegisteredGitSource:
+            raise WorkspaceFileError("git_source_invalid")
+        registered = self.resolve_source(source.project_id, source.source_id, source.source_revision)
+        if source != registered:
+            raise WorkspaceFileError("git_source_binding_mismatch")
+        ref = _revision_ref(source_revision_id)
+        oid = _object_id(commit_sha, source.object_format)
+        with self._root.exclusive() as root:
+            with directory_at(root, managed_repository_slot(source)) as directory:
+                validate_bare_metadata(directory, source.object_format)
+                deadline = time.monotonic() + _OPERATION_SECONDS
+                # 先校验提交对象真实存在且摘要完整，再写入保活引用。
+                _read_object(directory, "commit", oid, 1024 * 1024, deadline)
+                existing = _read_exact_ref(directory, ref, source.object_format, deadline)
+                if existing is not None:
+                    if existing != oid:
+                        raise WorkspaceFileError("git_revision_ref_conflict")
+                    return ref
+                run_git(
+                    directory,
+                    ("update-ref", "--no-deref", ref, oid, "0" * len(oid)),
+                    limit=128, deadline=deadline,
+                )
+        return ref
+
+    @contextmanager
+    def open_revision(
+        self,
+        source: RegisteredGitSource,
+        source_revision_id: str,
+        commit_sha: str,
+    ):
+        """按已登记的只读源码版本读取文件，不依赖目标分支当前祖先关系。"""
+        ref = _revision_ref(source_revision_id)
+        with self.open_commit(
+            source, commit_sha,
+            require_branch_ancestor=False,
+            revision_ref=ref,
+        ) as opened:
+            yield opened
+
+    def inspect_revision(
+        self,
+        source: RegisteredGitSource,
+        source_revision_id: str,
+        commit_sha: str,
+    ) -> SourceTree:
+        with self.open_revision(source, source_revision_id, commit_sha) as (tree, _):
+            return tree
+
+    def has_revision_ref(
+        self,
+        source: RegisteredGitSource,
+        source_revision_id: str,
+        commit_sha: str,
+    ) -> bool:
+        """检查裸仓中是否已写入指向指定提交的保活引用。"""
+        try:
+            ref = _revision_ref(source_revision_id)
+            oid = _object_id(commit_sha, source.object_format)
+            registered = self.resolve_source(source.project_id, source.source_id, source.source_revision)
+            if source != registered:
+                return False
+            with self._root.exclusive() as root:
+                with directory_at(root, managed_repository_slot(source)) as directory:
+                    validate_bare_metadata(directory, source.object_format)
+                    return _read_exact_ref(
+                        directory, ref, source.object_format, time.monotonic() + _OPERATION_SECONDS,
+                    ) == oid
+        except (OSError, WorkspaceFileError):
+            return False
 
     def read_commit_metadata(
         self, source: RegisteredGitSource, commit: str | None = None,
@@ -520,7 +660,13 @@ class GitObjectStore:
             return None
 
     @contextmanager
-    def candidate_repository(self, source: RegisteredGitSource, base_commit: str):
+    def candidate_repository(
+        self,
+        source: RegisteredGitSource,
+        base_commit: str,
+        *,
+        source_revision_id: str | None = None,
+    ):
         """Trusted candidate publisher only; target refs remain owned by integration.
 
         The caller already holds the workspace writer lock. This second lock
@@ -532,11 +678,23 @@ class GitObjectStore:
         registered = self.resolve_source(source.project_id, source.source_id, source.source_revision)
         if registered != source:
             raise WorkspaceFileError("candidate_source_unsupported")
-        _object_id(base_commit, source.object_format)
+        oid = _object_id(base_commit, source.object_format)
         with self._root.exclusive() as root:
             with directory_at(root, managed_repository_slot(source)) as directory:
                 validate_bare_metadata(directory, source.object_format)
-                tree = _inspect(directory, source, base_commit, time.monotonic() + _OPERATION_SECONDS)
+                deadline = time.monotonic() + _OPERATION_SECONDS
+                pinned_ref = None
+                require_ancestor = True
+                if source_revision_id is not None:
+                    candidate_ref = _revision_ref(source_revision_id)
+                    if _read_exact_ref(directory, candidate_ref, source.object_format, deadline) == oid:
+                        pinned_ref = candidate_ref
+                        require_ancestor = False
+                tree = _inspect(
+                    directory, source, base_commit, deadline,
+                    require_branch_ancestor=require_ancestor,
+                    expected_revision_ref=pinned_ref,
+                )
                 yield directory, tree
 
     @contextmanager

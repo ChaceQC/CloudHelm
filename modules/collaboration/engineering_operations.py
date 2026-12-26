@@ -64,7 +64,7 @@ def enqueue_cancellation_if_ready(uow, client, task):
 def read_engineering_operation_blockers(connection, task_id):
     """调用方已锁住任务。工程操作按控制者查未结束的写入，来源任务不参与停止判断。"""
     # Domain readers import Task mechanics; resolve them after module import.
-    from modules.delivery.queries import pending_build_operations
+    from modules.builds.queries import pending_build_operations
     from modules.sandboxes.development_queries import pending_development_operations
     from modules.workspaces.operations import pending_workspace_operations
     from modules.workspaces.handoff_gates import pending_handoffs

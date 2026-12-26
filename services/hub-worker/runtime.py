@@ -60,12 +60,17 @@ def _local_environment() -> None:
 
 def _start_dbos(application, engine, installation_id: str, engineering, agent_runtime, *,
                 experimental_parallel_models: bool, enable_autopilot: bool = True) -> None:
+    from modules.builds.workflows import register_build_workflows
     from modules.collaboration.development_workflow import register_development_autopilot_handlers
     from modules.collaboration.workflows import register_task_workflows
     from modules.delivery.autopilot_handlers import register_delivery_autopilot_handlers
-    from modules.delivery.workflows import register_build_workflows
     from modules.delivery.deployment_workflows import register_deployment_workflows
-    from modules.projects.workflows import PUSH_RECONCILIATION_WORKFLOW, reconcile_push, register_source_workflows
+    from modules.releases.workflows import register_release_workflows
+    from modules.repositories.workflows import (
+        PUSH_RECONCILIATION_WORKFLOW,
+        reconcile_push,
+        register_repository_workflows,
+    )
     from modules.workspaces.workflows import register_workspace_workflows
     from modules.sandboxes.development_workflows import register_development_environment_workflows
     from modules.agent_runtime.workflows import (
@@ -96,17 +101,22 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     ))
     from functools import partial
     from modules.integration.check_execution import execute_check
+    from modules.releases.validation import execute_release_validation
 
     def compose(operation_id: str):
         from modules.integration.composition_runtime import execute_composition
 
         return execute_composition(engineering, operation_id)
 
+    def validate_release(operation_id: str):
+        return execute_release_validation(engineering, operation_id).model_dump(mode="json")
+
     check = partial(execute_check, engineering)
     register_task_workflows(application)
-    register_source_workflows(engineering)
+    register_repository_workflows(engineering)
     register_workspace_workflows(engineering.workspace_operation)
-    register_build_workflows(engineering.build, check)
+    register_build_workflows(engineering.build)
+    register_release_workflows(validate_release)
     register_deployment_workflows(application.control_engine)
     register_development_environment_workflows(engineering.development_environment)
     register_agent_workflows(agent_runtime)

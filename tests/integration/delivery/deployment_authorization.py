@@ -18,7 +18,7 @@ from unittest.mock import patch
 from dbos import DBOS
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
@@ -31,7 +31,7 @@ from modules.delivery.deployment_planning import SUPPORTED_STEPS
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import environment_revisions
 from modules.delivery.preauthorization import covers_plan
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from modules.delivery.remote_application import RemoteApplication
 from modules.delivery.remote_auth import enroll_remote
 from modules.delivery.remote_tables import remote_grants
@@ -84,8 +84,6 @@ def _worker(fixture, hub):
         system = create_engine_from_settings(fixture.settings("worker"), purpose="dbos")
         stack.callback(system.dispose)
         stack.enter_context(patch("modules.delivery.deployment_prepare.inspect_delivery", return_value=checks))
-        for name in ("deployment_control", "remote_permits"):
-            stack.enter_context(patch(f"modules.delivery.{name}.require_release_verification", return_value=None))
         # 开发任务留在队列中，只消费自动部署准备和部署登记。
         stack.enter_context(patch.multiple(runtime, WORKER_QUEUES=("autopilot", "control"), MAINTENANCE_SCHEDULES={}))
         stack.callback(DBOS.destroy, destroy_registry=True, workflow_completion_timeout_sec=5)
@@ -109,18 +107,17 @@ def _prepare(hub, delivery_id, tag, *, images=None):
         record = uow.connection.execute(select(project_deliveries).where(
             project_deliveries.c.delivery_id == delivery_id,
         )).one()
-
-        # 只替换 Phase 3 夹具自带的任务和提交，让它在写入前使用真实交付来源。
-        def manifest(**fields):
-            return ReleaseManifest(**{**fields, "task_id": record.task_id, "source_commit": record.source_commit})
-
-        with patch.object(compose_release, "ReleaseManifest", manifest):
-            release = compose_release._seed_release(
-                uow, project_id=PROJECT, actor=hub.actor, command_id=record.command_id,
-                compose_source=(repo / "compose.yaml").read_text(encoding="utf-8"),
-                descriptor=parse_project_descriptor_bytes((repo / "cloudhelm.project.json").read_bytes()),
-                role_images=images or {"site": ("site", "sha256:" + "1" * 64)}, release_tag=tag, with_migrations=False,
-            )
+        release = compose_release._seed_release(
+            uow, project_id=PROJECT, actor=hub.actor, command_id=record.command_id,
+            compose_source=(repo / "compose.yaml").read_text(encoding="utf-8"),
+            descriptor=parse_project_descriptor_bytes((repo / "cloudhelm.project.json").read_bytes()),
+            role_images=images or {"site": ("site", "sha256:" + "1" * 64)}, release_tag=tag, with_migrations=False,
+            repository_id=record.source_id, source_revision_id=record.source_revision_id,
+            source_commit=record.source_commit, delivery_id=delivery_id,
+        )
+        uow.connection.execute(update(project_deliveries).where(
+            project_deliveries.c.delivery_id == delivery_id,
+        ).values(release_id=release.release_id))
         workflow_id = enqueue_autopilot(uow, hub.client, "release.prepare_deployments", release.release_id,
                                         record.command_id, "auto-prepare-deployments-" + release.release_id)
     result = _result(hub, workflow_id)
@@ -151,13 +148,11 @@ def _environment(hub, app, remote, name):
 
 def _plans(hub, app, delivery_id, tag, grant, production, *, images=None):
     release_id, outcome = _prepare(hub, delivery_id, tag, images=images)
-    assert outcome == ("waiting_user", "deployment_manual_approval_required"), outcome
+    assert outcome == ("waiting_external", "deployment_queued"), outcome
     views = [item for item in app.list_deployments(hub.actor, PROJECT).items if item.plan.value.release_id == release_id]
-    assert len(views) == 2 and all(view.latest_readiness.ready for view in views)
-    by_binding = {view.plan.value.binding.binding_id: view for view in views}
-    approved, pending = by_binding[grant.binding_id], by_binding[production]
-    assert pending.status == "approval_pending" and pending.approval is None and pending.operation_id is None
-    assert pending.environment_revision == 0 and all(s.status == "not_started" for s in pending.step_progress)
+    assert len(views) == 1 and views[0].latest_readiness.ready
+    approved = views[0]
+    assert approved.plan.value.binding.binding_id == grant.binding_id
     assert approved.status == "awaiting_remote_agent" and approved.approval.plan_digest == approved.plan.digest
     assert approved.approval.preauthorization_revision == grant.revision
     assert approved.approval.approver_user_id == grant.updated_by
@@ -207,9 +202,10 @@ def _check(hub, app, remote, api, empty, delivery_id, scope, staging, production
     _, outcome = _prepare(hub, delivery_id, "other-branch")
     assert outcome == ("waiting_user", "deployment_manual_approval_required")
     pending = progress(delivery_id).deployments
-    assert len(pending) == 2 and all(p.state == "approval_pending" and not p.operation_id for p in pending)
+    assert len(pending) == 2 and pending[0].state == "approval_pending" and not pending[0].operation_id
+    assert pending[1].state is None and not pending[1].plan_id and not pending[1].operation_id
     assert remote.poll(SecretStr(token), poll).status == remote.poll(SecretStr(other_token), other_poll).status == "idle"
-    print("预授权只允许 dev，交付目标为 main 时两个环境均停在待审批。")
+    print("预授权只允许 dev，交付目标为 main 时首环境停在待审批，后续环境未提前启动。")
 
     # 用刚核对的计划限定运行配置。替换镜像可以自动部署，改动探针命令需要重新审批。
     scope = scope.model_copy(update={"configuration_plan_id": pending[0].plan_id})
@@ -228,10 +224,10 @@ def _check(hub, app, remote, api, empty, delivery_id, scope, staging, production
     assert view.target_branch == "refs/heads/main" and view.binding_ids == (binding_id, other_id)
     running, waiting = view.deployments
     assert running.state == "awaiting_remote_agent" and running.operation_id == approved.operation_id
-    assert waiting.state == "approval_pending" and waiting.reason_code == "deployment_manual_approval_required"
-    assert waiting.resume_by and not waiting.operation_id
+    assert waiting.state is None and not waiting.plan_id and not waiting.operation_id
     # 这里只运行部署队列。用已完成的任务状态单独检查汇总，不改写测试库中的任务。
-    done = SimpleNamespace(state="completed", task_id=view.task_id, release_id=view.release_id)
+    done = SimpleNamespace(state="completed", task_id=view.task_id, release_id=view.release_id,
+                           resolved_release_id=view.release_id)
     last, current, result = _summary(done, view.policy, None, None, None, view.deployments)
     assert last.kind == "deployment_plan" and current.object_id == approved.operation_id and result is None
     check = CheckDeploymentPlanRequest(plan_digest=approved.plan.digest)
@@ -313,7 +309,8 @@ def check_first_quota(hub, app, delivery_id, staging, production):
     assert outcome == ("waiting_user", "deployment_configuration_required"), outcome
     assert not app.list_deployments(hub.actor, PROJECT).items
     inbox = SyncApplication(hub.api.control, "quota").inbox(hub.actor, PROJECT)
-    assert len(inbox.config_needed) == 2 and all(item.missing_resources for item in inbox.config_needed)
+    assert len(inbox.config_needed) == 1 and inbox.config_needed[0].binding_id == staging[0]
+    assert inbox.config_needed[0].missing_resources
     binding, target, _ = staging
     request = PrepareDeploymentRequest(release_id=release)
     missing = app.prepare_deployment(hub.actor, PROJECT, binding, request, idempotency_key="missing-quota").body

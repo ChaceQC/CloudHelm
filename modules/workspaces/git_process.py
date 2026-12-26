@@ -35,7 +35,12 @@ _FORBIDDEN = {
 }
 _MERGE_REF = r"refs/cloudhelm/merge-(?:intents|results|started|applied)/[0-9a-f]{64}"
 _REPAIR_REF = r"refs/heads/cloudhelm/repair-[0-9a-f]{64}"
+_REVISION_REF = r"refs/cloudhelm/revisions/[A-Za-z0-9][A-Za-z0-9._-]{0,159}"
 _OID = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
+
+
+def _is_revision_ref(value: str) -> bool:
+    return bool(re.fullmatch(_REVISION_REF, value)) and ".." not in value
 
 
 def validate_bare_metadata(directory: int, object_format: str) -> None:
@@ -109,7 +114,9 @@ def _allowed_arguments(arguments: tuple[str, ...]) -> bool:
     if len(arguments) == 5 and arguments[:3] == ("merge-tree", "--write-tree", "-z"):
         return bool(oid(arguments[3]) and oid(arguments[4]) and len(arguments[3]) == len(arguments[4]))
     if (len(arguments) == 5 and arguments[:2] == ("update-ref", "--no-deref")
-            and (re.fullmatch(_MERGE_REF, arguments[2]) or re.fullmatch(_REPAIR_REF, arguments[2]))):
+            and (re.fullmatch(_MERGE_REF, arguments[2])
+                 or re.fullmatch(_REPAIR_REF, arguments[2])
+                 or _is_revision_ref(arguments[2]))):
         return bool(oid(arguments[3]) and arguments[4] == "0" * len(arguments[3]))
     if arguments == ("update-ref", "--stdin"):
         return True
@@ -120,7 +127,9 @@ def _allowed_arguments(arguments: tuple[str, ...]) -> bool:
             and arguments[3].endswith("^{commit}")):
         branch = arguments[3][:-9]
     if len(arguments) == 5 and arguments[:4] == ("rev-parse", "--verify", "--quiet", "--end-of-options"):
-        if re.fullmatch(_MERGE_REF, arguments[4]):
+        if re.fullmatch(_MERGE_REF, arguments[4]) or _is_revision_ref(arguments[4]):
+            return True
+        if arguments[4].endswith("^{commit}") and _is_revision_ref(arguments[4][:-9]):
             return True
         branch = arguments[4]
     if branch is not None:

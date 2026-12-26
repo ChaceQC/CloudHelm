@@ -278,8 +278,10 @@ type InboxPendingApproval = {
   "target_id": string;
   "release_id": string;
   "current_release_id"?: string | null;
-  "task_id": string;
-  "task_title": string;
+  "delivery_id"?: string | null;
+  "source_revision_id"?: string | null;
+  "task_id"?: string | null;
+  "task_title"?: string | null;
   "task_goal_summary"?: string | null;
   "change_summary": string;
   "change_highlights"?: Array<string>;
@@ -297,12 +299,15 @@ type InboxPendingApproval = {
 };
 
 type InboxConfigNeeded = {
+  "todo_id"?: string | null;
+  "delivery_id"?: string | null;
   "binding_id": string;
   "environment_id": string;
   "target_id": string;
   "release_id": string;
-  "task_id": string;
-  "task_title": string;
+  "source_revision_id"?: string | null;
+  "task_id"?: string | null;
+  "task_title"?: string | null;
   "missing_resources"?: boolean;
   "missing_parameters"?: Array<MissingParameterSlot>;
   "missing_secret_slots"?: Array<MissingSecretSlot>;

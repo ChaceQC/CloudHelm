@@ -7,7 +7,7 @@ import { PipelineStrip } from "./components/PipelineStrip";
 import { ActionButton, EmptyState, ErrorNotice, TimeText } from "./components/Primitives";
 import type { AppNavigation } from "./lib/navigation";
 import { useScopedQuery } from "./lib/useScopedQuery";
-import type { ModelConfigCatalogView, SourceImportListView } from "./types";
+import type { ModelConfigCatalogView, RepositoryListView } from "./types";
 import type { Hub } from "./useHub";
 import "./styles/inbox-create.css";
 
@@ -39,11 +39,11 @@ export function InboxPanel({
     deps: [hub.domainRevs.project],
   });
 
-  const sourcesQuery = useScopedQuery<SourceImportListView>({
+  const reposQuery = useScopedQuery<RepositoryListView>({
     hub,
-    route: projectBase ? `${projectBase}/source-imports` : undefined,
+    route: projectBase ? `${projectBase}/repositories` : undefined,
     enabled: Boolean(projectBase),
-    resetKey: `${hub.generation ?? ""}\0${projectId}\0inbox-sources`,
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0inbox-repos`,
     deps: [hub.domainRevs.project],
   });
 
@@ -51,9 +51,9 @@ export function InboxPanel({
     () => (snapshot?.objects ?? []).filter(obj => obj.kind === "environment"),
     [snapshot?.objects],
   );
-  const registeredSources = useMemo(
-    () => (sourcesQuery.data?.items ?? []).filter(item => item.state === "registered"),
-    [sourcesQuery.data],
+  const registeredRepos = useMemo(
+    () => reposQuery.data?.items ?? [],
+    [reposQuery.data],
   );
 
   if (!snapshot || !project) return null;
@@ -66,7 +66,7 @@ export function InboxPanel({
       || modelCatalog.global_configs.some(cfg => cfg.enabled),
     )
     : null;
-  const hasSource = sourcesQuery.data ? registeredSources.length > 0 : null;
+  const hasSource = reposQuery.data ? registeredRepos.length > 0 : null;
   const hasEnvironment = environments.length > 0;
 
   const setupIncomplete = hasModel === false || hasSource === false || !hasEnvironment;
@@ -82,10 +82,10 @@ export function InboxPanel({
   const actionCount = inbox?.action_required_count ?? 0;
   const workerOffline = hub.stackHealth?.worker.online === false;
 
-  const latestSource = registeredSources[0];
-  const latestBranch = shortBranch(latestSource?.source.target_branch || latestSource?.git_ref);
-  const latestSha = latestSource?.latest_commit?.sha?.slice(0, 7)
-    ?? latestSource?.registration?.source_ref.revision.slice(0, 7);
+  const latestRepo = registeredRepos[0];
+  const latestBranch = shortBranch(latestRepo?.target_branch);
+  const latestSha = latestRepo?.latest_commit?.slice(0, 7)
+    ?? latestRepo?.latest_commit_summary?.sha?.slice(0, 7);
 
   const setupSteps = [
     {
@@ -133,7 +133,7 @@ export function InboxPanel({
     void hub.refresh(undefined, undefined, { manual: true });
     void hub.refreshStackHealth();
     modelsQuery.reload();
-    sourcesQuery.reload();
+    reposQuery.reload();
   };
 
   return (
@@ -332,7 +332,7 @@ export function InboxPanel({
             ))}
             {configs.map(item => (
               <ConfigNeededInboxCard
-                key={`${item.binding_id}:${item.release_id}`}
+                key={item.todo_id ?? `${item.delivery_id ?? ""}:${item.binding_id}:${item.release_id}`}
                 hub={hub}
                 projectId={project.project_id}
                 item={item}

@@ -16,7 +16,7 @@ from modules.collaboration.records import (
     contract_digest, read_registered_reference, reference_key, register_fact_source, register_reference,
 )
 from modules.collaboration.tables import task_fact_sources, task_inputs, task_reference_records
-from modules.delivery.queries import build_view, read_build_intent
+from modules.builds.queries import build_view, read_build_intent
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
 from modules.integration.merge_builds import verify_integration_snapshot
@@ -107,7 +107,7 @@ def _fix(context, request):
         raise TaskBoundaryError("candidate_registered_environment_required")
     source_ref = next(ref for ref in build.fixed_inputs.input_set.references
                       if ref.kind == "candidate" and ref.object_id == snapshot.candidate_id)
-    build_ref = _ref("build", build.build_run_id, "1", "delivery", build)
+    build_ref = _ref("build", build.build_run_id, "1", "builds", build)
     references = (*build.fixed_inputs.input_set.references, build_ref, view.execution.observation.method_ref,
                   *(item.content_ref for item in view.content.artifacts), environment.reference)
     references = tuple({ref.model_dump_json(): ref for ref in references}.values())
@@ -121,8 +121,8 @@ def _fix(context, request):
                                       "1", authority, fact), subject_ref=subject,
     ) for scope, subject, authority, fact in (
         ("source_snapshot", source_ref, source_authority, source),
-        ("build_execution", build_ref, "delivery", view.execution),
-        ("artifact_content", build_ref, "delivery", view.content),
+        ("build_execution", build_ref, "builds", view.execution),
+        ("artifact_content", build_ref, "builds", view.content),
     ))
     update_task(context)
     record = FixedCandidateRecord(

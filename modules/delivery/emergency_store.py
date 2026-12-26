@@ -6,7 +6,7 @@ from sqlalchemy import func, select, true
 
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from modules.sync.tables import event_log
 from packages.contracts.common.primitives import Contract, Digest, Identifier, Revision
 from packages.contracts.maintenance.emergency import (

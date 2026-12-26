@@ -40,6 +40,7 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | 研发协作 | `tests.integration.collaboration.github_actions` | GitHub Actions 获批工作流只读关联、二次核对触发与原操作查询 |
 | 执行与资源 | `tests.integration.execution.host_capacity` / `resource_access` | 共享宿主机物理容量核算、跨项目占用隔离与资源查询权限 |
 | 执行与资源 | `tests.integration.execution.operation_isolation` / `runner_binding` / `runner_ledger` | 操作隔离、独立 Runner 绑定、资源预留账本与停止核对 |
+| 交付与部署 | `tests.integration.releases.phase4_pipeline` | 独立仓库与 `SourceRevision`、零任务构建与复用、多副本制品切换、发布验证与测试配置隔离、独立 Release 与证据撤销、三路失败分流及按序部署续跑 |
 | 交付与部署 | `tests.integration.delivery.deployment_requirements` / `deployment_materials` / `deployment_analysis` | 静态部署要求检查、分析材料脱敏、只读 AI 部署分析与建议采纳 |
 | 交付与部署 | `tests.integration.delivery.deployment_authorization` / `release_preview` / `release_request_order` | 环境预授权、发布前验证与请求排序 |
 | 交付与部署 | `tests.integration.delivery.secrets_and_mounts` / `dual_env_static_site` / `node_artifact_handoff` / `archive_closeout` | 托管密钥与只读挂载、单机多环境共存、同机只读归档交接与迁移前清理 |

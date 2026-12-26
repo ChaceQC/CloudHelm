@@ -14,7 +14,7 @@ from database.uow import DatabaseFailure
 from modules.collaboration.errors import TaskBoundaryError
 from modules.identity.errors import IdentityError
 from modules.execution.errors import ResourceError
-from modules.projects.source_operations import SourceImportError
+from modules.repositories.operations import SourceImportError
 from .contracts import ApiErrorResponse
 from .denials import store_identity_denial
 
@@ -62,7 +62,8 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(SourceImportError)
     async def source_error(request: Request, error: SourceImportError):
         code = str(error)
-        return error_response(code, 404 if code == "source_import_not_found" else 409)
+        status = 404 if code in {"source_import_not_found", "repository_not_found", "source_revision_not_found"} else 409
+        return error_response(code, status)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError):

@@ -7,10 +7,10 @@ from sqlalchemy import func, insert, select
 
 from database.commands import commands, lock_and_get, save_result
 from database.uow import UnitOfWork
+from modules.builds.tables import build_runs
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.tables import tasks
 from modules.delivery.deployment_application import delivery_context
-from modules.delivery.tables import build_runs
 from modules.execution.operation_index import engineering_operations
 from modules.execution.tables import resource_reservations
 from modules.identity.tables import project_policies, role_bindings
@@ -95,7 +95,10 @@ def prioritize(db, client, dispatch, queue):
     else:
         task_id = select(commands.c.resource_id).where(commands.c.command_id == dispatch.command_id,
                                                        commands.c.resource_kind == "task")
-    grant = _grant(db, task_id.scalar_subquery())
+    resolved_task_id = db.scalar(task_id)
+    if resolved_task_id is None:
+        return False
+    grant = _grant(db, resolved_task_id)
     if not grant or not _active(db, grant):
         return False
     # 只在有批准的任务入队时查 DBOS。普通任务的队首不变，新的批准也不能重置连续插队次数。

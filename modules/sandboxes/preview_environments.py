@@ -19,8 +19,8 @@ from modules.collaboration.command_support import TaskCommandContext, lock_task_
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import check_task_revisions, read_task, require_ordinary_progress, task_resource
-from modules.delivery.queries import read_build_content, read_build_intent
-from modules.delivery.release_recipe import build_runtime
+from modules.builds.queries import read_build_content, read_build_intent
+from modules.releases.validation_recipe import build_runtime
 from modules.execution.operation_index import register_operation
 from modules.execution.tables import resource_reservations
 from modules.integration.candidates import _read, _ref

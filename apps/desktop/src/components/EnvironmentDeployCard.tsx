@@ -7,8 +7,8 @@ import { useCommandAction } from "../lib/useCommandAction";
 import { useScopedQuery } from "../lib/useScopedQuery";
 import "../styles/deploy.css";
 import type {
-  DeliverySummaryItem, Deployment, EnvironmentView, InboxConfigNeeded, InboxPendingApproval,
-  ReleaseListItem, TargetListItemView, Task,
+  DeliverySummaryItem, Deployment, DeploymentReworkResult, EnvironmentView, InboxConfigNeeded,
+  InboxPendingApproval, ReleaseListItem, TargetListItemView, Task,
 } from "../types";
 import type { Hub } from "../useHub";
 import { ApproveDeploymentModal } from "./ApproveDeploymentModal";
@@ -25,7 +25,7 @@ import { EnvironmentSecretsPanel } from "./EnvironmentSecretsPanel";
 import { IconActivity, IconCheckCircle, IconChevronDown, IconRocket, IconServer, IconTerminal } from "./Icons";
 import { ApprovalChangeDetails, ApprovalDiffButton } from "./InboxDeliveryCards";
 import { MissingConfigForm } from "./MissingConfigForm";
-import { ActionButton, ErrorNotice, SegmentedControl, StatusBadge, TimeText } from "./Primitives";
+import { ActionButton, Callout, ErrorNotice, SegmentedControl, StatusBadge, TimeText } from "./Primitives";
 import { ServiceLiveLogs } from "./ServiceLiveLogs";
 
 const CHECK_LABELS: Record<string, string> = {
@@ -65,17 +65,22 @@ function formatReleaseMeta(
   const rel = releaseMap.get(releaseId);
   const seq = rel?.sequence_number != null ? `#${rel.sequence_number}` : "";
   const taskId = typeof rel?.value.task_id === "string" ? rel.value.task_id : "";
-  const rawTitle = rel?.task_title
-    || fallbackTitle
-    || (taskId ? taskTitleMap.get(taskId) : undefined)
-    || shortenId(releaseId, 12, 6);
-  const title = seq ? `${seq} ${rawTitle}` : rawTitle;
   const commitStr = typeof rel?.value.source_commit === "string"
     ? rel.value.source_commit
     : (fallbackCommit ?? "");
+  const shortCommit = commitStr ? commitStr.slice(0, 8) : "";
+  const srcRev = rel?.source_revision_id ?? (typeof rel?.value.source_revision_id === "string" ? rel.value.source_revision_id : "");
+  const fallback = !taskId
+    ? (shortCommit ? `源码提交 ${shortCommit}` : srcRev ? `源码 ${shortenId(srcRev, 10)}` : shortenId(releaseId, 12, 6))
+    : shortenId(releaseId, 12, 6);
+  const rawTitle = rel?.task_title
+    || fallbackTitle
+    || (taskId ? taskTitleMap.get(taskId) : undefined)
+    || fallback;
+  const title = seq ? `${seq} ${rawTitle}` : rawTitle;
   return {
     title,
-    shortCommit: commitStr ? commitStr.slice(0, 8) : "",
+    shortCommit,
     createdAt: rel?.created_at,
   };
 }
@@ -121,6 +126,7 @@ export function EnvironmentDeployCard({
   inboxConfig,
   nav,
   onDeployOther,
+  onConfigureEnvironment,
 }: {
   hub: Hub;
   projectId: string;
@@ -134,11 +140,13 @@ export function EnvironmentDeployCard({
   inboxConfig?: InboxConfigNeeded;
   nav: AppNavigation;
   onDeployOther: (bindingId: string) => void;
+  onConfigureEnvironment?: (bindingId: string, releaseId?: string) => void;
 }) {
   const [tab, setTab] = useState<CardTab>("status");
   const [logsSegment, setLogsSegment] = useState<LogsSegment>("live");
   const [approveModalOpen, setApproveModalOpen] = useState(false);
   const [probesReload, setProbesReload] = useState(0);
+  const [reworkNotice, setReworkNotice] = useState<DeploymentReworkResult | null>(null);
 
   const reworkAction = useCommandAction(hub);
 
@@ -319,15 +327,21 @@ export function EnvironmentDeployCard({
   const startDeploymentRework = async (planId: string) => {
     const lockKey = `plan:${planId}:rework`;
     if (reworkAction.isRunning(lockKey) || hub.isBusy(lockKey)) return;
+    setReworkNotice(null);
     const route = `${objectPath(projectId, "deployment-plans", planId)}/rework`;
     const outcome = await reworkAction.run(route, { collaboration_mode: "single" }, "POST", {
       lockKey,
       actionKey: lockKey,
     });
-    const taskId = outcome.receipt?.result?.task_id;
-    if (outcome.ok && typeof taskId === "string" && taskId) {
+    if (outcome.ok && outcome.receipt?.result) {
+      const rework = outcome.receipt.result as unknown as DeploymentReworkResult;
       void hub.refresh();
-      nav.openTask(taskId, "overview");
+      void hub.refreshInbox();
+      if (rework.task_id) {
+        nav.openTask(rework.task_id, "overview");
+      } else {
+        setReworkNotice(rework);
+      }
     }
   };
 
@@ -385,6 +399,15 @@ export function EnvironmentDeployCard({
           </div>
 
           <div className="ch-btn-group">
+            {onConfigureEnvironment && (
+              <button
+                type="button"
+                className="ch-btn ch-btn-sm"
+                onClick={() => onConfigureEnvironment(bindingId, activeReleaseForSlots ?? undefined)}
+              >
+                <span>运行配置</span>
+              </button>
+            )}
             <button type="button" className="ch-btn ch-btn-sm" onClick={() => onDeployOther(bindingId)}>
               <IconRocket size={12} />
               <span>部署其他版本</span>
@@ -520,6 +543,38 @@ export function EnvironmentDeployCard({
             {attentionPlan && !inboxApproval && reworkAction.error && (
               <ErrorNotice code={reworkAction.error} prefix="发起返工修复失败" />
             )}
+            {reworkNotice && (
+              <Callout
+                tone="info"
+                title={
+                  reworkNotice.category === "environment_config"
+                    ? "定位为环境配置问题（无需新建代码返工任务）"
+                    : reworkNotice.category === "node_or_capacity"
+                      ? "定位为节点或资源容量问题"
+                      : "已处理部署失败分流"
+                }
+                action={
+                  reworkNotice.category === "environment_config" && onConfigureEnvironment ? (
+                    <button
+                      type="button"
+                      className="ch-btn ch-btn-sm ch-btn-primary"
+                      onClick={() => onConfigureEnvironment(bindingId, reworkNotice.release_id)}
+                    >
+                      去调整运行配置
+                    </button>
+                  ) : (
+                    <button type="button" className="ch-btn ch-btn-sm" onClick={() => setReworkNotice(null)}>
+                      知道了
+                    </button>
+                  )
+                }
+              >
+                <div>{reworkNotice.summary}</div>
+                {reworkNotice.recommended_action && (
+                  <div className="ch-muted" style={{ marginTop: 4 }}>建议操作：{reworkNotice.recommended_action}</div>
+                )}
+              </Callout>
+            )}
 
             {liveDeployment
               && liveDeployment.status === "succeeded"
@@ -556,7 +611,9 @@ export function EnvironmentDeployCard({
               <div className="ch-env-approval-box">
                 <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <strong>待批准部署：{approvalReleaseMeta?.title ?? inboxApproval.task_title}</strong>
+                    <strong>
+                      待批准部署：{approvalReleaseMeta?.title ?? inboxApproval.task_title ?? `源码 ${inboxApproval.source_commit.slice(0, 8)}`}
+                    </strong>
                     <StatusBadge
                       value={inboxApproval.readiness_ready ? "passed" : inboxApproval.readiness ? "failed" : "pending"}
                       label={inboxApproval.readiness_ready ? "预检通过" : inboxApproval.readiness ? "预检未通过" : "待预检"}
@@ -564,7 +621,7 @@ export function EnvironmentDeployCard({
                     />
                   </div>
                   <div className="ch-btn-group">
-                    <ApprovalDiffButton hub={hub} nav={nav} taskId={inboxApproval.task_id} />
+                    {inboxApproval.task_id && <ApprovalDiffButton hub={hub} nav={nav} taskId={inboxApproval.task_id} />}
                     <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openPlan(inboxApproval.plan_id)}>
                       计划详情
                     </button>
@@ -633,13 +690,17 @@ export function EnvironmentDeployCard({
 
             {inboxConfig && (
               <div className="ch-card-subtle">
-                <strong style={{ color: "var(--warn-fg)" }}>新版本需要补充配置：{inboxConfig.task_title}</strong>
+                <strong style={{ color: "var(--warn-fg)" }}>
+                  新版本需要补充配置：{inboxConfig.task_title ?? (inboxConfig.source_revision_id ? `源码 ${shortenId(inboxConfig.source_revision_id, 10)}` : shortenId(inboxConfig.release_id, 12, 6))}
+                </strong>
                 <p className="ch-muted" style={{ margin: 0 }}>{inboxConfig.summary}</p>
                 <MissingConfigForm
                   hub={hub}
                   projectId={projectId}
                   bindingId={bindingId}
                   releaseId={inboxConfig.release_id}
+                  deliveryId={inboxConfig.delivery_id}
+                  todoId={inboxConfig.todo_id}
                   missingParameters={inboxConfig.missing_parameters ?? []}
                   missingSecretSlots={inboxConfig.missing_secret_slots ?? []}
                   missingConfigFiles={inboxConfig.missing_config_files ?? []}

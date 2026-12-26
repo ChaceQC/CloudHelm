@@ -7,7 +7,7 @@ from modules.delivery.deployment_store import lock_binding, read_object, write_o
 from modules.delivery.deployment_tables import (
     deployment_approvals, deployment_closeouts, environment_bindings, environment_revisions,
 )
-from modules.delivery.release_recipe import delivery_digest
+from modules.releases.validation_recipe import delivery_digest
 from modules.delivery.remote_tables import remote_closeouts, remote_grants
 from modules.identity.actors import AuthenticatedActor
 from packages.contracts.deployments.closeout import (

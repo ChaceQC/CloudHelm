@@ -39,12 +39,12 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.records import read_fact_source, read_registered_reference, register_fact_source
 from modules.collaboration.tables import task_completion_reports, tasks as tasks_table
 from modules.collaboration.workflows import register_task_workflows
-from modules.delivery.queries import build_view, read_build_intent
-from modules.delivery.receipts import (
+from modules.builds.queries import build_view, read_build_intent
+from modules.builds.receipts import (
     _CONTENT_PROOF, _EXECUTION_PROOF, _VerifiedBuildContent, _VerifiedBuildObservation,
     register_verified_build_content, register_verified_build_observation,
 )
-from modules.delivery.workflows import register_build_workflows
+from modules.builds.workflows import register_build_workflows
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.integration import check_execution, final_verification
@@ -58,7 +58,7 @@ from modules.integration.verification import (
 )
 from modules.integration.workflows import register_merge_workflows
 from modules.projects.commands import ProjectApplication
-from modules.projects.source_commands import SourceImportApplication
+from modules.repositories.commands import RepositoryApplication as SourceImportApplication
 from modules.workflow.autopilot import AutopilotRuntime, clear_autopilot_handlers, register_autopilot_workflows
 from modules.workflow.tables import autopilot_jobs
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, DBOS_SCHEMA
@@ -1124,7 +1124,7 @@ def check_a5_artifact_review_e2e() -> dict[str, object]:
                     build_op = partial(_fast_build, engineering)
                     register_task_workflows(worker_tasks)
                     register_workspace_workflows(engineering.workspace_operation)
-                    register_build_workflows(build_op, check_op)
+                    register_build_workflows(build_op)
                     register_agent_workflows(worker_agents)
                     register_merge_workflows(engineering.merge_operation, check_op, lambda op: None)
                     register_development_autopilot_handlers()

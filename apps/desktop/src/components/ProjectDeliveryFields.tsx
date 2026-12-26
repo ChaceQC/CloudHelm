@@ -1,6 +1,6 @@
 import { shortenId } from "../lib/format";
 import { useScopedQuery } from "../lib/useScopedQuery";
-import type { ProjectAutomationSettings, ProjectDeliveryPolicy, SourceImportListView, SourceImportView } from "../types";
+import type { ProjectAutomationSettings, ProjectDeliveryPolicy, RepositoryListView, RepositoryView } from "../types";
 import type { Hub } from "../useHub";
 import { ErrorNotice } from "./Primitives";
 import { DeploymentResourceFields } from "./DeploymentResourceFields";
@@ -12,9 +12,9 @@ const INCIDENT_ACTIONS = [
   ["repair", "创建修复任务"],
 ] as const;
 
-export function repositoryLabel(item: SourceImportView) {
+export function repositoryLabel(item: Pick<RepositoryView, "repository_id" | "repository_url" | "source">) {
   const name = item.repository_url?.replace(/\.git$/i, "").split("/").slice(-2).join("/");
-  return name || item.source.source_id;
+  return name || item.repository_id || item.source.source_id;
 }
 
 export function DeliveryDestination({ hub, settings }: { hub: Hub; settings: ProjectAutomationSettings }) {
@@ -52,13 +52,13 @@ export function ProjectDeliveryFields({ hub, settings, disabled, onChange }: {
 }) {
   const { project, objects, available_actions } = hub.snapshot!;
   const canReadSource = available_actions.includes("resource.read");
-  const sources = useScopedQuery<SourceImportListView>({
+  const repos = useScopedQuery<RepositoryListView>({
     hub,
-    route: `/api/projects/${encodeURIComponent(project.project_id)}/source-imports`,
+    route: `/api/projects/${encodeURIComponent(project.project_id)}/repositories`,
     enabled: canReadSource,
     deps: [hub.domainRevs.project],
   });
-  const source = sources.data?.items.find(item => item.state === "registered");
+  const repo = repos.data?.items[0];
   const { delivery_policy: policy, default_deployment_binding_ids: selected } = settings;
   const updatePolicy = (patch: Partial<ProjectDeliveryPolicy>) => onChange({ delivery_policy: { ...policy, ...patch } });
   const environments = new Map(objects.filter(o => o.kind === "environment").map(o => [o.object_id, o]));
@@ -76,10 +76,10 @@ export function ProjectDeliveryFields({ hub, settings, disabled, onChange }: {
       <div className="ch-field">
         <span className="ch-field-label">项目仓库</span>
         {!canReadSource ? <span className="ch-muted">查看仓库需要项目读取权限。</span>
-          : sources.error ? <ErrorNotice code={sources.error} prefix="读取项目仓库失败"
-              action={<button className="ch-btn ch-btn-sm" type="button" onClick={sources.reload}>重试</button>} />
-          : source ? <span className="ch-mono">{repositoryLabel(source)} · {source.source.target_branch}</span>
-          : <span className="ch-muted">{sources.data ? "请在「代码仓库」中接入项目仓库。" : "正在读取仓库…"}</span>}
+          : repos.error ? <ErrorNotice code={repos.error} prefix="读取项目仓库失败"
+              action={<button className="ch-btn ch-btn-sm" type="button" onClick={repos.reload}>重试</button>} />
+          : repo ? <span className="ch-mono">{repositoryLabel(repo)} · {repo.target_branch}</span>
+          : <span className="ch-muted">{repos.data ? "请在「代码仓库」中接入项目仓库。" : "正在读取仓库…"}</span>}
       </div>
       <label className="ch-field">
         <span className="ch-field-label">默认目标分支</span>
@@ -88,7 +88,7 @@ export function ProjectDeliveryFields({ hub, settings, disabled, onChange }: {
           maxLength={200}
           disabled={disabled}
           value={policy.target_branch ?? ""}
-          placeholder={source?.source.target_branch ?? "使用仓库登记的分支"}
+          placeholder={repo?.target_branch ?? "使用仓库登记的分支"}
           onChange={e => updatePolicy({ target_branch: e.target.value || null })}
         />
         <span className="ch-field-hint">可填分支名或 refs/heads/ 开头的完整引用。留空时使用仓库登记的分支。</span>

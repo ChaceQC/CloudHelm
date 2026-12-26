@@ -13,7 +13,7 @@ from time import monotonic
 from uuid import uuid4
 
 from modules.artifacts.content_store import ArtifactStore
-from modules.delivery.release_recipe import build_runtime
+from modules.releases.validation_recipe import build_runtime
 from modules.execution.docker_endpoint import socket_path
 from modules.integration.verification import verification_spec
 from modules.platform_paths import state_path

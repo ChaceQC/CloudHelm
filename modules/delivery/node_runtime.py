@@ -6,7 +6,8 @@ from types import SimpleNamespace
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.compose import bind_environment_config
 from modules.delivery.deployment_planning import plan_steps
-from modules.delivery.release_recipe import build_runtime, delivery_digest, parameter_contract_digest
+from modules.releases.validation_recipe import build_runtime, parameter_contract_digest
+from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.deployments.records import (
     EnvironmentBinding,
     EnvironmentConfigRevision,

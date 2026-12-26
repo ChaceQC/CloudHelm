@@ -382,25 +382,39 @@ fn validate(request: &HubRequest) -> Result<ValidatedPost<'_>, String> {
     if security::is_readonly_post(&request.method, &request.route) {
         return Ok(ValidatedPost::Readonly(body));
     }
-    let action = request.route.rsplit('/').next().unwrap_or_default();
-    let config = if percent_encoding::percent_decode_str(action).eq("releases".bytes()) {
-        Some("verification_configuration")
-    } else if percent_encoding::percent_decode_str(action).eq("configurations".bytes()) {
-        Some("configuration")
-    } else { None };
-    if let Some(slots) = config.and_then(|key| body.get(key)).and_then(|value| value.get("secret_refs")) {
-        let refs = slots.as_object().ok_or("secret_reference_invalid")?;
-        for value in refs.values() {
-            let (path, version) = value.as_str().and_then(|s| s.strip_prefix("secret://"))
-                .and_then(|s| s.split_once("@v")).ok_or("secret_reference_invalid")?;
-            if path.is_empty() || version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit())
-                || !path.bytes().all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
-            {
-                return Err("secret_reference_invalid".into());
+    let decoded = security::decode_route_parts(&request.route).ok_or("route_not_allowed")?;
+    let parts: Vec<_> = decoded.iter().map(String::as_str).collect();
+    if matches!(parts.as_slice(), ["", "api", "projects", _, "releases"]) {
+        let map = body.as_object().ok_or("release_request_invalid")?;
+        if map.keys().any(|k| !matches!(k.as_str(), "validation_operation_id" | "delivery_id")) {
+            return Err("release_request_invalid".into());
+        }
+        map.get("validation_operation_id")
+            .and_then(Value::as_str)
+            .filter(|s| security::is_safe_segment(s))
+            .ok_or("release_validation_operation_required")?;
+        if let Some(delivery_val) = map.get("delivery_id").filter(|v| !v.is_null()) {
+            delivery_val
+                .as_str()
+                .filter(|s| security::is_safe_segment(s))
+                .ok_or("release_request_invalid")?;
+        }
+    }
+    if matches!(parts.as_slice(), ["", "api", "projects", _, "environments", _, "configurations"]) {
+        if let Some(slots) = body.get("configuration").and_then(|value| value.get("secret_refs")) {
+            let refs = slots.as_object().ok_or("secret_reference_invalid")?;
+            for value in refs.values() {
+                let (path, version) = value.as_str().and_then(|s| s.strip_prefix("secret://"))
+                    .and_then(|s| s.split_once("@v")).ok_or("secret_reference_invalid")?;
+                if path.is_empty() || version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit())
+                    || !path.bytes().all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+                {
+                    return Err("secret_reference_invalid".into());
+                }
             }
         }
     }
-    if percent_encoding::percent_decode_str(action).eq("git-source-imports".bytes()) {
+    if matches!(parts.as_slice(), ["", "api", "projects", _, "repositories"]) {
         let source_kind = match body.get("source_kind") {
             None | Some(Value::Null) => "git_url",
             Some(Value::String(kind)) => kind.as_str(),
@@ -422,8 +436,8 @@ fn validate(request: &HubRequest) -> Result<ValidatedPost<'_>, String> {
         }
     }
     if matches!(
-        percent_encoding::percent_decode_str(action).decode_utf8().ok().as_deref(),
-        Some("git-source-fetches" | "git-source-pushes" | "git-push-config")
+        parts.as_slice(),
+        ["", "api", "projects", _, "repositories", _, "fetches" | "pushes" | "push-config"]
     ) {
         if let Some(raw_url) = body.get("repository_url").filter(|v| !v.is_null()) {
             let value = raw_url.as_str().ok_or("git_repository_url_invalid")?;
@@ -684,26 +698,45 @@ mod tests {
     }
 
     #[test]
-    fn checks_delivery_references_before_journaling() {
-        for (path, field) in [("releases", "verification_configuration"),
-                              ("environments/env/configurations", "configuration")] {
-            let mut request = HubRequest {
-                method: "POST".into(), route: format!("/api/projects/p1/{path}"),
-                body: None, idempotency_key: Some("delivery-key".into()),
-            };
-            for value in ["not-a-reference", "postgresql://invalid", "secret://path", "secret://path@v"] {
-                request.body = Some(json!({ (field): {"secret_refs":{"DATABASE_URL":value}} }));
-                assert_eq!(validate(&request).err().as_deref(), Some("secret_reference_invalid"));
-            }
-            request.body = Some(json!({ (field): {"secret_refs":{"DATABASE_URL":"secret://reference/db-app-url@v1"}} }));
-            assert!(matches!(validate(&request), Ok(ValidatedPost::Command(..))));
+    fn checks_delivery_references_and_release_payload_before_journaling() {
+        let mut cfg_req = HubRequest {
+            method: "POST".into(),
+            route: "/api/projects/p1/environments/env/configurations".into(),
+            body: None,
+            idempotency_key: Some("delivery-key".into()),
+        };
+        for value in ["not-a-reference", "postgresql://invalid", "secret://path", "secret://path@v"] {
+            cfg_req.body = Some(json!({ "configuration": {"secret_refs":{"DATABASE_URL":value}} }));
+            assert_eq!(validate(&cfg_req).err().as_deref(), Some("secret_reference_invalid"));
         }
+        cfg_req.body = Some(json!({ "configuration": {"secret_refs":{"DATABASE_URL":"secret://reference/db-app-url@v1"}} }));
+        assert!(matches!(validate(&cfg_req), Ok(ValidatedPost::Command(..))));
+
+        let mut rel_req = HubRequest {
+            method: "POST".into(),
+            route: "/api/projects/p1/releases".into(),
+            body: Some(json!({ "verification_configuration": {"secret_refs":{"DATABASE_URL":"secret://reference/db-app-url@v1"}} })),
+            idempotency_key: Some("release-key".into()),
+        };
+        assert_eq!(validate(&rel_req).err().as_deref(), Some("release_request_invalid"));
+        rel_req.body = Some(json!({}));
+        assert_eq!(validate(&rel_req).err().as_deref(), Some("release_validation_operation_required"));
+        rel_req.body = Some(json!({ "validation_operation_id": "../bad" }));
+        assert_eq!(validate(&rel_req).err().as_deref(), Some("release_validation_operation_required"));
+        rel_req.body = Some(json!({ "validation_operation_id": "val-op-1", "delivery_id": "../bad" }));
+        assert_eq!(validate(&rel_req).err().as_deref(), Some("release_request_invalid"));
+        rel_req.body = Some(json!({ "validation_operation_id": "val-op-1" }));
+        assert!(matches!(validate(&rel_req), Ok(ValidatedPost::Command(..))));
+        rel_req.body = Some(json!({ "validation_operation_id": "val-op-1", "delivery_id": "del-1" }));
+        assert!(matches!(validate(&rel_req), Ok(ValidatedPost::Command(..))));
+        rel_req.body = Some(json!({ "validation_operation_id": "val-op-1", "delivery_id": null }));
+        assert!(matches!(validate(&rel_req), Ok(ValidatedPost::Command(..))));
     }
 
     #[test]
     fn rejects_unsafe_git_imports_before_journal_preparation() {
         let mut request = HubRequest {
-            method: "POST".into(), route: "/api/projects/p1/git-source-imports".into(),
+            method: "POST".into(), route: "/api/projects/p1/repositories".into(),
             body: None, idempotency_key: Some("import-key".into()),
         };
         for invalid in [
@@ -720,7 +753,7 @@ mod tests {
             request.body = Some(json!({ "expected_project_revision": 1, "repository_url": invalid }));
             assert_eq!(validate(&request).err().as_deref(), Some("git_repository_url_invalid"));
         }
-        request.route = "/api/projects/p1/%67it-source-imports".into();
+        request.route = "/api/projects/p1/%72epositories".into();
         assert_eq!(validate(&request).err().as_deref(), Some("git_repository_url_invalid"));
         for valid in [
             "https://git.example.test/repo.git",
@@ -732,7 +765,7 @@ mod tests {
             assert!(matches!(validate(&request), Ok(ValidatedPost::Command(..))));
         }
 
-        request.route = "/api/projects/p1/git-source-imports".into();
+        request.route = "/api/projects/p1/repositories".into();
         request.body = Some(json!({
             "expected_project_revision": 1, "source_kind": "empty_repo",
             "target_branch": "refs/heads/main", "source_prefix": "",
@@ -744,15 +777,26 @@ mod tests {
         }));
         assert_eq!(validate(&request).err().as_deref(), Some("empty_repo_unexpected_remote_fields"));
 
-        request.route = "/api/projects/p1/git-source-fetches".into();
-        request.body = Some(json!({ "expected_project_revision": 1, "git_ref": "main" }));
-        assert!(matches!(validate(&request), Ok(ValidatedPost::Command(..))));
-        request.body = Some(json!({ "expected_project_revision": 1, "git_ref": "main", "repository_url": "file:///tmp/repo" }));
-        assert_eq!(validate(&request).err().as_deref(), Some("git_repository_url_invalid"));
+        for action in ["fetches", "pushes", "push-config"] {
+            request.route = format!("/api/projects/p1/repositories/repo-1/{action}");
+            request.body = Some(json!({ "expected_project_revision": 1, "git_ref": "main" }));
+            assert!(matches!(validate(&request), Ok(ValidatedPost::Command(..))));
+            request.body = Some(json!({ "expected_project_revision": 1, "repository_url": "file:///tmp/repo" }));
+            assert_eq!(validate(&request).err().as_deref(), Some("git_repository_url_invalid"));
+        }
 
-        request.route = "/api/projects/p1/source-imports".into();
-        request.body = Some(json!({ "expected_project_revision": 1, "reference_revision": "reference-input-set-r1" }));
-        assert!(matches!(validate(&request), Ok(ValidatedPost::Command(..))));
+        // 旧源码路由均已拦截。
+        for legacy in [
+            "/api/projects/p1/source-imports",
+            "/api/projects/p1/git-source-imports",
+            "/api/projects/p1/git-source-fetches",
+            "/api/projects/p1/git-source-pushes",
+            "/api/projects/p1/git-push-config",
+        ] {
+            request.route = legacy.into();
+            request.body = Some(json!({ "expected_project_revision": 1 }));
+            assert_eq!(validate(&request).err().as_deref(), Some("route_not_allowed"));
+        }
     }
 
     #[test]

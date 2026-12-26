@@ -17,6 +17,7 @@ from modules.operations.project_operation_collectors import (
     collect_check_operations,
     collect_development_operations,
     collect_github_actions_operations,
+    collect_release_validation_operations,
     collect_source_operations,
     collect_source_push_operations,
     collect_workspace_operations,
@@ -26,6 +27,7 @@ from modules.operations.project_operation_details import (
     detail_check,
     detail_development,
     detail_github_actions,
+    detail_release_validation,
     detail_source,
     detail_source_push,
     detail_workspace,
@@ -71,7 +73,7 @@ _READERS = {
     "backup": (collect_backup_operations, detail_backup),
     "restore": (collect_restore_operations, detail_restore),
     "final_check": (collect_check_operations, detail_check),
-    "release_check": (collect_check_operations, detail_check),
+    "release_check": (collect_release_validation_operations, detail_release_validation),
 }
 _ENV_KINDS = {"deployment", "restart", "backup", "restore"}
 

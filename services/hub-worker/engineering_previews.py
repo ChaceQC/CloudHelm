@@ -14,8 +14,8 @@ from sqlalchemy import and_, func, or_, select, update
 from database.uow import UnitOfWork
 from modules.artifacts.content_store import ArtifactStore
 from modules.collaboration.guards import check_ordinary_progress, read_task
-from modules.delivery.queries import build_view, read_build_intent
-from modules.delivery.release_recipe import build_runtime
+from modules.builds.queries import build_view, read_build_intent
+from modules.releases.validation_recipe import build_runtime
 from modules.execution.node_checks import verification_stopped
 from modules.execution.operation_access import authorize_operation
 from modules.execution.operation_index import read_operation

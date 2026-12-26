@@ -8,7 +8,7 @@ from modules.agent_runtime.model_config_tables import model_config_commands
 from modules.collaboration.tables import task_completion_reports, tasks
 from modules.delivery.deployment_tables import delivery_targets, environment_bindings
 from modules.delivery.emergency_store import maintenance_pending
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from modules.delivery.target_facts import latest_observation
 from modules.execution.tables import resource_pools, resource_runners
 from modules.identity.tables import project_policies, users

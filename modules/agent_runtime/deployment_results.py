@@ -6,8 +6,8 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_queries import deployment_view
 from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.deployment_tables import deployment_approvals, deployment_plans
-from modules.delivery.queries import build_view, read_build_intent
-from modules.delivery.tables import build_runs
+from modules.builds.queries import build_view, read_build_intent
+from modules.builds.tables import build_runs
 from modules.delivery.target_facts import latest_observation, read_target
 from modules.sync.tables import event_log
 from packages.contracts.agent.deployment_agent import DeploymentReadTarget
@@ -84,7 +84,7 @@ def read_selected(db, project_id, selection, query, observed_refs):
         if record.project_id != project_id or query.check_id or query.service and query.service not in roles:
             return denied
         view = build_view(db, record)
-        data = {"state": view.state, "commit": record.fixed_inputs.candidate.candidate_commit,
+        data = {"state": view.state, "commit": record.fixed_inputs.source_commit,
                 "services": [query.service] if query.service else roles,
                 "exit_code": view.execution.observation.exit_code if view.execution else None}
     else:

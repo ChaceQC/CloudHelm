@@ -23,8 +23,8 @@ from modules.collaboration.work_dependencies import assign_delivery_paths
 from modules.collaboration.writable_paths import (
     glob_covered_by, globs_overlap, is_glob_allowed, is_path_allowed, path_matches_any, read_writable_policy,
 )
-from modules.delivery.errors import BuildBoundaryError
-from modules.delivery.queries import read_build_intent
+from modules.builds.errors import BuildBoundaryError
+from modules.builds.queries import read_build_intent
 from modules.identity.authorization import authorize_current
 from modules.integration.candidates import _ref
 from modules.integration.composition import SCHEMA as COMPOSITION_SCHEMA, current_selection, latest_composition

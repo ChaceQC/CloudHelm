@@ -10,7 +10,7 @@ from time import monotonic
 from typing import get_args
 from uuid import uuid4
 
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.deployments.cancellation import RemoteStopReceipt
 from packages.contracts.deployments.permits import PermitGate, accept_grant, check_start
 from packages.contracts.deployments.records import TargetObservation

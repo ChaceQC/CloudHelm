@@ -5,11 +5,12 @@ from sqlalchemy import select
 from database.uow import UnitOfWork
 from modules.collaboration.tables import tasks
 from modules.delivery.deployment_application import delivery_context
-from modules.delivery.deployment_tables import environment_revisions, releases
+from modules.delivery.deployment_tables import environment_revisions
 from modules.delivery.remote_tables import remote_results
 from modules.integration.merge_tables import merge_queue
 from modules.operations.application import read_incident
 from modules.operations.repair_tables import incident_repairs
+from modules.releases.tables import releases
 from modules.sync.tables import event_log
 from packages.contracts.operations.repair import IncidentRepairProgress
 
@@ -49,7 +50,7 @@ def repair_progress(engine, actor, project_id, incident_id):
             .join(releases, release.release_id == result.value_json["state"]["release_id"].astext)
             .where(revision.binding_id == incident.binding_id, result.step_id == "health_verify",
                    result.value_json["status"].astext == "succeeded", release.project_id == project_id,
-                   release.value_json["task_id"].astext == current.task_id,
+                   release.task_id == current.task_id,
                    release.value_json["source_commit"].astext == link["integrated_commit"])
             .order_by(revision.environment_revision.desc()).limit(1)).first()
         if deployed:

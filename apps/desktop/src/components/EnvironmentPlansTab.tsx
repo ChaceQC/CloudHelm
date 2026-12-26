@@ -20,11 +20,15 @@ function describeRelease(
   const rel = releaseMap.get(releaseId);
   const seq = rel?.sequence_number != null ? `#${rel.sequence_number}` : "";
   const taskId = typeof rel?.value.task_id === "string" ? rel.value.task_id : "";
+  const shortCommit = typeof rel?.value.source_commit === "string" ? rel.value.source_commit.slice(0, 8) : "";
+  const srcRev = rel?.source_revision_id ?? (typeof rel?.value.source_revision_id === "string" ? rel.value.source_revision_id : "");
+  const fallback = !taskId
+    ? (shortCommit ? `源码提交 ${shortCommit}` : srcRev ? `源码 ${shortenId(srcRev, 10)}` : shortenId(releaseId, 12, 6))
+    : shortenId(releaseId, 12, 6);
   const title = rel?.task_title
     || fallbackTitle
     || (taskId ? taskTitleMap.get(taskId) : undefined)
-    || shortenId(releaseId, 12, 6);
-  const shortCommit = typeof rel?.value.source_commit === "string" ? rel.value.source_commit.slice(0, 8) : "";
+    || fallback;
   return {
     heading: seq ? `${seq} ${title}` : title,
     shortCommit,

@@ -6,9 +6,9 @@ from sqlalchemy.engine import Connection
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.records import read_registered_reference, reference_key
 from modules.collaboration.tables import task_inputs, work_items
-from modules.delivery.commands import _candidate
 from modules.integration.merge_builds import candidate_source_input_is_current, read_registered_candidate_source
 from modules.workspaces.operations import read_workspace_operation
+from modules.workspaces.queries import read_task_candidate_snapshot
 from modules.workspaces.receipts import read_workspace_registration
 from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.common.references import EngineeringRef
@@ -21,7 +21,9 @@ def read_developer_candidate(
     """调用方已锁定任务，并负责核对当前分工、提交的候选编号和操作权限。"""
     if not candidate_id.startswith("candidate-"):
         raise TaskBoundaryError("developer_candidate_not_current")
-    snapshot = _candidate(connection, task, candidate_id)
+    snapshot = read_task_candidate_snapshot(connection, task, candidate_id)
+    if snapshot.candidate_kind != "workspace_candidate":
+        raise TaskBoundaryError("developer_candidate_not_current")
     intent, _ = read_workspace_operation(connection, snapshot.freeze_operation_id)
     inputs = intent.result.input_set_ref
     if intent.result.kind != "candidate" or intent.result.control_revision != task["control_revision"]:

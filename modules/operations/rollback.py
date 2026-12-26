@@ -9,6 +9,7 @@ from sqlalchemy import func, or_, select
 
 from database.commands import lock_and_get, save_result
 from database.uow import UnitOfWork
+from modules.artifacts.locations import resolve_artifact_delivery_routes
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.compose import ComposeParseError, bind_environment_config
 from modules.delivery.deployment_application import DELIVERY_EVENT_SCHEMA, delivery_context
@@ -22,9 +23,11 @@ from modules.delivery.deployment_planning import (
 )
 from modules.delivery.deployment_prepare import (
     _ensure_config_revision,
+    _resolve_manifest_for_config,
+    adopted_binding_config,
     analyze_config_compatibility,
     deployment_resources,
-    latest_binding_config,
+    live_binding_config,
 )
 from modules.delivery.deployment_store import lock_binding, read_object, write_object
 from modules.delivery.deployment_tables import environment_revisions
@@ -33,11 +36,12 @@ from modules.delivery.environment_secrets import (
     binding_config_files,
     validate_binding_references,
 )
-from modules.delivery.release_recipe import delivery_digest, parameter_contract_digest
+from modules.releases.validation_recipe import delivery_digest, parameter_contract_digest
 from modules.delivery.remote_store import step_results
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
 from modules.operations.backup_tables import environment_backups
 from modules.operations.restart_tables import restart_unconfirmed
+from modules.releases.validity import require_release_valid
 from modules.sync.events import append_event
 from packages.contracts.deployments.records import DeploymentPlan
 from packages.contracts.deployments.requests import (
@@ -162,7 +166,9 @@ def _detect_migration_risk(
     return True, target_db_rev, summary
 
 
-def _resolve_rollback_config(context, row, binding_id: str, target_release, preferred_config, latest_cfg) -> str:
+def _resolve_rollback_config(
+    context, row, binding_id: str, target_release, preferred_config, adopted_cfg, live_cfg, live_manifest,
+) -> str:
     db = context.uow.connection
     contract_digest = parameter_contract_digest(target_release.runtime)
     if (
@@ -177,15 +183,30 @@ def _resolve_rollback_config(context, row, binding_id: str, target_release, pref
         return preferred_config.configuration.config_revision_id
     hub_secrets = active_binding_secrets(db, context.project_id, binding_id)
     hub_config_files = binding_config_files(db, context.project_id, binding_id)
+    base_cfg = preferred_config or adopted_cfg
+    base_manifest = _resolve_manifest_for_config(
+        db,
+        context.project_id,
+        base_cfg,
+        target_manifest=target_release,
+        live_release_id=row["release_id"],
+        live_config_id=row["config_revision_id"],
+    )
     analysis = analyze_config_compatibility(
-        target_release, preferred_config or latest_cfg, hub_secrets, hub_config_files,
+        target_release,
+        base_cfg,
+        hub_secrets,
+        hub_config_files,
+        live_config=live_cfg,
+        adopted_manifest=base_manifest,
+        live_manifest=live_manifest,
     )
     if not analysis.compatible:
         raise TaskBoundaryError("deployment_configuration_mismatch", status_code=422)
-    resources = deployment_resources(db, context.project_id, preferred_config or latest_cfg)
+    resources = deployment_resources(db, context.project_id, base_cfg or live_cfg)
     if resources is None:
         raise TaskBoundaryError("deployment_configuration_required")
-    return _ensure_config_revision(context, row, binding_id, target_release, latest_cfg, analysis, resources)
+    return _ensure_config_revision(context, row, binding_id, target_release, adopted_cfg, analysis, resources)
 
 
 def _create_acknowledged_rollback_plan(
@@ -202,6 +223,7 @@ def _create_acknowledged_rollback_plan(
     """在用户确认数据库迁移风险后，跳过前向 database_migrate 步骤并保持当前数据库版本，生成标准部署计划。"""
     db = context.uow.connection
     manifest = target_release_obj.value
+    require_release_valid(db, context.project_id, manifest.release_id)
     config = read_object(db, context.project_id, "configuration", config_revision_id).value
     if config.revision != row["config_revision"]:
         raise TaskBoundaryError("replan_required")
@@ -238,7 +260,32 @@ def _create_acknowledged_rollback_plan(
     if any(step.kind not in target.supported_steps for step in steps):
         raise TaskBoundaryError("deployment_step_unsupported")
 
-    identity = delivery_digest({
+    artifact_routes = ()
+    if "artifact_prepare" in inputs and manifest.artifacts:
+        resolution = resolve_artifact_delivery_routes(
+            db,
+            context.project_id,
+            manifest.artifacts,
+            installation_id=binding.installation_id,
+            target_platform=target.platform,
+        )
+        if not resolution.ok:
+            missing_ids = tuple(f"{item.role}:{item.archive_digest}" for item in resolution.missing)
+            reasons = {item.reason for item in resolution.missing}
+            if "artifact_platform_mismatch" in reasons:
+                raise TaskBoundaryError("deployment_platform_mismatch", status_code=422, object_ids=missing_ids)
+            if "artifact_not_registered" in reasons:
+                raise TaskBoundaryError("artifact_not_registered", object_ids=missing_ids)
+            if "artifact_content_mismatch" in reasons:
+                raise TaskBoundaryError("artifact_content_mismatch", object_ids=missing_ids)
+            if "artifact_location_corrupted" in reasons:
+                raise TaskBoundaryError("artifact_location_corrupted", object_ids=missing_ids)
+            if "artifact_location_disabled" in reasons:
+                raise TaskBoundaryError("artifact_location_disabled", object_ids=missing_ids)
+            raise TaskBoundaryError("artifact_location_unavailable", object_ids=missing_ids)
+        artifact_routes = resolution.routes
+
+    identity_body = {
         "project": context.project_id,
         "binding": binding.binding_id,
         "rollback": True,
@@ -252,7 +299,10 @@ def _create_acknowledged_rollback_plan(
         "executor": target.model_dump(mode="json"),
         "policy": context.authorization.envelope.policy_revision,
         "authorization": context.authorization.envelope.permission_revision,
-    })
+    }
+    if artifact_routes:
+        identity_body["artifact_routes"] = [route.model_dump(mode="json") for route in artifact_routes]
+    identity = delivery_digest(identity_body)
     plan = DeploymentPlan(
         plan_id="plan-" + identity[7:],
         project_id=context.project_id,
@@ -265,6 +315,7 @@ def _create_acknowledged_rollback_plan(
         platform=target.platform,
         docker_identity_kind=target.docker_identity_kind,
         registry_sources=(),
+        artifact_routes=artifact_routes,
         allow_database_restart=False,
         expected_state=state,
         expected_state_digest=delivery_digest(state),
@@ -352,6 +403,7 @@ def create_rollback_plan(
                     )
 
                 target_release_obj = read_object(db, project_id, "release", target_release_id)
+                require_release_valid(db, project_id, target_release_id)
                 target_release = target_release_obj.value
                 preferred_config = None
                 if request.config_revision_id is not None:
@@ -382,9 +434,10 @@ def create_rollback_plan(
                     )
                     status = 200
                 else:
-                    latest_cfg = latest_binding_config(db, project_id, binding_id, row["config_revision_id"])
+                    adopted_cfg = adopted_binding_config(db, project_id, binding_id, int(row["config_revision"]))
+                    live_cfg = live_binding_config(db, project_id, row["config_revision_id"])
                     effective_config_id = _resolve_rollback_config(
-                        context, row, binding_id, target_release, preferred_config, latest_cfg,
+                        context, row, binding_id, target_release, preferred_config, adopted_cfg, live_cfg, current_release,
                     )
                     row, binding = lock_binding(db, project_id, binding_id)
                     start_before = request.start_before or (now + timedelta(hours=4)).astimezone(UTC)

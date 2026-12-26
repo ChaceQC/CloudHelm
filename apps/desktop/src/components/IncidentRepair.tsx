@@ -312,12 +312,18 @@ function SourceSummary({ source, nav }: { source: RepairSourceView; nav: AppNavi
         { label: "配置", value: <IdChip value={source.config_revision_id} onClick={() => nav.openObject(source.config_revision_id)} /> },
         { label: "数据库修订", value: source.database_revision ?? "无数据库" },
         { label: "来源仓库", value: <IdChip value={source.repository_id} /> },
+        ...(source.source_revision_id ? [{ label: "源码版本", value: <IdChip value={source.source_revision_id} /> }] : []),
         { label: "源码提交", value: <IdChip value={source.source_commit} /> },
-        { label: "原任务", value: <IdChip value={source.original_task_id} onClick={() => nav.openTask(source.original_task_id)} /> },
+        {
+          label: "原任务",
+          value: source.original_task_id
+            ? <IdChip value={source.original_task_id} onClick={() => nav.openTask(source.original_task_id!)} />
+            : <span className="ch-muted">无（直接源码发布）</span>,
+        },
         {
           label: "来源构建",
           value: <IdChip value={source.build_operation_id} onClick={() => nav.openOperation({
-            kind: "build", operationId: source.build_operation_id, ownerId: source.original_task_id, autoQuery: true,
+            kind: "build", operationId: source.build_operation_id, ownerId: source.original_task_id ?? undefined, autoQuery: true,
           })} />,
         },
       ]} />

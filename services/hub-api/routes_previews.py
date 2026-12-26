@@ -15,7 +15,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import task_resource
 from modules.collaboration.records import read_registered_reference
-from modules.delivery.queries import read_build_intent
+from modules.builds.queries import read_build_intent
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
 from modules.identity.policy import OWNER_ACTIONS, ROLE_ACTIONS

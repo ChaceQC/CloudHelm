@@ -54,11 +54,13 @@ def _runtime_role(fixture: DatabaseFixture, role: str) -> dict[str, object]:
             "UPDATE cloudhelm.runtime_baseline SET mode = mode WHERE false",
             "UPDATE cloudhelm.task_reference_records SET record_digest = record_digest WHERE false",
             "UPDATE cloudhelm.task_fact_sources SET source_digest = source_digest WHERE false",
+            "UPDATE cloudhelm.source_revisions SET commit_sha = commit_sha WHERE false",
+            "DELETE FROM cloudhelm.source_revisions WHERE false",
             "SET ROLE cloudhelm_migrator",
         ]
         if role == "api":
             forbidden.append("SELECT ciphertext FROM cloudhelm.environment_secret_payloads LIMIT 1")
-            forbidden.append("SELECT ciphertext FROM cloudhelm.project_git_credential_payloads LIMIT 1")
+            forbidden.append("SELECT ciphertext FROM cloudhelm.git_credential_payloads LIMIT 1")
             forbidden.append("SELECT ciphertext FROM cloudhelm.registry_credential_payloads LIMIT 1")
             forbidden.append("SELECT ciphertext FROM cloudhelm.notification_channel_secret_payloads LIMIT 1")
         for statement in forbidden:
@@ -66,7 +68,7 @@ def _runtime_role(fixture: DatabaseFixture, role: str) -> dict[str, object]:
         if role == "worker":
             with UnitOfWork(pools.normal) as uow:
                 uow.connection.exec_driver_sql("SELECT secret_version_id, ciphertext FROM cloudhelm.environment_secret_payloads LIMIT 1").all()
-                uow.connection.exec_driver_sql("SELECT credential_id, ciphertext FROM cloudhelm.project_git_credential_payloads LIMIT 1").all()
+                uow.connection.exec_driver_sql("SELECT credential_id, ciphertext FROM cloudhelm.git_credential_payloads LIMIT 1").all()
                 uow.connection.exec_driver_sql("SELECT credential_id, ciphertext FROM cloudhelm.registry_credential_payloads LIMIT 1").all()
                 uow.connection.exec_driver_sql("SELECT channel_id, ciphertext FROM cloudhelm.notification_channel_secret_payloads LIMIT 1").all()
         client = DBOSClient(

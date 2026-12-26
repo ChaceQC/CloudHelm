@@ -13,10 +13,8 @@ from packages.contracts.releases.registry import RegistryImageSource
 
 
 class CreateReleaseRequest(Contract):
-    build_operation_id: Identifier
-    variant_digest: Digest
-    verification_refs: tuple[EngineeringRef, ...] = Field(min_length=1, max_length=32)
-    verification_configuration: ComposeEnvironmentConfig
+    validation_operation_id: Identifier
+    delivery_id: Identifier | None = None
 
 
 class CreateEnvironmentRequest(Contract):
@@ -30,6 +28,8 @@ class CreateEnvironmentConfigRequest(Contract):
     expected_config_revision: Revision
     configuration: ComposeEnvironmentConfig
     resources: ResourceVector
+    delivery_id: Identifier | None = None
+    clear_config_files: tuple[Identifier, ...] = Field(default=(), max_length=64)
 
 
 class CreateDeploymentPlanRequest(Contract):
@@ -82,12 +82,20 @@ class CreateDeploymentReworkRequest(Contract):
     collaboration_mode: CollaborationMode = "single"
 
 
+DeploymentFailureCategory = Literal["environment_config", "node_or_capacity", "repository_code"]
+
+
 class DeploymentReworkResult(Contract):
     command_id: Identifier
     plan_id: Identifier
     binding_id: Identifier
     release_id: Identifier
-    task_id: Identifier
+    category: DeploymentFailureCategory = "repository_code"
+    task_id: Identifier | None = None
+    todo_id: Identifier | None = None
+    approval_operation_id: Identifier | None = None
+    failed_step: Identifier | None = None
+    recommended_action: str = Field(default="", max_length=256)
     already_exists: bool = False
     trigger: Literal["manual", "auto"]
     reason_codes: tuple[Identifier, ...] = ()

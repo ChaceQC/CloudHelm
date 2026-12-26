@@ -9,13 +9,14 @@ IMMUTABLE_TABLES = (
     "commands", "event_log", "workflow_bindings", "audit_records", "task_declarations",
     "task_inputs", "task_completion_reports", "task_reference_records", "task_evidence_links",
     "task_operation_links", "task_operation_observations",
-    "build_runs", "project_deliveries", "engineering_operations",
+    "source_revisions",
+    "build_runs", "artifact_contents", "project_deliveries", "engineering_operations",
     "releases", "environment_configs", "deployment_plans", "deployment_approvals", "environment_revisions",
 )
 TASK_MUTABLE_TABLES = ("tasks", "work_items", "task_wait_conditions", "task_run_links")
 WORKSPACE_INSERTS = {
-    "api": ("project_git_sources", "project_source_imports", "workspaces"),
-    "worker": ("project_git_sources", "workspaces", "workspace_candidates"),
+    "api": ("repositories", "repository_operations", "workspaces"),
+    "worker": ("repositories", "workspaces", "workspace_candidates"),
 }
 WORKSPACE_RECEIPT_COLUMNS = (
     "workspace_revision", "write_generation", "binding_json", "binding_digest",
@@ -75,6 +76,28 @@ def apply_runtime_permissions(connection: Connection) -> None:
         )
         connection.exec_driver_sql(
             f"GRANT UPDATE (status, finished_at, value_json) ON cloudhelm.incident_restarts TO {name}"
+        )
+        connection.exec_driver_sql(
+            "GRANT INSERT, UPDATE (runner_id, physical_host_id, status, last_verified_at, last_error_code, metadata_json, updated_at) "
+            f"ON cloudhelm.artifact_locations TO {name}"
+        )
+        connection.exec_driver_sql(
+            f"GRANT INSERT, UPDATE (status, revoked_at, revoked_reason, result_json) ON cloudhelm.source_acceptances TO {name}"
+        )
+        connection.exec_driver_sql(
+            "GRANT INSERT, UPDATE (state, stage, reservation_id, acceptance_ref_json, human_test_ref_json, "
+            "artifacts_digest, verification_config_digest, value_json, digest, revoked_at, revoked_reason, "
+            f"updated_at, finished_at) ON cloudhelm.release_validations TO {name}"
+        )
+        connection.exec_driver_sql(
+            f"GRANT UPDATE (revoked_at, revoked_reason, revoked_by_command_id) ON cloudhelm.releases TO {name}"
+        )
+        connection.exec_driver_sql(
+            f"GRANT UPDATE (release_id) ON cloudhelm.project_deliveries TO {name}"
+        )
+        connection.exec_driver_sql(
+            "GRANT INSERT, UPDATE (state, config_revision_id, resolved_config_revision_id, missing_json, "
+            f"source_command_id, updated_at, resolved_at) ON cloudhelm.delivery_config_todos TO {name}"
         )
         if role == "api":
             # PostgreSQL 只需一列 UPDATE 权限即可在采纳时锁定分析记录。
@@ -175,11 +198,12 @@ def apply_runtime_permissions(connection: Connection) -> None:
                 f"GRANT UPDATE (state, reason_code, attempts, finished_at) ON cloudhelm.autopilot_jobs TO {name}"
             )
             connection.exec_driver_sql(
-                f"GRANT UPDATE (registered_at, failure_code, failed_at) ON cloudhelm.project_source_imports TO {name}"
+                f"GRANT UPDATE (registered_at, source_revision_id, failure_code, failed_at) ON cloudhelm.repository_operations TO {name}"
             )
             connection.exec_driver_sql(
-                "GRANT UPDATE (source_json, source_digest, repository_url, credential_id, latest_commit, updated_at) "
-                f"ON cloudhelm.project_git_sources TO {name}"
+                "GRANT UPDATE (source_revision, target_branch, subdirectory, latest_source_revision_id, "
+                "latest_commit, source_json, source_digest, repository_url, credential_id, updated_at) "
+                f"ON cloudhelm.repositories TO {name}"
             )
             for table in ("agent_sessions", "agent_runs", "agent_operation_waits"):
                 connection.exec_driver_sql(f"GRANT INSERT, UPDATE ON cloudhelm.{table} TO {name}")
@@ -241,10 +265,10 @@ def apply_runtime_permissions(connection: Connection) -> None:
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.environment_secret_payloads TO {name}")
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.environment_config_files TO {name}")
             connection.exec_driver_sql(
-                f"GRANT INSERT, UPDATE (status, revoked_at) ON cloudhelm.project_git_credentials TO {name}"
+                f"GRANT INSERT, UPDATE (status, revoked_at) ON cloudhelm.git_credentials TO {name}"
             )
-            connection.exec_driver_sql(f"REVOKE SELECT ON cloudhelm.project_git_credential_payloads FROM {name}")
-            connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.project_git_credential_payloads TO {name}")
+            connection.exec_driver_sql(f"REVOKE SELECT ON cloudhelm.git_credential_payloads FROM {name}")
+            connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.git_credential_payloads TO {name}")
             connection.exec_driver_sql(
                 f"GRANT INSERT, UPDATE (status, revoked_at) ON cloudhelm.registry_credentials TO {name}"
             )

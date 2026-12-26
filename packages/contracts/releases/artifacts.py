@@ -1,4 +1,4 @@
-"""Content receipts for one OCI image; no BuildRun or runtime-success claims."""
+"""单个 OCI 镜像的内容记录、存放位置和部署读取路径契约。"""
 
 from __future__ import annotations
 
@@ -8,9 +8,9 @@ from typing import Annotated, Literal
 import rfc8785
 from pydantic import Field, model_validator
 
-from packages.contracts.common.primitives import Contract, Digest
-from packages.contracts.common.references import EngineeringRef
-from packages.contracts.releases.build_requests import BuildPlatform
+from packages.contracts.common.primitives import Contract, Digest, Identifier
+from packages.contracts.common.references import EngineeringRef, UtcTimestamp
+from packages.contracts.releases.build_requests import BuildArtifactRole, BuildPlatform
 
 OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 OCI_CONFIG = "application/vnd.oci.image.config.v1+json"
@@ -91,3 +91,107 @@ def artifact_content_ref(content: ArtifactContent) -> EngineeringRef:
         kind="artifact", object_id=content.storage_id, revision=content.schema_revision,
         authority="artifacts", digest=digest, digest_algorithm="sha256",
     )
+
+
+ArtifactStoreKind = Literal["hub", "node_archive_store"]
+ArtifactLocationStatus = Literal["verified", "corrupted", "disabled"]
+ArtifactDeliveryMode = Literal["node_local", "hub_pull"]
+ArtifactSourceKind = Literal["build", "registry_download"]
+
+
+class ArtifactLocationRecord(Contract):
+    """某份制品内容在 Hub 或节点归档库中的一条副本位置记录。"""
+
+    location_id: Identifier
+    project_id: Identifier
+    archive_digest: Digest
+    storage_id: ArtifactStorageId
+    store_kind: ArtifactStoreKind
+    archive_store_id: Identifier | None = None
+    runner_id: Identifier | None = None
+    physical_host_id: Identifier | None = None
+    status: ArtifactLocationStatus
+    last_verified_at: UtcTimestamp
+    last_error_code: str | None = Field(default=None, min_length=1, max_length=160)
+
+    @model_validator(mode="after")
+    def check_location_binding(self):
+        if self.storage_id != "oci-" + self.archive_digest.removeprefix("sha256:"):
+            raise ValueError("artifact_storage_identity_mismatch")
+        if self.store_kind == "hub":
+            if self.archive_store_id is not None or self.runner_id is not None:
+                raise ValueError("artifact_location_scope_invalid")
+        elif self.archive_store_id is None:
+            raise ValueError("artifact_location_scope_invalid")
+        return self
+
+
+class ArtifactDeliveryRoute(Contract):
+    """部署计划中为单个服务选定的制品读取路径。"""
+
+    role: BuildArtifactRole
+    storage_id: ArtifactStorageId
+    archive_digest: Digest
+    platform: BuildPlatform = "linux/amd64"
+    location_id: Identifier
+    mode: ArtifactDeliveryMode
+    archive_store_id: Identifier | None = None
+    runner_id: Identifier | None = None
+
+    @model_validator(mode="after")
+    def check_route_binding(self):
+        if self.storage_id != "oci-" + self.archive_digest.removeprefix("sha256:"):
+            raise ValueError("artifact_storage_identity_mismatch")
+        if self.mode == "node_local":
+            if self.archive_store_id is None:
+                raise ValueError("artifact_route_scope_invalid")
+        elif self.archive_store_id is not None or self.runner_id is not None:
+            raise ValueError("artifact_route_scope_invalid")
+        return self
+
+
+class MissingArtifactLocation(Contract):
+    """无法为目标安装找到可用副本时记录缺失服务与制品摘要。"""
+
+    role: BuildArtifactRole
+    archive_digest: Digest
+    storage_id: ArtifactStorageId
+    reason: Identifier
+
+    @model_validator(mode="after")
+    def check_missing_identity(self):
+        if self.storage_id != "oci-" + self.archive_digest.removeprefix("sha256:"):
+            raise ValueError("artifact_storage_identity_mismatch")
+        return self
+
+
+class ArtifactDeliveryResolution(Contract):
+    """一次部署规划对全部服务解析出的制品读取路径及缺失项。"""
+
+    routes: tuple[ArtifactDeliveryRoute, ...] = Field(default=(), max_length=16)
+    missing: tuple[MissingArtifactLocation, ...] = Field(default=(), max_length=16)
+
+    @model_validator(mode="after")
+    def check_unique_roles(self):
+        route_roles = [item.role for item in self.routes]
+        missing_roles = [item.role for item in self.missing]
+        if (
+            len(set(route_roles)) != len(route_roles)
+            or len(set(missing_roles)) != len(missing_roles)
+            or set(route_roles) & set(missing_roles)
+        ):
+            raise ValueError("artifact_resolution_roles_conflict")
+        return self
+
+    @property
+    def ok(self) -> bool:
+        return not self.missing
+
+    def routes_by_role(self) -> dict[str, ArtifactDeliveryRoute]:
+        return {item.role: item for item in self.routes}
+
+    def missing_by_role(self) -> dict[str, MissingArtifactLocation]:
+        return {item.role: item for item in self.missing}
+
+    def route_for(self, role: str) -> ArtifactDeliveryRoute | None:
+        return self.routes_by_role().get(role)

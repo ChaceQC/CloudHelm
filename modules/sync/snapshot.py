@@ -13,12 +13,13 @@ from modules.collaboration.tables import task_declarations, tasks
 from modules.delivery.deployment_application import project_deployment_status
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import (
-    deployment_approvals, deployment_plans, environment_bindings, environment_configs, environment_revisions, releases,
+    deployment_approvals, deployment_plans, environment_bindings, environment_configs, environment_revisions,
 )
 from modules.identity.authorization import authorize_current
 from modules.identity.policy import OWNER_ACTIONS, validate_role_actions
 from modules.identity.tables import role_bindings
 from modules.projects.tables import project_deliveries
+from modules.releases.tables import releases
 from packages.contracts.queries.sync import SyncObject, SyncSnapshot
 
 
@@ -58,7 +59,7 @@ def _load_release_task_titles(connection, project_id, release_rows, plan_rows):
     }
     if missing_release_ids:
         extra_rows = connection.execute(
-            select(releases.c.release_id, releases.c.value_json["task_id"].astext.label("task_id"))
+            select(releases.c.release_id, releases.c.task_id)
             .where(
                 releases.c.project_id == project_id,
                 releases.c.release_id.in_(missing_release_ids),

@@ -10,7 +10,7 @@ from time import sleep
 from types import SimpleNamespace
 
 from modules.artifacts.content_store import ArtifactStore
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from modules.integration.reference_acceptance import collect_candidate_phase
 from modules.integration.verification import verification_phases, verification_spec
 from modules.workspaces.safe_paths import PrivateRoot, exists_at, read_regular

@@ -1,6 +1,6 @@
 export type Tone = "neutral" | "info" | "success" | "warn" | "danger";
 
-export type StatusDomain = "common" | "task" | "run" | "operation" | "deployment" | "review" | "incident";
+export type StatusDomain = "common" | "task" | "run" | "operation" | "deployment" | "review" | "incident" | "config";
 
 export interface StatusInfo {
   label: string;
@@ -115,6 +115,22 @@ export const STATUS_META: Record<string, StatusInfo> = {
   investigating: { label: "排查中", tone: "warn" },
   observing: { label: "观察中", tone: "info" },
   configured: { label: "已配置", tone: "success" },
+
+  // 发布验证、配置预览与自动交付
+  cleanup: { label: "清理资源中", tone: "info" },
+  finished: { label: "已结束", tone: "success" },
+  reused: { label: "沿用已有配置", tone: "success" },
+  defaulted: { label: "使用默认值", tone: "info" },
+  invalid: { label: "校验不通过", tone: "danger" },
+  confirmation_required: { label: "需确认授权", tone: "warn" },
+  unmounted: { label: "不挂载", tone: "neutral" },
+  waiting_user: { label: "等待人工处理", tone: "warn" },
+  waiting_external: { label: "等待外部执行", tone: "info" },
+  source_revision: { label: "已有源码提交", tone: "info" },
+  task_merge: { label: "开发任务合入", tone: "info" },
+  environment_config: { label: "环境配置问题", tone: "warn" },
+  node_or_capacity: { label: "节点或容量问题", tone: "warn" },
+  repository_code: { label: "仓库代码问题", tone: "danger" },
 };
 
 export const PROBE_SOURCE_LABELS: Record<string, string> = {
@@ -201,6 +217,14 @@ export const DOMAIN_STATUS_META: Partial<Record<StatusDomain, Record<string, Sta
   operation: {
     succeeded: { label: "已完成", tone: "success" },
   },
+  config: {
+    missing: { label: "缺失", tone: "warn" },
+    reused: { label: "沿用已有配置", tone: "success" },
+    defaulted: { label: "使用默认值", tone: "info" },
+    invalid: { label: "校验不通过", tone: "danger" },
+    confirmation_required: { label: "需确认授权", tone: "warn" },
+    unmounted: { label: "不挂载", tone: "neutral" },
+  },
 };
 
 export function statusInfo(value: string, domain: StatusDomain = "common"): StatusInfo {
@@ -212,7 +236,14 @@ export const AGGREGATE_LABELS: Record<string, string> = {
   agent_run: "Agent 运行",
   integration: "合并队列",
   github_actions: "GitHub Actions",
+  repository: "代码仓库",
+  source_revision: "源码版本",
+  build: "镜像构建",
+  source_acceptance: "源码验收",
+  release_validation: "发布验证",
+  release: "发布版本",
   delivery: "交付对象",
+  delivery_config: "环境运行配置",
   deployment: "部署执行",
   deployment_analysis: "部署分析",
   maintenance: "目标机维护",
@@ -1378,6 +1409,16 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   },
   service_logs_unavailable: { title: "暂时无法读取该服务实时日志，请检查目标节点连接状态" },
   service_not_found: { title: "该环境下没有找到对应服务" },
+  release_validation_operation_required: { title: "创建发布版本必须指定已通过的发布验证操作 ID" },
+  release_request_invalid: { title: "创建发布版本请求字段不符合要求", hint: "仅需传入 validation_operation_id 和可选 delivery_id。" },
+  release_revoked: { title: "该发布版本已撤销，不能用于部署" },
+  release_invalid: { title: "该发布版本已失效，不能用于部署", hint: "请核对关联的验收、验证或制品是否已撤销。" },
+  validation_revoked: { title: "该发布验证记录已撤销，请重新发起发布验证" },
+  source_revision_not_found: { title: "未找到指定的只读源码版本", hint: "请刷新仓库和源码版本列表后重新选择。" },
+  repository_not_found: { title: "未找到指定的代码仓库", hint: "请先登记项目仓库或刷新仓库列表。" },
+  build_arg_sensitive_value: { title: "编译参数不能包含密钥或敏感值", hint: "运行密钥请改为在部署环境的运行配置中单独绑定。" },
+  build_source_revision_required: { title: "直接源码构建需要指定已登记的源码版本" },
+  config_confirmation_required: { title: "有服务新增读取了现有密钥或配置文件，需先确认授权后再部署" },
 };
 
 export function explainCode(raw: string): CodeExplanation {

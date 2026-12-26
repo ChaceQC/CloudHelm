@@ -1,7 +1,8 @@
 """Delivery-owned immutable objects, target facts and a single binding control head."""
 
 from sqlalchemy import (
-    BigInteger, CheckConstraint, Column, DateTime, ForeignKey, ForeignKeyConstraint, String, Table, UniqueConstraint, func,
+    BigInteger, CheckConstraint, Column, DateTime, ForeignKey, ForeignKeyConstraint, Index, String, Table,
+    UniqueConstraint, func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -24,7 +25,6 @@ def _immutable(name, key):
     )
 
 
-releases = _immutable("releases", "release_id")
 environment_configs = _immutable("environment_configs", "config_revision_id")
 deployment_plans = _immutable("deployment_plans", "plan_id")
 deployment_approvals = _immutable("deployment_approvals", "plan_id")
@@ -104,4 +104,31 @@ environment_revisions = Table("environment_revisions", metadata,
     Column("plan_id", String(160), ForeignKey("cloudhelm.deployment_plans.plan_id"), nullable=False),
     Column("operation_id", String(160), nullable=False, unique=True),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
+delivery_config_todos = Table("delivery_config_todos", metadata,
+    Column("todo_id", String(160), primary_key=True),
+    Column("project_id", String(160), ForeignKey("cloudhelm.projects.project_id"), nullable=False),
+    Column("delivery_id", String(160), ForeignKey("cloudhelm.project_deliveries.delivery_id")),
+    Column("binding_id", String(160), ForeignKey("cloudhelm.environment_bindings.binding_id"), nullable=False),
+    Column("release_id", String(160), ForeignKey("cloudhelm.releases.release_id"), nullable=False),
+    Column("state", String(16), nullable=False, server_default="open"),
+    Column("config_revision_id", String(160), ForeignKey("cloudhelm.environment_configs.config_revision_id")),
+    Column("resolved_config_revision_id", String(160), ForeignKey("cloudhelm.environment_configs.config_revision_id")),
+    Column("missing_json", JSONB, nullable=False),
+    Column("source_command_id", String(160)),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("resolved_at", DateTime(timezone=True)),
+    CheckConstraint("state IN ('open', 'resolved', 'cancelled', 'superseded')", name="delivery_config_todo_state"),
+    CheckConstraint(
+        "jsonb_typeof(missing_json) = 'object' AND octet_length(missing_json::text) <= 131072",
+        name="delivery_config_todo_bounded",
+    ),
+)
+Index(
+    "ix_delivery_config_todos_open",
+    delivery_config_todos.c.project_id,
+    delivery_config_todos.c.state,
+    delivery_config_todos.c.binding_id,
 )

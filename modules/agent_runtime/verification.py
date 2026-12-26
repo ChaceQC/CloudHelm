@@ -13,7 +13,7 @@ from database.uow import UnitOfWork
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.records import read_registered_reference, reference_key
-from modules.delivery.queries import read_build_intent
+from modules.builds.queries import read_build_intent
 from modules.identity.actors import actor_for_command
 from modules.identity.errors import IdentityError
 from modules.integration.candidate_read import read_current_candidate_spec

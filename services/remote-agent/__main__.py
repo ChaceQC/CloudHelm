@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from modules.delivery.permit_clock import ExecutorClock
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from modules.platform_paths import observed_host_id
 from packages.contracts.deployments.records import TargetRegistration
 from .backend import Backend

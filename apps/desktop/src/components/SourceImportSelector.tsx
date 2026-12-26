@@ -10,9 +10,12 @@ import type {
   GitCredentialListView,
   GitCredentialView,
   GitPushConfigView,
-  SourceImportListView,
+  RepositoryListView,
+  RepositoryView,
   SourceImportView,
   SourcePushListView,
+  SourceRevisionListView,
+  SourceRevisionView,
 } from "../types";
 import type { Hub } from "../useHub";
 
@@ -24,10 +27,16 @@ function shortBranch(ref?: string): string {
   return ref ? ref.replace(/^refs\/heads\//, "") : "main";
 }
 
-function kindLabel(kind: string): string {
+function originLabel(kind: string): string {
   if (kind === "empty_repo") return "空白仓库";
   if (kind === "git_fetch") return "拉取更新";
+  if (kind === "merge") return "合入生成";
   return "Git 导入";
+}
+
+function repoName(repo: RepositoryView): string {
+  const short = repo.repository_url?.replace(/\.git$/i, "").split("/").slice(-2).join("/");
+  return short || repo.repository_id;
 }
 
 function CredentialPicker({
@@ -251,10 +260,10 @@ export function SourceImportSelector({
   projectId: string;
   projectRevision: number;
   sourceId: string;
-  onChangeSourceId: (value: string, selected?: SourceImportView) => void;
+  onChangeSourceId: (value: string, selected?: SourceRevisionView) => void;
 }) {
   const [manualInput, setManualInput] = useState(false);
-
+  const [selectedRepoId, setSelectedRepoId] = useState("");
   const [panelMode, setPanelMode] = useState<"closed" | "import" | "fetch" | "push">("closed");
   const [sourceKind, setSourceKind] = useState<"git_url" | "empty_repo">("git_url");
   const [repoUrl, setRepoUrl] = useState("");
@@ -266,10 +275,8 @@ export function SourceImportSelector({
   const [sourcePrefix, setSourcePrefix] = useState("");
   const [credentialId, setCredentialId] = useState("");
   const [pushNotice, setPushNotice] = useState("");
-  const [dismissedFailedId, setDismissedFailedId] = useState<string>(() => {
-    try { return localStorage.getItem(`cloudhelm:dismissed-source-fail:${projectId}`) ?? ""; }
-    catch { return ""; }
-  });
+  const [trackedOp, setTrackedOp] = useState<{ repositoryId: string; operationId: string } | null>(null);
+  const [trackedStatus, setTrackedStatus] = useState<SourceImportView | null>(null);
 
   const commandAction = useCommandAction(hub);
   const autoPushDirtyRef = useRef(false);
@@ -281,12 +288,28 @@ export function SourceImportSelector({
   const projectRev = hub.domainRevs.project;
   const mergeQueueRev = hub.domainRevs.mergeQueue;
 
-  const importsQuery = useScopedQuery<SourceImportListView>({
+  const reposQuery = useScopedQuery<RepositoryListView>({
     hub,
-    route: projectBase ? `${projectBase}/source-imports` : undefined,
+    route: projectBase ? `${projectBase}/repositories` : undefined,
     enabled: Boolean(projectBase),
-    resetKey: `${hub.generation ?? ""}\0${projectId}\0source-imports`,
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0repositories`,
     deps: [projectRev],
+  });
+  const repos = reposQuery.data?.items;
+  const activeRepo = repos?.find(item => item.repository_id === selectedRepoId) ?? repos?.[0];
+  const activeRepoId = activeRepo?.repository_id ?? "";
+  const repoBase = projectBase && activeRepoId
+    ? `${projectBase}/repositories/${encodeURIComponent(activeRepoId)}`
+    : "";
+
+  const revisionsQuery = useScopedQuery<SourceRevisionListView>({
+    hub,
+    route: projectBase && activeRepoId
+      ? `${projectBase}/source-revisions?repository_id=${encodeURIComponent(activeRepoId)}`
+      : undefined,
+    enabled: Boolean(projectBase && activeRepoId),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0${activeRepoId}\0source-revisions`,
+    deps: [projectRev, mergeQueueRev],
   });
   const credentialsQuery = useScopedQuery<GitCredentialListView>({
     hub,
@@ -297,59 +320,74 @@ export function SourceImportSelector({
   });
   const pushesQuery = useScopedQuery<SourcePushListView>({
     hub,
-    route: projectBase ? `${projectBase}/git-source-pushes` : undefined,
-    enabled: Boolean(projectBase),
-    resetKey: `${hub.generation ?? ""}\0${projectId}\0git-source-pushes`,
+    route: repoBase ? `${repoBase}/pushes` : undefined,
+    enabled: Boolean(repoBase),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0${activeRepoId}\0pushes`,
     deps: [projectRev, mergeQueueRev],
   });
   const pushConfigQuery = useScopedQuery<GitPushConfigView>({
     hub,
-    route: projectBase ? `${projectBase}/git-push-config` : undefined,
-    enabled: Boolean(projectBase),
-    resetKey: `${hub.generation ?? ""}\0${projectId}\0git-push-config`,
+    route: repoBase ? `${repoBase}/push-config` : undefined,
+    enabled: Boolean(repoBase),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0${activeRepoId}\0push-config`,
     deps: [projectRev, mergeQueueRev],
   });
 
-  const imports = importsQuery.data?.items;
+  const revisions = revisionsQuery.data?.items ?? [];
   const credentials = credentialsQuery.data?.items ?? [];
   const pushes = pushesQuery.data?.items ?? [];
   const pushConfig = pushConfigQuery.data ?? null;
-  const loading = importsQuery.loading || importsQuery.refreshing;
+  const loading = reposQuery.loading || reposQuery.refreshing || revisionsQuery.loading || revisionsQuery.refreshing;
 
   useEffect(() => {
     autoPushDirtyRef.current = false;
     lastEmittedKeyRef.current = "";
-    try { setDismissedFailedId(localStorage.getItem(`cloudhelm:dismissed-source-fail:${projectId}`) ?? ""); }
-    catch { setDismissedFailedId(""); }
+    setSelectedRepoId("");
+    setTrackedOp(null);
+    setTrackedStatus(null);
   }, [projectId]);
 
   useEffect(() => {
+    if (!activeRepoId) return;
+    setSelectedRepoId(prev => (prev && repos?.some(r => r.repository_id === prev) ? prev : activeRepoId));
+  }, [activeRepoId, repos]);
+
+  useEffect(() => {
     if (!pushConfig) return;
-    // 用户正在编辑推送配置时不覆盖勾选状态。
     if (!autoPushDirtyRef.current && panelMode !== "push") {
       setAutoPushOnMerge(Boolean(pushConfig.auto_push_on_merge));
     }
   }, [pushConfig, panelMode]);
 
-  const dismissFailure = (operationId: string) => {
-    setDismissedFailedId(operationId);
-    try { localStorage.setItem(`cloudhelm:dismissed-source-fail:${projectId}`, operationId); }
-    catch { /* ignore storage errors */ }
+  const reloadAll = () => {
+    reposQuery.reload();
+    revisionsQuery.reload();
+    credentialsQuery.reload();
+    pushesQuery.reload();
+    pushConfigQuery.reload();
   };
 
-  const loadImports = () => importsQuery.reload();
-  const loadCredentials = () => credentialsQuery.reload();
-  const loadPushes = () => pushesQuery.reload();
-  const loadPushConfig = () => pushConfigQuery.reload();
-
-  const pendingItems = imports?.filter(item => item.state === "accepted") ?? [];
-  const hasPendingImport = pendingItems.length > 0;
-  const reloadImportsFn = importsQuery.reload;
   useEffect(() => {
-    if (!hasPendingImport) return;
-    const id = setInterval(() => reloadImportsFn(), 3000);
-    return () => clearInterval(id);
-  }, [hasPendingImport, projectId, hub.generation, reloadImportsFn]);
+    if (!trackedOp || !projectBase) return;
+    let active = true;
+    const poll = () => {
+      void hub.query<SourceImportView>(
+        `${projectBase}/repositories/${encodeURIComponent(trackedOp.repositoryId)}/operations/${encodeURIComponent(trackedOp.operationId)}`,
+        () => active,
+      ).then(view => {
+        if (!active) return;
+        setTrackedStatus(view);
+        if (view.state !== "accepted") {
+          setTrackedOp(null);
+          reposQuery.reload();
+          revisionsQuery.reload();
+        }
+      }).catch(() => {});
+    };
+    poll();
+    const id = setInterval(poll, 2500);
+    return () => { active = false; clearInterval(id); };
+  }, [trackedOp, projectBase, hub.generation]);
 
   const hasPendingPush = pushes.some(item => item.state === "accepted");
   const reloadPushesFn = pushesQuery.reload;
@@ -357,67 +395,59 @@ export function SourceImportSelector({
     if (!hasPendingPush) return;
     const id = setInterval(() => reloadPushesFn(), 2500);
     return () => clearInterval(id);
-  }, [hasPendingPush, projectId, hub.generation, reloadPushesFn]);
+  }, [hasPendingPush, projectId, activeRepoId, hub.generation, reloadPushesFn]);
 
-  const registeredItems = imports?.filter(item => item.state === "registered") ?? [];
-  const lookup = (id: string) => registeredItems.find(item => item.operation_id === id.trim());
+  const lookup = (id: string) => revisions.find(item => item.source_revision_id === id.trim());
   const selected = lookup(sourceId);
-  const latestRegistered = registeredItems[0];
-  const latestRegisteredIndex = imports?.findIndex(item => item.state === "registered") ?? -1;
-  // 只展示比最近一次成功记录更新的失败记录，且最多折叠为最新一条，支持手动关闭。
-  const recentFailures = (imports ?? [])
-    .slice(0, latestRegisteredIndex === -1 ? undefined : latestRegisteredIndex)
-    .filter(item => item.state === "failed");
-  const visibleFailure = recentFailures[0] && recentFailures[0].operation_id !== dismissedFailedId
-    ? recentFailures[0]
-    : undefined;
 
   useEffect(() => {
-    if (!imports) return;
-    // 手动输入 ID 模式下若用户清空了输入框，不自动覆盖输入内容。
+    if (!revisionsQuery.data) return;
     if (manualInput && !sourceId.trim()) return;
-    const targetId = sourceId || registeredItems[0]?.operation_id || "";
-    const item = targetId ? registeredItems.find(entry => entry.operation_id === targetId.trim()) : undefined;
-    const sig = `${targetId}\0${item?.operation_id ?? ""}\0${item?.state ?? ""}\0${item?.registration?.source_ref.object_id ?? ""}\0${item?.registration?.source_ref.revision ?? ""}`;
+    const defaultRevId = activeRepo?.latest_source_revision_id || revisions[0]?.source_revision_id || "";
+    const targetId = (sourceId && revisions.some(r => r.source_revision_id === sourceId.trim()))
+      ? sourceId.trim()
+      : defaultRevId;
+    const item = targetId ? revisions.find(entry => entry.source_revision_id === targetId) : undefined;
+    const sig = `${targetId}\0${item?.commit_sha ?? ""}\0${item?.repository_id ?? ""}`;
     if (sig === lastEmittedKeyRef.current) return;
     lastEmittedKeyRef.current = sig;
     onChangeSourceIdRef.current(targetId, item);
-  }, [imports, sourceId, manualInput]);
+  }, [revisionsQuery.data, activeRepo?.latest_source_revision_id, sourceId, manualInput]);
 
   const handleUserChangeSource = (nextId: string) => {
     const item = lookup(nextId);
-    lastEmittedKeyRef.current = `${nextId}\0${item?.operation_id ?? ""}\0${item?.state ?? ""}\0${item?.registration?.source_ref.object_id ?? ""}\0${item?.registration?.source_ref.revision ?? ""}`;
+    lastEmittedKeyRef.current = `${nextId}\0${item?.commit_sha ?? ""}\0${item?.repository_id ?? ""}`;
     onChangeSourceId(nextId, item);
   };
 
   const openFetchPanel = () => {
     commandAction.clearError();
     setPushNotice("");
-    setGitRef(latestRegistered?.git_ref || shortBranch(latestRegistered?.source.target_branch));
+    setGitRef(shortBranch(activeRepo?.target_branch));
     setTargetBranch("");
     setRepoUrl("");
-    setCredentialId(latestRegistered?.credential_id || "");
+    setCredentialId(activeRepo?.credential_id || "");
     setPanelMode(panelMode === "fetch" ? "closed" : "fetch");
   };
 
   const openPushPanel = () => {
     commandAction.clearError();
     setPushNotice("");
-    const defaultBranch = shortBranch(latestRegistered?.source.target_branch);
+    const defaultBranch = shortBranch(activeRepo?.target_branch);
     setTargetBranch("");
     setRemoteBranch(pushConfig?.remote_branch || defaultBranch);
     setRepoUrl("");
     setForceWithLease(false);
     autoPushDirtyRef.current = false;
     setAutoPushOnMerge(Boolean(pushConfig?.auto_push_on_merge));
-    setCredentialId(pushConfig?.credential_id || latestRegistered?.credential_id || "");
+    setCredentialId(pushConfig?.credential_id || activeRepo?.credential_id || "");
     setPanelMode(panelMode === "push" ? "closed" : "push");
   };
 
-  const importLockKey = `project:${projectId}:git-source-import`;
-  const fetchLockKey = `project:${projectId}:git-source-fetch`;
-  const pushLockKey = `project:${projectId}:git-source-push`;
-  const pushConfigLockKey = `project:${projectId}:git-push-config`;
+  const importLockKey = `project:${projectId}:repository-import`;
+  const fetchLockKey = `project:${projectId}:repository-fetch`;
+  const pushLockKey = `project:${projectId}:repository-push`;
+  const pushConfigLockKey = `project:${projectId}:repository-push-config`;
 
   const importing = commandAction.isRunning(importLockKey) || hub.isBusy(importLockKey);
   const fetching = commandAction.isRunning(fetchLockKey) || hub.isBusy(fetchLockKey);
@@ -426,7 +456,7 @@ export function SourceImportSelector({
 
   const handleImport = async () => {
     if (importing) return;
-    const route = `/api/projects/${encodeURIComponent(projectId)}/git-source-imports`;
+    const route = `${projectBase}/repositories`;
     const body: Record<string, unknown> = {
       expected_project_revision: projectRevision,
       source_kind: sourceKind,
@@ -445,13 +475,20 @@ export function SourceImportSelector({
     if (outcome.ok) {
       setPanelMode("closed");
       setRepoUrl("");
-      loadImports();
+      const res = outcome.receipt?.result;
+      const opId = typeof res?.operation_id === "string" ? res.operation_id : "";
+      const repId = typeof res?.repository_id === "string" ? res.repository_id : "";
+      if (opId && repId) {
+        setTrackedOp({ repositoryId: repId, operationId: opId });
+        setTrackedStatus(null);
+      }
+      reposQuery.reload();
     }
   };
 
   const handleFetch = async () => {
-    if (fetching) return;
-    const route = `/api/projects/${encodeURIComponent(projectId)}/git-source-fetches`;
+    if (fetching || !repoBase || !activeRepoId) return;
+    const route = `${repoBase}/fetches`;
     const body: Record<string, unknown> = {
       expected_project_revision: projectRevision,
       git_ref: gitRef.trim() || "main",
@@ -465,16 +502,23 @@ export function SourceImportSelector({
     });
     if (outcome.ok) {
       setPanelMode("closed");
-      loadImports();
+      const res = outcome.receipt?.result;
+      const opId = typeof res?.operation_id === "string" ? res.operation_id : "";
+      if (opId) {
+        setTrackedOp({ repositoryId: activeRepoId, operationId: opId });
+        setTrackedStatus(null);
+      }
+      reposQuery.reload();
+      revisionsQuery.reload();
     }
   };
 
   const effectiveProjectRev = Math.max(projectRevision, pushConfig?.project_revision ?? 0);
 
   const handlePush = async () => {
-    if (pushing) return;
+    if (pushing || !repoBase) return;
     setPushNotice("");
-    const route = `/api/projects/${encodeURIComponent(projectId)}/git-source-pushes`;
+    const route = `${repoBase}/pushes`;
     const body: Record<string, unknown> = {
       expected_project_revision: effectiveProjectRev,
       force_with_lease: forceWithLease,
@@ -489,16 +533,16 @@ export function SourceImportSelector({
     });
     if (outcome.ok) {
       setPushNotice("已提交推送任务，正在后台推送到远端仓库…");
-      loadPushes();
-      loadPushConfig();
+      pushesQuery.reload();
+      pushConfigQuery.reload();
       void hub.refresh();
     }
   };
 
   const handleSavePushConfig = async () => {
-    if (savingPushConfig) return;
+    if (savingPushConfig || !repoBase) return;
     setPushNotice("");
-    const route = `/api/projects/${encodeURIComponent(projectId)}/git-push-config`;
+    const route = `${repoBase}/push-config`;
     const body: Record<string, unknown> = {
       expected_project_revision: effectiveProjectRev,
       auto_push_on_merge: autoPushOnMerge,
@@ -513,35 +557,53 @@ export function SourceImportSelector({
     if (outcome.ok) {
       autoPushDirtyRef.current = false;
       setPushNotice(autoPushOnMerge ? "已开启：后续每次合入主分支都会自动推送到远端。" : "已关闭合入后自动推送。");
-      loadPushConfig();
+      pushConfigQuery.reload();
       void hub.refresh();
     }
   };
 
   const actionError = commandAction.error;
-  const listError = importsQuery.error;
-  const listRefreshError = importsQuery.refreshError;
+  const listError = reposQuery.error || revisionsQuery.error;
+  const listRefreshError = reposQuery.refreshError || revisionsQuery.refreshError;
 
   const importDisabledReason = hub.whyCannot("project.manage") ?? hub.whyCannot("resource.read");
   const canImport = sourceKind === "empty_repo" || !!repoUrl.trim();
-  const hasRemoteConfigured = !!(pushConfig?.repository_url || registeredItems.some(item => !!item.repository_url));
-  const canFetch = !!(gitRef.trim() && (hasRemoteConfigured || repoUrl.trim()));
-  const canPush = !!(hasRemoteConfigured || repoUrl.trim());
+  const hasRemoteConfigured = Boolean(pushConfig?.repository_url || activeRepo?.repository_url);
+  const canFetch = Boolean(activeRepoId && gitRef.trim() && (hasRemoteConfigured || repoUrl.trim()));
+  const canPush = Boolean(activeRepoId && (hasRemoteConfigured || repoUrl.trim()));
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      {repos && repos.length > 1 && (
+        <label className="ch-field">
+          <span className="ch-field-label">代码仓库</span>
+          <select
+            className="ch-select ch-input-mono"
+            value={activeRepoId}
+            onChange={e => setSelectedRepoId(e.target.value)}
+          >
+            {repos.map(repo => (
+              <option key={repo.repository_id} value={repo.repository_id}>
+                {repoName(repo)} · {shortBranch(repo.target_branch)}
+                {repo.subdirectory ? ` · ${repo.subdirectory}` : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+
       <div className="ch-field">
         <div className="ch-field-label">
-          <span>已登记源码</span>
+          <span>已登记源码版本</span>
           <div style={{ display: "flex", gap: 6 }}>
             <button type="button" className="ch-preset-btn" onClick={() => setManualInput(v => !v)}>
               {manualInput ? "切回下拉选择" : "手动输入 ID"}
             </button>
-            <button type="button" className="ch-preset-btn" disabled={loading} onClick={() => { loadImports(); loadCredentials(); loadPushes(); loadPushConfig(); }}>
+            <button type="button" className="ch-preset-btn" disabled={loading} onClick={reloadAll}>
               <IconRefresh size={11} />
               <span>{loading ? "刷新中…" : "刷新"}</span>
             </button>
-            {registeredItems.length > 0 ? (
+            {activeRepo ? (
               <>
                 <button
                   type="button"
@@ -578,22 +640,21 @@ export function SourceImportSelector({
           </div>
         </div>
 
-        {!manualInput && registeredItems.length > 0 ? (
+        {!manualInput && revisions.length > 0 ? (
           <select
             className="ch-select ch-input-mono"
             value={sourceId}
             onChange={e => handleUserChangeSource(e.target.value)}
             required
           >
-            <option value="">请选择已登记的源码记录…</option>
-            {registeredItems.map(item => {
-              const sha = item.registration?.source_ref.revision;
-              const branch = shortBranch(item.source.target_branch);
-              const prefix = item.source.source_prefix ? ` · ${item.source.source_prefix}` : "";
+            <option value="">请选择已登记的源码版本…</option>
+            {revisions.map(item => {
+              const branch = shortBranch(item.branch);
+              const prefix = item.subdirectory ? ` · ${item.subdirectory}` : "";
+              const subj = item.commit_summary?.subject ? ` · ${item.commit_summary.subject.slice(0, 36)}` : "";
               return (
-                <option key={item.operation_id} value={item.operation_id}>
-                  {kindLabel(item.source_kind)} · {branch}{prefix} · {shortenId(item.operation_id, 16, 6)}
-                  {sha ? ` · ${sha.slice(0, 8)}` : ""}
+                <option key={item.source_revision_id} value={item.source_revision_id}>
+                  {originLabel(item.origin_kind)} · {branch}{prefix} · {item.commit_sha.slice(0, 8)}{subj}
                 </option>
               );
             })}
@@ -605,21 +666,21 @@ export function SourceImportSelector({
             onChange={e => handleUserChangeSource(e.target.value)}
             required
             maxLength={160}
-            placeholder={registeredItems.length === 0 ? "当前尚无已登记源码，请点击右上方「接入代码仓库」" : "例如 source-import-..."}
+            placeholder={!activeRepo ? "当前尚无已登记仓库，请点击右上方「接入代码仓库」" : "例如 srev-..."}
           />
         )}
       </div>
 
-      {listError && <ErrorNotice code={listError} prefix="查询源码记录失败" />}
+      {listError && <ErrorNotice code={listError} prefix="查询代码仓库或源码版本失败" />}
       {listRefreshError && (
         <ErrorNotice
           tone="warn"
           code={listRefreshError}
-          prefix="后台刷新源码记录失败（仍显示上次结果）"
-          action={<button type="button" className="ch-btn ch-btn-sm" onClick={loadImports}>重试</button>}
+          prefix="后台刷新源码版本失败（仍显示上次结果）"
+          action={<button type="button" className="ch-btn ch-btn-sm" onClick={reloadAll}>重试</button>}
         />
       )}
-      {imports && !listError && !registeredItems.length && !hasPendingImport && panelMode === "closed" && (
+      {repos && !listError && repos.length === 0 && !trackedOp && panelMode === "closed" && (
         <Callout tone="warn" title="当前项目还没有代码仓库" action={
           <ActionButton type="button" size="sm" variant="primary"
             disabled={!!importDisabledReason} disabledReason={importDisabledReason}
@@ -631,45 +692,33 @@ export function SourceImportSelector({
         </Callout>
       )}
       {manualInput && sourceId && !selected && (
-        <span className="ch-field-hint">未找到匹配的已登记源码，请核对导入 ID 或刷新列表。</span>
+        <span className="ch-field-hint">未找到匹配的已登记源码版本，请核对版本编号或刷新列表。</span>
       )}
 
       <DeploymentRequirementsPanel
-        key={JSON.stringify([hub.generation, projectId])}
+        key={JSON.stringify([hub.generation, projectId, activeRepoId])}
         hub={hub}
         projectId={projectId}
-        sourceId={sourceId.trim()}
-        importRef={selected?.registration?.source_ref}
+        sourceRevisionId={sourceId.trim()}
+        revision={selected}
+        revisions={revisions}
       />
 
-      {hasPendingImport && (
-        <Callout tone="info" title={`有 ${pendingItems.length} 项源码操作正在后台执行（自动轮询中）`}>
+      {trackedOp && (
+        <Callout tone="info" title="源码导入或拉取正在后台执行（自动轮询中）">
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 4 }}>
-            {pendingItems.map(item => (
-              <span key={item.operation_id} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                <StatusBadge value="accepted" label={kindLabel(item.source_kind) + "中"} />
-                <span className="ch-code-tag">{shortenId(item.operation_id, 14, 6)}</span>
-              </span>
-            ))}
+            <StatusBadge value="accepted" label="后台执行中" />
+            <span className="ch-code-tag">{shortenId(trackedOp.operationId, 14, 6)}</span>
           </div>
         </Callout>
       )}
-      {visibleFailure && (
+      {trackedStatus?.state === "failed" && (
         <ErrorNotice
-          key={visibleFailure.operation_id}
           tone="warn"
-          code={visibleFailure.code}
-          prefix={
-            recentFailures.length > 1
-              ? `最近 ${kindLabel(visibleFailure.source_kind)} ${shortenId(visibleFailure.operation_id, 14, 6)}（另有 ${recentFailures.length - 1} 条旧失败已折叠）`
-              : `${kindLabel(visibleFailure.source_kind)} ${shortenId(visibleFailure.operation_id, 14, 6)}`
-          }
+          code={trackedStatus.code}
+          prefix={`最近源码操作 ${shortenId(trackedStatus.operation_id, 14, 6)} 未成功`}
           action={
-            <button
-              type="button"
-              className="ch-btn ch-btn-sm"
-              onClick={() => dismissFailure(visibleFailure.operation_id)}
-            >
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => setTrackedStatus(null)}>
               关闭
             </button>
           }
@@ -716,7 +765,7 @@ export function SourceImportSelector({
                 credentials={credentials}
                 selectedId={credentialId}
                 onSelect={setCredentialId}
-                onReload={loadCredentials}
+                onReload={credentialsQuery.reload}
                 disabledReason={importDisabledReason}
               />
             </>
@@ -781,7 +830,7 @@ export function SourceImportSelector({
                 className="ch-input ch-input-mono"
                 value={targetBranch}
                 onChange={e => setTargetBranch(e.target.value)}
-                placeholder={`留空沿用当前分支（${shortBranch(latestRegistered?.source.target_branch)}）`}
+                placeholder={`留空沿用当前分支（${shortBranch(activeRepo?.target_branch)}）`}
               />
             </label>
           </div>
@@ -794,7 +843,7 @@ export function SourceImportSelector({
               className="ch-input ch-input-mono"
               value={repoUrl}
               onChange={e => setRepoUrl(e.target.value)}
-              placeholder={latestRegistered?.repository_url || "https://github.com/org/repo.git 或 git@github.com:org/repo.git"}
+              placeholder={activeRepo?.repository_url || "https://github.com/org/repo.git 或 git@github.com:org/repo.git"}
             />
           </label>
 
@@ -804,7 +853,7 @@ export function SourceImportSelector({
             credentials={credentials}
             selectedId={credentialId}
             onSelect={setCredentialId}
-            onReload={loadCredentials}
+            onReload={credentialsQuery.reload}
             disabledReason={importDisabledReason}
           />
 
@@ -837,7 +886,7 @@ export function SourceImportSelector({
                 className="ch-input ch-input-mono"
                 value={targetBranch}
                 onChange={e => setTargetBranch(e.target.value)}
-                placeholder={`留空推送当前主分支（${shortBranch(latestRegistered?.source.target_branch)}）`}
+                placeholder={`留空推送当前主分支（${shortBranch(activeRepo?.target_branch)}）`}
               />
             </label>
             <label className="ch-field">
@@ -859,7 +908,7 @@ export function SourceImportSelector({
               className="ch-input ch-input-mono"
               value={repoUrl}
               onChange={e => setRepoUrl(e.target.value)}
-              placeholder={pushConfig?.repository_url || latestRegistered?.repository_url || "https://github.com/org/repo.git 或 git@github.com:org/repo.git"}
+              placeholder={pushConfig?.repository_url || activeRepo?.repository_url || "https://github.com/org/repo.git 或 git@github.com:org/repo.git"}
             />
           </label>
 
@@ -869,7 +918,7 @@ export function SourceImportSelector({
             credentials={credentials}
             selectedId={credentialId}
             onSelect={setCredentialId}
-            onReload={loadCredentials}
+            onReload={credentialsQuery.reload}
             disabledReason={importDisabledReason}
           />
 

@@ -15,6 +15,7 @@ from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, direc
 from modules.workspaces.workfiles import WorkfileStore
 from modules.workspaces.workspace_views import observe
 from packages.contracts.agent.runtime import ContextSourceRead
+from packages.contracts.projects.sources import make_source_revision_id
 from packages.contracts.workspaces.candidates import CandidateFreezeSpec, workspace_runtime_scope_id
 from packages.contracts.workspaces.git import RegisteredGitSource, WorkspaceBinding
 
@@ -157,10 +158,32 @@ def _source(root: Path, object_format: str, checks: list[str]) -> None:
         _reject(checks, "non-exact-commit", "git_object_format_mismatch",
                 lambda: git.inspect_commit(source, "HEAD"))
 
+        # 验证保活引用：写入 refs/cloudhelm/revisions/<source_revision_id> 后，即使分支强推覆盖历史，按旧版本仍可读原文件。
+        first_rev_id = make_source_revision_id(source.source_id, first, source.source_prefix)
+        retained_ref = git.retain_revision_ref(source, first_rev_id, first)
+        assert retained_ref == f"refs/cloudhelm/revisions/{first_rev_id}"
+        assert git.retain_revision_ref(source, first_rev_id, first) == retained_ref
+        _reject(checks, "revision-ref-conflict", "git_revision_ref_conflict",
+                lambda: git.retain_revision_ref(source, first_rev_id, latest))
+
+        rewritten = _commit(repository, _tree(repository, {"rewritten.txt": ("100644", b"force-pushed\n")}))
+        _git(repository, "update-ref", "refs/heads/main", rewritten)
+        _reject(checks, "force-pushed-outside-target", "git_commit_outside_target",
+                lambda: git.inspect_commit(source, first))
+        with git.open_revision(source, first_rev_id, first) as (rev_tree, rev_reader):
+            assert rev_tree.commit == first
+            rev_readme = next(entry for entry in rev_tree.files if entry.path == "README.md")
+            assert rev_reader(rev_readme) == b"original\r\n"
+        _reject(checks, "revision-ref-mismatch", "git_revision_ref_mismatch",
+                lambda: git.inspect_revision(source, first_rev_id, rewritten))
+        _git(repository, "update-ref", "refs/heads/main", latest)
+        checks.append("source-revision-retained-across-force-push")
+
         binding = WorkspaceBinding(
             workspace_id="workspace-one", project_id=source.project_id, task_id="task-fixture",
             work_item_id="item-fixture", owner_user_id="owner-fixture", source_id=source.source_id,
-            source_revision=1, base_commit=first, workspace_revision=1, write_generation=1,
+            source_revision=1, source_revision_id=first_rev_id, base_commit=first,
+            workspace_revision=1, write_generation=1,
         )
         store = WorkfileStore(views, git, lambda operation_id: binding)
         receipt = store.materialize(binding, "materialize-one")
@@ -205,9 +228,13 @@ def _source(root: Path, object_format: str, checks: list[str]) -> None:
         }
         relaxed = _commit(repository, _tree(repository, relaxed_files), latest)
         _git(repository, "update-ref", "refs/heads/main", relaxed)
+        relaxed_rev_id = make_source_revision_id(source.source_id, relaxed, source.source_prefix)
+        git.retain_revision_ref(source, relaxed_rev_id, relaxed)
         relaxed_tree = git.inspect_commit(source, relaxed)
         assert {entry.path for entry in relaxed_tree.files} == {"README.md", ".gitattributes", ".gitmodules"}
-        binding_relaxed = binding.model_copy(update={"workspace_id": "workspace-relaxed", "base_commit": relaxed})
+        binding_relaxed = binding.model_copy(
+            update={"workspace_id": "workspace-relaxed", "source_revision_id": relaxed_rev_id, "base_commit": relaxed},
+        )
         store_relaxed = WorkfileStore(views, git, lambda operation_id: binding_relaxed)
         try:
             relaxed_receipt = store_relaxed.materialize(binding_relaxed, "materialize-relaxed")
@@ -273,10 +300,13 @@ def _source_prefix_checks(root: Path, object_format: str, checks: list[str]) -> 
         assert ctx["documents"][0]["path"] == "index.ts"
         assert "version = 1" in ctx["documents"][0]["content"]
 
+        mono_rev_id = make_source_revision_id(source.source_id, base, source.source_prefix)
+        git.retain_revision_ref(source, mono_rev_id, base)
         binding = WorkspaceBinding(
             workspace_id="workspace-mono", project_id=source.project_id, task_id="task-mono",
             work_item_id="item-mono", owner_user_id="owner-mono", source_id=source.source_id,
-            source_revision=1, base_commit=base, workspace_revision=1, write_generation=1,
+            source_revision=1, source_revision_id=mono_rev_id, base_commit=base,
+            workspace_revision=1, write_generation=1,
         )
         store = WorkfileStore(views, git, lambda operation_id: binding)
         receipt = store.materialize(binding, "materialize-mono")

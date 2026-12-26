@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.common.primitives import Contract
 from packages.contracts.deployments.permits import accept_grant, check_start
 from packages.contracts.maintenance.restart import RestartJob, RestartPermitRequest, RestartResult

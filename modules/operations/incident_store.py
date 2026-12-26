@@ -14,7 +14,6 @@ from modules.delivery.deployment_tables import (
     deployment_plans,
     environment_bindings,
     environment_revisions,
-    releases,
 )
 from modules.operations.investigation_report import record_diagnosis
 from modules.operations.tables import (
@@ -23,6 +22,7 @@ from modules.operations.tables import (
     notification_outbox,
     notification_policies,
 )
+from modules.releases.tables import releases
 from modules.sync.events import append_event
 from packages.contracts.operations.incidents import Incident, NotificationPolicyRevision
 

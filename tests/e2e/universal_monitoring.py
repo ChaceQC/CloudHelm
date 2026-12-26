@@ -88,19 +88,18 @@ from modules.agent_runtime.task_entry import TaskAgentApplication
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import read_task
 from modules.collaboration.tables import work_items
-from modules.delivery.commands import BuildApplication
+from modules.builds.commands import BuildApplication
+from modules.builds.queries import read_build_intent
 from modules.delivery.compose_compiler import compile_source_compose_to_release
 from modules.delivery.deployment_application import DeliveryApplication, delivery_context
 from modules.delivery.deployment_planning import SUPPORTED_STEPS
-from modules.delivery.deployment_store import write_object
 from modules.delivery.permit_clock import ExecutorClock
-from modules.delivery.queries import read_build_intent
-from modules.delivery.release_recipe import delivery_digest
-from modules.delivery.release_validation import build_validation_configuration
 from modules.delivery.remote_application import RemoteApplication
 from modules.delivery.remote_auth import enroll_remote
 from modules.delivery.remote_http import create_app as create_remote_app
 from modules.delivery.target_facts import collect_target_registration, register_target
+from modules.releases.validation import build_validation_configuration
+from packages.contracts.common.primitives import delivery_digest
 from modules.execution.docker_endpoint import use_socket
 from modules.operations import notifications as ops_notifications
 from modules.operations.application import test_notification_channel
@@ -111,7 +110,7 @@ from modules.operations.tables import (
 from modules.operations.workflows import run_external_probe
 from modules.projects.commands import ProjectApplication
 from modules.projects.deployment_adoption import create_project_task
-from modules.projects.source_commands import SourceImportApplication
+from modules.repositories.commands import RepositoryApplication as SourceImportApplication
 from modules.projects.tables import projects
 from modules.workspaces.application import WorkspaceApplication
 from modules.workspaces.commands import _create as ws_create, _guard as ws_guard, _prepare as ws_prepare
@@ -174,7 +173,7 @@ from packages.contracts.workspaces.requests import (
     MutateWorkspaceFileRequest,
     SubmitWorkspaceCandidateRequest,
 )
-from tests.fixtures.hub import guard, isolated_hub, services
+from tests.fixtures.hub import guard, isolated_hub, seed_release_in_uow, services
 
 remote_backend = import_module("services.remote-agent.backend")
 remote_backups = import_module("services.remote-agent.backups")
@@ -1151,39 +1150,15 @@ def _seed_multi_release(
     migration_revisions: tuple[str, ...],
 ) -> ReleaseManifest:
     """按内容寻址摘要登记多服务 ReleaseManifest（未变更服务保持相同 manifest_digest 便于定向升级与回滚）。"""
+    _ = command_id
     platform = "linux/amd64"
     roles = tuple(role_images.keys())
-    built_images_map: dict[str, str] = {}
-    artifacts: list[BuildArtifactRecord] = []
+    artifacts_spec: list[tuple[str, str, str, str]] = []
     for role, (_, image_id) in role_images.items():
         manifest_digest = _sha(f"manifest:{platform}:{role}:{image_id}".encode("utf-8"))
         archive_digest = _sha(f"archive:{platform}:{role}:{image_id}".encode("utf-8"))
-        storage_id = "oci-" + archive_digest[7:]
-        artifacts.append(
-            BuildArtifactRecord(
-                role=role,
-                storage_id=storage_id,
-                archive_digest=archive_digest,
-                archive_bytes=8192,
-                platform=platform,
-                content_ref=EngineeringRef(
-                    kind="artifact",
-                    object_id=storage_id,
-                    revision="1",
-                    authority="artifacts",
-                    digest=archive_digest,
-                    digest_algorithm="sha256",
-                ),
-                manifest_digest=manifest_digest,
-                config_digest=image_id,
-                image_id=image_id,
-            )
-        )
-        built_images_map[role] = f"cloudhelm-{role}@{manifest_digest}"
+        artifacts_spec.append((role, archive_digest, manifest_digest, image_id))
 
-    compiled = compile_source_compose_to_release(
-        compose_source, built_images_map, descriptor=descriptor,
-    ).release
     compose_digest = content_digest(compose_source.encode("utf-8"))
 
     mig_files: list[BuildFileInput] = []
@@ -1219,31 +1194,16 @@ def _seed_multi_release(
         acceptance_assets_ref=_ref("acceptance_assets", f"acc-{release_tag}"),
         output_roles=roles,
     )
-    ver_cfg, _ = build_validation_configuration(f"ver-{release_tag}", compiled)
-    refs = (_ref("candidate", f"cand-{release_tag}"),)
-    manifest = ReleaseManifest(
-        release_id="release-" + _sha(f"p4:{release_tag}:{delivery_digest(definition)}".encode("utf-8"))[7:],
+    return seed_release_in_uow(
+        uow,
         project_id=project_id,
-        task_id=f"task-{release_tag}",
-        build_run_id=f"build-run-{release_tag}",
-        build_operation_id=f"build-op-{release_tag}",
-        build_input_digest=delivery_digest(definition),
-        source_commit="b" * 40,
-        input_set=InputSet(input_set_id=f"in-{release_tag}", references=refs, set_digest=input_set_digest(refs)),
+        actor=actor,
         definition=definition,
-        variant=COMPOSE_ARCHIVE_VARIANTS[platform],
-        variant_digest=_sha(f"variant:{platform}:{release_tag}".encode("utf-8")),
-        artifacts=tuple(artifacts),
-        runtime=compiled,
-        build_observation_id=f"obs-build-{release_tag}",
-        build_method_ref=_ref("method", f"build-method-{release_tag}"),
-        verification_refs=(_ref("evidence", f"ev-{release_tag}"),),
-        verification_configuration=ver_cfg,
+        artifacts_spec=tuple(artifacts_spec),
+        release_tag=release_tag,
+        source_commit="b" * 40,
+        archive_bytes=8192,
     )
-    ctx = delivery_context(uow, actor, project_id, "project.manage")
-    ctx.envelope = SimpleNamespace(command_id=command_id)
-    write_object(ctx, "release", manifest.release_id, manifest)
-    return manifest
 
 
 def _make_storage_admission(workspace_dir: Path, storage_ref: DevelopmentStorageRef):
@@ -1564,8 +1524,10 @@ def _seed_nodb_real_build_and_release(
     builds_app = BuildApplication(hub.api.normal, hub.api.control)
     build_acc = builds_app.request(
         hub.actor,
-        task_id,
+        project_id,
         RequestBuildRequest(
+            source_kind="candidate",
+            task_id=task_id,
             **guard(hub.tasks.query(hub.actor, task_id)),
             candidate_id=snap.candidate_id,
             input_set_ref=input_ref,
@@ -1591,50 +1553,18 @@ def _seed_nodb_real_build_and_release(
     _, worker_image_id = worker_image
     manifest_digest = _sha(f"manifest:linux/amd64:worker:{worker_image_id}".encode("utf-8"))
     archive_digest = _sha(f"archive:linux/amd64:worker:{worker_image_id}".encode("utf-8"))
-    storage_id = "oci-" + archive_digest[7:]
-    artifact = BuildArtifactRecord(
-        role="worker",
-        storage_id=storage_id,
-        archive_digest=archive_digest,
-        archive_bytes=4096,
-        platform="linux/amd64",
-        content_ref=EngineeringRef(
-            kind="artifact", object_id=storage_id, revision="1",
-            authority="artifacts", digest=archive_digest, digest_algorithm="sha256",
-        ),
-        manifest_digest=manifest_digest,
-        config_digest=worker_image_id,
-        image_id=worker_image_id,
-    )
-    compiled = compile_source_compose_to_release(
-        definition.compose_source,
-        {"worker": f"cloudhelm-worker@{manifest_digest}"},
-        descriptor=descriptor_nodb,
-    ).release
-    ver_cfg, _ = build_validation_configuration("ver-nodb", compiled)
-    manifest = ReleaseManifest(
-        release_id="release-" + _sha(f"p4:nodb:{build_record.build_input_digest}".encode("utf-8"))[7:],
-        project_id=project_id,
-        task_id=build_record.task_id,
-        build_run_id=build_record.build_run_id,
-        build_operation_id=build_record.operation_id,
-        build_input_digest=build_record.build_input_digest,
-        source_commit=snap.candidate_commit,
-        input_set=build_record.fixed_inputs.input_set,
-        definition=definition,
-        variant=COMPOSE_ARCHIVE_VARIANTS["linux/amd64"],
-        variant_digest=_sha(f"variant:nodb:{snap.candidate_commit}".encode("utf-8")),
-        artifacts=(artifact,),
-        runtime=compiled,
-        build_observation_id="obs-build-nodb",
-        build_method_ref=_ref("method", "build-method-nodb"),
-        verification_refs=(_ref("evidence", "ev-nodb"),),
-        verification_configuration=ver_cfg,
-    )
     with UnitOfWork(hub.api.normal) as uow:
-        ctx = delivery_context(uow, hub.actor, project_id, "project.manage")
-        ctx.envelope = SimpleNamespace(command_id=command_id)
-        write_object(ctx, "release", manifest.release_id, manifest)
+        manifest = seed_release_in_uow(
+            uow,
+            project_id=project_id,
+            actor=hub.actor,
+            definition=definition,
+            artifacts_spec=(("worker", archive_digest, manifest_digest, worker_image_id),),
+            release_tag="nodb-" + snap.candidate_commit[:12],
+            repository_id=managed_repo.source_id,
+            source_commit=snap.candidate_commit,
+            target_branch=managed_repo.target_branch,
+        )
     return manifest, snap.candidate_commit
 
 
@@ -2190,18 +2120,18 @@ def _run_monitoring_e2e(
 
         stack.enter_context(patch("modules.delivery.deployment_prepare.inspect_delivery", side_effect=_fake_inspect))
         stack.enter_context(patch("modules.delivery.deployment_application.inspect_delivery", side_effect=_fake_inspect))
-        stack.enter_context(patch("modules.delivery.deployment_control.require_release_verification", return_value=None))
-        stack.enter_context(patch("modules.delivery.remote_permits.require_release_verification", return_value=None))
         stack.enter_context(patch.object(_ENG_REGISTRY_MOD, "EngineeringRegistry", return_value=registry))
         stack.enter_context(patch.object(_DEV_STORAGE_MOD.StorageAdmission, "observe", lambda self: self.snapshot))
 
         # 录入 env-multi 密钥并上报两个环境的初始空观测
+        multi_secret_refs: dict[str, str] = {}
         for slot, val in (("POSTGRES_PASSWORD", pg_password), ("DATABASE_URL", db_url_plain)):
             sec_r = http.post(
                 f"/api/projects/{PROJECT}/environments/{env_multi}/secrets",
                 headers=hdr, json={"name": slot, "kind": "env", "value": val},
             )
             assert sec_r.status_code == 201, sec_r.text
+            multi_secret_refs[slot] = sec_r.json()["secret_ref"]
 
         empty_state = EnvironmentState(environment_revision=0)
         _observe_and_send(remote_app, tok_main, reg_main, env_multi, empty_state)
@@ -2249,6 +2179,7 @@ def _run_monitoring_e2e(
             json={
                 "release_id": manifest_v1.release_id,
                 "parameters": {"API_BANNER": "Monitor Multi-Service v1"},
+                "secret_refs": multi_secret_refs,
                 "resources": quota_env.model_dump(mode="json"),
             },
         )

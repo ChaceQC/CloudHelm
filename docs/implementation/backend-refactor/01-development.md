@@ -55,7 +55,7 @@
 
 - [创建任务](../../../modules/projects/deployment_adoption.py)调用 `_check_head` 时传了 `allow_advance=True`，会把用户选的起点提交悄悄替换成目标分支最新头；[任务输入登记](../../../modules/collaboration/project_inputs.py)也没把 `target_branch` 存下来，[合并入队](../../../modules/integration/merge_queue.py)还能另选分支。假设项目默认分支是 `main`，用户选了起点相同的 `dev`，开发验收全通过后，代码最后却会合进 `main` 甚至推到远端。
 - 人工测试退回返工时，现在复用原工作区，新候选仍以最初的 `base_commit` 当父提交。比如第一轮把某行配置从 `0` 改成 `1` 并合入，第二轮想改成 `2` 就会和自己上一轮提交冲突；想改回 `0` 甚至会被 Git 忽略，继续保留 `1`。
-- [合并落库](../../../modules/integration/merge_execution.py)的 `_finish_apply` 触发自动推送时没传 `integrated_commit`，[推送执行](../../../modules/projects/source_push.py)到 Worker 运行时才解析本地分支，排队期间分支前进就会多推提交。而且推送全程（最长 120 秒）一直拿着整个 `storage.git_root` 的排他锁，同机其他项目的源码读取和合并全被卡住。
+- [合并落库](../../../modules/integration/merge_execution.py)的 `_finish_apply` 触发自动推送时没传 `integrated_commit`，[推送执行](../../../modules/repositories/push.py)（原 `modules/projects/source_push.py`）到 Worker 运行时才解析本地分支，排队期间分支前进就会多推提交。而且推送全程（最长 120 秒）一直拿着整个 `storage.git_root` 的排他锁，同机其他项目的源码读取和合并全被卡住。
 
 **怎么改**
 

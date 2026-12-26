@@ -3,14 +3,30 @@ import { formatBytes, formatCpu } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
 import { buildOperationJump } from "../lib/navigation";
 import type {
-  ComposeNetworkSpec, DeliverySummaryItem, EnvironmentConfigFileRef, EnvironmentView, Json,
+  ComposeNetworkSpec, DeliverySummaryItem, EnvironmentConfigFileRef, EnvironmentView,
+  Json, ServiceConfigRequirement,
 } from "../types";
 import { IconChevronDown } from "./Icons";
 import { Callout, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 
+const CONFIG_SCOPE_LABELS: Record<string, string> = {
+  build_arg: "编译参数",
+  runtime_parameter: "运行参数",
+  runtime_secret_env: "运行密钥（环境变量）",
+  runtime_secret_file: "运行密钥（只读文件）",
+  runtime_config_file: "托管配置文件",
+};
+
 export function ReleaseDetailView({ detail, nav }: { detail: Json; nav: AppNavigation }) {
   const val = (detail.value as Json | undefined) ?? detail;
+  const sourceKind = String(detail.source_kind ?? val.source_kind ?? (val.task_id ? "task_merge" : "source_revision"));
+  const sourceRevisionId = (detail.source_revision_id ?? val.source_revision_id) as string | undefined;
+  const validationOpId = val.validation_operation_id as string | undefined;
+  const isRevoked = Boolean(detail.revoked_at);
+  const isInvalid = detail.valid === false;
+  const invalidReasons = (detail.invalid_reasons as string[] | undefined) ?? [];
   const artifacts = (val.artifacts as Array<Json> | undefined) ?? [];
+  const configManifest = (val.config_manifest as ServiceConfigRequirement[] | undefined) ?? [];
   const verificationRefs = (val.verification_refs as Array<Json> | undefined) ?? [];
   const definition = (val.definition as Json | undefined) ?? {};
   const releasePlatform = (definition.platform as string | undefined) ?? (artifacts[0]?.platform as string | undefined);
@@ -26,14 +42,33 @@ export function ReleaseDetailView({ detail, nav }: { detail: Json; nav: AppNavig
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      {(isRevoked || isInvalid) && (
+        <Callout tone="danger" title={isRevoked ? "该发布版本已撤销，不能用于部署" : "该发布版本已失效，不能用于部署"}>
+          {isRevoked && detail.revoked_reason ? `撤销原因：${String(detail.revoked_reason)}` : null}
+          {invalidReasons.length > 0 ? `失效原因：${invalidReasons.join("、")}` : null}
+        </Callout>
+      )}
       <KeyValueGrid
         items={[
           {
-            label: "来源 Task",
+            label: "来源类型",
+            value: <StatusBadge value={sourceKind} label={sourceKind === "source_revision" ? "已有源码提交" : "开发任务合入"} />,
+          },
+          {
+            label: "版本状态",
+            value: isRevoked
+              ? <StatusBadge value="revoked" label="已撤销" />
+              : isInvalid
+                ? <StatusBadge value="invalid" label="已失效" />
+                : <StatusBadge value="valid" label="有效" />,
+          },
+          {
+            label: "来源任务",
             value: val.task_id
               ? <IdChip value={String(val.task_id)} onClick={() => nav.openTask(String(val.task_id))} />
-              : null,
+              : <span className="ch-muted">无（直接源码发布）</span>,
           },
+          ...(sourceRevisionId ? [{ label: "源码版本", value: <IdChip value={sourceRevisionId} /> }] : []),
           { label: "源码提交", value: <IdChip value={val.source_commit as string | undefined} /> },
           { label: "构建变体", value: val.variant ? <span className="ch-code-inline">{String(val.variant)}</span> : null },
           { label: "目标架构", value: releasePlatform ? <span className="ch-code-inline">{releasePlatform}</span> : null },
@@ -46,12 +81,21 @@ export function ReleaseDetailView({ detail, nav }: { detail: Json; nav: AppNavig
                   kind: "build",
                   ownerId: val.task_id ? String(val.task_id) : undefined,
                   operationId: String(val.build_operation_id),
-                  autoQuery: !!val.task_id,
+                  autoQuery: true,
                 })}
                 jumpTitle="前往操作状态查询核对构建结果"
               />
             ) : null,
           },
+          ...(validationOpId ? [{
+            label: "发布验证操作",
+            value: (
+              <IdChip
+                value={validationOpId}
+                onClick={() => nav.openOperation({ kind: "release_check", operationId: validationOpId, autoQuery: true })}
+              />
+            ),
+          }] : []),
           { label: "Build Run", value: <IdChip value={val.build_run_id as string | undefined} /> },
           { label: "构建输入摘要", value: <IdChip value={val.build_input_digest as string | undefined} /> },
           { label: "变体摘要", value: <IdChip value={val.variant_digest as string | undefined} /> },
@@ -173,6 +217,41 @@ export function ReleaseDetailView({ detail, nav }: { detail: Json; nav: AppNavig
                 </div>
               </details>
             ))}
+          </div>
+        </section>
+      )}
+
+      {configManifest.length > 0 && (
+        <section className="ch-section">
+          <h3 className="ch-section-title">逐服务配置清单 ({configManifest.length})</h3>
+          <div className="ch-table-wrap">
+            <table className="ch-table">
+              <thead>
+                <tr>
+                  <th>服务</th>
+                  <th>分类</th>
+                  <th>变量 / 路径</th>
+                  <th>来源键名</th>
+                  <th>要求 / 默认值</th>
+                  <th>用途</th>
+                </tr>
+              </thead>
+              <tbody>
+                {configManifest.map((item, idx) => (
+                  <tr key={`${item.service}:${item.scope}:${item.name}:${idx}`}>
+                    <td className="ch-mono">{item.service}</td>
+                    <td>{CONFIG_SCOPE_LABELS[item.scope] ?? item.scope}</td>
+                    <td className="ch-mono">{item.target ?? item.name}</td>
+                    <td className="ch-mono">{item.source_name}</td>
+                    <td>
+                      {item.required ? "必填" : "可选"}
+                      {item.default_value != null ? ` · 默认 ${item.default_value}` : ""}
+                    </td>
+                    <td>{item.purpose || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </section>
       )}

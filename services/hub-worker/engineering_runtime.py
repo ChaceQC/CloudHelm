@@ -12,9 +12,9 @@ from sqlalchemy import select
 
 from database.uow import UnitOfWork
 from modules.collaboration.task_source import task_source
-from modules.projects.source_commands import SourceImportApplication
-from modules.projects.source_operations import SourceImportAlreadyFailed
-from modules.projects.source_tables import project_git_sources
+from modules.repositories.commands import RepositoryApplication
+from modules.repositories.operations import SourceImportAlreadyFailed, SourceImportVerificationError
+from modules.repositories.tables import repositories
 from modules.workspaces.application import WorkspaceApplication
 from modules.workspaces.candidate_freeze import CandidateFreezeController
 from modules.workspaces.candidate_store import CandidateStore
@@ -202,7 +202,7 @@ class EngineeringRuntime:
 
         self.resources = EngineeringResources(engine, control_engine, registry)
         self.instance_id = "engineering-worker-" + uuid4().hex
-        self.sources = SourceImportApplication(engine, control_engine)
+        self.repositories = RepositoryApplication(engine, control_engine)
         self.handoffs = WorkspaceHandoffApplication(engine, control_engine, client=client)
         from modules.integration.merge_queue import MergeQueueApplication
         from modules.workflow.engineering_enqueuers import engineering_enqueuer
@@ -357,9 +357,14 @@ class EngineeringRuntime:
 
     def preview_maintenance(self):
         from modules.integration.check_execution import maintain_verification_cleanup
+        from modules.releases.validation import maintain_release_validation_cleanup
         from .engineering_previews import maintain_previews
 
-        return {**maintain_previews(self), "verification_cleanups": maintain_verification_cleanup(self)}
+        return {
+            **maintain_previews(self),
+            "verification_cleanups": maintain_verification_cleanup(self),
+            "release_validation_cleanups": maintain_release_validation_cleanup(self),
+        }
 
     def close(self):
         self._development.close()
@@ -373,7 +378,7 @@ class EngineeringRuntime:
 
     def _source_spec(self, operation_id):
         self.registry.current_storage()
-        return self.sources.resolve_import_operation(operation_id)
+        return self.repositories.resolve_import_operation(operation_id)
 
     def _intent(self, operation_id):
         with UnitOfWork(self.control_engine) as uow:
@@ -382,9 +387,9 @@ class EngineeringRuntime:
     @contextmanager
     def _git(self, storage, project_id, task_id=None, *, source_id=None):
         with UnitOfWork(self.control_engine) as uow:
-            query = select(project_git_sources).where(project_git_sources.c.project_id == project_id)
+            query = select(repositories).where(repositories.c.project_id == project_id)
             if source_id is not None:
-                query = query.where(project_git_sources.c.source_id == source_id)
+                query = query.where(repositories.c.repository_id == source_id)
             rows = uow.connection.execute(query).mappings().all()
             if not rows or (source_id is not None and len(rows) != 1):
                 raise WorkspaceFileError("git_source_record_invalid")
@@ -415,7 +420,7 @@ class EngineeringRuntime:
 
     def source_import(self, operation_id):
         if operation_id.startswith("source-push-"):
-            from modules.projects.source_push import execute_source_push
+            from modules.repositories.push import execute_source_push
 
             return execute_source_push(self, operation_id)
         from modules.workspaces.git_url_import import ExternalGitImportSpec, ExternalGitSourceImporter
@@ -434,13 +439,18 @@ class EngineeringRuntime:
                 except WorkspaceFileError as error:
                     return _result(operation_id, "unknown", error.code)
                 if status.state == "failed":
-                    code = self.sources.finish_failed_git_import(operation_id, importer)
+                    code = self.repositories.finish_failed_git_import(operation_id, importer)
                     return _result(operation_id, "failed", code)
                 if status.state != "published":
                     return _result(operation_id, "unknown", status.reason_code or "source_import_unsettled")
-                registered = self.sources.finish_import(operation_id, importer)
-                return _result(operation_id, "registered", "source_import_registered",
-                               registration=registered.model_dump(mode="json"))
+                try:
+                    registered = self.repositories.finish_import(operation_id, importer)
+                except SourceImportVerificationError as error:
+                    return _result(operation_id, "failed", str(error))
+                return _result(
+                    operation_id, "registered", "source_import_registered",
+                    registration=registered.model_dump(mode="json"),
+                )
             finally:
                 importer.close()
 
@@ -560,7 +570,12 @@ class EngineeringRuntime:
     def build(self, operation_id, *, recovery_runner_id=None):
         from .engineering_build import execute_build
 
-        return execute_build(self, operation_id, recovery_runner_id=recovery_runner_id)
+        result = execute_build(self, operation_id, recovery_runner_id=recovery_runner_id)
+        if isinstance(result, dict) and result.get("state") == "succeeded" and self.client is not None:
+            from modules.releases.requests import notify_delivery_after_build
+
+            notify_delivery_after_build(self.engine, self.client, operation_id)
+        return result
 
     def inspect_build(self, operation_id, *, control_command_id=None):
         from .engineering_build import inspect_build
@@ -577,6 +592,26 @@ class EngineeringRuntime:
         from .engineering_build import definition_for_snapshot
 
         return definition_for_snapshot(self, snapshot, acceptance_ref)
+
+    def build_definition_for_revision(
+        self,
+        project_id: str,
+        source_revision_id: str,
+        *,
+        platform: str = "linux/amd64",
+        network_mode: str = "online_cached",
+        build_args=None,
+    ):
+        from .engineering_build import definition_for_source_revision
+
+        return definition_for_source_revision(
+            self,
+            project_id,
+            source_revision_id,
+            platform=platform,
+            network_mode=network_mode,
+            build_args=build_args,
+        )
 
     def read_build_result(self, record, **query):
         from .engineering_build import read_build_result

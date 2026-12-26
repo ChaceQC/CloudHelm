@@ -59,14 +59,17 @@ const TASK_AGGREGATE_KINDS = new Set([
 ]);
 const MERGE_AGGREGATE_KINDS = new Set(["integration", "git_push", "git_push_config"]);
 const DELIVERY_AGGREGATE_KINDS = new Set([
-  "delivery", "delivery_config", "deployment", "deployment_plan",
+  "delivery", "delivery_config", "deployment", "deployment_plan", "build",
+  "release", "release_validation", "source_acceptance", "config_todo",
   "artifact_runtime", "maintenance", "environment_backup", "environment_restore", "probe-policy",
 ]);
 const INCIDENT_AGGREGATE_KINDS = new Set([
   "incident", "incident_investigation", "incident_repair", "incident_restart",
   "emergency_budget", "emergency_priority", "probe-policy",
 ]);
-const PROJECT_AGGREGATE_KINDS = new Set(["project", "project_source", "deployment_analysis"]);
+const PROJECT_AGGREGATE_KINDS = new Set([
+  "project", "repository", "source_revision", "source_acceptance", "deployment_analysis",
+]);
 const ENV_RELATED_KINDS = new Set([
   "delivery", "delivery_config", "deployment", "deployment_plan",
   "environment_backup", "environment_restore", "environment_authorization", "probe-policy",
@@ -186,17 +189,20 @@ function applyRouteDomainBumps(previous: DomainRevs, route: string): DomainRevs 
   let environments = previous.environments;
 
   if (path.includes("/incidents/")) incidents += 1;
-  if (path.includes("/merge-queue") || path.includes("/git-source-pushes") || path.includes("/git-push-config")) mergeQueue += 1;
+  if (path.includes("/merge-queue") || path.includes("/pushes") || path.includes("/push-config")) mergeQueue += 1;
   if (path.includes("/github-actions")) actions += 1;
   if (
     path.includes("/tasks/") || path.includes("/project-tasks") || path.includes("/workspaces/")
     || path.includes("/preview-environments/") || path.includes("/human-tests")
     || path.includes("/agent-sessions") || path.includes("/agent-runs") || path.includes("/rework")
+    || path.includes("/builds")
   ) {
     tasks += 1;
   }
   if (
     path.includes("/environments") || path.includes("/deployment-plans") || path.includes("/releases")
+    || path.includes("/release-validations") || path.includes("/source-acceptances") || path.includes("/builds")
+    || path.includes("/deliveries") || path.includes("/config-preview")
     || path.includes("/prepare-deployment") || path.includes("/rollbacks") || path.includes("/backups")
     || path.includes("/restores") || path.includes("/probes") || path.includes("/notification-channels")
     || path.includes("/targets") || path.includes("/remote-targets") || path.includes("/maintenance")
@@ -205,7 +211,8 @@ function applyRouteDomainBumps(previous: DomainRevs, route: string): DomainRevs 
     delivery += 1;
   }
   if (
-    path.includes("/git-source-") || path.includes("/deployment-analyses") || path.includes("/deployment-requirements")
+    path.includes("/repositories") || path.includes("/source-revisions") || path.includes("/source-acceptances")
+    || path.includes("/deployment-analyses") || path.includes("/deployment-requirements")
     || path.includes("/automation") || path.includes("/members") || path.includes("/role-bindings")
     || /^\/api\/projects\/[^/]+$/.test(path)
   ) {

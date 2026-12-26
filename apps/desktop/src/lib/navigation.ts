@@ -22,7 +22,7 @@ export type TaskTab = "overview" | "agent" | "verification" | "human_test" | "me
 
 export type EnvDetailTab = "status" | "secrets" | "plans" | "logs" | "backups";
 
-export type OperationKind = "build" | "workspace" | "development" | "source" | "deployment";
+export type OperationKind = "build" | "workspace" | "development" | "source" | "deployment" | "release_check";
 
 export interface OperationJumpTarget {
   kind?: OperationKind;

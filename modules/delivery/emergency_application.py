@@ -13,7 +13,7 @@ from modules.delivery.emergency_reconciliation import lock_original, reconcile_o
 from modules.delivery.emergency_store import (
     RecordedMaintenance, RecordedRecheck, find_maintenance, maintenance_record, report_key,
 )
-from modules.delivery.release_recipe import delivery_digest
+from packages.contracts.common.primitives import delivery_digest
 from modules.delivery.target_facts import lock_target_execution, read_target, target_reconciliation_pending
 from modules.identity.actors import AuthenticatedActor
 from modules.sync.events import append_event
