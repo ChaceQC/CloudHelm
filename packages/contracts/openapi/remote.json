@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "CloudHelm Remote Agent channel",
-    "version": "0.14.0"
+    "version": "0.15.0"
   },
   "paths": {
     "/remote/v1/sample": {
@@ -227,6 +227,118 @@
         }
       }
     },
+    "/remote/v1/probes/reports": {
+      "post": {
+        "summary": "Probe Reports",
+        "operationId": "probe_reports_remote_v1_probes_reports_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoteProbeReportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteProbeReportAck"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/remote/v1/evidence": {
+      "post": {
+        "summary": "Evidence Report",
+        "operationId": "evidence_report_remote_v1_evidence_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoteEvidenceReportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteEvidenceReportAck"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/remote/v1/permits": {
       "post": {
         "summary": "Permit",
@@ -266,6 +378,71 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RemotePermit"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/remote/v1/operations/{operation_id}/status": {
+      "post": {
+        "summary": "Operation Status",
+        "operationId": "operation_status_remote_v1_operations__operation_id__status_post",
+        "parameters": [
+          {
+            "name": "operation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Operation Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoteOperationStatusRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteOperationStatus"
                 }
               }
             }
@@ -518,6 +695,62 @@
         }
       }
     },
+    "/remote/v1/backups/permits": {
+      "post": {
+        "summary": "Backup Permit",
+        "operationId": "backup_permit_remote_v1_backups_permits_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackupPermitRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupPermit"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/remote/v1/backups/results": {
       "post": {
         "summary": "Backup Result",
@@ -561,6 +794,62 @@
                     "type": "string"
                   },
                   "title": "Response Backup Result Remote V1 Backups Results Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/remote/v1/restores/permits": {
+      "post": {
+        "summary": "Restore Permit",
+        "operationId": "restore_permit_remote_v1_restores_permits_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestorePermitRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestorePermit"
                 }
               }
             }
@@ -1186,6 +1475,252 @@
           "sha256"
         ],
         "title": "BackupArtifactEntry"
+      },
+      "BackupPermit": {
+        "properties": {
+          "grant": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StepPermit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "grant_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grant Id"
+          },
+          "plan_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Plan Digest"
+          },
+          "start_before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Before"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "plan_digest"
+        ],
+        "title": "BackupPermit"
+      },
+      "BackupPermitRequest": {
+        "properties": {
+          "backup_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Backup Id"
+          },
+          "operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Operation Id"
+          },
+          "plan_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Plan Digest"
+          },
+          "mapping": {
+            "$ref": "#/components/schemas/TimeMapping"
+          },
+          "actual_state_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Actual State Digest"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "backup_id",
+          "operation_id",
+          "plan_digest",
+          "mapping",
+          "actual_state_digest"
+        ],
+        "title": "BackupPermitRequest"
+      },
+      "BackupPlan": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Operation Id"
+          },
+          "project_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Project Id"
+          },
+          "binding_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Binding Id"
+          },
+          "target_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Target Id"
+          },
+          "installation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Installation Id"
+          },
+          "executor_instance": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Executor Instance"
+          },
+          "generation": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Generation"
+          },
+          "environment_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Environment Revision"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "config_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config Revision Id"
+          },
+          "database_service": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Database Service"
+          },
+          "database_command": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Database Command",
+            "default": []
+          },
+          "volumes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Volumes",
+            "default": []
+          },
+          "service_sources": {
+            "patternProperties": {
+              "^[a-z0-9][a-z0-9_-]{0,62}$": {
+                "$ref": "#/components/schemas/MaintenanceServiceSource"
+              }
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "title": "Service Sources"
+          },
+          "start_before": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Start Before"
+          },
+          "expected_state_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Expected State Digest"
+          },
+          "policy_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Policy Revision",
+            "default": 1
+          },
+          "authorization_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Authorization Revision",
+            "default": 1
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "project_id",
+          "binding_id",
+          "target_id",
+          "installation_id",
+          "executor_instance",
+          "generation",
+          "environment_revision",
+          "start_before",
+          "expected_state_digest"
+        ],
+        "title": "BackupPlan"
       },
       "BuildArtifactRecord": {
         "properties": {
@@ -3021,6 +3556,19 @@
             "minLength": 1,
             "title": "Approval Id"
           },
+          "delivery_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Id"
+          },
           "preauthorization_revision": {
             "anyOf": [
               {
@@ -3033,6 +3581,29 @@
               }
             ],
             "title": "Preauthorization Revision"
+          },
+          "preauthorization_command_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preauthorization Command Id"
+          },
+          "preauthorization_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PreauthorizationSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "plan_id": {
             "type": "string",
@@ -3240,7 +3811,7 @@
           },
           "max_runtime_seconds": {
             "type": "integer",
-            "maximum": 1860.0,
+            "maximum": 2040.0,
             "minimum": 60.0,
             "title": "Max Runtime Seconds"
           },
@@ -3301,6 +3872,36 @@
               }
             ],
             "title": "Recovery Of"
+          },
+          "rollback_skip_migrations": {
+            "type": "boolean",
+            "title": "Rollback Skip Migrations",
+            "default": false
+          },
+          "rollback_source_deployment_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rollback Source Deployment Id"
+          },
+          "rollback_risk_summary": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1024
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rollback Risk Summary"
           }
         },
         "additionalProperties": false,
@@ -3825,6 +4426,25 @@
         ],
         "title": "EnvironmentState"
       },
+      "EvidenceBatch": {
+        "properties": {
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/ServiceSample"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Samples"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "samples"
+        ],
+        "title": "EvidenceBatch"
+      },
       "EvidenceLine": {
         "properties": {
           "at": {
@@ -4082,6 +4702,80 @@
         ],
         "title": "MaintenanceHandback"
       },
+      "MaintenanceServiceSource": {
+        "properties": {
+          "service": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+            "title": "Service"
+          },
+          "operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Operation Id"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "config_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config Revision Id"
+          },
+          "container_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Container Name"
+          },
+          "loaded_image_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loaded Image Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "service",
+          "operation_id"
+        ],
+        "title": "MaintenanceServiceSource"
+      },
       "MigrationRevision": {
         "properties": {
           "path": {
@@ -4207,6 +4901,18 @@
               }
             ],
             "title": "Operation Id"
+          },
+          "service_config_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Config Digest"
           }
         },
         "additionalProperties": false,
@@ -4342,6 +5048,7 @@
             "enum": [
               "artifact_prepare",
               "runtime_input_check",
+              "database_prepare",
               "database_migrate",
               "service_update",
               "health_verify",
@@ -4434,6 +5141,99 @@
           "result_query_ref"
         ],
         "title": "PlanStep"
+      },
+      "PreauthorizationSummary": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Revision"
+          },
+          "command_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Command Id"
+          },
+          "granted_by": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Granted By"
+          },
+          "source_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Source Id"
+          },
+          "target_branch": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Target Branch"
+          },
+          "actions": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "deploy",
+                "restart",
+                "rollback",
+                "repair",
+                "backup"
+              ]
+            },
+            "type": "array",
+            "maxItems": 5,
+            "minItems": 1,
+            "title": "Actions"
+          },
+          "configuration_plan_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Configuration Plan Id"
+          },
+          "migration": {
+            "type": "string",
+            "enum": [
+              "none",
+              "alembic"
+            ],
+            "title": "Migration"
+          },
+          "resources": {
+            "$ref": "#/components/schemas/ResourceVector"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision",
+          "command_id",
+          "granted_by",
+          "source_id",
+          "target_branch",
+          "actions",
+          "migration",
+          "resources",
+          "expires_at"
+        ],
+        "title": "PreauthorizationSummary"
       },
       "ProbeJob": {
         "properties": {
@@ -5891,7 +6691,15 @@
           "binding": {
             "$ref": "#/components/schemas/EnvironmentBinding"
           },
-          "release_id": {
+          "plan": {
+            "$ref": "#/components/schemas/BackupPlan"
+          },
+          "plan_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Plan Digest"
+          },
+          "grant_id": {
             "anyOf": [
               {
                 "type": "string",
@@ -5902,7 +6710,17 @@
                 "type": "null"
               }
             ],
-            "title": "Release Id"
+            "title": "Grant Id"
+          },
+          "include_database": {
+            "type": "boolean",
+            "title": "Include Database",
+            "default": true
+          },
+          "include_volumes": {
+            "type": "boolean",
+            "title": "Include Volumes",
+            "default": true
           },
           "database_revision": {
             "anyOf": [
@@ -5915,63 +6733,6 @@
               }
             ],
             "title": "Database Revision"
-          },
-          "service": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Service"
-          },
-          "dump_command": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "maxItems": 32,
-            "title": "Dump Command",
-            "default": []
-          },
-          "volumes": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "maxItems": 32,
-            "title": "Volumes",
-            "default": []
-          },
-          "include_database": {
-            "type": "boolean",
-            "title": "Include Database",
-            "default": true
-          },
-          "include_volumes": {
-            "type": "boolean",
-            "title": "Include Volumes",
-            "default": true
-          },
-          "executor_instance": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Executor Instance"
-          },
-          "generation": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Generation"
-          },
-          "expires_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Expires At"
           }
         },
         "additionalProperties": false,
@@ -5980,9 +6741,8 @@
           "backup_id",
           "operation_id",
           "binding",
-          "executor_instance",
-          "generation",
-          "expires_at"
+          "plan",
+          "plan_digest"
         ],
         "title": "RemoteBackupJob"
       },
@@ -5999,6 +6759,31 @@
             "maxLength": 160,
             "minLength": 1,
             "title": "Operation Id"
+          },
+          "plan_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Digest"
+          },
+          "grant_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grant Id"
           },
           "executor_instance": {
             "type": "string",
@@ -6017,7 +6802,8 @@
             "enum": [
               "succeeded",
               "failed",
-              "unknown"
+              "unknown",
+              "not_started"
             ],
             "title": "Status"
           },
@@ -6114,6 +6900,11 @@
             "maxItems": 64,
             "title": "Probes",
             "default": []
+          },
+          "has_more_probes": {
+            "type": "boolean",
+            "title": "Has More Probes",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -6191,6 +6982,23 @@
             "maximum": 9007199254740991.0,
             "minimum": 0.0,
             "title": "Generation"
+          },
+          "services": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "maxLength": 160,
+                  "minLength": 1
+                },
+                "type": "array",
+                "maxItems": 16
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Services"
           }
         },
         "additionalProperties": false,
@@ -6400,6 +7208,75 @@
         ],
         "title": "RemoteConfigFileBundleItem"
       },
+      "RemoteEvidenceReportAck": {
+        "properties": {
+          "binding_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Binding Id"
+          },
+          "accepted": {
+            "type": "integer",
+            "maximum": 16.0,
+            "minimum": 0.0,
+            "title": "Accepted"
+          },
+          "status": {
+            "type": "string",
+            "const": "recorded",
+            "title": "Status",
+            "default": "recorded"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "binding_id",
+          "accepted"
+        ],
+        "title": "RemoteEvidenceReportAck"
+      },
+      "RemoteEvidenceReportRequest": {
+        "properties": {
+          "binding_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Binding Id"
+          },
+          "executor_instance": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Executor Instance"
+          },
+          "generation": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Generation"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Observed At"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/EvidenceBatch"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "binding_id",
+          "executor_instance",
+          "generation",
+          "observed_at",
+          "evidence"
+        ],
+        "title": "RemoteEvidenceReportRequest"
+      },
       "RemoteHello": {
         "properties": {
           "executor_instance": {
@@ -6473,6 +7350,138 @@
           "observation"
         ],
         "title": "RemoteObservationRequest"
+      },
+      "RemoteOperationStatus": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Operation Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "deployment",
+              "restart",
+              "backup",
+              "restore",
+              "unknown"
+            ],
+            "title": "Kind"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "cancel_requested",
+              "stopped",
+              "succeeded",
+              "failed",
+              "closed",
+              "expired",
+              "invalidated",
+              "unknown"
+            ],
+            "title": "Status"
+          },
+          "plan_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Digest"
+          },
+          "control_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Control Revision"
+          },
+          "issued_grant_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 1040,
+            "title": "Issued Grant Ids",
+            "default": []
+          },
+          "ever_issued_permit": {
+            "type": "boolean",
+            "title": "Ever Issued Permit",
+            "default": false
+          },
+          "can_discard_unissued": {
+            "type": "boolean",
+            "title": "Can Discard Unissued",
+            "default": false
+          },
+          "code": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Code",
+            "default": "ok"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "kind",
+          "status"
+        ],
+        "title": "RemoteOperationStatus"
+      },
+      "RemoteOperationStatusRequest": {
+        "properties": {
+          "executor_instance": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Executor Instance"
+          },
+          "generation": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Generation"
+          },
+          "plan_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Digest"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "executor_instance",
+          "generation"
+        ],
+        "title": "RemoteOperationStatusRequest"
       },
       "RemotePermit": {
         "properties": {
@@ -6609,6 +7618,18 @@
       },
       "RemotePollResult": {
         "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "waiting_authorization",
+              "deployment",
+              "restart",
+              "backup",
+              "restore"
+            ],
+            "title": "Kind"
+          },
           "deployment": {
             "anyOf": [
               {
@@ -6650,11 +7671,18 @@
             ]
           },
           "status": {
-            "type": "string",
-            "enum": [
-              "idle",
-              "ready",
-              "waiting_authorization"
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "idle",
+                  "ready",
+                  "waiting_authorization"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ],
             "title": "Status"
           },
@@ -6692,10 +7720,85 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "status",
+          "kind",
           "code"
         ],
         "title": "RemotePollResult"
+      },
+      "RemoteProbeReportAck": {
+        "properties": {
+          "binding_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Binding Id"
+          },
+          "accepted": {
+            "type": "integer",
+            "maximum": 64.0,
+            "minimum": 0.0,
+            "title": "Accepted"
+          },
+          "status": {
+            "type": "string",
+            "const": "recorded",
+            "title": "Status",
+            "default": "recorded"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "binding_id",
+          "accepted"
+        ],
+        "title": "RemoteProbeReportAck"
+      },
+      "RemoteProbeReportRequest": {
+        "properties": {
+          "binding_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Binding Id"
+          },
+          "executor_instance": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Executor Instance"
+          },
+          "generation": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Generation"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Observed At"
+          },
+          "probes": {
+            "items": {
+              "$ref": "#/components/schemas/ProbeReport"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "minItems": 1,
+            "title": "Probes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "binding_id",
+          "executor_instance",
+          "generation",
+          "observed_at",
+          "probes"
+        ],
+        "title": "RemoteProbeReportRequest"
       },
       "RemoteRegistryCredentialItem": {
         "properties": {
@@ -6775,63 +7878,26 @@
           "binding": {
             "$ref": "#/components/schemas/EnvironmentBinding"
           },
-          "expected_sha256": {
+          "plan": {
+            "$ref": "#/components/schemas/RestorePlan"
+          },
+          "plan_digest": {
             "type": "string",
             "pattern": "^sha256:[0-9a-f]{64}$",
-            "title": "Expected Sha256"
+            "title": "Plan Digest"
           },
-          "expected_environment_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Environment Revision"
-          },
-          "service": {
+          "grant_id": {
             "anyOf": [
               {
                 "type": "string",
-                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+                "maxLength": 160,
+                "minLength": 1
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Service"
-          },
-          "restore_command": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "maxItems": 32,
-            "title": "Restore Command",
-            "default": []
-          },
-          "volumes": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "maxItems": 32,
-            "title": "Volumes",
-            "default": []
-          },
-          "executor_instance": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Executor Instance"
-          },
-          "generation": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Generation"
-          },
-          "expires_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Expires At"
+            "title": "Grant Id"
           }
         },
         "additionalProperties": false,
@@ -6841,11 +7907,8 @@
           "backup_id",
           "operation_id",
           "binding",
-          "expected_sha256",
-          "expected_environment_revision",
-          "executor_instance",
-          "generation",
-          "expires_at"
+          "plan",
+          "plan_digest"
         ],
         "title": "RemoteRestoreJob"
       },
@@ -6869,6 +7932,31 @@
             "minLength": 1,
             "title": "Operation Id"
           },
+          "plan_digest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Digest"
+          },
+          "grant_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grant Id"
+          },
           "executor_instance": {
             "type": "string",
             "maxLength": 160,
@@ -6886,7 +7974,8 @@
             "enum": [
               "succeeded",
               "failed",
-              "unknown"
+              "unknown",
+              "not_started"
             ],
             "title": "Status"
           },
@@ -6906,6 +7995,47 @@
               }
             ],
             "title": "Verified Sha256"
+          },
+          "partial_overwrite": {
+            "type": "boolean",
+            "title": "Partial Overwrite",
+            "default": false
+          },
+          "touched_volumes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Touched Volumes",
+            "default": []
+          },
+          "database_touched": {
+            "type": "boolean",
+            "title": "Database Touched",
+            "default": false
+          },
+          "post_database_revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:@/-]{1,128}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Post Database Revision"
+          },
+          "post_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnvironmentState"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "reason_code": {
             "anyOf": [
@@ -7067,7 +8197,13 @@
                   "remote_migration_rolled_back",
                   "remote_actual_state_drift",
                   "remote_artifact_store_unavailable",
-                  "remote_channel_unavailable"
+                  "remote_channel_unavailable",
+                  "remote_secret_file_permissions_invalid",
+                  "remote_secret_mount_ownership_unverified",
+                  "remote_bundle_scope_invalid",
+                  "database_prepare_failed",
+                  "database_credentials_unverified",
+                  "database_migration_version_mismatch"
                 ]
               },
               {
@@ -7471,25 +8607,20 @@
       },
       "RestartPlan": {
         "properties": {
-          "incident_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Incident Id"
-          },
-          "incident_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Incident Revision"
-          },
           "binding": {
             "$ref": "#/components/schemas/EnvironmentBinding"
           },
           "deployment_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Deployment Id"
           },
           "environment_revision": {
@@ -7499,15 +8630,29 @@
             "title": "Environment Revision"
           },
           "release_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Release Id"
           },
           "config_revision_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Config Revision Id"
           },
           "database_revision": {
@@ -7531,6 +8676,16 @@
             "maxItems": 16,
             "minItems": 1,
             "title": "Services"
+          },
+          "service_sources": {
+            "patternProperties": {
+              "^[a-z0-9][a-z0-9_-]{0,62}$": {
+                "$ref": "#/components/schemas/RestartServiceSource"
+              }
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "title": "Service Sources"
           },
           "loaded_image_ids": {
             "patternProperties": {
@@ -7608,13 +8763,8 @@
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "incident_id",
-          "incident_revision",
           "binding",
-          "deployment_id",
           "environment_revision",
-          "release_id",
-          "config_revision_id",
           "services",
           "loaded_image_ids",
           "service_states",
@@ -7741,6 +8891,359 @@
           "observed_at"
         ],
         "title": "RestartResult"
+      },
+      "RestartServiceSource": {
+        "properties": {
+          "service": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+            "title": "Service"
+          },
+          "operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Operation Id"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "config_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Config Revision Id"
+          },
+          "loaded_image_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loaded Image Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "service",
+          "operation_id"
+        ],
+        "title": "RestartServiceSource"
+      },
+      "RestorePermit": {
+        "properties": {
+          "grant": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StepPermit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "grant_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grant Id"
+          },
+          "plan_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Plan Digest"
+          },
+          "start_before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Before"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "plan_digest"
+        ],
+        "title": "RestorePermit"
+      },
+      "RestorePermitRequest": {
+        "properties": {
+          "restore_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Restore Id"
+          },
+          "backup_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Backup Id"
+          },
+          "operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Operation Id"
+          },
+          "plan_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Plan Digest"
+          },
+          "verified_backup_sha256": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Verified Backup Sha256"
+          },
+          "mapping": {
+            "$ref": "#/components/schemas/TimeMapping"
+          },
+          "actual_state_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Actual State Digest"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "restore_id",
+          "backup_id",
+          "operation_id",
+          "plan_digest",
+          "verified_backup_sha256",
+          "mapping",
+          "actual_state_digest"
+        ],
+        "title": "RestorePermitRequest"
+      },
+      "RestorePlan": {
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Operation Id"
+          },
+          "project_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Project Id"
+          },
+          "binding_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Binding Id"
+          },
+          "target_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Target Id"
+          },
+          "installation_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Installation Id"
+          },
+          "executor_instance": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Executor Instance"
+          },
+          "generation": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Generation"
+          },
+          "environment_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Environment Revision"
+          },
+          "backup_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Backup Id"
+          },
+          "source_release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Release Id"
+          },
+          "source_config_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Config Revision Id"
+          },
+          "expected_sha256": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Expected Sha256"
+          },
+          "expected_database_revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._:@/-]{1,128}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Database Revision"
+          },
+          "overwrite_volumes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Overwrite Volumes",
+            "default": []
+          },
+          "overwrite_database_service": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overwrite Database Service"
+          },
+          "restore_command": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Restore Command",
+            "default": []
+          },
+          "downtime_services": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Downtime Services",
+            "default": []
+          },
+          "service_sources": {
+            "patternProperties": {
+              "^[a-z0-9][a-z0-9_-]{0,62}$": {
+                "$ref": "#/components/schemas/MaintenanceServiceSource"
+              }
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "title": "Service Sources"
+          },
+          "start_before": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Start Before"
+          },
+          "expected_state_digest": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "title": "Expected State Digest"
+          },
+          "policy_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Policy Revision",
+            "default": 1
+          },
+          "authorization_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Authorization Revision",
+            "default": 1
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "project_id",
+          "binding_id",
+          "target_id",
+          "installation_id",
+          "executor_instance",
+          "generation",
+          "environment_revision",
+          "backup_id",
+          "expected_sha256",
+          "start_before",
+          "expected_state_digest"
+        ],
+        "title": "RestorePlan"
       },
       "ServiceConfigRequirement": {
         "properties": {

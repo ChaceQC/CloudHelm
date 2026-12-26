@@ -1,4 +1,4 @@
-"""通用服务重启契约：支持环境内任意单选/多选已部署服务，兼容无库项目。"""
+"""通用服务重启契约：支持环境内直接按服务来源发起单选/多选重启，兼容无库项目与混合版本。"""
 
 from typing import Literal
 
@@ -11,9 +11,19 @@ from packages.contracts.deployments.records import DatabaseRevisionId, Environme
 from packages.contracts.projects.descriptor import ServiceKey
 
 
+class RestartServiceSource(Contract):
+    service: ServiceKey
+    operation_id: Identifier
+    release_id: Identifier | None = None
+    config_revision_id: Identifier | None = None
+    loaded_image_id: str | None = None
+
+
 class RestartRequest(Contract):
-    incident_revision: Revision
+    expected_environment_revision: Revision = Field(ge=0)
     services: tuple[ServiceKey, ...] = Field(min_length=1, max_length=16)
+    incident_id: Identifier | None = None
+    reason: str | None = Field(default=None, max_length=512)
 
     @field_validator("services")
     @classmethod
@@ -28,27 +38,28 @@ class RestartApproval(Contract):
 
 
 class QuickApproveRestartRequest(Contract):
-    incident_revision: Revision | None = None
-    services: tuple[ServiceKey, ...] | None = Field(default=None, min_length=1, max_length=16)
+    expected_environment_revision: Revision = Field(ge=0)
+    services: tuple[ServiceKey, ...] = Field(min_length=1, max_length=16)
+    incident_id: Identifier | None = None
+    reason: str | None = Field(default=None, max_length=512)
 
     @field_validator("services")
     @classmethod
-    def check_unique(cls, values: tuple[ServiceKey, ...] | None) -> tuple[ServiceKey, ...] | None:
-        if values is not None and len(set(values)) != len(values):
+    def check_unique(cls, values: tuple[ServiceKey, ...]) -> tuple[ServiceKey, ...]:
+        if len(set(values)) != len(values):
             raise ValueError("restart_services_duplicate")
         return values
 
 
 class RestartPlan(Contract):
-    incident_id: Identifier
-    incident_revision: Revision
     binding: EnvironmentBinding
-    deployment_id: Identifier
+    deployment_id: Identifier | None = None
     environment_revision: Revision
-    release_id: Identifier
-    config_revision_id: Identifier
+    release_id: Identifier | None = None
+    config_revision_id: Identifier | None = None
     database_revision: DatabaseRevisionId | None = None
     services: tuple[ServiceKey, ...] = Field(min_length=1, max_length=16)
+    service_sources: dict[ServiceKey, RestartServiceSource] = Field(default_factory=dict, max_length=16)
     loaded_image_ids: dict[ServiceKey, Digest] = Field(min_length=1, max_length=16)
     service_states: dict[ServiceKey, Literal["running", "stopped", "completed"]] = Field(min_length=1, max_length=16)
     observation_id: Identifier
@@ -68,6 +79,11 @@ class RestartPlan(Contract):
             or set(self.service_states) != set(self.services)
         ):
             raise ValueError("restart_plan_services_mismatch")
+        if self.service_sources and (
+            set(self.service_sources) != set(self.services)
+            or any(name != item.service for name, item in self.service_sources.items())
+        ):
+            raise ValueError("restart_plan_service_sources_mismatch")
         return self
 
 
@@ -102,9 +118,9 @@ class RestartPermitRequest(Contract):
             hub_incarnation=self.mapping.hub_incarnation,
             generation=plan.generation,
             environment_execution_id=self.operation_id,
-            environment_config_revision_id=plan.config_revision_id,
+            environment_config_revision_id=plan.config_revision_id or f"mixed-env-{plan.environment_revision}",
             expected_environment_revision_id="environment-" + str(plan.environment_revision),
-            control_revision=plan.incident_revision,
+            control_revision=plan.environment_revision,
             authorization_revision=plan.authorization_revision,
             predecessor_results_digest=delivery_digest([]),
             actual_state_digest=plan.state_digest,
@@ -130,16 +146,18 @@ class RestartResult(Contract):
 
 
 class RestartOperation(RestartJob):
-    incident_id: Identifier
+    incident_id: Identifier | None = None
     command_id: Identifier
     requested_by: Identifier
     created_at: UtcTimestamp
     approval_command_id: Identifier | None = None
     approved_by: Identifier | None = None
     approved_at: UtcTimestamp | None = None
+    preauthorization_revision: Revision | None = None
     status: Literal["pending", "approved", "expired", "invalidated", "issued", "unknown", "succeeded", "not_started"]
     result: RestartResult | None = None
     revision: Revision = 1
+    reason: str | None = Field(default=None, max_length=512)
 
 
 class RestartList(Contract):

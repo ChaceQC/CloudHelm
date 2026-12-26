@@ -560,18 +560,18 @@ def _handle_environment_config_failure(
         adopted_cfg = adopted_binding_config(
             uow.connection, project_id, diag.binding_id, int(row["config_revision"]),
         )
-        live_cfg = live_binding_config(uow.connection, project_id, row["config_revision_id"])
+        live_cfg = live_binding_config(uow.connection, project_id, row["confirmed_config_revision_id"])
         live_manifest = (
-            read_object(uow.connection, project_id, "release", row["release_id"]).value
-            if row["release_id"] else None
+            read_object(uow.connection, project_id, "release", row["confirmed_release_id"]).value
+            if row["confirmed_release_id"] else None
         )
         adopted_manifest = _resolve_manifest_for_config(
             uow.connection,
             project_id,
             adopted_cfg,
             target_manifest=manifest,
-            live_release_id=row["release_id"],
-            live_config_id=row["config_revision_id"],
+            live_release_id=row["confirmed_release_id"],
+            live_config_id=row["confirmed_config_revision_id"],
         )
         hub_secrets = active_binding_secrets(uow.connection, project_id, diag.binding_id)
         hub_config_files = binding_config_files(uow.connection, project_id, diag.binding_id)
@@ -609,7 +609,7 @@ def _handle_environment_config_failure(
             config_revision_id=(
                 adopted_cfg.configuration.config_revision_id
                 if adopted_cfg is not None
-                else row["config_revision_id"]
+                else row["confirmed_config_revision_id"]
             ),
             source_command_id=command.command_id,
             missing_resources=resources is None,

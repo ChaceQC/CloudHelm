@@ -2,9 +2,11 @@
 
 from typing import Literal
 
+from pydantic import Field
+
 from packages.contracts.common.primitives import Contract, Identifier, Revision
 from packages.contracts.common.references import UtcTimestamp
-from packages.contracts.deployments.records import DeploymentStatus
+from packages.contracts.deployments.records import DeploymentMonitoringObservationView, DeploymentStatus
 from packages.contracts.integration.merge_queue import MergeQueueState
 from packages.contracts.integration.product_checks import CandidateConfiguration
 from packages.contracts.projects.settings import DeliveryPolicy
@@ -29,6 +31,10 @@ class DeliveryDeployment(Contract):
     last_completed_at: UtcTimestamp | None = None
     reason_code: Identifier | None = None
     resume_by: str | None = None
+    monitoring_status: Literal["disabled", "pending_first_sample", "passed", "failed", "gap"] | None = None
+    monitoring_reason: str | None = None
+    required_probes: int = Field(default=0, strict=True, ge=0)
+    passed_probes: int = Field(default=0, strict=True, ge=0)
 
 
 class DeliveryRelation(Contract):

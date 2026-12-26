@@ -5,12 +5,11 @@ from __future__ import annotations
 from sqlalchemy import func, select
 
 from modules.delivery.deployment_queries import deployment_view
-from modules.operations.backup_tables import environment_backups, environment_restores
-from modules.operations.backups import _backup_view, _restore_view
+from modules.maintenance.backups import backup_view, restore_view
+from modules.maintenance.restarts import restart_view
+from modules.maintenance.tables import environment_backups, environment_restarts, environment_restores
 from modules.operations.project_operation_support import clean_text, latest_utc, operation_fields, to_utc
-from modules.operations.restart_tables import incident_restarts
 from modules.operations.tables import incidents
-from packages.contracts.maintenance.restart import RestartOperation
 from packages.contracts.queries.project_operations import ProjectOperationDetailView, ProjectOperationSummary
 
 
@@ -46,24 +45,22 @@ def detail_deployment(db, operation) -> ProjectOperationDetailView:
 
 
 def detail_restart(db, operation) -> ProjectOperationDetailView | None:
-    rs, inc = incident_restarts.c, incidents.c
+    rs, inc = environment_restarts.c, incidents.c
     row = db.execute(
-        select(rs.value_json, rs.finished_at, inc.value_json["reason"].astext.label("incident_reason"))
-        .select_from(incident_restarts.join(incidents, inc.incident_id == rs.incident_id))
-        .where(inc.project_id == operation["project_id"], rs.operation_id == operation["record_id"])
+        select(rs.value_json, rs.updated_at, rs.finished_at, inc.value_json["reason"].astext.label("incident_reason"))
+        .select_from(environment_restarts.outerjoin(incidents, inc.incident_id == rs.incident_id))
+        .where(rs.project_id == operation["project_id"], rs.operation_id == operation["record_id"])
     ).mappings().one_or_none()
     if row is None:
         return None
     now = to_utc(db.scalar(select(func.clock_timestamp())))
-    view = RestartOperation.model_validate(row["value_json"])
-    if view.status in ("pending", "approved") and now >= to_utc(view.plan.expires_at):
-        view = view.model_copy(update={"status": "expired"})
+    view = restart_view(row["value_json"], now=now)
     summary = ProjectOperationSummary(
         **operation_fields(operation),
         owner_name=clean_text(row["incident_reason"] or view.plan.binding.environment_id, 160),
         object_id=view.plan.binding.binding_id, object_name=clean_text(view.plan.binding.environment_id, 160),
         action="restart", state=view.status, code=None, summary=clean_text(view.plan.impact, 512),
-        created_at=to_utc(view.created_at), updated_at=to_utc(row["finished_at"]),
+        created_at=to_utc(view.created_at), updated_at=latest_utc(row["finished_at"], row["updated_at"]),
     )
     return ProjectOperationDetailView(summary=summary, detail=view.model_dump(mode="json"))
 
@@ -77,7 +74,8 @@ def detail_backup(db, operation) -> ProjectOperationDetailView | None:
     ).mappings().one_or_none()
     if row is None:
         return None
-    view = _backup_view(row)
+    now = to_utc(db.scalar(select(func.clock_timestamp())))
+    view = backup_view(row, now=now)
     summary = ProjectOperationSummary(
         **operation_fields(operation),
         owner_name=clean_text(view.environment_id, 160), object_id=view.backup_id,
@@ -98,7 +96,8 @@ def detail_restore(db, operation) -> ProjectOperationDetailView | None:
     ).mappings().one_or_none()
     if row is None:
         return None
-    view = _restore_view(row)
+    now = to_utc(db.scalar(select(func.clock_timestamp())))
+    view = restore_view(row, now=now)
     note = (row["plan_json"] or {}).get("note")
     summary = ProjectOperationSummary(
         **operation_fields(operation),

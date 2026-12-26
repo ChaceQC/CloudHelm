@@ -2,16 +2,23 @@
 
 from uuid import uuid4
 
-from sqlalchemy import func, insert, select
+from sqlalchemy import func, insert, select, update
 
 from database.commands import lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
+from modules.delivery.cancel_application import cancellation_status, request_stop
+from modules.delivery.closeout_application import operation_closed
 from modules.delivery.deployment_store import lock_binding, read_object
-from modules.delivery.deployment_tables import environment_authorizations
+from modules.delivery.deployment_tables import (
+    deployment_approvals,
+    environment_authorizations,
+    environment_revisions,
+)
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource
 from modules.identity.authorization import authorize_current
+from modules.maintenance.tables import environment_backups, environment_restarts
 from modules.projects.tables import project_deliveries, projects
 from modules.repositories.tables import repositories, source_revisions
 from modules.sync.events import append_event
@@ -31,6 +38,87 @@ def current_authorization(connection, project_id, binding_id):
     return EnvironmentAuthorization.model_validate(row)
 
 
+def _intercept_uncovered_active_operations_in_uow(
+    db,
+    *,
+    project_id: str,
+    binding_row,
+    new_grant: EnvironmentAuthorization,
+    command_id: str,
+    now,
+) -> None:
+    """修改或撤销预授权的同一事务内，立刻拦截不再被新预授权覆盖的活跃部署与待执行维护操作。"""
+    binding_id = binding_row["binding_id"]
+    active_op = binding_row["active_operation_id"]
+    if active_op:
+        plan_id = db.scalar(
+            select(environment_revisions.c.plan_id).where(
+                environment_revisions.c.binding_id == binding_id,
+                environment_revisions.c.operation_id == active_op,
+            )
+        )
+        if plan_id:
+            approved = db.scalar(
+                select(deployment_approvals.c.plan_id).where(
+                    deployment_approvals.c.project_id == project_id,
+                    deployment_approvals.c.plan_id == plan_id,
+                )
+            )
+            if approved is not None:
+                plan_obj = read_object(db, project_id, "plan", plan_id)
+                approval = read_object(db, project_id, "approval", plan_id).value
+                if (
+                    approval.operation_id == active_op
+                    and approval.preauthorization_revision is not None
+                    and not operation_closed(db, active_op)
+                    and not cancellation_status(db, active_op)
+                ):
+                    manifest = read_object(db, project_id, "release", plan_obj.value.release_id).value
+                    still_covered = new_grant.scope is not None and covers_plan(
+                        db,
+                        new_grant,
+                        plan_obj.value,
+                        manifest,
+                        now,
+                        delivery_id=approval.delivery_id,
+                    )
+                    if not still_covered:
+                        request_stop(
+                            db,
+                            plan_obj,
+                            active_op,
+                            command_id,
+                            "deployment_policy_changed",
+                            active=True,
+                        )
+
+    allowed_actions = set(new_grant.scope.actions) if new_grant.scope is not None else set()
+    if "restart" not in allowed_actions:
+        r = environment_restarts.c
+        db.execute(
+            update(environment_restarts)
+            .where(
+                r.project_id == project_id,
+                r.binding_id == binding_id,
+                r.status == "approved",
+                r.preauthorization_revision.is_not(None),
+            )
+            .values(status="invalidated", updated_at=now)
+        )
+    if "backup" not in allowed_actions:
+        b = environment_backups.c
+        db.execute(
+            update(environment_backups)
+            .where(
+                b.project_id == project_id,
+                b.binding_id == binding_id,
+                b.status == "approved",
+                b.preauthorization_revision.is_not(None),
+            )
+            .values(status="invalidated")
+        )
+
+
 def environment_authorization(engine, actor, project_id, binding_id, request=None, key=None):
     if not isinstance(actor, AuthenticatedActor):
         raise TaskBoundaryError("deployment_approval_requires_human", status_code=403)
@@ -39,8 +127,14 @@ def environment_authorization(engine, actor, project_id, binding_id, request=Non
         resource = AuthoritativeResource(project_id, "project", project_id)
         authorize_current(uow, actor, resource, "project.manage")
         auth = authorize_current(uow, actor, resource, "deployment.approve").envelope
+        if (
+            request is not None
+            and request.scope is not None
+            and ({"restart", "backup"} & set(request.scope.actions))
+        ):
+            authorize_current(uow, actor, resource, "maintenance.approve")
         assert_schema_ready(db)
-        lock_binding(db, project_id, binding_id)
+        binding_row, _ = lock_binding(db, project_id, binding_id)
         current = current_authorization(db, project_id, binding_id)
         if request is None:
             return current
@@ -82,6 +176,14 @@ def environment_authorization(engine, actor, project_id, binding_id, request=Non
         db.execute(insert(environment_authorizations).values(
             **result.model_dump(mode="json", exclude={"updated_at"}), updated_at=now,
         ))
+        _intercept_uncovered_active_operations_in_uow(
+            db,
+            project_id=project_id,
+            binding_row=binding_row,
+            new_grant=result,
+            command_id=command.command_id,
+            now=now,
+        )
         save_result(db, command, result, status_code=200, authorization=auth)
         append_event(db, command_id=command.command_id, project_id=project_id,
                      aggregate_kind="environment_authorization", aggregate_id=binding_id,
@@ -121,12 +223,148 @@ def _resolve_plan_delivery(connection, project_id: str, manifest, *, delivery_id
     ).order_by(delivery.created_at.desc(), delivery.delivery_id.desc()).limit(1)).one_or_none()
 
 
+def _parameters_covered_by_defaults(runtime, config) -> bool:
+    if runtime.secret_reference_contract or runtime.config_file_contract:
+        return False
+    if config.configuration.secret_refs or config.configuration.config_files:
+        return False
+    params = config.configuration.parameters
+    if set(params) - set(runtime.parameter_contract):
+        return False
+    for name, slot in runtime.parameter_contract.items():
+        if slot.default is None:
+            return False
+        if params.get(name, slot.default) != slot.default:
+            return False
+    return True
+
+
+def _semantic_configuration_matches(connection, project_id: str, previous, plan, manifest) -> bool:
+    """按语义比对配置与规范化运行规格：忽略等价重存的新 config_revision_id，严拦密钥扩权与挂载变更。"""
+    prev_cfg = previous.configuration
+    curr_cfg = plan.configuration
+    if (
+        prev_cfg.configuration.secret_refs != curr_cfg.configuration.secret_refs
+        or prev_cfg.secret_digests != curr_cfg.secret_digests
+        or prev_cfg.configuration.config_files != curr_cfg.configuration.config_files
+        or prev_cfg.resources != curr_cfg.resources
+    ):
+        return False
+    if (
+        previous.normalized_spec.secret_file_mounts != plan.normalized_spec.secret_file_mounts
+        or previous.normalized_spec.config_file_mounts != plan.normalized_spec.config_file_mounts
+    ):
+        return False
+
+    prev_manifest = read_object(connection, project_id, "release", previous.release_id).value
+    runtime = manifest.runtime
+    prev_runtime = prev_manifest.runtime
+
+    # 严拦新增密钥槽位、密钥读取方扩大或挂载目标/权限变更。
+    for slot_name, slot in runtime.secret_reference_contract.items():
+        prev_slot = prev_runtime.secret_reference_contract.get(slot_name)
+        if (
+            prev_slot is None
+            or prev_slot.kind != slot.kind
+            or prev_slot.target != slot.target
+            or prev_slot.mode != slot.mode
+            or not set(slot.services) <= set(prev_slot.services)
+        ):
+            return False
+
+    for slot_name, slot in runtime.config_file_contract.items():
+        if slot_name not in curr_cfg.configuration.config_files:
+            continue
+        prev_slot = prev_runtime.config_file_contract.get(slot_name)
+        if (
+            prev_slot is None
+            or prev_slot.target != slot.target
+            or prev_slot.mode != slot.mode
+            or not set(slot.services) <= set(prev_slot.services)
+        ):
+            return False
+
+    # 普通参数：已有参数值必须保持一致；新增参数必须带有安全默认值且采用默认值。
+    prev_params = prev_cfg.configuration.parameters
+    curr_params = curr_cfg.configuration.parameters
+    added_default_env_keys: dict[str, set[str]] = {}
+    for name, val in curr_params.items():
+        if name in prev_params:
+            if prev_params[name] != val:
+                return False
+            continue
+        slot = runtime.parameter_contract.get(name)
+        if slot is None or slot.default is None or val != slot.default:
+            return False
+        for svc in slot.services:
+            for env_key, _ in runtime._service_param_bindings(svc, name, slot):
+                added_default_env_keys.setdefault(svc, set()).add(env_key)
+
+    release_fields = {
+        "plan_id": True,
+        "plan_digest": True,
+        "release_id": True,
+        "release_digest": True,
+        "config_revision_id": True,
+        "config_digest": True,
+        "services": {"__all__": {"image"}},
+    }
+    prev_dump = previous.normalized_spec.model_dump(exclude=release_fields)
+    curr_dump = plan.normalized_spec.model_dump(exclude=release_fields)
+    if added_default_env_keys:
+        for svc, env_keys in added_default_env_keys.items():
+            curr_svc = curr_dump.get("services", {}).get(svc)
+            prev_svc = prev_dump.get("services", {}).get(svc)
+            if not isinstance(curr_svc, dict) or not isinstance(prev_svc, dict):
+                return False
+            curr_env = dict(curr_svc.get("environment") or {})
+            prev_env = prev_svc.get("environment") or {}
+            for key in env_keys:
+                if key not in prev_env and key in curr_env:
+                    curr_env.pop(key, None)
+            curr_svc["environment"] = curr_env
+    if prev_dump != curr_dump:
+        return False
+
+    readers = {
+        role for slots in (runtime.parameter_contract, runtime.secret_reference_contract, runtime.config_file_contract)
+        for slot in slots.values() for role in slot.services
+    }
+    old = previous.step_inputs["health_verify"]
+    new = plan.step_inputs["health_verify"]
+    if old["probes"] != new["probes"]:
+        return False
+    if readers & (set(old["init_services"]) ^ set(new["init_services"])):
+        return False
+    for key in ("database_service", "migration_service"):
+        if old.get(key) != new.get(key) and readers.intersection((old.get(key), new.get(key))):
+            return False
+    return True
+
+
 def covers_plan(connection, grant, plan, manifest, now, *, for_repair=False, delivery_id=None):
     scope = grant.scope
-    if scope is None or now >= scope.expires_at or "deploy" not in scope.actions:
+    if scope is None or now >= scope.expires_at:
         return False
-    if (plan.recovery_of or plan.allow_database_restart or plan.registry_sources
-            or plan.step_inputs["service_update"].get("rollback_skip_migrations")):
+    is_rollback = bool(plan.rollback_source_deployment_id or plan.rollback_skip_migrations)
+    if is_rollback:
+        if "rollback" not in scope.actions:
+            return False
+        # 存在跳过迁移或未确认迁移风险的回滚必须人工审批，绝不由预授权自动放行。
+        if plan.rollback_skip_migrations or plan.rollback_risk_summary:
+            return False
+    elif "deploy" not in scope.actions:
+        return False
+
+    if (
+        plan.recovery_of
+        or plan.allow_database_restart
+        or plan.registry_sources
+        or plan.step_inputs["service_update"].get("rollback_skip_migrations")
+    ):
+        return False
+    db_prepare = plan.step_inputs.get("database_prepare")
+    if db_prepare is not None and db_prepare.get("mode") == "rotate":
         return False
     migration = plan.step_inputs.get("database_migrate")
     if migration is not None and (
@@ -137,33 +375,13 @@ def covers_plan(connection, grant, plan, manifest, now, *, for_repair=False, del
         return False
     if any(getattr(plan.configuration.resources, k) > getattr(scope.resources, k) for k in ResourceVector.model_fields):
         return False
+
     runtime = manifest.runtime
     if scope.configuration_plan_id:
         previous = read_object(connection, grant.project_id, "plan", scope.configuration_plan_id).value
-        # 配置修订只覆盖环境输入。新版本可以换镜像，启动命令、挂载等运行配置仍需与授权计划一致。
-        release_fields = {
-            "plan_id": True, "plan_digest": True, "release_id": True, "release_digest": True,
-            "services": {"__all__": {"image"}},
-        }
-        if (previous.configuration != plan.configuration
-                or previous.normalized_spec.model_dump(exclude=release_fields)
-                != plan.normalized_spec.model_dump(exclude=release_fields)):
+        if not _semantic_configuration_matches(connection, grant.project_id, previous, plan, manifest):
             return False
-        readers = {
-            role for slots in (runtime.parameter_contract, runtime.secret_reference_contract, runtime.config_file_contract)
-            for slot in slots.values() for role in slot.services
-        }
-        old = previous.step_inputs["health_verify"]
-        new = plan.step_inputs["health_verify"]
-        # 项目描述也能指定容器内执行的探针命令，单比对 Compose 会漏掉这类变更。
-        if old["probes"] != new["probes"]:
-            return False
-        if readers & (set(old["init_services"]) ^ set(new["init_services"])):
-            return False
-        for key in ("database_service", "migration_service"):
-            if old.get(key) != new.get(key) and readers.intersection((old.get(key), new.get(key))):
-                return False
-    elif runtime.parameter_contract or runtime.secret_reference_contract or runtime.config_file_contract:
+    elif not _parameters_covered_by_defaults(runtime, plan.configuration):
         return False
 
     project_row = connection.execute(select(
@@ -173,29 +391,49 @@ def covers_plan(connection, grant, plan, manifest, now, *, for_repair=False, del
     if project_row is None:
         return False
 
+    project_policy = project_row.delivery_policy or {}
+    project_auto_deploy = bool(project_policy.get("auto_deploy", False))
+    project_incident_actions = set(project_policy.get("incident_actions") or ())
+
+    if not is_rollback and not project_auto_deploy:
+        return False
+    if is_rollback and not (project_auto_deploy or "rollback" in project_incident_actions):
+        return False
+
     row = _resolve_plan_delivery(connection, grant.project_id, manifest, delivery_id=delivery_id)
     if row is not None:
         if row.source_id != scope.source_id or row.target_branch != scope.target_branch:
             return False
+        delivery_policy = row.policy_json or {}
+        delivery_incident_actions = set(delivery_policy.get("incident_actions") or ())
         if (for_repair or row.origin in {"incident_repair", "deployment_rework"}) and (
-            "repair" not in scope.actions or "repair" not in row.policy_json.get("incident_actions", ())
-            or "repair" not in project_row.delivery_policy.get("incident_actions", ())
+            "repair" not in scope.actions
+            or "repair" not in delivery_incident_actions
+            or "repair" not in project_incident_actions
         ):
             return False
+        if is_rollback:
+            return bool(
+                grant.binding_id in row.binding_ids
+                and (
+                    (delivery_policy.get("auto_deploy", False) and project_auto_deploy)
+                    or ("rollback" in delivery_incident_actions and "rollback" in project_incident_actions)
+                )
+            )
         if row.origin in {"source_revision", "release"}:
             return bool(
                 grant.binding_id in row.binding_ids
-                and row.policy_json.get("auto_deploy", False)
-                and project_row.delivery_policy.get("auto_deploy", False)
+                and delivery_policy.get("auto_deploy", False)
+                and project_auto_deploy
             )
         return bool(
             grant.binding_id in row.binding_ids
             and grant.binding_id in project_row.default_deployment_binding_ids
-            and row.policy_json.get("auto_deploy", False)
-            and project_row.delivery_policy.get("auto_deploy", False)
+            and delivery_policy.get("auto_deploy", False)
+            and project_auto_deploy
         )
 
-    # 无关联交付记录的直接源码 Release：直接核对 source_revisions 与 repositories。
+    # 无关联交付记录的直接源码 Release 或独立回滚计划：直接核对 source_revisions 与 repositories。
     if not manifest.source_revision_id:
         return False
     rev = connection.execute(
@@ -222,10 +460,15 @@ def covers_plan(connection, grant, plan, manifest, now, *, for_repair=False, del
         return False
     if for_repair and (
         "repair" not in scope.actions
-        or "repair" not in project_row.delivery_policy.get("incident_actions", ())
+        or "repair" not in project_incident_actions
     ):
         return False
+    if is_rollback:
+        return bool(
+            grant.binding_id in project_row.default_deployment_binding_ids
+            and (project_auto_deploy or "rollback" in project_incident_actions)
+        )
     return bool(
         grant.binding_id in project_row.default_deployment_binding_ids
-        and project_row.delivery_policy.get("auto_deploy", False)
+        and project_auto_deploy
     )

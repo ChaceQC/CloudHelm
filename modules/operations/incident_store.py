@@ -86,7 +86,7 @@ def _resolve_event_command_id(connection, incident: Incident, explicit_command_i
     env, rel = environment_bindings.c, releases.c
     release_cmd = connection.scalar(
         select(rel.command_id)
-        .select_from(environment_bindings.join(releases, env.release_id == rel.release_id))
+        .select_from(environment_bindings.join(releases, env.confirmed_release_id == rel.release_id))
         .where(env.binding_id == incident.binding_id)
         .limit(1)
     )

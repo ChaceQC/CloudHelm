@@ -208,6 +208,8 @@ export interface EnvironmentSecretView {
   created_by: string;
   created_at: string;
   revoked_at: string | null;
+  adopted_services?: string[];
+  live_services?: string[];
 }
 
 export interface EnvironmentSecretListView {
@@ -225,6 +227,8 @@ export interface EnvironmentConfigFileView {
   content_utf8: string;
   created_by: string;
   created_at: string;
+  adopted_services?: string[];
+  live_services?: string[];
 }
 
 export interface EnvironmentConfigFileListView {
@@ -1020,21 +1024,97 @@ export interface DeploymentState extends Json {
   services: Record<string, {
     state: "running" | "stopped" | "completed"; loaded_image_id: string; manifest_digest: string | null;
     config_digest: string | null; release_id?: string; config_revision_id?: string; operation_id?: string;
+    service_config_digest?: string | null;
   }>;
 }
+export type ObservationStatus = "missing" | "current" | "stale" | "unknown" | "executor_takeover_pending";
 export type ProbeCoverage = "missing" | "current" | "stale";
+
+export interface ServiceRuntimeOrigin {
+  service: string;
+  state: "running" | "stopped" | "completed" | "missing";
+  status: "matched" | "retained" | "transitioning" | "partial_interrupted" | "drifted" | "unverified";
+  loaded_image_id?: string | null;
+  manifest_digest?: string | null;
+  config_digest?: string | null;
+  service_config_digest?: string | null;
+  origin_operation_id?: string | null;
+  origin_plan_id?: string | null;
+  origin_release_id?: string | null;
+  origin_config_revision_id?: string | null;
+  secret_refs: Record<string, string>;
+  config_files: Record<string, string>;
+  issue_codes: string[];
+}
+
+export interface PreviousExecutorObservation {
+  observation_id: string;
+  executor_instance: string;
+  generation: number;
+  observed_at: string;
+  release_id?: string | null;
+  config_revision_id?: string | null;
+}
+
+export interface EnvironmentRuntimeState {
+  version_status: "uninitialized" | "confirmed" | "mixed" | "unknown";
+  effective_plan_id?: string | null;
+  effective_operation_id?: string | null;
+  effective_release_id?: string | null;
+  effective_config_revision_id?: string | null;
+  confirmed_plan_id?: string | null;
+  confirmed_operation_id?: string | null;
+  confirmed_release_id?: string | null;
+  confirmed_config_revision_id?: string | null;
+  confirmed_at?: string | null;
+  confirmed_state_source?: "none" | "deployment" | "emergency_handback";
+  adopted_config_revision?: number;
+  adopted_config_revision_id?: string | null;
+  active_operation_id?: string | null;
+  target_plan_id?: string | null;
+  target_release_id?: string | null;
+  target_config_revision_id?: string | null;
+  observation_id?: string | null;
+  observed_at?: string | null;
+  executor_instance?: string | null;
+  generation?: number | null;
+  observation_status: ObservationStatus;
+  observation_issues: string[];
+  previous_executor_observation?: PreviousExecutorObservation | null;
+  can_mutate_from_live_source?: boolean;
+  database_revision?: string | null;
+  services: Record<string, ServiceRuntimeOrigin>;
+}
+
+export interface DeploymentMonitoringObservationView {
+  operation_id: string;
+  binding_id: string;
+  plan_id: string;
+  release_id: string;
+  status: "pending_first_sample" | "passed" | "failed" | "gap";
+  reason_code?: string | null;
+  required_probe_keys: string[];
+  passed_probe_keys: string[];
+  failed_probe_key?: string | null;
+  confirmed_at: string;
+  passed_at?: string | null;
+}
+
 export interface EnvironmentView extends Json {
   object_id: string; digest: string; value: Deployment["plan"]["value"]["binding"];
   resources: ResourceVector | null;
   available_capacity: ResourceVector | null;
   environment_revision: number; config_revision: number; active_operation_id: string | null;
   observation: {
+    observation_id?: string;
     observed_at: string; executor_instance: string; generation: number; reconciled: boolean;
     state: DeploymentState;
   } | null;
-  observation_state_digest: string | null; observation_status: Deployment["observation_status"];
+  observation_state_digest: string | null; observation_status: ObservationStatus;
   reported_recently: boolean;
-  probe_coverage: { containers: Deployment["observation_status"]; internal_http: ProbeCoverage; external_http: ProbeCoverage };
+  probe_coverage: { containers: ObservationStatus; internal_http: ProbeCoverage; external_http: ProbeCoverage };
+  runtime?: EnvironmentRuntimeState | null;
+  monitoring_observation?: DeploymentMonitoringObservationView | null;
 }
 export interface EnvironmentListView {
   items: EnvironmentView[];
@@ -1050,6 +1130,9 @@ export interface Deployment extends Json {
     binding: { binding_id: string; environment_id: string; target_id: string; installation_id: string; namespace: string };
     expected_state: DeploymentState; expected_state_digest: string;
     recovery_of?: string;
+    rollback_skip_migrations?: boolean;
+    rollback_source_deployment_id?: string | null;
+    rollback_risk_summary?: string | null;
     configuration: Json & { configuration: DeploymentConfiguration };
     normalized_spec: Json; steps: DeploymentStep[];
     step_inputs: Record<string, Json> & {
@@ -1079,10 +1162,25 @@ export interface Deployment extends Json {
   observed_state: DeploymentState | null; observed_at: string | null; observed_state_digest: string | null;
   recovery_release_ids: string[];
   environment_revision: number; execution_revision: number | null; observed_environment_revision: number | null;
-  observation_status: "missing" | "current" | "stale" | "unknown";
+  observation_status: ObservationStatus;
   step_progress: DeploymentStepProgress[];
   closeout_receipt_digest: string | null; closeout_receipt: RemoteCloseoutReceipt | null;
   latest_readiness?: DeploymentReadiness | null;
+}
+export type DeploymentPlan = Deployment["plan"]["value"];
+
+export interface DeliveryDeployment {
+  binding_id: string;
+  plan_id: string | null;
+  operation_id?: string | null;
+  state: Deployment["status"] | Deployment["cancellation_status"] | "config_needed" | "rejected" | null;
+  last_completed_at?: string | null;
+  reason_code: string | null;
+  resume_by: string | null;
+  monitoring_status?: "disabled" | "pending_first_sample" | "passed" | "failed" | "gap" | null;
+  monitoring_reason?: string | null;
+  required_probes?: number;
+  passed_probes?: number;
 }
 export interface HubRequest { method: "GET" | "POST" | "PATCH"; route: string; body?: Json; idempotency_key?: string }
 export interface PendingCommand extends HubRequest { generation: string }
@@ -2027,6 +2125,10 @@ export interface IncidentView {
   resolved_at: string | null;
   closed_at: string | null;
   drift_id?: string | null;
+  confirmed_plan_id?: string | null;
+  confirmed_operation_id?: string | null;
+  confirmed_release_id?: string | null;
+  confirmed_services?: string[];
 }
 
 export interface IncidentDetailView {
@@ -2040,7 +2142,12 @@ export interface IncidentDetailView {
   notifications: NotificationDeliveryView[];
   deployment_id: string | null;
   active_operation_id: string | null;
+  confirmed_plan_id?: string | null;
+  confirmed_operation_id?: string | null;
+  confirmed_release_id?: string | null;
+  confirmed_services?: string[];
 }
+export type IncidentDetail = IncidentDetailView;
 
 export type LogLevel = "DEBUG" | "INFO" | "WARN" | "ERROR" | "FATAL" | "OTHER";
 export type LogStream = "stdout" | "stderr" | "tty";
@@ -2102,23 +2209,40 @@ export type RestartStatus =
   | "pending" | "approved" | "expired" | "invalidated"
   | "issued" | "unknown" | "succeeded" | "not_started";
 
+export interface RestartServiceSource {
+  service: string;
+  operation_id: string;
+  release_id?: string | null;
+  config_revision_id?: string | null;
+  loaded_image_id?: string | null;
+}
+
+export interface RestartRequest {
+  expected_environment_revision: number;
+  services: string[];
+  incident_id?: string | null;
+  reason?: string | null;
+}
+
 export interface RestartPlanView {
-  incident_id?: string;
-  incident_revision: number;
   binding: { binding_id?: string; environment_id: string; target_id: string; installation_id?: string; namespace?: string };
-  deployment_id: string;
+  deployment_id?: string | null;
   environment_revision: number;
-  release_id: string;
-  config_revision_id: string;
+  release_id?: string | null;
+  config_revision_id?: string | null;
   database_revision: string | null;
   services: string[];
+  service_sources?: Record<string, RestartServiceSource>;
   loaded_image_ids: Record<string, string>;
   service_states: Record<string, "running" | "stopped" | "completed">;
   observation_id: string;
   state_digest?: string;
+  executor_instance?: string;
+  generation?: number;
   expires_at: string;
   impact: string;
 }
+export type RestartPlan = RestartPlanView;
 
 export interface RestartResultView {
   operation_id?: string;
@@ -2132,15 +2256,23 @@ export interface RestartResultView {
 
 export interface RestartOperationView {
   operation_id: string;
+  incident_id?: string | null;
+  grant_id?: string | null;
+  command_id?: string;
+  approval_command_id?: string | null;
   status: RestartStatus;
   plan_digest: string;
   requested_by: string;
   created_at: string;
   approved_by: string | null;
   approved_at: string | null;
+  preauthorization_revision?: number | null;
+  revision?: number;
+  reason?: string | null;
   plan: RestartPlanView;
   result: RestartResultView | null;
 }
+export type RestartOperation = RestartOperationView;
 
 export interface RestartListView {
   items: RestartOperationView[];
@@ -2182,8 +2314,12 @@ export interface IncidentRepairView {
   created_at: string;
 }
 
-export type BackupStatus = "pending" | "approved" | "running" | "succeeded" | "failed" | "unknown" | "deleted";
-export type RestoreStatus = "pending" | "approved" | "running" | "succeeded" | "failed" | "unknown";
+export type BackupStatus =
+  | "pending" | "approved" | "issued" | "running" | "succeeded" | "failed"
+  | "unknown" | "not_started" | "expired" | "invalidated" | "deleted";
+export type RestoreStatus =
+  | "pending" | "approved" | "issued" | "running" | "succeeded" | "failed"
+  | "unknown" | "not_started" | "expired" | "invalidated";
 
 export interface BackupArtifactEntry {
   kind: "database_dump" | "volume_archive";
@@ -2202,6 +2338,12 @@ export interface BackupOperationView {
   config_revision_id: string | null;
   database_revision: string | null;
   status: BackupStatus;
+  plan_digest?: string | null;
+  grant_id?: string | null;
+  preauthorization_revision?: number | null;
+  database_service?: string | null;
+  volumes?: string[];
+  start_before?: string | null;
   note: string | null;
   size_bytes: number | null;
   sha256_digest: string | null;
@@ -2232,6 +2374,17 @@ export interface RestoreOperationView {
   target_release_id: string | null;
   target_database_revision: string | null;
   status: RestoreStatus;
+  plan_digest?: string | null;
+  grant_id?: string | null;
+  overwrite_summary?: string | null;
+  overwrite_volumes?: string[];
+  overwrite_database_service?: string | null;
+  downtime_services?: string[];
+  partial_overwrite?: boolean;
+  touched_volumes?: string[];
+  database_touched?: boolean;
+  post_database_revision?: string | null;
+  start_before?: string | null;
   reason_code: string | null;
   created_by: string;
   approved_by: string | null;
@@ -2247,15 +2400,26 @@ export interface RollbackPlanResult {
   command_id: string;
   project_id: string;
   binding_id: string;
-  outcome: "planned" | "migration_risk_confirmation_required" | "rejected";
+  outcome: "planned" | "migration_risk_confirmation_required" | "config_needed" | "rejected";
   code: string;
   target_release_id: string | null;
+  source_deployment_id?: string | null;
   config_revision_id: string | null;
+  suggested_config_revision_id?: string | null;
+  suggested_parameters?: Record<string, string>;
   plan_id: string | null;
   plan_digest: string | null;
+  readiness?: DeploymentReadiness | null;
+  resources?: ResourceVector | null;
+  available_capacity?: ResourceVector | null;
+  missing_resources?: boolean;
+  missing_parameters?: MissingParameterSlot[];
+  missing_secret_slots?: MissingSecretSlot[];
+  missing_config_files?: MissingConfigFileSlot[];
   current_database_revision: string | null;
   target_database_revision: string | null;
   risk_summary: string | null;
+  todo_id?: string | null;
 }
 
 export type ProjectOperationKind =

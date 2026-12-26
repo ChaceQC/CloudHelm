@@ -9,7 +9,11 @@ from modules.delivery.closeout_application import original_remote_operation
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import (
-    deployment_approvals, deployment_closeouts, deployment_plans, environment_bindings,
+    deployment_approvals,
+    deployment_closeouts,
+    deployment_plans,
+    environment_authorizations,
+    environment_bindings,
 )
 from modules.releases.validation_recipe import delivery_digest
 from modules.delivery.remote_tables import remote_closeouts, remote_results
@@ -33,6 +37,20 @@ def save_projection(connection, table, credential, key, value, operation=None, s
 
 def pending_operations(connection, project_id, target):
     approvals, plans, bindings = deployment_approvals.c, deployment_plans.c, environment_bindings.c
+    auth = environment_authorizations.c
+    latest_auth = (
+        select(
+            auth.binding_id,
+            auth.project_id,
+            auth.revision,
+            auth.command_id,
+            auth.scope,
+            auth.updated_by,
+        )
+        .distinct(auth.binding_id)
+        .order_by(auth.binding_id, auth.revision.desc())
+        .subquery("latest_env_auth")
+    )
     approval, plan = approvals.value_json, plans.value_json
     operation_id = approval["operation_id"].astext
     cancelled = select(event_log.c.event_id).where(
@@ -44,6 +62,13 @@ def pending_operations(connection, project_id, target):
         .join(environment_bindings, and_(bindings.binding_id == approval["binding_id"].astext,
             bindings.project_id == approvals.project_id))
         .join(project_policies, project_policies.c.project_id == approvals.project_id)
+        .outerjoin(
+            latest_auth,
+            and_(
+                latest_auth.c.binding_id == bindings.binding_id,
+                latest_auth.c.project_id == approvals.project_id,
+            ),
+        )
         .where(approvals.project_id == project_id,
             bindings.value_json == plan["binding"],
             bindings.value_json["target_id"].astext == target.target_id,
@@ -55,10 +80,24 @@ def pending_operations(connection, project_id, target):
                 deployment_closeouts.c.operation_id == operation_id).exists()))
     unstarted = and_(~cancelled, bindings.active_operation_id.is_not_distinct_from(plan["recovery_of"].astext),
         plan["expected_state"]["environment_revision"].astext.cast(BigInteger) == bindings.environment_revision)
+    preauth_rev = approval["preauthorization_revision"].astext
+    preauth_cmd = approval["preauthorization_command_id"].astext
+    preauth_live = or_(
+        preauth_rev.is_(None),
+        and_(
+            latest_auth.c.revision.is_not(None),
+            latest_auth.c.scope.is_not(None),
+            latest_auth.c.revision == preauth_rev.cast(BigInteger),
+            latest_auth.c.updated_by == approval["approver_user_id"].astext,
+            or_(preauth_cmd.is_(None), latest_auth.c.command_id == preauth_cmd),
+            latest_auth.c.scope["expires_at"].astext.cast(DateTime(timezone=True)) > func.now(),
+        ),
+    )
     live = and_(approval["expires_at"].astext.cast(DateTime(timezone=True)) > func.now(),
         plan["start_before"].astext.cast(DateTime(timezone=True)) > func.now(),
         approval["authorization_revision"].astext.cast(BigInteger) == project_policies.c.authorization_revision,
-        approval["policy_revision"].astext.cast(BigInteger) == project_policies.c.policy_revision)
+        approval["policy_revision"].astext.cast(BigInteger) == project_policies.c.policy_revision,
+        preauth_live)
     # 许可过期后仍需核对原操作。停止已确认的操作由单独审批的恢复计划接替。
     active = and_(bindings.active_operation_id == operation_id, ~stopped)
     rows = connection.execute(candidates.where(or_(active, and_(unstarted, live)))
@@ -93,13 +132,17 @@ def package_plan(connection, plan, approval):
         manifest=manifest, approval=approval)
 
 
+def _terminal_fact_payload(report: RemoteStepResult) -> dict:
+    return report.model_dump(mode="json", exclude={"observed_at"})
+
+
 def step_results(connection, operation):
     rows = connection.execute(select(remote_results.c.value_json).where(
         remote_results.c.operation_id == operation).limit(257)).scalars().all()
     if len(rows) > 256:
         raise TaskBoundaryError("remote_result_scope_exceeded")
     latest = {}
-    # Prefer terminal facts, then reconciliation results, then the last start report.
+    # 优先保留终态结果，其次核对结果，最后是运行中回报；同一终态仅观测时间不同时视为幂等重放。
     reports = (RemoteStepResult.model_validate(row) for row in rows)
     for value in sorted(reports, key=lambda report: (report.observed_at, delivery_digest(report))):
         previous = latest.get(value.step_id)
@@ -110,7 +153,10 @@ def step_results(connection, operation):
         ):
             raise TaskBoundaryError("remote_terminal_fact_conflict")
         if previous is not None and previous.status in {"succeeded", "failed_known"}:
-            if value.status in {"succeeded", "failed_known"} and previous != value:
+            if (
+                value.status in {"succeeded", "failed_known"}
+                and _terminal_fact_payload(previous) != _terminal_fact_payload(value)
+            ):
                 raise TaskBoundaryError("remote_terminal_fact_conflict")
             continue
         if previous is not None and previous.status == "unknown" and value.status == "running":

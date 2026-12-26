@@ -108,8 +108,9 @@ const ROUTE_RULES: RouteRule[] = [
 
   // 故障与运维
   { test: r => r.includes("/incidents/") && r.endsWith("/acknowledge"), action: "认领故障" },
-  { test: r => r.includes("/incidents/") && r.endsWith("/restarts"), action: "申请重启服务" },
+  { test: r => r.includes("/restarts/quick-approve"), action: "批准重启服务" },
   { test: r => r.includes("/restarts/") && r.endsWith("/approve"), action: "批准重启服务" },
+  { test: r => (r.includes("/environments/") || r.includes("/incidents/")) && r.endsWith("/restarts"), action: "申请重启服务" },
   { test: r => r.includes("/incidents/") && r.endsWith("/repair"), action: "创建故障修复任务" },
   { test: r => r.includes("/incidents/") && r.endsWith("/repair/quick-start"), action: "创建并启动故障修复任务" },
   { test: r => r.includes("/incidents/") && r.endsWith("/investigation"), action: "故障调查" },

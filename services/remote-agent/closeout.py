@@ -16,7 +16,7 @@ from .ledger import RemoteError
 from .resources import Resources
 
 
-def _facts(db, deployment, stopped):
+def _facts(db, deployment, stopped, scope):
     plan, operation = deployment.plan, deployment.operation_id
     steps_by_id = {step.step_id: step for step in plan.steps}
     grants = [dict(row) for row in db.execute("SELECT * FROM grants WHERE operation=? ORDER BY id", (operation,))]
@@ -26,8 +26,10 @@ def _facts(db, deployment, stopped):
         raise RemoteError("remote_closeout_scope_invalid")
     if stopped and any(row["status"] not in ("succeeded", "failed_known") for row in steps):
         raise RemoteError("remote_closeout_scope_invalid")
-    if not stopped and plan.expected_state.environment_revision and (
-            not steps or steps[0]["status"] != "unknown" or any(row["step"] != "artifact_prepare" for row in grants)):
+    if not stopped and scope == "upgrade_before_runtime" and (
+            not steps
+            or steps[0]["status"] not in ("unknown", "failed_known")
+            or any(row["step"] != "artifact_prepare" for row in grants)):
         raise RemoteError("remote_closeout_scope_invalid")
     accepted = {}
     for row in grants:
@@ -101,7 +103,7 @@ def closeout(ledger, registration, operation_id, config):
                     raise RemoteError("remote_closeout_scope_invalid")
                 ledger.db.execute("UPDATE grants SET closed=1 WHERE operation=? AND closed=0", (operation_id,))
                 stopped = current["status"] == "stopped"
-                facts = _facts(ledger.db, deployment, stopped)
+                facts = _facts(ledger.db, deployment, stopped, scope)
                 facts_json = json.dumps(facts, sort_keys=True, separators=(",", ":"))
                 if sealed is None:
                     ledger.db.execute("INSERT INTO closeouts(operation,fence_digest,ledger_facts) VALUES (?,?,?)",
@@ -119,16 +121,20 @@ def closeout(ledger, registration, operation_id, config):
             disk_bytes = plan.configuration.resources.disk_bytes
             if is_first_install:
                 physical = closeout_facts.collect(
-                    ledger, Resources.from_config(None, resource_config), docker_root, unit, disk_bytes, unrelated_socket)
+                    ledger, Resources.from_config(None, resource_config), docker_root, unit, disk_bytes,
+                    unrelated_socket, operation_id=operation_id,
+                )
                 original = plan.expected_state
             else:
                 docker = Docker(ledger.directory / "docker-public", config["docker_socket"])
                 resources = Resources.from_config(docker, resource_config)
                 backend = Backend(ledger, docker, resources, None)
-                physical = closeout_facts.collect_upgrade(backend, docker_root, disk_bytes, plan)
                 previous, original = backend.observe_retained(binding, plan.expected_state)
                 if original != plan.expected_state:
                     raise RemoteError("remote_actual_state_drift")
+                physical = closeout_facts.collect_upgrade(
+                    backend, docker_root, disk_bytes, previous.plan, operation_id=operation_id,
+                )
                 physical.update(operation_id=previous.operation_id, state=original.model_dump(mode="json"))
         except (KeyError, TypeError, OSError, ValueError):
             raise RemoteError("remote_closeout_physical_evidence_unavailable") from None

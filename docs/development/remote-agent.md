@@ -6,20 +6,23 @@ Remote Agent 运行在目标 Linux 主机上，主动连接 Hub 拉取获批的�
 
 Hub 侧通道由 `modules.delivery.remote_http:create_app` 提供，复用 Worker 的 `control` 连接池，不额外启动 DBOS Worker。Remote Agent 使用独立的 `chra1_` 不透明令牌认证（与用户登录会话隔离），明文仅保存在目标机私有文件中；通道强制 HTTPS 与证书校验（仅本机回环允许 HTTP 调试），单条请求体上限 512 KiB。
 
-完整 OpenAPI 定义见 [remote.json](../../packages/contracts/openapi/remote.json)，路由前缀 `/remote/v1`：
+完整 OpenAPI 定义见 [remote.json](../../packages/contracts/openapi/remote.json)（协议版本 `0.15.0`，共 23 条路径，路由前缀 `/remote/v1`）：
 
 | 入口 | 用途 |
 | --- | --- |
-| `POST /remote/v1/bindings` | 返回当前节点下全部环境绑定、Hub 数据库 UTC 时间 `hub_time` 及本轮机内探针作业列表 `probes` |
-| `POST /remote/v1/observations` | 上报各环境容器状态、资源指标、脱敏日志批次与机内探针批量结果 |
-| `POST /remote/v1/poll` | 拉取获批的只读部署计划、Release 清单、服务重启与在线备份/还原作业 |
+| `POST /remote/v1/bindings` | 返回当前节点下全部环境绑定、Hub 数据库 UTC 时间 `hub_time` 及按到期时间排序的本批机内探针列表 `probes`（每批最多 64 条，并返回 `has_more_probes`） |
+| `POST /remote/v1/observations` | 上报各环境容器状态（含真实挂载源、只读权限位与内容 SHA-256 核对结果）与运行现场 |
+| `POST /remote/v1/probes/reports`、`/evidence` | 由 `services/remote-agent/probes.py` 独立后台线程异步上报机内探针批量结果与脱敏日志/指标采证，不阻塞停止命令和控制轮询 |
+| `POST /remote/v1/poll` | 按 `kind` 判别字段分派获批的部署计划、服务重启、在线备份或数据还原作业（本机应急交还未确认前暂停派发） |
 | `POST /remote/v1/sample` | 获取绑定 `nonce` 与计时纪元的在线时间样本（同 `nonce` 重发不刷新） |
 | `POST /remote/v1/permits` | 复验批准、权限、时间样本、前序结果与节点状态后签发单步启动许可 |
-| `POST /remote/v1/operations/{operation_id}/bundle-inputs` | 凭有效许可拉取当前计划绑定的密钥、环境配置文件与镜像仓库凭据（响应上限 4 MiB） |
+| `POST /remote/v1/operations/{operation_id}/status` | 节点重连后查询 Hub 上该操作的当前状态；仅在 Hub 确认未发许可且已终止时调用 `discard_unissued` 清理本地 `active` 记录 |
+| `POST /remote/v1/operations/{operation_id}/bundle-inputs` | 凭有效许可按步骤与服务最小化拉取密钥、配置文件和仓库凭据（拒绝 `runtime_input_check`/`health_verify`，`artifact_prepare` 仅发仓库凭据，`service_update` 按目标服务与声明槽位下发；响应上限 4 MiB） |
 | `GET /remote/v1/artifacts/{operation}/{storage_id}` | 流式下载计划内已校验的 OCI 制品归档，支持 HTTP `Range` 断点续传（`206` / 越界 `416`） |
-| `POST /remote/v1/results` | 上报步骤执行结果；遇到 `unknown` 时保持环境活跃占用 |
-| `POST /remote/v1/restarts/permits`、`/restarts/results` | 领取按服务重启许可并上报重启结果 |
-| `POST /remote/v1/backups/results`、`/restores/results` | 上报在线加密备份与摘要校验还原结果 |
+| `POST /remote/v1/results` | 上报步骤执行结果；遇到 `unknown` 时保持环境占用，已结束操作收到的迟到回报仅归档事件 `deployment.late_step_archived` 不覆盖结果表 |
+| `POST /remote/v1/restarts/permits`、`/restarts/results` | 领取按服务重启在线许可并上报重启结果 |
+| `POST /remote/v1/backups/permits`、`/backups/results` | 领取在线加密备份许可并上报备份结果与文件摘要 |
+| `POST /remote/v1/restores/permits`、`/restores/results` | 领取数据恢复在线许可并上报恢复结果（中断出现部分覆盖时回报 `status="unknown"`、`partial_overwrite=True` 与受影响清单） |
 | `POST /remote/v1/stop-requests`、`/stops` | 查询已受理的停止请求并上报各步骤实际停止状态 |
 | `POST /remote/v1/closeouts` | 上报迁移前中断的首装/升级清理记录与保留磁盘占用 |
 | `POST /remote/v1/emergency/{reports,decision,receipts}` | 上报本机应急恢复记录、拉取管理员交还控制权决定并提交解锁确认记录 |
@@ -57,7 +60,7 @@ uv run --locked --offline --no-sync python -m modules.delivery.remote_cli list-t
 
 具备 `project.manage` 权限的用户可在 Desktop「发布与环境 → 服务器节点」点击「接入新节点」（对应 `POST /api/projects/{id}/targets/ssh-probe` 与 `/bootstrap-ssh`），核对目标机 SSH 主机 SHA-256 指纹后自动部署限额文件系统、systemd slice、专属 `dockerd` 与 `0600` 配置文件，支持直连 HTTPS 和 SSH 反向隧道（反向隧道同时用于 Desktop「打开已部署应用」）。
 
-应用的环境变量密钥、机密文件和环境配置文件均由 Hub 托管。Remote Agent 在执行前凭步级许可通过 `bundle-inputs` 拉取并校验 SHA-256，以 `0400` 权限落盘到节点私有目录（机密与配置文件只读 bind 挂载到容器，断网重启直接复用本地副本）。
+应用的环境变量密钥、机密文件和环境配置文件均由 Hub 托管。Remote Agent 在停容器前凭步级许可通过 `bundle-inputs` 按步骤与服务最小化拉取并校验 SHA-256，以 `0400` 权限落盘到节点私有目录并校验属主（属主设置失败直接报错停止，不降级为 `0444`），机密与配置文件只读 bind 挂载到容器，断网重启复用本地副本，旧配置副本确认不再使用后安全清理。
 
 ### 启动、补报与重启后重新登记
 
@@ -72,7 +75,7 @@ uv run --locked --offline --no-sync python -B -m services.remote-agent \
   --config /etc/cloudhelm/remote.json --reconcile-operation ORIGINAL_OPERATION_ID
 ```
 
-Remote Agent 每次启动生成新的 `executor_instance`。若重启后出现 `remote_executor_stale`：
+Remote Agent 启动后优先向 Hub 核对并补报本地未确认的原操作（未发许可且 Hub 已终止时自动 `discard_unissued` 释放占坑；已发许可但响应丢失时保留记录核对），本机应急交还未确认前暂停普通部署与维护派发。每次启动生成新的 `executor_instance`，若重启后出现 `remote_executor_stale`：
 
 1. **补报在途操作**：有未结束部署时先按[恢复手册](recovery.md)补报已执行步骤；若有未启动步骤，由审批人申请取消并用 `--reconcile-operation` 上报停止结果。迁移前归档中断按第 2.1 节清理。
 2. **重新登记节点**：由项目管理者在 Desktop 选择「重启后重新登记节点」（或调用 `POST /api/projects/{id}/targets/{target_id}/reconcile-executor`），传入 `expected_installation_id`、`expected_generation` 与主机指纹。系统确认旧进程停止、账本无未决冲突后递增 `generation` 并重启服务，待新实例上报后再推进后续计划。
@@ -86,7 +89,7 @@ uv run --locked --offline --no-sync python -B -m services.remote-agent \
   --config /etc/cloudhelm/remote.json --closeout-operation ORIGINAL_OPERATION_ID
 ```
 
-该命令在锁内写入不可逆的清理作废记录（首装要求修订为 0 且无残留容器/卷、专用 Docker 已停；升级要求原服务和数据库完好无损）。上报返回 `closeout_received` 后，由审批人在 Hub 确认解锁；若服务已进入迁移或部分更新，改用[恢复计划](recovery.md)。
+该命令在锁内写入不可逆的清理作废记录，同时支持 `archive` 与 `registry` 模式、无库静态站、自定义服务名、一次性初始化容器与二次首装失败清理，并核对拉取进程、临时文件与全部已发许可（首装要求修订为 0 且无残留容器/卷、专用 Docker 已停；升级要求原服务和数据库完好无损）。上报返回 `closeout_received` 后，由审批人在 Hub 确认解锁；若服务已进入迁移或部分更新，改用[恢复计划](recovery.md)。
 
 ### 2.2 同机只读归档交接
 
@@ -118,11 +121,12 @@ Remote Agent 按 `cloudhelm.compose-r3` 规范编排任意多服务项目（支�
 
 - **禁用隐式拉取与构建**：镜像只来自校验后的 OCI 归档，严格禁止 `docker pull` 与在线 `build`。
 - **零端口与多端口健康核验**：有 HTTP/TCP 端口的服务在健康检查阶段校验接口可达性；无端口后台 Worker 与初始化容器通过容器状态与进程存活探针核验（`health_verify` 区分常驻必需服务与允许正常退出 `completed` 的初始化服务），详见[持续运维手册](operations.md)。
-- **脱敏容器日志采集**：`services/remote-agent/evidence.py` 自动识别多路复用流与 `Tty=true` 容器，按 30 秒批次抓取真实日志并脱敏敏感凭据，保留完整排障堆栈。
+- **脱敏容器日志与异步探测**：`services/remote-agent/probes.py` 在独立后台线程中执行机内 HTTP/TCP 探测与日志指标采集，通过 `/probes/reports` 与 `/evidence` 异步上报，不阻塞控制通道和停止请求；启动新步骤前仍同步核对现场。`services/remote-agent/evidence.py` 自动识别多路复用流与 `Tty=true` 容器，按 30 秒批次抓取真实日志并脱敏敏感凭据，保留完整排障堆栈。
 
-### 线性 Alembic 与自定义数据库迁移
+### 数据库准备、线性 Alembic 与自定义迁移
 
-`services/remote-agent/migration.py` 支持两类数据库迁移模式，且兼容容器内数据库与外部托管数据库（允许 `postgresql`、`mysql`、`mariadb`、`sqlite`、`mssql`、`oracle`、`mongodb`、`redis`、`rediss` 连接串）：
+- **数据库准备步骤（`database_prepare`）**：`services/remote-agent/database_prepare.py` 排在迁移步骤之前处理数据库初始化（`init`）与凭据轮换（`rotate`），实测 TCP 连通性与 Alembic 版本，避免迁移依赖尚未生效的账号密码。
+- **线性 Alembic 与自定义迁移**：`services/remote-agent/migration.py` 支持两类数据库迁移模式，且兼容容器内数据库与外部托管数据库（允许 `postgresql`、`mysql`、`mariadb`、`sqlite`、`mssql`、`oracle`、`mongodb`、`redis`、`rediss` 连接串）：
 
 1. **线性 Alembic 迁移链**：在隔离一次性迁移容器内按 Release 声明的线性版本链执行升级，核对实际数据库版本与后置检查。
 2. **自定义迁移命令**：执行 `cloudhelm.project.json` 中 `migrations.command` 声明的任意框架迁移命令（如 Prisma、Flyway、Goose、Django 等），并通过 `migrations.version_command` 读取实际迁移版本号。
@@ -131,5 +135,5 @@ Remote Agent 按 `cloudhelm.compose-r3` 规范编排任意多服务项目（支�
 
 ### 在线加密备份与常规回滚
 
-- **在线加密备份与还原**：由 `services/remote-agent/backups.py` 执行。支持调用 `cloudhelm.project.json` 中 `backup.dump_command`/`restore_command` 导出或还原数据库，以及归档命名的持久化卷。备份文件以 `CHBK1` 分块 AEAD 格式加密（密钥读自 `CLOUDHELM_BACKUP_KEY_FILE`，未指定时自动在状态目录生成 `0600` 权限 `backup.key`），单份上限 4 GiB，执行前核对至少 64 MiB 可用空间。还原前必须精确匹配备份 SHA-256 摘要，不匹配返回 `restore_digest_mismatch`。
+- **在线加密备份与还原**：由 `services/remote-agent/backups.py` 执行，备份与恢复均需先在线领取许可（`/backups/permits`、`/restores/permits`），按许可绑定的服务来源定位目标容器和卷。支持调用 `cloudhelm.project.json` 中 `backup.dump_command`/`restore_command` 导出或还原数据库，以及归档命名的持久化卷。备份文件以 `CHBK1` 分块 AEAD 格式加密（密钥读自 `CLOUDHELM_BACKUP_KEY_FILE`，未指定时自动在状态目录生成 `0600` 权限 `backup.key`），单份上限 4 GiB，执行前核对至少 64 MiB 可用空间。还原前必须精确匹配备份 SHA-256 摘要，不匹配返回 `restore_digest_mismatch`；还原过程逐卷/库持久化进度，中断导致部分覆盖时回报 `status="unknown"`、`partial_overwrite=True` 与受影响清单并阻止互斥操作。
 - **常规回滚**：当 Hub 下发跳过前向迁移的回滚 `DeploymentPlan` 时，Remote Agent 按标准部署步骤切换镜像与配置并校验服务健康，不撤销既有数据库结构。完整备份与回滚操作流程见[备份与恢复](backup.md)与[持续运维手册](operations.md)。

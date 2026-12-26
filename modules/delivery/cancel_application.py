@@ -2,14 +2,14 @@
 
 from uuid import uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 
 from database.commands import lock_and_get, save_result
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.closeout_application import operation_closed, original_deployment, original_remote_operation
 from modules.delivery.deployment_store import lock_binding
-from modules.delivery.deployment_tables import environment_bindings, environment_revisions
+from modules.delivery.deployment_tables import environment_revisions
 from packages.contracts.common.primitives import delivery_digest
 from modules.delivery.remote_tables import remote_grants
 from modules.execution.operation_index import read_operation
@@ -82,6 +82,14 @@ def cancel_deployment(engine, actor, project_id, operation_id, request, *, idemp
             raise TaskBoundaryError("deployment_approval_digest_mismatch")
         row, _ = lock_binding(connection, project_id, approval.binding_id)
         active = row["active_operation_id"] == operation_id
+        has_issued_grants = (
+            connection.scalar(
+                select(remote_grants.c.id)
+                .where(remote_grants.c.operation_id == operation_id)
+                .limit(1)
+            )
+            is not None
+        )
         if request.plan_digest != plan.digest:
             code, status = "deployment_approval_digest_mismatch", 422
         elif operation_closed(connection, operation_id) or (not active and connection.scalar(
@@ -91,8 +99,14 @@ def cancel_deployment(engine, actor, project_id, operation_id, request, *, idemp
                 or cancellation_status(connection, operation_id)):
             code, status = "deployment_control_revision_conflict", 409
         else:
-            result = request_stop(connection, plan, operation_id, command.command_id,
-                "deployment_cancel_requested", active=active)
+            result = request_stop(
+                connection,
+                plan,
+                operation_id,
+                command.command_id,
+                "deployment_cancel_requested",
+                active=active or has_issued_grants,
+            )
             save_result(connection, command, result, status_code=202, authorization=decision)
             return result
         rejected = DeliveryCommandResult(command_id=command.command_id, project_id=project_id, operation_id=operation_id,
@@ -137,13 +151,20 @@ def accept_remote_stop(connection, credential, receipt):
             or receipt.result_digests != {step: delivery_digest(result) for step, result in results.items()}):
         raise TaskBoundaryError("remote_stop_unconfirmed")
 
-    # 部分更新仍需核对实际版本并审批恢复方案。只有最终健康验证成功且现场一致才能解除占用。
+    # 部分更新仍需核对实际版本并审批恢复方案。只有最终健康验证成功且现场一致才能确认生效并解除占用。
     if all(step.step_id in results and results[step.step_id].status == "succeeded" for step in plan.value.steps):
-        if receipt.state != results[plan.value.steps[-1].step_id].state:
+        from modules.delivery.deployment_control import confirm_deployment_in_uow
+
+        last_result = results[plan.value.steps[-1].step_id]
+        if receipt.state != last_result.state:
             raise TaskBoundaryError("remote_stop_unconfirmed")
-        connection.execute(update(environment_bindings).where(
-            environment_bindings.c.binding_id == binding.binding_id,
-            environment_bindings.c.active_operation_id == operation).values(active_operation_id=None))
+        confirm_deployment_in_uow(
+            connection,
+            binding.binding_id,
+            plan.value,
+            approval,
+            confirmed_at=last_result.observed_at,
+        )
     append_event(connection, command_id=cancellation["command_id"], project_id=credential["project_id"],
         aggregate_kind="deployment", aggregate_id=operation, aggregate_version=receipt.control_revision,
         event_id="deployment-stop-" + operation, event_type="deployment.stopped",

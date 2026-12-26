@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from dbos import DBOS, WorkflowSerializationFormat
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
 from database.tables import runtime_baseline
@@ -33,9 +33,7 @@ def _current_schedule(scheduled_at: datetime) -> bool:
 def _evaluation_binding_ids(connection) -> tuple[str, ...]:
     b = environment_bindings.c
     deployed = connection.scalars(
-        select(b.binding_id).where(
-            or_(b.release_id.is_not(None), b.config_revision_id.is_not(None))
-        )
+        select(b.binding_id).where(b.confirmed_plan_id.is_not(None))
     ).all()
     active_incident_bindings = connection.scalars(
         select(incidents.c.binding_id)

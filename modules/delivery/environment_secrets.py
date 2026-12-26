@@ -76,7 +76,12 @@ def _env_slug(environment_id: str, binding_id: str) -> str:
     return f"{cleaned}-{suffix}"
 
 
-def _secret_view(row) -> EnvironmentSecretView:
+def _secret_view(
+    row,
+    *,
+    adopted_services: tuple[str, ...] = (),
+    live_services: tuple[str, ...] = (),
+) -> EnvironmentSecretView:
     return EnvironmentSecretView(
         secret_version_id=row["secret_version_id"],
         project_id=row["project_id"],
@@ -91,10 +96,17 @@ def _secret_view(row) -> EnvironmentSecretView:
         created_by=row["created_by"],
         created_at=row["created_at"],
         revoked_at=row["revoked_at"],
+        adopted_services=adopted_services,
+        live_services=live_services,
     )
 
 
-def _config_file_view(row) -> EnvironmentConfigFileView:
+def _config_file_view(
+    row,
+    *,
+    adopted_services: tuple[str, ...] = (),
+    live_services: tuple[str, ...] = (),
+) -> EnvironmentConfigFileView:
     return EnvironmentConfigFileView(
         file_version_id=row["file_version_id"],
         project_id=row["project_id"],
@@ -106,6 +118,8 @@ def _config_file_view(row) -> EnvironmentConfigFileView:
         content_utf8=row["content_utf8"],
         created_by=row["created_by"],
         created_at=row["created_at"],
+        adopted_services=adopted_services,
+        live_services=live_services,
     )
 
 
@@ -125,14 +139,18 @@ def _registry_credential_view(row) -> RegistryCredentialView:
     )
 
 
-def _require_binding(connection, project_id: str, binding_id: str) -> EnvironmentBinding:
-    row = connection.execute(select(environment_bindings.c.value_json).where(
+def _require_binding_row(connection, project_id: str, binding_id: str):
+    row = connection.execute(select(environment_bindings).where(
         environment_bindings.c.project_id == project_id,
         environment_bindings.c.binding_id == binding_id,
-    )).scalar_one_or_none()
+    )).mappings().one_or_none()
     if row is None:
         raise TaskBoundaryError("environment_binding_not_found", status_code=404)
-    return EnvironmentBinding.model_validate(row)
+    return row, EnvironmentBinding.model_validate(row["value_json"])
+
+
+def _require_binding(connection, project_id: str, binding_id: str) -> EnvironmentBinding:
+    return _require_binding_row(connection, project_id, binding_id)[1]
 
 
 def create_environment_secret(
@@ -195,10 +213,23 @@ def list_environment_secrets(
     engine, actor, project_id: str, binding_id: str,
 ) -> EnvironmentSecretListView:
     from modules.delivery.deployment_application import delivery_context
+    from modules.delivery.environment_state import (
+        adopted_service_secret_and_file_usage,
+        live_service_secret_and_file_usage,
+        resolve_environment_runtime,
+    )
 
     with UnitOfWork(engine) as uow:
         delivery_context(uow, actor, project_id, "resource.read")
-        _require_binding(uow.connection, project_id, binding_id)
+        binding_row, _ = _require_binding_row(uow.connection, project_id, binding_id)
+        now = uow.connection.scalar(select(func.clock_timestamp()))
+        runtime = resolve_environment_runtime(uow.connection, project_id, binding_row, now)
+        live_secrets, _ = live_service_secret_and_file_usage(runtime)
+        adopted_secrets, _ = adopted_service_secret_and_file_usage(
+            uow.connection,
+            binding_row,
+            runtime_release_id=runtime.effective_release_id or runtime.confirmed_release_id,
+        )
         rows = uow.connection.execute(
             select(environment_secrets)
             .where(
@@ -208,7 +239,16 @@ def list_environment_secrets(
             .order_by(environment_secrets.c.name.asc(), environment_secrets.c.version.desc())
             .limit(256)
         ).mappings().all()
-        return EnvironmentSecretListView(items=tuple(_secret_view(row) for row in rows))
+        return EnvironmentSecretListView(
+            items=tuple(
+                _secret_view(
+                    row,
+                    adopted_services=adopted_secrets.get(row["secret_ref"], ()),
+                    live_services=live_secrets.get(row["secret_ref"], ()),
+                )
+                for row in rows
+            )
+        )
 
 
 def revoke_environment_secret(
@@ -276,10 +316,23 @@ def list_environment_config_files(
     engine, actor, project_id: str, binding_id: str,
 ) -> EnvironmentConfigFileListView:
     from modules.delivery.deployment_application import delivery_context
+    from modules.delivery.environment_state import (
+        adopted_service_secret_and_file_usage,
+        live_service_secret_and_file_usage,
+        resolve_environment_runtime,
+    )
 
     with UnitOfWork(engine) as uow:
         delivery_context(uow, actor, project_id, "resource.read")
-        _require_binding(uow.connection, project_id, binding_id)
+        binding_row, _ = _require_binding_row(uow.connection, project_id, binding_id)
+        now = uow.connection.scalar(select(func.clock_timestamp()))
+        runtime = resolve_environment_runtime(uow.connection, project_id, binding_row, now)
+        _, live_files = live_service_secret_and_file_usage(runtime)
+        _, adopted_files = adopted_service_secret_and_file_usage(
+            uow.connection,
+            binding_row,
+            runtime_release_id=runtime.effective_release_id or runtime.confirmed_release_id,
+        )
         rows = uow.connection.execute(
             select(environment_config_files)
             .where(
@@ -289,7 +342,16 @@ def list_environment_config_files(
             .order_by(environment_config_files.c.slot_name.asc(), environment_config_files.c.version.desc())
             .limit(256)
         ).mappings().all()
-        return EnvironmentConfigFileListView(items=tuple(_config_file_view(row) for row in rows))
+        return EnvironmentConfigFileListView(
+            items=tuple(
+                _config_file_view(
+                    row,
+                    adopted_services=adopted_files.get(row["file_version_id"], ()),
+                    live_services=live_files.get(row["file_version_id"], ()),
+                )
+                for row in rows
+            )
+        )
 
 
 def create_registry_credential(
@@ -480,8 +542,11 @@ def decrypt_plan_bundle_inputs(
     *,
     operation_id: str | None = None,
     plan_digest: str | None = None,
+    runtime: ComposeReleaseSpec | None = None,
+    allowed_services: frozenset[str] | None = None,
+    include_registry: bool = True,
 ) -> RemoteBundleInputs:
-    """仅供 worker 角色在有效步级许可下解密本次部署计划绑定的密钥、配置文件与 Registry 凭据。"""
+    """仅供 worker 角色在有效步级许可下按步骤与服务范围解密本次部署绑定的密钥、配置文件与仓库凭据。"""
     if plan is None:
         raise TaskBoundaryError("deployment_plan_invalid", status_code=422)
     effective_project_id = project_id or plan.project_id
@@ -494,9 +559,32 @@ def decrypt_plan_bundle_inputs(
     secret_items: list[RemoteSecretBundleItem] = []
     kek: bytes | None = None
 
-    if config.secret_refs:
+    if allowed_services is not None:
+        if not allowed_services:
+            selected_secret_slots: list[str] = []
+            selected_config_slots: list[str] = []
+        else:
+            if runtime is None:
+                raise TaskBoundaryError("remote_bundle_scope_invalid", status_code=403)
+            selected_secret_slots = [
+                slot_name
+                for slot_name in sorted(config.secret_refs)
+                if slot_name in runtime.secret_reference_contract
+                and bool(set(runtime.secret_reference_contract[slot_name].services) & allowed_services)
+            ]
+            selected_config_slots = [
+                slot_name
+                for slot_name in sorted(config.config_files)
+                if slot_name in runtime.config_file_contract
+                and bool(set(runtime.config_file_contract[slot_name].services) & allowed_services)
+            ]
+    else:
+        selected_secret_slots = sorted(config.secret_refs)
+        selected_config_slots = sorted(config.config_files)
+
+    if selected_secret_slots:
         kek = _read_delivery_master_key()
-        refs = tuple(sorted(set(config.secret_refs.values())))
+        refs = tuple(sorted({config.secret_refs[slot_name] for slot_name in selected_secret_slots}))
         rows = connection.execute(
             select(environment_secrets, environment_secret_payloads.c.ciphertext)
             .join(
@@ -511,7 +599,7 @@ def decrypt_plan_bundle_inputs(
             )
         ).mappings().all()
         by_ref = {row["secret_ref"]: row for row in rows}
-        for slot_name in sorted(config.secret_refs):
+        for slot_name in selected_secret_slots:
             ref = config.secret_refs[slot_name]
             row = by_ref.get(ref)
             if row is None:
@@ -538,8 +626,8 @@ def decrypt_plan_bundle_inputs(
             ))
 
     config_items: list[RemoteConfigFileBundleItem] = []
-    if config.config_files:
-        ids = tuple(sorted({ref.file_version_id for ref in config.config_files.values()}))
+    if selected_config_slots:
+        ids = tuple(sorted({config.config_files[slot_name].file_version_id for slot_name in selected_config_slots}))
         rows = connection.execute(
             select(environment_config_files).where(
                 environment_config_files.c.project_id == effective_project_id,
@@ -548,7 +636,7 @@ def decrypt_plan_bundle_inputs(
             )
         ).mappings().all()
         by_id = {row["file_version_id"]: row for row in rows}
-        for slot_name in sorted(config.config_files):
+        for slot_name in selected_config_slots:
             file_ref = config.config_files[slot_name]
             row = by_id.get(file_ref.file_version_id)
             if row is None or row["content_sha256"] != file_ref.content_sha256:
@@ -564,54 +652,55 @@ def decrypt_plan_bundle_inputs(
             ))
 
     registry_items: list[RemoteRegistryCredentialItem] = []
-    cred_hosts: dict[str, set[str]] = {}
-    for source in plan.registry_sources:
-        if source.credential_id is not None:
-            cred_hosts.setdefault(source.credential_id, set()).add(source.registry_host.lower())
+    if include_registry:
+        cred_hosts: dict[str, set[str]] = {}
+        for source in plan.registry_sources:
+            if source.credential_id is not None:
+                cred_hosts.setdefault(source.credential_id, set()).add(source.registry_host.lower())
 
-    if cred_hosts:
-        if kek is None:
-            kek = _read_delivery_master_key()
-        cred_ids = tuple(sorted(cred_hosts))
-        rows = connection.execute(
-            select(registry_credentials, registry_credential_payloads.c.ciphertext)
-            .join(
-                registry_credential_payloads,
-                registry_credential_payloads.c.credential_id == registry_credentials.c.credential_id,
-            )
-            .where(
-                registry_credentials.c.project_id == effective_project_id,
-                registry_credentials.c.credential_id.in_(cred_ids),
-                registry_credentials.c.status == "active",
-                registry_credentials.c.revoked_at.is_(None),
-            )
-        ).mappings().all()
-        by_cred = {row["credential_id"]: row for row in rows}
-        for cred_id in cred_ids:
-            row = by_cred.get(cred_id)
-            if row is None:
-                raise TaskBoundaryError("registry_credential_unavailable")
-            stored_host = row["registry_host"].lower()
-            if any(host != stored_host for host in cred_hosts[cred_id]):
-                raise TaskBoundaryError("registry_credential_host_mismatch", status_code=422)
-            plaintext = open_envelope(
-                bytes(row["ciphertext"]),
-                kek=kek,
-                aad=_registry_aad(effective_project_id, cred_id, stored_host, row["auth_kind"]),
-                tag_prefix=_REGISTRY_TAG_PREFIX,
-                failed_code="delivery_secret_decryption_failed",
-            )
-            actual_sha = "sha256:" + hashlib.sha256(plaintext).hexdigest()
-            if actual_sha != row["secret_sha256"]:
-                raise TaskBoundaryError("delivery_secret_decryption_failed")
-            registry_items.append(RemoteRegistryCredentialItem(
-                credential_id=cred_id,
-                registry_host=stored_host,
-                auth_kind=row["auth_kind"],
-                username=row["username"],
-                secret_sha256=actual_sha,
-                secret_base64=base64.b64encode(plaintext).decode("ascii"),
-            ))
+        if cred_hosts:
+            if kek is None:
+                kek = _read_delivery_master_key()
+            cred_ids = tuple(sorted(cred_hosts))
+            rows = connection.execute(
+                select(registry_credentials, registry_credential_payloads.c.ciphertext)
+                .join(
+                    registry_credential_payloads,
+                    registry_credential_payloads.c.credential_id == registry_credentials.c.credential_id,
+                )
+                .where(
+                    registry_credentials.c.project_id == effective_project_id,
+                    registry_credentials.c.credential_id.in_(cred_ids),
+                    registry_credentials.c.status == "active",
+                    registry_credentials.c.revoked_at.is_(None),
+                )
+            ).mappings().all()
+            by_cred = {row["credential_id"]: row for row in rows}
+            for cred_id in cred_ids:
+                row = by_cred.get(cred_id)
+                if row is None:
+                    raise TaskBoundaryError("registry_credential_unavailable")
+                stored_host = row["registry_host"].lower()
+                if any(host != stored_host for host in cred_hosts[cred_id]):
+                    raise TaskBoundaryError("registry_credential_host_mismatch", status_code=422)
+                plaintext = open_envelope(
+                    bytes(row["ciphertext"]),
+                    kek=kek,
+                    aad=_registry_aad(effective_project_id, cred_id, stored_host, row["auth_kind"]),
+                    tag_prefix=_REGISTRY_TAG_PREFIX,
+                    failed_code="delivery_secret_decryption_failed",
+                )
+                actual_sha = "sha256:" + hashlib.sha256(plaintext).hexdigest()
+                if actual_sha != row["secret_sha256"]:
+                    raise TaskBoundaryError("delivery_secret_decryption_failed")
+                registry_items.append(RemoteRegistryCredentialItem(
+                    credential_id=cred_id,
+                    registry_host=stored_host,
+                    auth_kind=row["auth_kind"],
+                    username=row["username"],
+                    secret_sha256=actual_sha,
+                    secret_base64=base64.b64encode(plaintext).decode("ascii"),
+                ))
 
     return RemoteBundleInputs(
         operation_id=effective_operation_id,

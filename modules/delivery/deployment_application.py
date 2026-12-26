@@ -29,6 +29,7 @@ from modules.delivery.deployment_tables import (
     target_observations,
 )
 from modules.delivery.environment_commands import create_config, create_environment
+from modules.delivery.environment_state import resolve_environment_runtime
 from modules.delivery.preauthorization import current_authorization
 from modules.delivery.environment_secrets import (
     create_environment_config_file, create_environment_secret,
@@ -229,20 +230,36 @@ def _summarize_probe_bucket(entries, sources: frozenset[str]) -> str:
 
 
 def _environment_view(connection, row, binding, now) -> EnvironmentView:
+    from modules.operations.monitoring_activation import latest_monitoring_observation
     from modules.operations.sampling import probe_entries
 
-    observation = latest_observation(connection, binding, current_only=True)
-    reported_recently = False
-    state = "missing"
-    if observation is not None:
-        reported_recently = observation.observed_at <= now < observation.observed_at + timedelta(seconds=60)
-        state = "current" if reported_recently else "stale"
-        if not observation.reconciled:
-            state = "unknown"
+    runtime = resolve_environment_runtime(connection, binding.project_id, row, now)
+    monitoring_observation = latest_monitoring_observation(connection, binding.binding_id)
+    observation = (
+        None
+        if runtime.observation_status == "executor_takeover_pending"
+        else latest_observation(connection, binding, current_only=True)
+    )
+    reported_recently = bool(
+        observation is not None
+        and runtime.observation_status == "current"
+        and observation.observed_at <= now < observation.observed_at + timedelta(seconds=60)
+    )
+    state = runtime.observation_status
     entries = probe_entries(connection, binding, now)
     config = (
-        adopted_binding_config(connection, binding.project_id, binding.binding_id, int(row["config_revision"]))
-        or live_binding_config(connection, binding.project_id, row["config_revision_id"])
+        adopted_binding_config(
+            connection,
+            binding.project_id,
+            binding.binding_id,
+            int(row["config_revision"]),
+            config_revision_id=row["adopted_config_revision_id"],
+        )
+        or live_binding_config(
+            connection,
+            binding.project_id,
+            runtime.effective_config_revision_id or row["confirmed_config_revision_id"],
+        )
     )
     target = read_target(connection, binding.project_id, binding.target_id, binding.installation_id)
     try:
@@ -261,6 +278,8 @@ def _environment_view(connection, row, binding, now) -> EnvironmentView:
             internal_http=_summarize_probe_bucket(entries, frozenset({"internal_http", "internal_tcp"})),
             external_http=_summarize_probe_bucket(entries, frozenset({"external_http", "external_tcp"})),
         ),
+        runtime=runtime,
+        monitoring_observation=monitoring_observation,
     )
 
 
@@ -325,13 +344,32 @@ class DeliveryApplication:
             idempotency_key=idempotency_key,
         )
 
+    def create_rollback_plan(self, actor, project_id, binding_id, request, *, idempotency_key):
+        from modules.delivery.rollback import create_rollback_plan
+
+        return create_rollback_plan(
+            self, actor, project_id, binding_id, request, idempotency_key=idempotency_key,
+        )
+
     def preview_config(
-        self, actor, project_id: str, binding_id: str, release_id: str, *, delivery_id: str | None = None,
+        self,
+        actor,
+        project_id: str,
+        binding_id: str,
+        release_id: str,
+        *,
+        delivery_id: str | None = None,
+        config_revision_id: str | None = None,
     ) -> EnvironmentConfigPreview:
         with UnitOfWork(self.control_engine) as uow:
             delivery_context(uow, actor, project_id, "resource.read")
             return preview_environment_config(
-                uow.connection, project_id, binding_id, release_id, delivery_id=delivery_id,
+                uow.connection,
+                project_id,
+                binding_id,
+                release_id,
+                delivery_id=delivery_id,
+                config_revision_id=config_revision_id,
             )
 
     def create_secret(self, actor, project_id, binding_id, request):

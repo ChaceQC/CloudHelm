@@ -13,7 +13,14 @@ from pydantic import SecretStr
 from modules.collaboration.errors import TaskBoundaryError
 from packages.contracts.deployments.cancellation import RemoteStopQuery, RemoteStopReceipt
 from packages.contracts.deployments.closeout import RemoteCloseoutReceipt
-from packages.contracts.maintenance.backups import RemoteBackupResult, RemoteRestoreResult
+from packages.contracts.maintenance.backups import (
+    BackupPermit,
+    BackupPermitRequest,
+    RemoteBackupResult,
+    RemoteRestoreResult,
+    RestorePermit,
+    RestorePermitRequest,
+)
 from packages.contracts.maintenance.emergency import (
     EmergencyDecision,
     EmergencyDecisionQuery,
@@ -25,12 +32,18 @@ from packages.contracts.nodes.remote_channel import (
     RemoteBindings,
     RemoteBundleInputs,
     RemoteBundleInputsRequest,
+    RemoteEvidenceReportAck,
+    RemoteEvidenceReportRequest,
     RemoteHello,
     RemoteObservationRequest,
+    RemoteOperationStatus,
+    RemoteOperationStatusRequest,
     RemotePermit,
     RemotePermitRequest,
     RemotePoll,
     RemotePollResult,
+    RemoteProbeReportAck,
+    RemoteProbeReportRequest,
     RemoteStepResult,
     RemoteTimeSample,
 )
@@ -81,7 +94,7 @@ def create_app(application=None):
             if engine is not None:
                 engine.dispose()
 
-    app = FastAPI(title="CloudHelm Remote Agent channel", version="0.14.0", lifespan=lifespan,
+    app = FastAPI(title="CloudHelm Remote Agent channel", version="0.15.0", lifespan=lifespan,
         docs_url=None, redoc_url=None, debug=False)
     app.state.remote = application
 
@@ -143,9 +156,25 @@ def create_app(application=None):
     def observe(body: RemoteObservationRequest, authorization: str | None = Header(default=None)):
         return app.state.remote.observe(token(authorization), body)
 
+    @app.post("/remote/v1/probes/reports", response_model=RemoteProbeReportAck)
+    def probe_reports(body: RemoteProbeReportRequest, authorization: str | None = Header(default=None)):
+        return app.state.remote.report_probes(token(authorization), body)
+
+    @app.post("/remote/v1/evidence", response_model=RemoteEvidenceReportAck)
+    def evidence_report(body: RemoteEvidenceReportRequest, authorization: str | None = Header(default=None)):
+        return app.state.remote.report_evidence(token(authorization), body)
+
     @app.post("/remote/v1/permits", response_model=RemotePermit)
     def permit(body: RemotePermitRequest, authorization: str | None = Header(default=None)):
         return app.state.remote.permit(token(authorization), body)
+
+    @app.post("/remote/v1/operations/{operation_id}/status", response_model=RemoteOperationStatus)
+    def operation_status(
+        operation_id: str,
+        body: RemoteOperationStatusRequest,
+        authorization: str | None = Header(default=None),
+    ):
+        return app.state.remote.operation_status(token(authorization), operation_id, body)
 
     @app.post("/remote/v1/operations/{operation_id}/bundle-inputs", response_model=RemoteBundleInputs)
     def bundle_inputs(operation_id: str, body: RemoteBundleInputsRequest, authorization: str | None = Header(default=None)):
@@ -167,9 +196,17 @@ def create_app(application=None):
     def restart_result(body: RestartResult, authorization: str | None = Header(default=None)):
         return app.state.remote.restart_result(token(authorization), body)
 
+    @app.post("/remote/v1/backups/permits", response_model=BackupPermit)
+    def backup_permit(body: BackupPermitRequest, authorization: str | None = Header(default=None)):
+        return app.state.remote.backup_permit(token(authorization), body)
+
     @app.post("/remote/v1/backups/results", response_model=dict[str, str])
     def backup_result(body: RemoteBackupResult, authorization: str | None = Header(default=None)):
         return app.state.remote.backup_result(token(authorization), body)
+
+    @app.post("/remote/v1/restores/permits", response_model=RestorePermit)
+    def restore_permit(body: RestorePermitRequest, authorization: str | None = Header(default=None)):
+        return app.state.remote.restore_permit(token(authorization), body)
 
     @app.post("/remote/v1/restores/results", response_model=dict[str, str])
     def restore_result(body: RemoteRestoreResult, authorization: str | None = Header(default=None)):

@@ -1897,7 +1897,7 @@ def _run_full_e2e_checks(
         polled_a = remote_app.poll(
             SecretStr(tok_main), RemotePoll(executor_instance=reg_main.executor_instance, generation=1),
         )
-        assert polled_a.status == "ready" and polled_a.deployment is not None
+        assert polled_a.kind == "deployment" and polled_a.status == "ready" and polled_a.deployment is not None
         dep_a = polled_a.deployment
         ns_a = dep_a.plan.binding.namespace
         cleanup_namespaces.add(ns_a)
@@ -1936,13 +1936,13 @@ def _run_full_e2e_checks(
         assert probes_a["api"] == "http" and probes_a["web"] == "http", probes_a
         assert probes_a["db"] == "tcp" and probes_a["cache"] == "tcp", probes_a
 
-        # 步骤 1: artifact_prepare -> 通过真实 HTTP 通道验证大加密包 (> 512 KiB) 与 worker 解密 registry_credentials
+        # 步骤 1: artifact_prepare -> 凭 artifact_prepare 许可仅下发 registry_credentials，绝不下发业务密钥/配置文件
         step_results_a: list[RemoteStepResult] = []
         permit_a_art = _issue_permit(remote_app, tok_main, reg_main, dep_a, "artifact_prepare", empty_state, step_results_a)
         book_main.accept(op_a_id, "artifact_prepare", permit_a_art)
         book_main.intent(op_a_id, "artifact_prepare", dep_a.plan.steps[0].input_digest, permit_a_art.grant.grant_id)
 
-        raw_bundle_http = httpx.post(
+        raw_art_bundle_http = httpx.post(
             f"{remote_url}/remote/v1/operations/{op_a_id}/bundle-inputs",
             headers={"Authorization": f"Bearer {tok_main}"},
             json={
@@ -1952,19 +1952,18 @@ def _run_full_e2e_checks(
             },
             timeout=30.0,
         )
-        assert raw_bundle_http.status_code == 200, raw_bundle_http.text
-        bundle_bytes_len = len(raw_bundle_http.content)
-        assert bundle_bytes_len > 524_288, f"expected bundle > 512 KiB, got {bundle_bytes_len}"
-        parsed_bundle = RemoteBundleInputs.model_validate(raw_bundle_http.json())
-        assert len(parsed_bundle.registry_credentials) == 1
-        reg_item = parsed_bundle.registry_credentials[0]
+        assert raw_art_bundle_http.status_code == 200, raw_art_bundle_http.text
+        parsed_art_bundle = RemoteBundleInputs.model_validate(raw_art_bundle_http.json())
+        assert len(parsed_art_bundle.secrets) == 0 and len(parsed_art_bundle.config_files) == 0, parsed_art_bundle
+        assert len(parsed_art_bundle.registry_credentials) == 1
+        reg_item = parsed_art_bundle.registry_credentials[0]
         assert reg_item.credential_id == reg_cred_id
         assert reg_item.registry_host == "registry.example.test"
         assert base64.b64decode(reg_item.secret_base64).decode("utf-8") == registry_secret_plain
 
-        # 通过真实 remote_channel.Channel 拉取大加密包并落盘到节点私有目录
-        backend_main._ensure_bundle_inputs(dep_a, permit_a_art.grant.grant_id, require_registry=True)
-        assert backend_main.has_managed_inputs(dep_a)
+        # 通过真实 remote_channel.Channel 在 artifact_prepare 步仅拉取 registry 凭据
+        backend_main._ensure_bundle_inputs(dep_a, permit_a_art.grant.grant_id, services=(), require_registry=True)
+        assert not backend_main.has_managed_inputs(dep_a)
         assert reg_cred_id in backend_main._registry_credentials.get(op_a_id, {})
         backend_main._registry_credentials.pop(op_a_id, None)
 
@@ -1986,7 +1985,7 @@ def _run_full_e2e_checks(
         remote_app.report(SecretStr(tok_main), res_a_art)
         step_results_a.append(res_a_art)
 
-        # 步骤 2: runtime_input_check（真实由 Backend 执行）
+        # 步骤 2: runtime_input_check（真实由 Backend 执行无明文预检）
         step_rt = next(s for s in dep_a.plan.steps if s.step_id == "runtime_input_check")
         permit_a_rt = _issue_permit(remote_app, tok_main, reg_main, dep_a, "runtime_input_check", empty_state, step_results_a)
         book_main.accept(op_a_id, "runtime_input_check", permit_a_rt)
@@ -2010,9 +2009,35 @@ def _run_full_e2e_checks(
         remote_app.report(SecretStr(tok_main), res_a_rt)
         step_results_a.append(res_a_rt)
 
+        # 步骤 2b（如有）: database_prepare（首装迁移前先初始化数据库容器）
+        step_dbp = next((s for s in dep_a.plan.steps if s.step_id == "database_prepare"), None)
+        if step_dbp is not None:
+            permit_a_dbp = _issue_permit(remote_app, tok_main, reg_main, dep_a, "database_prepare", step_results_a[-1].state, step_results_a)
+            book_main.accept(op_a_id, "database_prepare", permit_a_dbp)
+            book_main.intent(op_a_id, "database_prepare", step_dbp.input_digest, permit_a_dbp.grant.grant_id)
+            out_dbp = backend_main.execute(dep_a, step_dbp, 1, grant_id=permit_a_dbp.grant.grant_id)
+            assert out_dbp["status"] == "succeeded", out_dbp
+            res_a_dbp = RemoteStepResult(
+                operation_id=op_a_id,
+                plan_digest=dep_a.plan_digest,
+                step_id="database_prepare",
+                input_digest=step_dbp.input_digest,
+                grant_id=permit_a_dbp.grant.grant_id,
+                executor_instance=reg_main.executor_instance,
+                generation=1,
+                status="succeeded",
+                state=backend_main.last_state,
+                evidence_digest=delivery_digest({"step": "database_prepare", "op": op_a_id}),
+                observed_at=datetime.now(UTC),
+            )
+            book_main.finish(res_a_dbp)
+            remote_app.report(SecretStr(tok_main), res_a_dbp)
+            step_results_a.append(res_a_dbp)
+            _observe_and_send(remote_app, tok_main, reg_main, env_a, res_a_dbp.state)
+
         # 步骤 3: database_migrate（验收点 2b：真实经 migration.py 在隔离容器执行 command & version_command）
         step_mig = next(s for s in dep_a.plan.steps if s.step_id == "database_migrate")
-        permit_a_mig = _issue_permit(remote_app, tok_main, reg_main, dep_a, "database_migrate", res_a_rt.state, step_results_a)
+        permit_a_mig = _issue_permit(remote_app, tok_main, reg_main, dep_a, "database_migrate", step_results_a[-1].state, step_results_a)
         book_main.accept(op_a_id, "database_migrate", permit_a_mig)
         book_main.intent(op_a_id, "database_migrate", step_mig.input_digest, permit_a_mig.grant.grant_id)
         out_mig = backend_main.execute(dep_a, step_mig, 1, grant_id=permit_a_mig.grant.grant_id)
@@ -2040,11 +2065,33 @@ def _run_full_e2e_checks(
         step_results_a.append(res_a_mig)
         _observe_and_send(remote_app, tok_main, reg_main, env_a, res_a_mig.state)
 
-        # 步骤 4: service_update（真实启动其余 4 个服务，全部 5 服务上线）
+        # 步骤 4: service_update -> 凭 service_update 许可验证大加密包 (> 512 KiB) 并启动其余 4 个服务
         step_svc = next(s for s in dep_a.plan.steps if s.step_id == "service_update")
         permit_a_svc = _issue_permit(remote_app, tok_main, reg_main, dep_a, "service_update", res_a_mig.state, step_results_a)
         book_main.accept(op_a_id, "service_update", permit_a_svc)
         book_main.intent(op_a_id, "service_update", step_svc.input_digest, permit_a_svc.grant.grant_id)
+
+        raw_bundle_http = httpx.post(
+            f"{remote_url}/remote/v1/operations/{op_a_id}/bundle-inputs",
+            headers={"Authorization": f"Bearer {tok_main}"},
+            json={
+                "permit_id": permit_a_svc.grant.grant_id,
+                "executor_instance": reg_main.executor_instance,
+                "generation": 1,
+            },
+            timeout=30.0,
+        )
+        assert raw_bundle_http.status_code == 200, raw_bundle_http.text
+        bundle_bytes_len = len(raw_bundle_http.content)
+        assert bundle_bytes_len > 524_288, f"expected bundle > 512 KiB, got {bundle_bytes_len}"
+        parsed_bundle = RemoteBundleInputs.model_validate(raw_bundle_http.json())
+        assert len(parsed_bundle.secrets) > 0 and len(parsed_bundle.config_files) > 0
+        assert len(parsed_bundle.registry_credentials) == 0
+
+        downtime_a = tuple(dep_a.plan.step_inputs["service_update"]["downtime_services"])
+        backend_main._ensure_bundle_inputs(dep_a, permit_a_svc.grant.grant_id, services=downtime_a)
+        assert backend_main.has_managed_inputs(dep_a)
+
         out_svc = backend_main.execute(dep_a, step_svc, 1, grant_id=permit_a_svc.grant.grant_id)
         assert out_svc["status"] == "succeeded", out_svc
         state_a_after_svc = backend_main.observe(dep_a)
@@ -2207,7 +2254,7 @@ def _run_full_e2e_checks(
         polled_b = remote_app.poll(
             SecretStr(tok_main), RemotePoll(executor_instance=reg_main.executor_instance, generation=1),
         )
-        assert polled_b.status == "ready" and polled_b.deployment is not None
+        assert polled_b.kind == "deployment" and polled_b.status == "ready" and polled_b.deployment is not None
         dep_b = polled_b.deployment
         ns_b = dep_b.plan.binding.namespace
         cleanup_namespaces.add(ns_b)
@@ -2224,7 +2271,10 @@ def _run_full_e2e_checks(
 
             extra_fields: dict[str, object] = {}
             if step.step_id == "artifact_prepare":
-                backend_main._ensure_bundle_inputs(dep_b, permit_b.grant.grant_id)
+                if backend_main._needed_registry_credential_ids(dep_b):
+                    backend_main._ensure_bundle_inputs(
+                        dep_b, permit_b.grant.grant_id, services=(), require_registry=True,
+                    )
                 _tag_local_images_for_plan(dep_b, role_images, cleanup_images)
                 next_state = empty_state
             elif step.step_id == "health_verify":
@@ -2391,7 +2441,7 @@ def _run_full_e2e_checks(
         polled_zero = remote_app.poll(
             SecretStr(tok_zero), RemotePoll(executor_instance=reg_zero.executor_instance, generation=1),
         )
-        assert polled_zero.status == "ready" and polled_zero.deployment is not None
+        assert polled_zero.kind == "deployment" and polled_zero.status == "ready" and polled_zero.deployment is not None
         dep_zero = polled_zero.deployment
         ns_zero = dep_zero.plan.binding.namespace
         cleanup_namespaces.add(ns_zero)
@@ -2547,7 +2597,7 @@ def _run_full_e2e_checks(
         polled_rec = remote_app.poll(
             SecretStr(tok_rec), RemotePoll(executor_instance=reg_rec.executor_instance, generation=1),
         )
-        assert polled_rec.status == "ready" and polled_rec.deployment is not None
+        assert polled_rec.kind == "deployment" and polled_rec.status == "ready" and polled_rec.deployment is not None
         dep_rec_orig = polled_rec.deployment
         ns_rec = dep_rec_orig.plan.binding.namespace
         cleanup_namespaces.add(ns_rec)
@@ -2573,17 +2623,22 @@ def _run_full_e2e_checks(
         backend_rec.validate(dep_rec_orig)
         book_rec.receive(dep_rec_orig)
 
-        # 原操作执行完 artifact_prepare -> runtime_input_check -> database_migrate 后模拟中断取消
+        # 原操作执行完 database_migrate 之前的所有步骤后模拟中断取消
         rec_orig_results: list[RemoteStepResult] = []
         rec_state = empty_state
-        for step_name in ("artifact_prepare", "runtime_input_check", "database_migrate"):
-            step = next(s for s in dep_rec_orig.plan.steps if s.step_id == step_name)
+        for step in dep_rec_orig.plan.steps:
+            step_name = step.step_id
+            if step_name in ("service_update", "health_verify"):
+                break
             p_r = _issue_permit(remote_app, tok_rec, reg_rec, dep_rec_orig, step_name, rec_state, rec_orig_results)
             book_rec.accept(op_rec_orig_id, step_name, p_r)
             book_rec.intent(op_rec_orig_id, step_name, step.input_digest, p_r.grant.grant_id)
             extra_r: dict[str, object] = {}
             if step_name == "artifact_prepare":
-                backend_rec._ensure_bundle_inputs(dep_rec_orig, p_r.grant.grant_id)
+                if backend_rec._needed_registry_credential_ids(dep_rec_orig):
+                    backend_rec._ensure_bundle_inputs(
+                        dep_rec_orig, p_r.grant.grant_id, services=(), require_registry=True,
+                    )
                 _tag_local_images_for_plan(dep_rec_orig, role_images, cleanup_images)
                 next_r = empty_state
             else:
@@ -2666,7 +2721,7 @@ def _run_full_e2e_checks(
         assert rec_plan_obj.recovery_of == op_rec_orig_id
         assert rec_step_ids[0] == "runtime_input_check" and "runtime_input_check" in rec_step_ids, rec_step_ids
 
-        # 批准恢复计划 -> 清空节点本地密钥/配置缓存 -> 凭 runtime_input_check 步级许可重拉 bundle-inputs 成功
+        # 批准恢复计划 -> 清空节点本地密钥/配置缓存 -> runtime_input_check 无明文预检 -> 凭 service_update 许可重拉 bundle-inputs 成功
         appr_rec = http.post(
             f"/api/projects/{PROJECT}/deployment-plans/{rec_plan_id}/approvals",
             headers={**hdr, "Idempotency-Key": "cr-approve-recovery"},
@@ -2676,11 +2731,11 @@ def _run_full_e2e_checks(
         polled_rec2 = remote_app.poll(
             SecretStr(tok_rec), RemotePoll(executor_instance=reg_rec.executor_instance, generation=1),
         )
-        assert polled_rec2.status == "ready" and polled_rec2.deployment is not None
+        assert polled_rec2.kind == "deployment" and polled_rec2.status == "ready" and polled_rec2.deployment is not None
         dep_rec2 = polled_rec2.deployment
         assert dep_rec2.plan.recovery_of == op_rec_orig_id
-
-        permit_rec_rt = _issue_permit(remote_app, tok_rec, reg_rec, dep_rec2, "runtime_input_check", rec_state, [])
+        backend_rec.validate(dep_rec2)
+        book_rec.receive(dep_rec2)
 
         # 模拟换节点或本地缓存丢失：彻底清空节点私有缓存目录
         for cache_dir in (backend_rec.managed_secrets_dir, backend_rec.managed_configs_dir):
@@ -2691,8 +2746,38 @@ def _run_full_e2e_checks(
                     entry.unlink()
         assert not backend_rec.has_managed_inputs(dep_rec2)
 
-        backend_rec._ensure_bundle_inputs(dep_rec2, permit_rec_rt.grant.grant_id)
-        assert backend_rec.has_managed_inputs(dep_rec2), "recovery plan failed to re-fetch bundle-inputs after cache wipe"
+        step_rec_rt = next(s for s in dep_rec2.plan.steps if s.step_id == "runtime_input_check")
+        permit_rec_rt = _issue_permit(remote_app, tok_rec, reg_rec, dep_rec2, "runtime_input_check", rec_state, [])
+        book_rec.accept(dep_rec2.operation_id, "runtime_input_check", permit_rec_rt)
+        book_rec.intent(dep_rec2.operation_id, "runtime_input_check", step_rec_rt.input_digest, permit_rec_rt.grant.grant_id)
+        out_rec_rt = backend_rec.execute(
+            dep_rec2, step_rec_rt, rec_state.environment_revision + 1, grant_id=permit_rec_rt.grant.grant_id,
+        )
+        assert out_rec_rt["status"] == "succeeded", out_rec_rt
+        res_rec_rt = RemoteStepResult(
+            operation_id=dep_rec2.operation_id,
+            plan_digest=dep_rec2.plan_digest,
+            step_id="runtime_input_check",
+            input_digest=step_rec_rt.input_digest,
+            grant_id=permit_rec_rt.grant.grant_id,
+            executor_instance=reg_rec.executor_instance,
+            generation=1,
+            status="succeeded",
+            state=backend_rec.last_state,
+            evidence_digest=delivery_digest({"step": "runtime_input_check", "op": dep_rec2.operation_id}),
+            observed_at=datetime.now(UTC),
+        )
+        book_rec.finish(res_rec_rt)
+        remote_app.report(SecretStr(tok_rec), res_rec_rt)
+
+        permit_rec_svc = _issue_permit(
+            remote_app, tok_rec, reg_rec, dep_rec2, "service_update", res_rec_rt.state, [res_rec_rt],
+        )
+        rec_downtime = tuple(dep_rec2.plan.step_inputs["service_update"]["downtime_services"])
+        backend_rec._ensure_bundle_inputs(dep_rec2, permit_rec_svc.grant.grant_id, services=rec_downtime)
+        assert backend_rec.has_managed_inputs(dep_rec2, services=rec_downtime), (
+            "recovery plan failed to re-fetch bundle-inputs after cache wipe"
+        )
 
         # ----------------------------------------------------------------------
         # 验收点 4c：linux/arm64 目标节点计划生成 + archive_receipts.matches_image 架构区分

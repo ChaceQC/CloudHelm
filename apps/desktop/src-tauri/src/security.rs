@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "hub-api-r33";
+pub const API_SCHEMA: &str = "hub-api-r34";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -319,6 +319,23 @@ fn config_preview_query_allowed(query: &str) -> bool {
     seen_release
 }
 
+fn restarts_query_allowed(query: &str) -> bool {
+    if query.is_empty() || query.len() > 256 || query.contains(['?', '#', '\\']) { return false; }
+    let mut seen_incident = false;
+    for pair in query.split('&') {
+        let Some((key, raw_value)) = pair.split_once('=') else { return false; };
+        match key {
+            "incident_id" if !seen_incident => {
+                let Ok(value) = percent_encoding::percent_decode_str(raw_value).decode_utf8() else { return false; };
+                if !is_safe_segment(&value) { return false; }
+                seen_incident = true;
+            }
+            _ => return false,
+        }
+    }
+    seen_incident
+}
+
 fn paged_get_route_allowed(route: &str) -> bool {
     let Some((path, query)) = route.split_once('?') else { return false; };
     if route.len() > 768 { return false; }
@@ -339,6 +356,9 @@ fn paged_get_route_allowed(route: &str) -> bool {
         }
         ["", "api", "projects", _, "environments", _, "config-preview"] => {
             config_preview_query_allowed(query)
+        }
+        ["", "api", "projects", _, "environments", _, "restarts"] => {
+            restarts_query_allowed(query)
         }
         ["", "api", "projects", _, "environments", _, "services", service, "logs"] => {
             is_safe_service_key(service) && service_logs_query_allowed(query)
@@ -507,8 +527,9 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("GET", ["", "api", "projects", _, "deployment-plans", _, "readiness"]
             | ["", "api", "projects", _, "environments", _,
                "config-preview" | "probes" | "notification-policy" | "notification-channels"
-               | "secrets" | "config-files" | "backups" | "restores"]
+               | "secrets" | "config-files" | "backups" | "restores" | "restarts"]
             | ["", "api", "projects", _, "targets", _, "tunnel"]) => true,
+        ("GET", ["", "api", "projects", _, "environments", _, "restarts", op]) => *op != "quick-approve",
         ("GET", ["", "api", "projects", _, "environments", _, "services", service, "logs"]) =>
             is_safe_service_key(service),
         ("GET", ["", "api", "projects", _, "environments", _, "evidence", service, minutes, end]) =>
@@ -516,8 +537,7 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             && matches!(minutes.parse::<u8>(), Ok(1..=120))
             && matches!(end.parse::<u64>(), Ok(0..=253_402_300_799)),
         ("GET", ["", "api", "projects", _, "incidents", _, kind]) => matches!(*kind,
-            "investigation" | "restarts" | "repair-source" | "repair" | "repair-progress" | "priority" | "budgets"),
-        ("GET", ["", "api", "projects", _, "incidents", _, "restarts", op]) => *op != "quick-approve",
+            "investigation" | "repair-source" | "repair" | "repair-progress" | "priority" | "budgets"),
         ("GET", ["", "api", "workspaces", _, "operations" | "handoffs" | "candidates", _]) => true,
         ("GET", ["", "api", "workspaces", _, "handoffs", _, "diff"]) => true,
         ("GET", ["", "api", "development-environments", _, "operations", _]) => true,
@@ -562,16 +582,16 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             matches!(*action, "approvals" | "preflight" | "closeout" | "rework"),
         ("POST", ["", "api", "projects", _, "deployment-operations", _, "cancel"]) => true,
         ("POST", ["", "api", "projects", _, "incidents", _, action]) => matches!(*action,
-            "actions" | "investigation" | "restarts" | "repair" | "priority" | "budgets"),
-        ("POST", ["", "api", "projects", _, "incidents", _, "restarts", _, "approve"]
-            | ["", "api", "projects", _, "incidents", _, "restarts", "quick-approve"]
-            | ["", "api", "projects", _, "incidents", _, "repair", "quick-start"]
+            "actions" | "investigation" | "repair" | "priority" | "budgets"),
+        ("POST", ["", "api", "projects", _, "incidents", _, "repair", "quick-start"]
             | ["", "api", "projects", _, "incidents", _, "budgets", _, "decision"]) => true,
         ("POST", ["", "api", "projects", _, "emergency-maintenance", _, "approvals"]) => true,
         ("POST", ["", "api", "projects", _, "environments", _, action]) =>
             matches!(*action,
                 "configurations" | "deployment-plans" | "prepare-deployment"
-                | "probes" | "notification-policy" | "backups" | "rollbacks"),
+                | "probes" | "notification-policy" | "backups" | "rollbacks" | "restarts"),
+        ("POST", ["", "api", "projects", _, "environments", _, "restarts", "quick-approve"]) => true,
+        ("POST", ["", "api", "projects", _, "environments", _, "restarts", op, "approve"]) => *op != "quick-approve",
         ("DELETE", ["", "api", "projects", _, "registry-credentials", _]) => true,
         ("POST", ["", "api", "projects", _, "environments", _, "probes", "trials"]) => true,
         ("POST", ["", "api", "projects", _, "environments", _, "probes", _, "delete"]) => true,
@@ -639,25 +659,63 @@ mod tests {
 
     #[test]
     fn incident_routes_distinguish_reads_requests_and_approvals() {
-        for suffix in ["investigation", "restarts", "repair", "priority", "budgets"] {
+        for suffix in ["investigation", "repair", "priority", "budgets"] {
             let route = format!("/api/projects/p1/incidents/i1/{suffix}");
             assert!(route_allowed("GET", &route));
             assert!(route_allowed("POST", &route));
             assert!(!is_readonly_post("POST", &route));
         }
-        for suffix in ["repair-source", "repair-progress", "restarts/r1"] {
+        for suffix in ["repair-source", "repair-progress"] {
             let route = format!("/api/projects/p1/incidents/i1/{suffix}");
             assert!(route_allowed("GET", &route));
             assert!(!route_allowed("POST", &route));
         }
-        for suffix in ["restarts/r1/approve", "restarts/quick-approve", "repair/quick-start", "budgets/b1/decision"] {
+        for suffix in ["repair/quick-start", "budgets/b1/decision"] {
             let route = format!("/api/projects/p1/incidents/i1/{suffix}");
             assert!(route_allowed("POST", &route));
             assert!(!is_readonly_post("POST", &route));
             assert!(!route_allowed("GET", &route));
         }
-        assert!(!route_allowed("POST", "/api/projects/p1/incidents/i1/restarts/r1/execute"));
-        assert!(!route_allowed("POST", "/api/projects/p1/incidents/i1/budgets/b1/approve"));
+        // 旧故障重启路由已迁移至环境级，必须拒绝。
+        for (method, legacy) in [
+            ("GET", "/api/projects/p1/incidents/i1/restarts"),
+            ("POST", "/api/projects/p1/incidents/i1/restarts"),
+            ("GET", "/api/projects/p1/incidents/i1/restarts/r1"),
+            ("POST", "/api/projects/p1/incidents/i1/restarts/r1/approve"),
+            ("POST", "/api/projects/p1/incidents/i1/restarts/quick-approve"),
+            ("POST", "/api/projects/p1/incidents/i1/restarts/r1/execute"),
+            ("POST", "/api/projects/p1/incidents/i1/budgets/b1/approve"),
+        ] {
+            assert!(!route_allowed(method, legacy), "旧路径或非法路径应被拒绝: {method} {legacy}");
+        }
+        // 新环境重启路由放行（含可选 incident_id 过滤）。
+        for (method, allowed) in [
+            ("GET", "/api/projects/p1/environments/b1/restarts"),
+            ("GET", "/api/projects/p1/environments/b1/restarts?incident_id=i1"),
+            ("GET", "/api/projects/p1/environments/b1/restarts/restart-0123"),
+            ("POST", "/api/projects/p1/environments/b1/restarts"),
+            ("POST", "/api/projects/p1/environments/b1/restarts/quick-approve"),
+            ("POST", "/api/projects/p1/environments/b1/restarts/restart-0123/approve"),
+        ] {
+            assert!(route_allowed(method, allowed), "环境重启路由应放行: {method} {allowed}");
+            if method == "POST" {
+                assert!(!is_readonly_post(method, allowed));
+                assert!(!is_secret_route(method, allowed));
+            }
+        }
+        for (method, denied) in [
+            ("GET", "/api/projects/p1/environments/b1/restarts?"),
+            ("GET", "/api/projects/p1/environments/b1/restarts?incident_id=.."),
+            ("GET", "/api/projects/p1/environments/b1/restarts?incident_id=i1&incident_id=i2"),
+            ("GET", "/api/projects/p1/environments/b1/restarts?foo=bar"),
+            ("GET", "/api/projects/p1/environments/b1/restarts/quick-approve"),
+            ("GET", "/api/projects/p1/environments/b1/restarts/r1/approve"),
+            ("POST", "/api/projects/p1/environments/b1/restarts/r1"),
+            ("POST", "/api/projects/p1/environments/b1/restarts/quick-approve/approve"),
+            ("POST", "/api/projects/p1/environments/b1/restarts/r1/execute"),
+        ] {
+            assert!(!route_allowed(method, denied), "非法环境重启路由应拒绝: {method} {denied}");
+        }
         for scope in ["backend/15/0", "frontend/1/123", "postgres/120/123", "docs-site_2/15/0"] {
             let route = format!("/api/projects/p1/environments/b1/evidence/{scope}");
             assert!(route_allowed("GET", &route));

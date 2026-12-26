@@ -134,13 +134,40 @@ class Ledger:
             except sqlite3.IntegrityError:
                 raise RemoteError("remote_binding_needs_reconciliation") from None
 
-    def discard_unissued(self, deployment):
+    def discard_unissued(self, deployment) -> bool:
         with self.transaction():
-            removed = self.db.execute("DELETE FROM operations WHERE id=? AND status='active' AND NOT EXISTS "
-                "(SELECT 1 FROM grants WHERE operation=operations.id)", (deployment.operation_id,))
+            removed = self.db.execute(
+                "DELETE FROM operations WHERE id=? AND status='active' "
+                "AND NOT EXISTS (SELECT 1 FROM grants WHERE operation=operations.id) "
+                "AND NOT EXISTS (SELECT 1 FROM steps WHERE operation=operations.id) "
+                "AND NOT EXISTS (SELECT 1 FROM closeouts WHERE operation=operations.id)",
+                (deployment.operation_id,),
+            )
             if removed.rowcount and deployment.plan.recovery_of:
-                self.db.execute("UPDATE operations SET status='stopped' WHERE id=? AND status='closed_retained'",
-                    (deployment.plan.recovery_of,))
+                self.db.execute(
+                    "UPDATE operations SET status='stopped' WHERE id=? AND status='closed_retained'",
+                    (deployment.plan.recovery_of,),
+                )
+            return bool(removed.rowcount)
+
+    def active_operations(self):
+        return list(self.db.execute(
+            "SELECT * FROM operations WHERE status IN ('active', 'stopping') ORDER BY rowid",
+        ).fetchall())
+
+    def unconfirmed_maintenance_operations(self):
+        """查询需要优先补报或核对的本地重启与备份/恢复操作。"""
+        restarts = list(self.db.execute(
+            "SELECT * FROM restart_operations WHERE status='unknown' OR result IS NULL "
+            "OR rowid IN (SELECT MAX(rowid) FROM restart_operations GROUP BY binding) "
+            "ORDER BY rowid",
+        ).fetchall())
+        backups = list(self.db.execute(
+            "SELECT * FROM backup_operations WHERE status IN ('running', 'unknown') OR result IS NULL "
+            "OR rowid IN (SELECT MAX(rowid) FROM backup_operations GROUP BY binding, kind) "
+            "ORDER BY rowid",
+        ).fetchall())
+        return {"restart": restarts, "backup": backups}
 
     def _require_active(self, operation):
         self.require_open(operation)

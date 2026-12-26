@@ -35,7 +35,7 @@
 | 集成到发布 | 原合入后完成（已迁入[协作自动完成](../../../modules/collaboration/autopilot_completion.py)）、[自动验证和创建 Release](../../../modules/delivery/autopilot_handlers.py) | 把开发完成和发布进展分开，支持独立重试发布 |
 | 发布到部署 | `handle_release_prepare_deployments` 会自动建计划和预检，但[审批](../../../modules/delivery/deployment_control.py)仍要人手逐次点击 | 支持环境级预授权，范围内的计划自动进入执行，范围外的等待人工审批 |
 | 上线到监测 | [节点执行与上报](../../../services/remote-agent/runtime.py)、[监测调度](../../../modules/operations/workflows.py) | 把上线核对、启用监测和首轮有效样本纳入交付结果 |
-| 故障到恢复 | [自动调查](../../../modules/operations/autopilot_handlers.py)（`handle_incident_auto_investigate`）、[重启](../../../modules/operations/restart.py)、[快速修复](../../../modules/operations/repair.py) | 按事故和授权决定处置方式，修复后自动回到原环境部署并观察恢复 |
+| 故障到恢复 | [自动调查](../../../modules/operations/autopilot_handlers.py)（`handle_incident_auto_investigate`）、原重启（`modules/operations/restart.py`，阶段 5 已迁入[重启维护](../../../modules/maintenance/restarts.py)）、[快速修复](../../../modules/operations/repair.py) | 按事故和授权决定处置方式，修复后自动回到原环境部署并观察恢复 |
 
 **审批机制需要同步调整。** 目前[审批入口](../../../modules/delivery/deployment_control.py)的 `approve_plan` 和 `check_approval_current` 强制要求有权限的用户逐次审批具体计划，并核对审批人的 `device_sessions`，Agent 没有任何审批权限。另外，`handle_release_prepare_deployments` 在未配置默认部署环境时会直接回退为项目下的全部环境。
 

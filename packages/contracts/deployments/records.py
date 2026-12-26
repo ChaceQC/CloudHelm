@@ -8,6 +8,7 @@ from packages.contracts.common.primitives import Contract, Digest, Identifier, R
 from packages.contracts.common.references import EngineeringRef, InputSet, UtcTimestamp
 from packages.contracts.deployments.closeout import DeploymentCloseout, RemoteCloseoutReceipt
 from packages.contracts.deployments.permits import PlanStep
+from packages.contracts.deployments.preauthorization import PreauthorizationSummary
 from packages.contracts.deployments.readiness import DeploymentReadiness
 from packages.contracts.execution.resources import ResourceVector
 from packages.contracts.releases.artifacts import ArtifactDeliveryRoute
@@ -115,6 +116,7 @@ class ObservedService(Contract):
     release_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     config_revision_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     operation_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
+    service_config_digest: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class EnvironmentState(Contract):
@@ -172,7 +174,7 @@ class DeploymentPlan(Contract):
     artifact_routes: tuple[ArtifactDeliveryRoute, ...] = Field(default=(), max_length=16)
     allow_database_restart: StrictBool = False
     start_before: UtcTimestamp
-    max_runtime_seconds: int = Field(strict=True, ge=60, le=1860)
+    max_runtime_seconds: int = Field(strict=True, ge=60, le=2040)
     health_window_seconds: Literal[30] = 30
     policy_revision: Revision
     authorization_revision: Revision
@@ -181,6 +183,9 @@ class DeploymentPlan(Contract):
     on_disconnect: Literal["wait_and_reconcile"] = "wait_and_reconcile"
     compensation: Literal["stop_and_reconcile", "approved_compensation"] = "stop_and_reconcile"
     recovery_of: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
+    rollback_skip_migrations: StrictBool = False
+    rollback_source_deployment_id: Identifier | None = None
+    rollback_risk_summary: str | None = Field(default=None, max_length=1024)
 
     @model_validator(mode="after")
     def fixed_step_inputs(self):
@@ -238,7 +243,10 @@ class DeploymentPlan(Contract):
 
 class DeploymentApproval(Contract):
     approval_id: Identifier
+    delivery_id: Identifier | None = None
     preauthorization_revision: Revision | None = None
+    preauthorization_command_id: Identifier | None = None
+    preauthorization_summary: PreauthorizationSummary | None = None
     plan_id: Identifier
     plan_digest: Digest
     binding_id: Identifier
@@ -283,7 +291,77 @@ class DeliveryObject(Contract):
     )
 
 
-ObservationStatus = Literal["missing", "current", "stale", "unknown"]
+ObservationStatus = Literal["missing", "current", "stale", "unknown", "executor_takeover_pending"]
+
+
+class ServiceRuntimeOrigin(Contract):
+    service: str = Field(min_length=1, max_length=160)
+    state: Literal["running", "stopped", "completed", "missing"]
+    status: Literal["matched", "retained", "transitioning", "partial_interrupted", "drifted", "unverified"]
+    loaded_image_id: str | None = None
+    manifest_digest: Digest | None = None
+    config_digest: Digest | None = None
+    service_config_digest: Digest | None = None
+    origin_operation_id: Identifier | None = None
+    origin_plan_id: Identifier | None = None
+    origin_release_id: Identifier | None = None
+    origin_config_revision_id: Identifier | None = None
+    secret_refs: dict[str, Identifier] = Field(default_factory=dict, max_length=64)
+    config_files: dict[str, Identifier] = Field(default_factory=dict, max_length=64)
+    issue_codes: tuple[Identifier, ...] = Field(default=(), max_length=32)
+
+
+class PreviousExecutorObservation(Contract):
+    observation_id: Identifier
+    executor_instance: Identifier
+    generation: Revision = Field(ge=1)
+    observed_at: UtcTimestamp
+    release_id: Identifier | None = None
+    config_revision_id: Identifier | None = None
+
+
+class EnvironmentRuntimeState(Contract):
+    version_status: Literal["uninitialized", "confirmed", "mixed", "unknown"]
+    effective_plan_id: Identifier | None = None
+    effective_operation_id: Identifier | None = None
+    effective_release_id: Identifier | None = None
+    effective_config_revision_id: Identifier | None = None
+    confirmed_plan_id: Identifier | None = None
+    confirmed_operation_id: Identifier | None = None
+    confirmed_release_id: Identifier | None = None
+    confirmed_config_revision_id: Identifier | None = None
+    confirmed_at: UtcTimestamp | None = None
+    confirmed_state_source: Literal["none", "deployment", "emergency_handback"] = "none"
+    adopted_config_revision: Revision = Field(default=0, ge=0)
+    adopted_config_revision_id: Identifier | None = None
+    active_operation_id: Identifier | None = None
+    target_plan_id: Identifier | None = None
+    target_release_id: Identifier | None = None
+    target_config_revision_id: Identifier | None = None
+    observation_id: Identifier | None = None
+    observed_at: UtcTimestamp | None = None
+    executor_instance: Identifier | None = None
+    generation: Revision | None = Field(default=None, ge=1)
+    observation_status: ObservationStatus
+    observation_issues: tuple[Identifier, ...] = Field(default=(), max_length=32)
+    previous_executor_observation: PreviousExecutorObservation | None = None
+    can_mutate_from_live_source: StrictBool = False
+    database_revision: str | None = None
+    services: dict[str, ServiceRuntimeOrigin] = Field(default_factory=dict, max_length=16)
+
+
+class DeploymentMonitoringObservationView(Contract):
+    operation_id: Identifier
+    binding_id: Identifier
+    plan_id: Identifier
+    release_id: Identifier
+    status: Literal["pending_first_sample", "passed", "failed", "gap"]
+    reason_code: str | None = None
+    required_probe_keys: tuple[str, ...] = Field(default=(), max_length=64)
+    passed_probe_keys: tuple[str, ...] = Field(default=(), max_length=64)
+    failed_probe_key: str | None = None
+    confirmed_at: UtcTimestamp
+    passed_at: UtcTimestamp | None = None
 
 
 class ProbeCoverage(Contract):
@@ -306,6 +384,8 @@ class EnvironmentView(Contract):
     observation_status: ObservationStatus
     reported_recently: StrictBool
     probe_coverage: ProbeCoverage
+    runtime: EnvironmentRuntimeState | None = None
+    monitoring_observation: DeploymentMonitoringObservationView | None = None
 
 
 class DeploymentPreflight(Contract):
@@ -346,7 +426,7 @@ class DeploymentView(Contract):
     environment_revision: Revision
     execution_revision: Revision | None
     observed_environment_revision: Revision | None
-    observation_status: Literal["missing", "current", "stale", "unknown"]
+    observation_status: ObservationStatus
     step_progress: tuple[DeploymentStepProgress, ...] = Field(min_length=1, max_length=16)
     closeout_receipt: RemoteCloseoutReceipt | None
     closeout_receipt_digest: Digest | None

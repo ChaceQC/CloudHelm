@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
-import { taskPath } from "../api";
+import { objectPath, taskPath } from "../api";
 import { shortenId } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
 import { statusInfo, TASK_ATTENTION_LABELS } from "../lib/status";
 import { useCommandAction } from "../lib/useCommandAction";
-import type { InboxHumanTest, InboxIncidentAction, InboxTaskAttention } from "../types";
+import { useScopedQuery } from "../lib/useScopedQuery";
+import type { EnvironmentView, InboxHumanTest, InboxIncidentAction, InboxTaskAttention } from "../types";
 import type { Hub } from "../useHub";
 import { IconAlert, IconArrowUpRight, IconChevronDown, IconPlay, IconShieldAlert } from "./Icons";
 import { MarkdownView } from "./MarkdownView";
 import { ModalShell } from "./ModalShell";
-import { ActionButton, ErrorNotice, IdChip, StatusBadge, TimeText } from "./Primitives";
+import { ActionButton, Callout, ErrorNotice, IdChip, StatusBadge, TimeText } from "./Primitives";
 
 export { ApprovalInboxCard, ConfigNeededInboxCard } from "./InboxDeliveryCards";
 export { MissingConfigForm } from "./MissingConfigForm";
@@ -42,6 +43,15 @@ export function IncidentInboxCard({
 
   const workerOffline = hub.stackHealth?.worker.online === false;
   const baseRoute = `/api/projects/${encodeURIComponent(projectId)}/incidents/${encodeURIComponent(item.incident_id)}`;
+  const envRoute = objectPath(projectId, "environments", item.binding_id);
+  const envDetailQuery = useScopedQuery<EnvironmentView>({
+    hub,
+    route: envRoute,
+    enabled: restartOpen,
+    deps: [hub.domainRevs.environments[item.binding_id]],
+  });
+  const snapshotEnv = hub.snapshot?.objects.find(o => o.kind === "environment" && o.object_id === item.binding_id);
+  const environmentRevision = envDetailQuery.data?.environment_revision ?? snapshotEnv?.revision ?? 0;
   const restartLock = `incident:${item.incident_id}:restart`;
   const repairLock = `incident:${item.incident_id}:repair`;
   const restarting = restartAction.isRunning("restart");
@@ -92,8 +102,12 @@ export function IncidentInboxCard({
 
   const runQuickRestart = async () => {
     if (restarting || (availableServices.length > 0 && selectedServices.length === 0)) return;
-    const body: Record<string, unknown> = selectedServices.length > 0 ? { services: selectedServices } : {};
-    const outcome = await restartAction.run(`${baseRoute}/restarts/quick-approve`, body, "POST", {
+    const body: Record<string, unknown> = {
+      expected_environment_revision: environmentRevision,
+      services: selectedServices.length > 0 ? selectedServices : availableServices,
+      incident_id: item.incident_id,
+    };
+    const outcome = await restartAction.run(`${envRoute}/restarts/quick-approve`, body, "POST", {
       actionKey: "restart",
       lockKey: restartLock,
     });
@@ -122,11 +136,9 @@ export function IncidentInboxCard({
 
   const restartDisabledReason = item.status === "observing"
     ? "服务已恢复并进入观察期，当前无需重启服务"
-    : !item.release_id
-      ? "故障未关联到已部署版本，请先查看详情排查"
-      : !item.can_quick_restart
-        ? "需要故障响应与部署审批权限"
-        : hub.whyCannot(undefined, restartLock);
+    : !item.can_quick_restart
+      ? "需要环境维护审批权限"
+      : hub.whyCannot("maintenance.approve", restartLock);
 
   const repairDisabledReason = !item.release_id
     ? "故障未关联到线上版本，无法定位代码提交"
@@ -319,6 +331,9 @@ export function IncidentInboxCard({
         )}
       >
         <p style={{ margin: 0 }}>将按原镜像重启所选服务，期间对应服务会短暂中断。</p>
+        <Callout tone="info">
+          重启成功不会自动关闭故障，系统会继续等待健康探测连续通过恢复窗口后再确认恢复。
+        </Callout>
         {availableServices.length > 0 && (
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             {availableServices.map(name => (

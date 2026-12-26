@@ -17,6 +17,7 @@ from modules.delivery.remote_store import approved_operation, save_projection, s
 from modules.delivery.remote_capacity import reserve_target_capacity
 from modules.delivery.remote_tables import remote_grants, remote_samples
 from modules.delivery.target_facts import fresh_target, lock_target_execution, target_reconciliation_pending
+from modules.maintenance.conflicts import environment_operation_conflict
 from modules.releases.validity import check_release_validity
 from packages.contracts.deployments.permits import (
     GRANT_LIFETIME_US,
@@ -76,6 +77,19 @@ def issue_permit(uow, credential, request, clock):
     check_approval_current(context, plan, approval, now)
     check_target_binding(plan.value, row, binding, target)
     check_entry_ports(plan.value, observed)
+    active_dep = (
+        None
+        if row["active_operation_id"] in (plan.value.recovery_of, request.operation_id)
+        else row["active_operation_id"]
+    )
+    if environment_operation_conflict(
+        uow.connection,
+        binding.binding_id,
+        active_deployment_operation_id=active_dep,
+        now=now,
+        exclude_operation_id=request.operation_id,
+    ) is not None:
+        raise TaskBoundaryError("remote_environment_execution_conflict")
     if (request.mapping.executor_instance != target.executor_instance or step.kind not in target.supported_steps
             or request.mapping.executor_instance != observed.executor_instance
             or observed.state.unregistered_resources):
@@ -85,51 +99,55 @@ def issue_permit(uow, credential, request, clock):
     if not validity.valid:
         raise TaskBoundaryError(validity.reasons[0] if validity.reasons else "release_invalid")
     release = read_object(uow.connection, context.project_id, "release", plan.value.release_id)
-    try:
-        if step.kind == "artifact_prepare":
-            if plan.value.registry_sources:
-                ok_registry, _ = verify_registry_artifacts_registered(
-                    uow.connection,
-                    context.project_id,
-                    plan.value.registry_sources,
-                    artifacts=release.value.artifacts,
-                )
-                if not ok_registry:
-                    raise TaskBoundaryError("registry_artifact_unverified")
-            registry_roles = {item.role for item in plan.value.registry_sources}
-            archive_artifacts = tuple(
-                item for item in release.value.artifacts if item.role not in registry_roles
+    if step.kind == "artifact_prepare":
+        if plan.value.registry_sources:
+            ok_registry, _ = verify_registry_artifacts_registered(
+                uow.connection,
+                context.project_id,
+                plan.value.registry_sources,
+                artifacts=release.value.artifacts,
             )
-            if archive_artifacts:
-                ok_routes, reason = check_planned_artifact_routes(
-                    uow.connection,
-                    context.project_id,
-                    plan.value.artifact_routes,
-                    installation_id=installation_id,
-                    target_platform=plan.value.platform,
-                    expected_artifacts=archive_artifacts,
-                )
-                if not ok_routes:
-                    raise TaskBoundaryError(reason or "artifact_route_replan_required")
-        validate_binding_references(
-            uow.connection,
-            context.project_id,
-            binding.binding_id,
-            release.value.runtime,
-            plan.value.configuration.configuration,
-            expected_secret_digests=plan.value.configuration.secret_digests,
+            if not ok_registry:
+                raise TaskBoundaryError("registry_artifact_unverified")
+        registry_roles = {item.role for item in plan.value.registry_sources}
+        archive_artifacts = tuple(
+            item for item in release.value.artifacts if item.role not in registry_roles
         )
-        validate_registry_credentials(
-            uow.connection,
-            context.project_id,
-            plan.value.registry_sources,
-        )
-    except TaskBoundaryError:
-        raise TaskBoundaryError("remote_execution_gate_closed") from None
+        if archive_artifacts:
+            ok_routes, reason = check_planned_artifact_routes(
+                uow.connection,
+                context.project_id,
+                plan.value.artifact_routes,
+                installation_id=installation_id,
+                target_platform=plan.value.platform,
+                expected_artifacts=archive_artifacts,
+            )
+            if not ok_routes:
+                raise TaskBoundaryError(reason or "artifact_route_replan_required")
+    validate_binding_references(
+        uow.connection,
+        context.project_id,
+        binding.binding_id,
+        release.value.runtime,
+        plan.value.configuration.configuration,
+        expected_secret_digests=plan.value.configuration.secret_digests,
+    )
+    validate_registry_credentials(
+        uow.connection,
+        context.project_id,
+        plan.value.registry_sources,
+    )
     expected = plan.value.expected_state if index == 0 else results[steps[index - 1].step_id].state
     if (observed.state != expected or request.actual_state_digest != delivery_digest(expected)
             or request.predecessor_results_digest != delivery_digest(predecessors)):
         raise TaskBoundaryError("remote_intermediate_state_drift")
+    if step.kind == "database_migrate" and index > 0 and steps[index - 1].kind == "database_prepare":
+        db_prep = plan.value.step_inputs.get("database_prepare") or {}
+        db_role = db_prep.get("database_service")
+        if db_role:
+            db_service = observed.state.services.get(db_role)
+            if db_service is None or db_service.state != "running":
+                raise TaskBoundaryError("remote_intermediate_state_drift")
     reserve_target_capacity(uow.connection, plan.value, target)
     # 等宿主池行锁可能耗时，按取得锁后的时钟核对本步骤许可。
     current = verify_mapping(uow.connection, credential, request, clock)

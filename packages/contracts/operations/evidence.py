@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta
 from typing import Literal
 
-from pydantic import Field, StrictBool
+from pydantic import Field, StrictBool, model_validator
 
 from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.common.references import UtcTimestamp
@@ -35,6 +35,16 @@ class ServiceSample(Contract):
     logs: tuple[EvidenceLine, ...] = Field(max_length=256)
     truncated: StrictBool
     log_gap: StrictBool
+
+
+class EvidenceBatch(Contract):
+    samples: tuple[ServiceSample, ...] = Field(min_length=1, max_length=16)
+
+    @model_validator(mode="after")
+    def distinct_services(self) -> "EvidenceBatch":
+        if len({item.service for item in self.samples}) != len(self.samples):
+            raise ValueError("remote_evidence_service_duplicate")
+        return self
 
 
 class EvidenceMetric(Contract):

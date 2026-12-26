@@ -1,6 +1,6 @@
 # Hub 基础开发与维护
 
-Hub API 与单个 Worker 共用同一个 PostgreSQL 16 数据库：业务表位于 `cloudhelm` schema，DBOS 系统表位于 `dbos` schema。当前软件版本 `0.35.0`，工作流应用 `cloudhelm-hub/0.18.0`，DBOS SDK `3.2.0`，对外接口协议 `hub-api-r32`。客户端说明见[Desktop 客户端说明](desktop.md)，工程与构建说明见[Git、工作区与通用构建](engineering.md)，运行形态与验证覆盖见[支持矩阵](../acceptance/support-matrix.md)。
+Hub API 与单个 Worker 共用同一个 PostgreSQL 16 数据库：业务表位于 `cloudhelm` schema，DBOS 系统表位于 `dbos` schema。当前软件版本 `0.35.0`，工作流应用 `cloudhelm-hub/0.20.0`，DBOS SDK `3.2.0`，对外接口协议 `hub-api-r34`。客户端说明见[Desktop 客户端说明](desktop.md)，工程与构建说明见[Git、工作区与通用构建](engineering.md)，运行形态与验证覆盖见[支持矩阵](../acceptance/support-matrix.md)。
 
 从旧备份还原控制库时，先按[备份与恢复](backup.md)准备新库，再按[Worker 说明](../../services/hub-worker/README.md)核对并恢复派发。排查任务资源占用时，可调用 `GET /api/tasks/{task_id}/resource-reservations`（需 `resource.read`，最多返回 128 条，未释放记录优先），核对资源池、执行器、来源操作、计入额度和磁盘回收状态；执行器失联时按[Runner 资源账本手册](runner-ledger.md)核查。
 
@@ -50,12 +50,12 @@ uv run --locked python -m database.manage initialize
 | --- | --- |
 | `autopilot` | `workflow.autopilot.v1`：自动推进研发、集成、发布与故障调查链路 |
 | `control` | `collaboration.task_control.v1`、`delivery.deployment_stage.v1`：任务取消/暂停核对、部署阶段推进 |
-| `engineering` | `projects.source_import.v1`、`projects.reconcile_push.v1`、`workspaces.operation.v1`、`workspaces.development_environment.v1`、`workspaces.preview.v1`、`delivery.build.v1`、`integration.merge_queue.v1`、`integration.compose.v1`（默认并发 2，可用 `CLOUDHELM_WORKER_ENGINEERING_CONCURRENCY` 设为 1～16） |
+| `engineering` | `repositories.sync.v1`、`workspaces.operation.v1`、`workspaces.development_environment.v1`、`workspaces.preview.v1`、`builds.build.v1`、`integration.merge_queue.v1`、`integration.compose.v1`（默认并发 2，可用 `CLOUDHELM_WORKER_ENGINEERING_CONCURRENCY` 设为 1～16） |
 | `maintenance` | 定时巡检：`cloudhelm-preview-maintenance-v1`、`cloudhelm-reply-timeouts-v1`、`cloudhelm-external-probe-v1`、`cloudhelm-notifications-v1` |
 | `model_probe` | `agent_runtime.model_probe.v1`：模型配置在线连通性只读探测 |
 | `models` | `agent_runtime.advance.v1`：开发、审查、验收、协调、部署分析与故障调查 Agent 执行（默认串行，加 `--experimental-parallel-models` 并发为 2） |
 | `orchestration` | `collaboration.task_initial.v1`：任务首次启动与编排初始化 |
-| `validation` | `integration.final_check.v1`、`delivery.release_check.v1`：合入最终验收与发布前验证 |
+| `validation` | `integration.final_check.v1`、`releases.validate.v1`：合入最终验收与发布前验证 |
 
 ## 3. 用户、项目与会话管理
 
@@ -92,7 +92,7 @@ API 启动校验 socket 父目录 `0700`、文件 `0600` 且位于 Linux 原生�
 
 HTTP 接口调用规则：
 
-- **认证与协议头**：`Authorization: Bearer <token>`；JSON 写请求带 `Content-Type: application/json`、`Idempotency-Key` 与 `X-CloudHelm-Api-Schema: hub-api-r32`。旧协议版本报 `api_schema_not_supported`，重复 JSON 键、未知字段与超长正文均拒收。
+- **认证与协议头**：`Authorization: Bearer <token>`；JSON 写请求带 `Content-Type: application/json`、`Idempotency-Key` 与 `X-CloudHelm-Api-Schema: hub-api-r34`。旧协议版本报 `api_schema_not_supported`，重复 JSON 键、未知字段与超长正文均拒收。
 - **完整接口快照**：见 [hub.json](../../packages/contracts/openapi/hub.json) 与[契约目录总览](contracts-overview.md)。所有核心写接口校验预期版本号与 `control_revision`；HTTP `202` 仅表示请求已受理，业务完成状态以对应查询接口或完成报告为准。
 
 | 功能域 | 常用接口入口 |

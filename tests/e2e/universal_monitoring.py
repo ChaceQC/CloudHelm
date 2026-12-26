@@ -29,14 +29,16 @@
    - 通过真实 Uvicorn Hub API 调用 GET .../services/{svc}/logs?tail=50&follow=false 返回脱敏
      ServiceLogTailResponse，再调用 ?tail=5&follow=true 验证真实 SSE event: log 与脱敏正文。
 4. Step 4.4 通用重启、故障修复、常规回滚与在线备份还原：
-   - 通用服务重启：在无库环境 env-nodb 对自定义服务 worker 提交 RestartRequest(services=("worker",))
-     并以 incident.approve 审批，经 Remote Agent 独立 restart_operations 表真实重启容器并上报成功；
+   - 通用服务重启：在无库环境 env-nodb 通过 /environments/{binding_id}/restarts 对自定义服务 worker 提交
+     RestartRequest(expected_environment_revision=..., services=("worker",), incident_id=...)
+     并以 maintenance.approve 审批，经 Remote Agent 独立 restart_operations 表真实重启容器并上报成功；
    - 通用故障修复：验证 investigation_report.diagnose 识别 worker 与 api，并基于无库停机环境的线上
      版本调用 POST .../repair 成功建立修复任务与维护分支（不再报 repair_static_site_unsupported）；
-   - 在线加密备份与摘要校验还原：通过 Hub API 发起并审批在线备份 -> Remote Agent backups.execute_backup
-     加密归档命名卷落盘 backup.enc 并上报 POST /remote/v1/backups/results -> 修改容器内卷文件 ->
-     错误 SHA-256 发起还原被拒（restore_digest_mismatch）-> 正确 SHA-256 发起并审批还原 ->
-     backups.execute_restore 核对摘要解密还原卷数据，验证容器内文件恢复原样；
+   - 在线加密备份与摘要校验还原：通过 Hub API 发起并携带 plan_digest 审批在线备份 -> Remote Agent
+     经在线许可 backups/permits 执行加密归档落盘 backup.enc 并上报 POST /remote/v1/backups/results ->
+     修改容器内卷文件 -> 错误 SHA-256 发起还原被拒（restore_digest_mismatch）-> 正确 SHA-256 发起并
+     携带 plan_digest 审批还原 -> Remote Agent 经在线许可 restores/permits 核对摘要解密还原卷数据，
+     验证容器内文件恢复原样；
    - 常规一键回滚：部署带更高迁移版本（20261224-v2）的 v2 后调用 POST .../rollbacks 回滚至 v1，
      首次不带 acknowledge_migration_risk 返回 migration_risk_confirmation_required，
      二次带 acknowledge_migration_risk=True 成功生成标准回滚 DeploymentPlan。
@@ -1697,7 +1699,10 @@ def _deploy_plan_real(
 
         extra: dict[str, object] = {}
         if step.step_id == "artifact_prepare":
-            backend._ensure_bundle_inputs(deployment, permit.grant.grant_id)
+            if backend._needed_registry_credential_ids(deployment):
+                backend._ensure_bundle_inputs(
+                    deployment, permit.grant.grant_id, services=(), require_registry=True,
+                )
             _tag_local_images_for_plan(deployment, role_images, cleanup_images)
             next_state = current_state
         elif step.step_id == "health_verify":
@@ -2191,7 +2196,7 @@ def _run_monitoring_e2e(
         )
         assert appr_m1.status_code == 200, appr_m1.text
         polled_m1 = remote_app.poll(SecretStr(tok_main), RemotePoll(executor_instance=reg_main.executor_instance, generation=1))
-        assert polled_m1.status == "ready" and polled_m1.deployment is not None
+        assert polled_m1.kind == "deployment" and polled_m1.status == "ready" and polled_m1.deployment is not None
         dep_m1 = polled_m1.deployment
         ns_multi = dep_m1.plan.binding.namespace
         cleanup_namespaces.add(ns_multi)
@@ -2263,7 +2268,7 @@ def _run_monitoring_e2e(
         )
         assert appr_nodb.status_code == 200, appr_nodb.text
         polled_nodb = remote_app.poll(SecretStr(tok_nodb), RemotePoll(executor_instance=reg_nodb.executor_instance, generation=1))
-        assert polled_nodb.status == "ready" and polled_nodb.deployment is not None
+        assert polled_nodb.kind == "deployment" and polled_nodb.status == "ready" and polled_nodb.deployment is not None
         dep_nodb = polled_nodb.deployment
         op_nodb_id = dep_nodb.operation_id
         ns_nodb = dep_nodb.plan.binding.namespace
@@ -2532,22 +2537,26 @@ def _run_monitoring_e2e(
         assert repair_created["source"]["source_commit"] == nodb_commit
         assert repair_created["maintenance_branch"].startswith("refs/heads/cloudhelm/repair-")
 
-        # Step 4.4a：无库环境通用重启自定义服务 worker -> incident.approve -> 独立 restart_operations 账本重启成功
+        # Step 4.4a：无库环境通用重启自定义服务 worker -> maintenance.approve -> 独立 restart_operations 账本重启成功
         worker_before_started = docker_nodb.inspect(f"{ns_nodb}-worker")["State"]["StartedAt"]
-        cur_nodb_inc = http.get(f"/api/projects/{PROJECT}/incidents/{inc_nodb_id}", headers=hdr).json()["incident"]
         req_restart_resp = http.post(
-            f"/api/projects/{PROJECT}/incidents/{inc_nodb_id}/restarts",
+            f"/api/projects/{PROJECT}/environments/{env_nodb}/restarts",
             headers={**hdr, "Idempotency-Key": "mon-restart-nodb-worker-req"},
-            json={"incident_revision": cur_nodb_inc["revision"], "services": ["worker"]},
+            json={
+                "expected_environment_revision": state_nodb.environment_revision,
+                "services": ["worker"],
+                "incident_id": inc_nodb_id,
+            },
         )
         assert req_restart_resp.status_code == 201, req_restart_resp.text
         restart_op = req_restart_resp.json()
         restart_op_id = restart_op["operation_id"]
+        assert restart_op["incident_id"] == inc_nodb_id
         assert restart_op["plan"]["services"] == ["worker"]
         assert restart_op["plan"]["database_revision"] is None
 
         appr_restart_resp = http.post(
-            f"/api/projects/{PROJECT}/incidents/{inc_nodb_id}/restarts/{restart_op_id}/approve",
+            f"/api/projects/{PROJECT}/environments/{env_nodb}/restarts/{restart_op_id}/approve",
             headers={**hdr, "Idempotency-Key": "mon-restart-nodb-worker-appr"},
             json={"plan_digest": restart_op["plan_digest"]},
         )
@@ -2566,7 +2575,7 @@ def _run_monitoring_e2e(
         assert worker_after_info["State"]["StartedAt"] != worker_before_started
 
         restart_query = http.get(
-            f"/api/projects/{PROJECT}/incidents/{inc_nodb_id}/restarts/{restart_op_id}", headers=hdr,
+            f"/api/projects/{PROJECT}/environments/{env_nodb}/restarts/{restart_op_id}", headers=hdr,
         ).json()
         assert restart_query["status"] == "succeeded"
         assert restart_query["result"]["before_digest"] != restart_query["result"]["after_digest"]
@@ -2773,12 +2782,13 @@ def _run_monitoring_e2e(
         )
         assert bk_create.status_code == 201, bk_create.text
         backup_id = bk_create.json()["backup_id"]
-        assert bk_create.json()["status"] == "pending"
+        backup_plan_digest = bk_create.json()["plan_digest"]
+        assert bk_create.json()["status"] == "pending" and backup_plan_digest
 
         bk_appr = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/backups/{backup_id}/approve",
             headers={**hdr, "Idempotency-Key": "mon-backup-approve"},
-            json={"backup_id": backup_id},
+            json={"backup_id": backup_id, "plan_digest": backup_plan_digest},
         )
         assert bk_appr.status_code == 200, bk_appr.text
         assert bk_appr.json()["status"] == "approved"
@@ -2794,7 +2804,7 @@ def _run_monitoring_e2e(
 
         bk_list = http.get(f"/api/projects/{PROJECT}/environments/{env_multi}/backups", headers=hdr).json()["items"]
         bk_done = next(item for item in bk_list if item["backup_id"] == backup_id)
-        assert bk_done["status"] == "succeeded" and bk_done["encrypted"] is True
+        assert bk_done["status"] == "succeeded" and bk_done["encrypted"] is True and bk_done["grant_id"] is not None
         assert bk_done["size_bytes"] == len(enc_bytes) and bk_done["size_bytes"] > 0
         backup_sha256 = bk_done["sha256_digest"]
         assert backup_sha256 == _sha(enc_bytes)
@@ -2835,11 +2845,13 @@ def _run_monitoring_e2e(
         )
         assert ok_restore.status_code == 201, ok_restore.text
         restore_id = ok_restore.json()["restore_id"]
+        restore_plan_digest = ok_restore.json()["plan_digest"]
+        assert restore_plan_digest
 
         appr_restore = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/restores/{restore_id}/approve",
             headers={**hdr, "Idempotency-Key": "mon-restore-approve"},
-            json={"expected_sha256": backup_sha256},
+            json={"expected_sha256": backup_sha256, "plan_digest": restore_plan_digest},
         )
         assert appr_restore.status_code == 200, appr_restore.text
 
@@ -2849,7 +2861,7 @@ def _run_monitoring_e2e(
 
         restores_list = http.get(f"/api/projects/{PROJECT}/environments/{env_multi}/restores", headers=hdr).json()["items"]
         restored_view = next(item for item in restores_list if item["restore_id"] == restore_id)
-        assert restored_view["status"] == "succeeded"
+        assert restored_view["status"] == "succeeded" and restored_view["grant_id"] is not None
 
         restored_vol_text = docker_main.command(
             "exec", f"{ns_multi}-db", "python3", "-c",
@@ -2881,7 +2893,7 @@ def _run_monitoring_e2e(
         )
         assert appr_m2.status_code == 200, appr_m2.text
         polled_m2 = remote_app.poll(SecretStr(tok_main), RemotePoll(executor_instance=reg_main.executor_instance, generation=1))
-        assert polled_m2.status == "ready" and polled_m2.deployment is not None
+        assert polled_m2.kind == "deployment" and polled_m2.status == "ready" and polled_m2.deployment is not None
         dep_m2 = polled_m2.deployment
         state_m2 = _deploy_plan_real(
             remote_app=remote_app, remote_token=tok_main, reg=reg_main,

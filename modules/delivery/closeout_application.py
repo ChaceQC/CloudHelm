@@ -59,18 +59,25 @@ def require_open_operation(connection, operation_id):
 
 def closeout_matches_results(receipt, results):
     if receipt.stopped_before_migration:
-        return (set(receipt.started_step_ids) == results.keys()
-            and all(value.status in {"succeeded", "failed_known"} and value.grant_id in receipt.closed_grant_ids
-                for value in results.values()))
+        return (
+            set(receipt.started_step_ids) == results.keys()
+            and all(
+                value.status in {"succeeded", "failed_known"}
+                and value.grant_id in receipt.closed_grant_ids
+                for value in results.values()
+            )
+        )
     if results.keys() - {"artifact_prepare"}:
         return False
     archive = results.get("artifact_prepare")
-    return (receipt.scope == "first_install_before_runtime" or archive is None
-        or (archive.status in {"running", "unknown"} and archive.grant_id in receipt.closed_grant_ids))
+    return archive is None or (
+        archive.status in {"running", "unknown", "failed_known"}
+        and archive.grant_id in receipt.closed_grant_ids
+    )
 
 
 def accept_remote_closeout(uow, credential, receipt):
-    # The HTTP contract validates the receipt once before entering this application method.
+    # HTTP 契约已在进入应用层前校验过回执结构。
     connection = uow.connection
     _, plan, approval = original_remote_operation(connection, credential, receipt.operation_id)
     row, binding = lock_binding(connection, credential["project_id"], plan.value.binding.binding_id)
@@ -103,24 +110,42 @@ def accept_remote_closeout(uow, credential, receipt):
         raise TaskBoundaryError("remote_closeout_scope_invalid")
     revision = connection.execute(select(environment_revisions).where(
         environment_revisions.c.operation_id == receipt.operation_id)).mappings().one_or_none()
-    if (revision is None or revision["binding_id"] != binding.binding_id
-            or revision["plan_id"] != plan.object_id or revision["environment_revision"] != receipt.environment_revision
-            or row["active_operation_id"] != receipt.operation_id
-            or row["environment_revision"] != receipt.environment_revision
-            or row["release_id"] != plan.value.release_id
-            or row["config_revision_id"] != approval.config_revision_id):
+    if (
+        revision is None
+        or revision["binding_id"] != binding.binding_id
+        or revision["plan_id"] != plan.object_id
+        or revision["environment_revision"] != receipt.environment_revision
+        or row["active_operation_id"] != receipt.operation_id
+        or row["environment_revision"] != receipt.environment_revision
+        or row["target_plan_id"] != plan.object_id
+        or row["target_release_id"] != plan.value.release_id
+        or row["target_config_revision_id"] != approval.config_revision_id
+    ):
         raise TaskBoundaryError("remote_closeout_revision_mismatch")
-    grants = connection.execute(select(remote_grants).where(
-        remote_grants.c.id.in_(receipt.closed_grant_ids))).mappings().all()
-    if (len(grants) != len(receipt.closed_grant_ids)
-            or any(grant["operation_id"] != receipt.operation_id
-                   or (not receipt.stopped_before_migration and receipt.scope == "upgrade_before_runtime"
-                       and grant["step_id"] != "artifact_prepare")
-                   or grant["digest"] != delivery_digest(grant["value_json"]) for grant in grants)):
+    all_grants = connection.execute(
+        select(remote_grants).where(remote_grants.c.operation_id == receipt.operation_id)
+    ).mappings().all()
+    allowed_steps = (
+        {"artifact_prepare", "runtime_input_check"}
+        if receipt.stopped_before_migration
+        else {"artifact_prepare"}
+    )
+    if any(grant["step_id"] not in allowed_steps for grant in all_grants):
+        raise TaskBoundaryError("remote_closeout_runtime_started")
+    if any(grant["digest"] != delivery_digest(grant["value_json"]) for grant in all_grants):
+        raise TaskBoundaryError("remote_closeout_grants_invalid")
+    all_grant_ids = {grant["id"] for grant in all_grants}
+    closed_grant_ids = set(receipt.closed_grant_ids)
+    if not closed_grant_ids <= all_grant_ids:
         raise TaskBoundaryError("remote_closeout_grants_invalid")
     from modules.delivery.remote_store import save_projection, step_results
 
-    if not closeout_matches_results(receipt, step_results(connection, receipt.operation_id)):
+    results = step_results(connection, receipt.operation_id)
+    if results.keys() - allowed_steps:
+        raise TaskBoundaryError("remote_closeout_runtime_started")
+    if any(value.grant_id not in closed_grant_ids for value in results.values()):
+        raise TaskBoundaryError("remote_closeout_grants_invalid")
+    if not closeout_matches_results(receipt, results):
         raise TaskBoundaryError("remote_closeout_runtime_started")
 
     save_projection(connection, remote_closeouts, credential, receipt.operation_id, receipt, receipt.operation_id)
@@ -155,12 +180,18 @@ def close_deployment(context, plan_id, request):
         return previous
     revision = connection.execute(select(environment_revisions).where(
         environment_revisions.c.operation_id == approval.operation_id)).mappings().one_or_none()
-    if (revision is None or revision["binding_id"] != binding.binding_id or revision["plan_id"] != plan_id
-            or revision["environment_revision"] != plan.value.expected_state.environment_revision + 1
-            or receipt.environment_revision != revision["environment_revision"]
-            or row["environment_revision"] != revision["environment_revision"]
-            or row["active_operation_id"] != approval.operation_id
-            or row["release_id"] != plan.value.release_id or row["config_revision_id"] != approval.config_revision_id):
+    if (
+        revision is None
+        or revision["binding_id"] != binding.binding_id
+        or revision["plan_id"] != plan_id
+        or revision["environment_revision"] != plan.value.expected_state.environment_revision + 1
+        or receipt.environment_revision != revision["environment_revision"]
+        or row["environment_revision"] != revision["environment_revision"]
+        or row["active_operation_id"] != approval.operation_id
+        or row["target_plan_id"] != plan_id
+        or row["target_release_id"] != plan.value.release_id
+        or row["target_config_revision_id"] != approval.config_revision_id
+    ):
         raise TaskBoundaryError("deployment_closeout_revision_mismatch")
     from modules.delivery.remote_store import step_results
 
@@ -172,12 +203,16 @@ def close_deployment(context, plan_id, request):
         environment_revision=revision["environment_revision"], closed_by_user_id=context.actor.principal.subject_id,
         closed_at=connection.scalar(select(func.clock_timestamp())))
     result = write_object(context, "closeout", approval.operation_id, value)
-    original = plan.value.expected_state
     changed = connection.execute(update(environment_bindings).where(
         environment_bindings.c.binding_id == binding.binding_id,
         environment_bindings.c.active_operation_id == approval.operation_id,
         environment_bindings.c.environment_revision == revision["environment_revision"],
-    ).values(active_operation_id=None, release_id=original.release_id, config_revision_id=original.config_revision_id))
+    ).values(
+        active_operation_id=None,
+        target_plan_id=None,
+        target_release_id=None,
+        target_config_revision_id=None,
+    ))
     if changed.rowcount != 1:
         raise TaskBoundaryError("deployment_closeout_revision_mismatch")
     return result

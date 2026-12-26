@@ -15,10 +15,20 @@ from packages.contracts.execution.resources import ResourceVector, vector_max, v
 
 def _binding_occupied_resources(connection, row) -> ResourceVector:
     previous = ResourceVector()
-    if row["config_revision_id"] is not None:
+    confirmed_config_id = row["confirmed_config_revision_id"]
+    if confirmed_config_id is not None:
         previous = read_object(
-            connection, row["project_id"], "configuration", row["config_revision_id"],
+            connection, row["project_id"], "configuration", confirmed_config_id,
         ).value.resources
+    elif row["confirmed_plan_id"] is not None:
+        confirmed_plan = read_object(connection, row["project_id"], "plan", row["confirmed_plan_id"]).value
+        previous = vector_max(previous, confirmed_plan.configuration.resources)
+        for revision in {
+            confirmed_plan.expected_state.config_revision_id,
+            *(service.config_revision_id for service in confirmed_plan.expected_state.services.values()),
+        } - {None}:
+            old = read_object(connection, row["project_id"], "configuration", revision).value.resources
+            previous = vector_max(previous, old)
     retained = connection.execute(select(deployment_closeouts.c.operation_id).where(
         deployment_closeouts.c.project_id == row["project_id"],
         deployment_closeouts.c.value_json["binding_id"].astext == row["binding_id"],
@@ -28,9 +38,9 @@ def _binding_occupied_resources(connection, row) -> ResourceVector:
     for operation in retained:
         closeout = read_object(connection, row["project_id"], "closeout", operation).value
         previous = vector_max(previous, closeout.retained_resources)
-    # 同一环境在原资源组内替换。部分更新后恢复时，各服务可能仍沿用不同的旧配置。
+    # 同一环境在原资源组内替换。进行中操作或部分更新后恢复时，按已确认配置与目标计划取较大值。
     if row["active_operation_id"]:
-        active_plan_id = connection.scalar(select(environment_revisions.c.plan_id).where(
+        active_plan_id = row["target_plan_id"] or connection.scalar(select(environment_revisions.c.plan_id).where(
             environment_revisions.c.operation_id == row["active_operation_id"],
         ))
         if active_plan_id is None:
@@ -38,8 +48,12 @@ def _binding_occupied_resources(connection, row) -> ResourceVector:
         active_plan = read_object(connection, row["project_id"], "plan", active_plan_id).value
         previous = vector_max(previous, active_plan.configuration.resources)
         state = active_plan.expected_state
-        old_configs = {state.config_revision_id, *(service.config_revision_id for service in state.services.values())}
-        for revision in old_configs - {None, row["config_revision_id"]}:
+        extra_configs = {
+            row["target_config_revision_id"],
+            state.config_revision_id,
+            *(service.config_revision_id for service in state.services.values()),
+        }
+        for revision in extra_configs - {None, confirmed_config_id}:
             old = read_object(connection, row["project_id"], "configuration", revision).value.resources
             previous = vector_max(previous, old)
     return previous

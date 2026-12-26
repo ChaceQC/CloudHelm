@@ -1,7 +1,7 @@
 # 身份认证、操作权限与迁移归属方案
 
 > 日期：2026-10-14（Asia/Shanghai）；按现行基线修准于 2026-12-26
-> 协议版本：`decisions-r1`（Hub API `hub-api-r32`）
+> 协议版本：`decisions-r1`（Hub API `hub-api-r34`）
 > 设计依据：[D02 §1.3～1.4](../design/02-execution-recovery.md)、[D05 §1.1](../design/05-security-sync-operations.md)
 
 本文明确 CloudHelm 的跨层身份连续性、规范请求摘要、命令去重顺序、操作权限清单（含环境级预授权及非 Task 入口权限）以及三类数据库迁移的归属分工。
@@ -103,7 +103,8 @@
 | `human_test.skip` | 策略授权的指定测试人员 | 指定轮次与人工测试策略修订 | 反馈事务内核对跳过权与当前策略；Agent 不得自行判定跳过 | 实际测试人员、策略修订、跳过结论与时间 | 无跳过权/策略变更：`human_skip_not_authorized` / `policy_not_current` |
 | `deployment.approve` | 指定审批人；个人项目允许所有者自批 | 计划摘要、起始状态、目标环境、制品、配置修订 | 审批事务检查资格与摘要；每次签发许可及执行前重查审批或预授权有效且目标未漂移 | 实际审批人、审批记录、计划/目标/影响范围 | 缺独立审批人 `independent_approval_required`；计划变化/过期/撤销 `approval_not_current`；开发者、Agent、机器无此权限 |
 | `incident.respond` | 项目所有者、部署审批人 | 指定事故与故障调查入口 | 事故响应、启动只读故障调查与更新调查状态前检查权限和对象归属 | 实际响应人、事故 ID、调查会话 | 无权或归属不符：`role_action_denied` / `permission_denied` |
-| `incident.request` / `incident.approve` | 项目所有者、部署审批人 | 事故关联的重启或维护操作 | 申请和审批维护动作前分别校验权限、目标环境和当前版本 | 实际申请人/审批人、事故与维护操作 | 无权或版本冲突：`role_action_denied` / `resource_revision_conflict` |
+| `incident.request` / `incident.approve` | 项目所有者、部署审批人 | 事故关联的修复任务、优先排队与应急预算 | 申请和审批前分别校验权限、目标事故与当前版本 | 实际申请人/审批人、事故与操作记录 | 无权或版本冲突：`role_action_denied` / `resource_revision_conflict` |
+| `maintenance.request` / `maintenance.approve` | 项目所有者、部署审批人 | 目标环境的独立服务重启、在线加密备份与数据恢复 | 申请、审批与执行前分别校验权限、环境归属、当前修订和冲突操作；数据恢复强制单独人工审批 | 实际申请人/审批人、环境绑定与维护操作 | 无权或版本冲突：`role_action_denied` / `resource_revision_conflict`；`developer`、`reviewer`、`tester`、Agent 与执行器均无此权限 |
 | `actions.dispatch` | 项目所有者、部署审批人 | 项目绑定的外部 GitHub Actions 工作流 | 触发外部工作流前校验项目归属、绑定有效性与当前权限 | 实际触发人、工作流与外部运行记录 | 无权或未绑定：`role_action_denied` / `permission_denied` |
 | `operation.request` | 动作资源范围内获授的所有者、开发者；受托 Agent | 原 Task 或业务对象、输入、工具能力与具体目标 | Gateway 每次调用、命令事务和后续副作用前核对委托、对象状态、预算/资源及审批 | 实际请求者、Agent/委托人、对象/command/Operation | 委托越界/任务取消/预算或审批不足：`delegation_not_current` / `task_not_eligible` / `operation_gate_denied` |
 | `operation.query` | 获授用户/受托 Agent；绑定执行器 | 原 Operation 及其结果范围 | 每次查询重查访问权；取消后不因此产生新意图 | 实际查询者、委托关系或机器身份、原 Operation | 撤权或范围不符：`permission_denied` / `authorization_binding_mismatch` |
@@ -118,7 +119,7 @@
 
 - **部署分析与发布验证（项目入口）**：去掉内部草稿任务后，部署分析和发布验证直接挂在项目下，入口校验 `project.manage` 与 `resource.read` 以及对象归属。部署分析只允许只读工具；采纳分析建议并改动仓库代码时，再通过工作区与任务创建入口单独校验 `workspace.write`。
 - **故障调查（事故入口）**：故障调查直接绑定 `incident_id`，入口校验 `incident.respond` 与 `resource.read`，只允许只读诊断与日志查询工具，不创建开发 Task。需要改代码修复时另建关联修复任务并重新校验开发权限。
-- **环境级预授权（环境管理入口）**：由同时具备 `project.manage` 与 `deployment.approve` 权限的登录用户针对单个目标环境配置（模型见 [preauthorization.py](../../packages/contracts/deployments/preauthorization.py)）。每个环境同时最多生效一版预授权，限定来源仓库（`source_id`）、目标分支（`target_branch`）、允许动作（`deploy`/`restart`/`rollback`/`repair`）、配置计划、资源上限、迁移范围（`none`/`alembic`）与到期时间。修改递增修订号，撤销保留审计记录；项目设置与需求提交只能缩小范围，Agent 无权修改或扩大范围。每次核对计划、开始执行和签发步骤许可前，Hub 均复核预授权版本、有效期及授权人当前权限。
+- **环境级预授权（环境管理入口）**：由同时具备 `project.manage` 与 `deployment.approve` 权限的登录用户针对单个目标环境配置（模型见 [preauthorization.py](../../packages/contracts/deployments/preauthorization.py)）。每个环境同时最多生效一版预授权，限定来源仓库（`source_id`）、目标分支（`target_branch`）、允许动作（`deploy`/`restart`/`rollback`/`repair`/`backup`，严禁包含 `restore`，数据恢复必须单独人工审批）、配置计划、资源上限、迁移范围（`none`/`alembic`）与到期时间。修改递增修订号，撤销或缩小范围会同事务触发活跃操作停止并保留审计记录；项目设置与需求提交只能缩小范围，Agent 无权修改或扩大范围。每次核对计划、开始执行和签发步骤许可前，Hub 均复核预授权版本、有效期及授权人当前权限。
 
 另有两类内部操作不纳入上述通用动作集合，未知 action 直接在 schema 层拒绝，应用路由不得将其映射到 `task.command` 等宽泛操作：
 

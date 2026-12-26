@@ -5,7 +5,7 @@ from contextlib import closing, contextmanager
 from datetime import timedelta
 from importlib import import_module
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.writable_paths import DEFAULT_PROTECTED_GLOBS, project_writable_globs
@@ -14,11 +14,15 @@ from modules.delivery.closeout_application import original_deployment
 from modules.delivery.deployment_planning import _database_service_role
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import environment_revisions, target_observations
-from modules.delivery.target_facts import fresh_target, latest_observation, target_reconciliation_pending
+from modules.delivery.environment_state import (
+    confirmed_plan_record,
+    require_live_source_ready,
+    resolve_environment_runtime,
+)
+from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
 from modules.integration.git_merge import _create_ref, _reference, _target
 from modules.integration.merge_builds import read_registered_candidate_source
-from modules.operations.drift import effective_plan_id
-from modules.operations.restart_tables import restart_unconfirmed
+from modules.maintenance.conflicts import environment_operation_conflict
 from modules.projects.deployment_inventory import _read_descriptor
 from modules.repositories.revisions import read_source_revision
 from modules.workspaces.git_objects import GitObjectStore
@@ -27,16 +31,7 @@ from packages.contracts.operations.repair import RepairSource
 from packages.contracts.projects.descriptor import DESCRIPTOR_FILENAME, ProjectDescriptor
 
 
-def _current_downtime_services(db, project_id, binding_id, environment_revision):
-    plan_id = db.scalar(select(effective_plan_id(binding_id, environment_revision)))
-    if not plan_id:
-        return None, None
-    plan = read_object(db, project_id, "plan", plan_id).value
-    downtime = set(plan.step_inputs.get("service_update", {}).get("downtime_services") or ())
-    return plan, downtime
-
-
-def _check_services(db, binding, release, state, config_id, identity):
+def _check_services(db, row, binding, release, state, config_id, identity):
     artifacts = {item.role: item for item in release.artifacts}
     if set(state.services) != artifacts.keys():
         raise TaskBoundaryError("repair_release_mismatch",
@@ -47,8 +42,12 @@ def _check_services(db, binding, release, state, config_id, identity):
         revisions.operation_id.in_({service.operation_id for service in state.services.values() if service.operation_id}),
     )).tuples().all())
     db_role = _database_service_role(release.definition, release.runtime.services)
-    current_plan, current_downtime = _current_downtime_services(
-        db, binding.project_id, binding.binding_id, state.environment_revision,
+    confirmed_obj = confirmed_plan_record(db, row)
+    current_plan = confirmed_obj.value if confirmed_obj is not None else None
+    current_downtime = (
+        set((current_plan.step_inputs.get("service_update") or {}).get("downtime_services") or ())
+        if current_plan is not None
+        else None
     )
     origins = {}
     for role, service in state.services.items():
@@ -92,17 +91,32 @@ def _check_services(db, binding, release, state, config_id, identity):
 
 def live_source(db, row, binding, *, requested=None):
     project_id, binding_id = binding.project_id, binding.binding_id
-    if (row["active_operation_id"] or target_reconciliation_pending(db, binding.installation_id)
-            or restart_unconfirmed(db, binding_id)):
+    now = db.scalar(select(func.clock_timestamp()))
+    if (
+        environment_operation_conflict(
+            db,
+            binding_id,
+            active_deployment_operation_id=row["active_operation_id"],
+            now=now,
+        ) is not None
+        or target_reconciliation_pending(db, binding.installation_id)
+    ):
         raise TaskBoundaryError("repair_environment_busy")
-    try:
-        target, observation, now = fresh_target(db, binding)
-    except TaskBoundaryError as error:
-        if error.code == "target_state_unknown":
-            resources = latest_observation(db, binding).state.unregistered_resources
-            if resources:
-                raise TaskBoundaryError("repair_environment_drift", object_ids=resources) from None
-        raise
+    runtime = resolve_environment_runtime(db, project_id, row, now)
+    require_live_source_ready(runtime)
+    if runtime.version_status == "mixed":
+        raise TaskBoundaryError(
+            "repair_environment_mixed_version",
+            object_ids=tuple(sorted(runtime.services)),
+        )
+    if (
+        runtime.version_status != "confirmed"
+        or not runtime.effective_release_id
+        or not runtime.effective_config_revision_id
+    ):
+        raise TaskBoundaryError("repair_release_mismatch")
+
+    target, observation, now = fresh_target(db, binding)
     state = observation.state
     # 节点每轮上报都会换编号。只要用户查看的观测仍新鲜，且现场和执行器未变，就使用最新观测。
     if requested and requested != observation.observation_id:
@@ -114,11 +128,18 @@ def live_source(db, row, binding, *, requested=None):
             history.value_json["reconciled"].as_boolean(), history.value_json["state"] == state.model_dump(mode="json")))
         if not same:
             raise TaskBoundaryError("repair_observation_changed")
-    if not row["release_id"] or not row["config_revision_id"] or state.environment_revision != row["environment_revision"]:
+    if state.environment_revision != row["environment_revision"]:
         raise TaskBoundaryError("repair_release_mismatch")
-    release = read_object(db, project_id, "release", row["release_id"]).value
+    effective_release_id = runtime.effective_release_id
+    effective_config_id = runtime.effective_config_revision_id
+    release = read_object(db, project_id, "release", effective_release_id).value
+    confirmed_obj = confirmed_plan_record(db, row)
     migrations = release.definition.deployment_migrations()
-    if migrations:
+    if confirmed_obj is not None and confirmed_obj.value.rollback_skip_migrations:
+        expected_db_rev = (confirmed_obj.value.step_inputs.get("health_verify") or {}).get("database_revision")
+        if state.database_revision != expected_db_rev:
+            raise TaskBoundaryError("repair_database_mismatch")
+    elif migrations:
         db_role = _database_service_role(release.definition, release.runtime.services)
         db_running = db_role is None or (db_role in state.services and state.services[db_role].state == "running")
         if state.database_revision is not None and state.database_revision != migrations[-1].revision:
@@ -127,13 +148,13 @@ def live_source(db, row, binding, *, requested=None):
             raise TaskBoundaryError("repair_database_mismatch")
     elif not release.definition.has_migrations and state.database_revision is not None:
         raise TaskBoundaryError("repair_database_mismatch")
-    _check_services(db, binding, release, state, row["config_revision_id"], target.docker_identity_kind)
+    _check_services(db, row, binding, release, state, effective_config_id, target.docker_identity_kind)
     if state.unregistered_resources:
         raise TaskBoundaryError("repair_environment_drift", object_ids=state.unregistered_resources)
     # 容器故障停机时，节点上报的汇总 release_id 和 config_revision_id 可能为空，各服务标签已在上方核对完毕。
     if state.release_id is not None and state.release_id != release.release_id:
         raise TaskBoundaryError("repair_release_mismatch")
-    if state.config_revision_id is not None and state.config_revision_id != row["config_revision_id"]:
+    if state.config_revision_id is not None and state.config_revision_id != effective_config_id:
         raise TaskBoundaryError("repair_configuration_mismatch")
 
     _, build = read_build_intent(db, release.build_operation_id)
@@ -157,7 +178,7 @@ def live_source(db, row, binding, *, requested=None):
         observed_at=observation.observed_at,
         environment_revision=state.environment_revision,
         release_id=release.release_id,
-        config_revision_id=row["config_revision_id"],
+        config_revision_id=effective_config_id,
         database_revision=state.database_revision,
         services=state.services,
         original_task_id=release.task_id,

@@ -130,7 +130,7 @@ def check(hub, admin):
         old, live = setup_environment(uow, online, pool.physical_host_id, 5120)
         target, plan = setup_environment(uow, site, pool.physical_host_id, 2048)
         uow.connection.execute(update(environment_bindings).where(
-            environment_bindings.c.binding_id == live.binding.binding_id).values(config_revision_id=online.project_id))
+            environment_bindings.c.binding_id == live.binding.binding_id).values(confirmed_config_revision_id=online.project_id))
         for project in (online, site):
             key = project.project_id
             register_operation(uow.connection, project_id=key, operation_id="op-build-" + key, kind="build",
@@ -150,7 +150,7 @@ def check(hub, admin):
         reserve_target_capacity(uow.connection, plan, target)
         # 只验证容量。用与部署登记相同的事务更新环境占用，省去镜像和许可时钟。
         uow.connection.execute(update(environment_bindings).where(
-            environment_bindings.c.binding_id == plan.binding.binding_id).values(config_revision_id=site.project_id))
+            environment_bindings.c.binding_id == plan.binding.binding_id).values(confirmed_config_revision_id=site.project_id))
 
     with hub.api.normal.connect() as db:
         available = remaining_target_capacity(db, target=target)

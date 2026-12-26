@@ -458,6 +458,7 @@ export function ConfigNeededInboxCard({
             missingConfigFiles={missingFiles}
             initialResources={environment.data?.resources ?? null}
             availableCapacity={environment.data?.available_capacity ?? null}
+            envDetail={environment.data ?? null}
             disabledReason={disabledReason}
           />
         </div>

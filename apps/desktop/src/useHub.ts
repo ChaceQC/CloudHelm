@@ -61,10 +61,10 @@ const MERGE_AGGREGATE_KINDS = new Set(["integration", "git_push", "git_push_conf
 const DELIVERY_AGGREGATE_KINDS = new Set([
   "delivery", "delivery_config", "deployment", "deployment_plan", "build",
   "release", "release_validation", "source_acceptance", "config_todo",
-  "artifact_runtime", "maintenance", "environment_backup", "environment_restore", "probe-policy",
+  "artifact_runtime", "maintenance", "environment_restart", "environment_backup", "environment_restore", "probe-policy",
 ]);
 const INCIDENT_AGGREGATE_KINDS = new Set([
-  "incident", "incident_investigation", "incident_repair", "incident_restart",
+  "incident", "incident_investigation", "incident_repair", "incident_restart", "environment_restart",
   "emergency_budget", "emergency_priority", "probe-policy",
 ]);
 const PROJECT_AGGREGATE_KINDS = new Set([
@@ -72,7 +72,7 @@ const PROJECT_AGGREGATE_KINDS = new Set([
 ]);
 const ENV_RELATED_KINDS = new Set([
   "delivery", "delivery_config", "deployment", "deployment_plan",
-  "environment_backup", "environment_restore", "environment_authorization", "probe-policy",
+  "environment_restart", "environment_backup", "environment_restore", "environment_authorization", "probe-policy",
   "incident", "incident_repair", "incident_restart",
 ]);
 
@@ -151,7 +151,7 @@ function applyEventDomainBumps(
           }
         }
       }
-      if (!matched && (kind === "delivery_config" || kind === "probe-policy" || kind === "environment_backup" || kind === "environment_restore")) {
+      if (!matched && (kind === "delivery_config" || kind === "probe-policy" || kind === "environment_restart" || kind === "environment_backup" || kind === "environment_restore")) {
         touchedBindings.add(ev.aggregate_id);
       }
     }
@@ -188,7 +188,7 @@ function applyRouteDomainBumps(previous: DomainRevs, route: string): DomainRevs 
   let actions = previous.actions;
   let environments = previous.environments;
 
-  if (path.includes("/incidents/")) incidents += 1;
+  if (path.includes("/incidents/") || path.includes("/restarts")) incidents += 1;
   if (path.includes("/merge-queue") || path.includes("/pushes") || path.includes("/push-config")) mergeQueue += 1;
   if (path.includes("/github-actions")) actions += 1;
   if (
@@ -203,10 +203,10 @@ function applyRouteDomainBumps(previous: DomainRevs, route: string): DomainRevs 
     path.includes("/environments") || path.includes("/deployment-plans") || path.includes("/releases")
     || path.includes("/release-validations") || path.includes("/source-acceptances") || path.includes("/builds")
     || path.includes("/deliveries") || path.includes("/config-preview")
-    || path.includes("/prepare-deployment") || path.includes("/rollbacks") || path.includes("/backups")
-    || path.includes("/restores") || path.includes("/probes") || path.includes("/notification-channels")
-    || path.includes("/targets") || path.includes("/remote-targets") || path.includes("/maintenance")
-    || path.includes("/registry-credentials")
+    || path.includes("/prepare-deployment") || path.includes("/rollbacks") || path.includes("/restarts")
+    || path.includes("/backups") || path.includes("/restores") || path.includes("/probes")
+    || path.includes("/notification-channels") || path.includes("/targets") || path.includes("/remote-targets")
+    || path.includes("/maintenance") || path.includes("/registry-credentials")
   ) {
     delivery += 1;
   }

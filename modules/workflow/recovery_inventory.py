@@ -13,8 +13,12 @@ from modules.delivery.deployment_tables import delivery_targets, environment_bin
 from modules.builds.runner_tables import build_runner_dispatches
 from modules.execution.tables import resource_pools, resource_reservations
 from modules.integration.actions_tables import github_actions_operations
+from modules.maintenance.tables import (
+    environment_backups,
+    environment_restarts,
+    environment_restores,
+)
 from modules.operations.tables import notification_outbox
-from modules.operations.restart_tables import incident_restarts
 from modules.sync.tables import outbox
 from modules.workflow.preflight import workflow_inventory
 from modules.workspaces.handoff_tables import workspace_handoffs
@@ -101,8 +105,12 @@ def inspect_execution(connection, client, installation_id):
                       and item["queue"] != "maintenance"],
         "deployments": sorted(connection.scalars(select(binding.active_operation_id).where(
             binding.active_operation_id.is_not(None)))),
-        "unconfirmed_restarts": sorted(connection.scalars(select(incident_restarts.c.operation_id).where(
-            incident_restarts.c.status.in_(("issued", "unknown"))))),
+        "unconfirmed_restarts": sorted(connection.scalars(select(environment_restarts.c.operation_id).where(
+            environment_restarts.c.status.in_(("issued", "unknown"))))),
+        "unconfirmed_backups": sorted(connection.scalars(select(environment_backups.c.operation_id).where(
+            environment_backups.c.status.in_(("issued", "running", "unknown"))))),
+        "unconfirmed_restores": sorted(connection.scalars(select(environment_restores.c.operation_id).where(
+            environment_restores.c.status.in_(("issued", "running", "unknown"))))),
         "build_dispatches": sorted(connection.scalars(select(dispatch.operation_id).where(dispatch.state == "open"))),
         "reservations": _rows(connection, select(
             reservation.reservation_id, reservation.operation_id, reservation.executor_instance_id,
@@ -123,9 +131,27 @@ def inspect_execution(connection, client, installation_id):
             notification_outbox.c.notification_id, notification_outbox.c.incident_id, notification_outbox.c.status,
         ).where(notification_outbox.c.next_attempt_at.is_not(None)).order_by(notification_outbox.c.notification_id)),
         "pending_restarts": _rows(connection, select(
-            incident_restarts.c.operation_id, incident_restarts.c.incident_id, incident_restarts.c.status,
-        ).where(incident_restarts.c.status.in_(("pending", "approved", "issued", "unknown")))
-            .order_by(incident_restarts.c.operation_id)),
+            environment_restarts.c.operation_id,
+            environment_restarts.c.binding_id,
+            environment_restarts.c.incident_id,
+            environment_restarts.c.status,
+        ).where(environment_restarts.c.status.in_(("pending", "approved", "issued", "unknown")))
+            .order_by(environment_restarts.c.operation_id)),
+        "pending_backups": _rows(connection, select(
+            environment_backups.c.operation_id,
+            environment_backups.c.backup_id,
+            environment_backups.c.binding_id,
+            environment_backups.c.status,
+        ).where(environment_backups.c.status.in_(("pending", "approved", "issued", "running", "unknown")))
+            .order_by(environment_backups.c.operation_id)),
+        "pending_restores": _rows(connection, select(
+            environment_restores.c.operation_id,
+            environment_restores.c.restore_id,
+            environment_restores.c.backup_id,
+            environment_restores.c.binding_id,
+            environment_restores.c.status,
+        ).where(environment_restores.c.status.in_(("pending", "approved", "issued", "running", "unknown")))
+            .order_by(environment_restores.c.operation_id)),
         "pending_actions": _rows(connection, select(
             actions.operation_id, actions.project_id, actions.record_json["target"].label("target"),
             actions.record_json["correlation_id"].astext.label("correlation_id"),

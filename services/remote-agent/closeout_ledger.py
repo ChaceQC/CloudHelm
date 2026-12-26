@@ -9,7 +9,8 @@ OPERATIONAL_TABLES = (
     "acceptance TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'unknown', result TEXT, "
     "created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
     "CREATE TABLE backup_operations (id TEXT PRIMARY KEY, kind TEXT NOT NULL, backup_id TEXT NOT NULL, "
-    "binding TEXT NOT NULL, status TEXT NOT NULL, artifact_path TEXT, size_bytes INTEGER, sha256_digest TEXT, "
+    "binding TEXT NOT NULL, plan_digest TEXT, request_digest TEXT, grant_id TEXT, acceptance TEXT, "
+    "progress_json TEXT, status TEXT NOT NULL, artifact_path TEXT, size_bytes INTEGER, sha256_digest TEXT, "
     "payload TEXT NOT NULL, result TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
 )
 

@@ -4,18 +4,26 @@ import { shortenId } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
 import { useCommandAction } from "../lib/useCommandAction";
 import "../styles/deploy.css";
-import type { DeliverySummaryItem, ReleaseListItem, RollbackPlanResult, Task } from "../types";
+import type {
+  DeliverySummaryItem,
+  EnvironmentConfigFileRef,
+  EnvironmentView,
+  ReleaseListItem,
+  ResourceVector,
+  RollbackPlanResult,
+  Task,
+} from "../types";
 import type { Hub } from "../useHub";
-import { ConfirmDialog } from "./ConfirmDialog";
-import { IconPlan, IconRocket } from "./Icons";
-import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
+import { IconPlan, IconRefresh, IconRocket } from "./Icons";
+import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, StatusBadge, TimeText } from "./Primitives";
+import { type ReleaseHeadingInfo, RollbackPlanModal, type RollbackTargetSpec } from "./RollbackPlanModal";
 
 function describeRelease(
   releaseId: string | null | undefined,
   releaseMap: Map<string, ReleaseListItem>,
   taskTitleMap: Map<string, string>,
   fallbackTitle?: string | null,
-): { heading: string; shortCommit: string; createdAt?: string } | null {
+): ReleaseHeadingInfo | null {
   if (!releaseId) return null;
   const rel = releaseMap.get(releaseId);
   const seq = rel?.sequence_number != null ? `#${rel.sequence_number}` : "";
@@ -42,28 +50,30 @@ export function EnvironmentPlansTab({
   envName,
   bindingId,
   currentEnvRevision,
+  envDetail,
   plans,
   releaseItems = [],
   nav,
   onDeployOther,
+  onOpenBackups,
 }: {
   hub: Hub;
   projectId: string;
   envName: string;
   bindingId: string;
   currentEnvRevision?: number;
+  envDetail?: EnvironmentView | null;
   plans: DeliverySummaryItem[];
   releaseItems?: ReleaseListItem[];
   nav: AppNavigation;
   onDeployOther: (bindingId: string) => void;
+  onOpenBackups?: () => void;
 }) {
   const [rollingBackId, setRollingBackId] = useState("");
   const [plannedId, setPlannedId] = useState<string | null>(null);
-  const [rollbackModal, setRollbackModal] = useState<{
-    planItem: DeliverySummaryItem;
-    risk: RollbackPlanResult | null;
-  } | null>(null);
-  const [riskAck, setRiskAck] = useState(false);
+  const [rollbackTarget, setRollbackTarget] = useState<RollbackTargetSpec | null>(null);
+  const [rollbackResult, setRollbackResult] = useState<RollbackPlanResult | null>(null);
+  const [pickedReleaseId, setPickedReleaseId] = useState("");
 
   const rollbackAction = useCommandAction(hub);
   const rollbackLockKey = `env:${bindingId}:rollback`;
@@ -80,44 +90,90 @@ export function EnvironmentPlansTab({
 
   const canManage = hub.can("project.manage", rollbackLockKey);
   const manageDisabledReason = hub.whyCannot("project.manage", rollbackLockKey);
-  const currentPlan = currentEnvRevision != null
-    ? plans.find(p => p.revision === currentEnvRevision && p.status === "succeeded")
-      ?? plans.find(p => p.revision === currentEnvRevision)
-    : undefined;
 
-  const requestRollback = async (planItem: DeliverySummaryItem, acknowledgeMigrationRisk: boolean) => {
-    if (isRollingBack) return;
+  const liveConfirmedPlanId = envDetail?.runtime?.confirmed_plan_id ?? null;
+  const liveConfirmedReleaseId = envDetail?.runtime?.confirmed_release_id
+    ?? envDetail?.runtime?.effective_release_id
+    ?? envDetail?.observation?.state?.release_id
+    ?? null;
+  const currentPlan = (liveConfirmedPlanId ? plans.find(p => p.object_id === liveConfirmedPlanId) : undefined)
+    ?? (currentEnvRevision != null
+      ? plans.find(p => p.revision === currentEnvRevision && p.status === "succeeded")
+        ?? plans.find(p => p.revision === currentEnvRevision)
+      : undefined);
+
+  const validReleases = useMemo(
+    () => releaseItems
+      .filter(rel => rel.valid !== false && !rel.revoked_at)
+      .map(rel => {
+        const info = describeRelease(rel.object_id, releaseMap, taskTitleMap);
+        const label = `${info?.heading ?? shortenId(rel.object_id, 12, 6)}${info?.shortCommit ? ` · ${info.shortCommit}` : ""}`;
+        return {
+          id: rel.object_id,
+          label,
+          isCurrent: Boolean(liveConfirmedReleaseId && rel.object_id === liveConfirmedReleaseId),
+        };
+      }),
+    [releaseItems, releaseMap, taskTitleMap, liveConfirmedReleaseId],
+  );
+
+  const submitRollback = async (payload: {
+    acknowledgeMigrationRisk: boolean;
+    reason: string;
+    parameters?: Record<string, string>;
+    secretRefs?: Record<string, string>;
+    configFiles?: Record<string, EnvironmentConfigFileRef>;
+    resources?: ResourceVector | null;
+    configRevisionId?: string | null;
+  }) => {
+    if (!rollbackTarget || isRollingBack) return;
+    const targetReleaseId = rollbackTarget.kind === "release"
+      ? pickedReleaseId
+      : rollbackTarget.releaseId;
+    if (!rollbackTarget.deploymentId && !targetReleaseId) return;
+
     setPlannedId(null);
-    setRollingBackId(planItem.object_id);
+    setRollingBackId(rollbackTarget.planItem?.object_id ?? "release-rollback");
+
     const body: Record<string, unknown> = {
-      acknowledge_migration_risk: acknowledgeMigrationRisk,
+      acknowledge_migration_risk: payload.acknowledgeMigrationRisk,
     };
-    if (planItem.operation_id) body.target_deployment_id = planItem.operation_id;
-    if (planItem.release_id) body.target_release_id = planItem.release_id;
-    if (planItem.config_revision_id) body.config_revision_id = planItem.config_revision_id;
+    if (rollbackTarget.deploymentId) body.target_deployment_id = rollbackTarget.deploymentId;
+    if (targetReleaseId) body.target_release_id = targetReleaseId;
+    if (payload.configRevisionId) body.config_revision_id = payload.configRevisionId;
+    if (payload.parameters) body.parameters = payload.parameters;
+    if (payload.secretRefs) body.secret_refs = payload.secretRefs;
+    if (payload.configFiles) body.config_files = payload.configFiles;
+    if (payload.resources) body.resources = payload.resources;
+    if (payload.reason) body.reason = payload.reason;
 
     const route = `${objectPath(projectId, "environments", bindingId)}/rollbacks`;
     try {
       const outcome = await rollbackAction.run(route, body, "POST", {
         lockKey: rollbackLockKey,
         actionKey: rollbackLockKey,
+        suppressErrorToast: true,
       });
-      const rollback = outcome.receipt?.result as unknown as RollbackPlanResult | undefined;
-      if (rollback && typeof rollback.outcome === "string") {
-        if (outcome.ok && rollback.outcome === "planned" && rollback.plan_id) {
-          setRollbackModal(null);
-          setRiskAck(false);
-          setPlannedId(rollback.plan_id);
+      const res = outcome.receipt?.result as unknown as RollbackPlanResult | undefined;
+      if (res && typeof res.outcome === "string") {
+        if (outcome.ok && res.outcome === "planned" && res.plan_id) {
+          setRollbackTarget(null);
+          setRollbackResult(null);
+          setPlannedId(res.plan_id);
+          void hub.refresh();
           void hub.refreshInbox();
           return;
         }
-        if (rollback.outcome === "migration_risk_confirmation_required") {
+        if (
+          res.outcome === "migration_risk_confirmation_required"
+          || res.outcome === "config_needed"
+          || res.outcome === "rejected"
+        ) {
           rollbackAction.clearError();
-          setRiskAck(false);
-          setRollbackModal({ planItem, risk: rollback });
+          setRollbackResult(res);
           return;
         }
-        rollbackAction.setError(rollback.code || "生成回滚计划未通过");
+        rollbackAction.setError(res.code || "生成回滚计划未通过");
         return;
       }
 
@@ -129,29 +185,65 @@ export function EnvironmentPlansTab({
     }
   };
 
-  const openRollbackConfirm = (planItem: DeliverySummaryItem) => {
+  const openDeploymentRollback = (planItem: DeliverySummaryItem) => {
     rollbackAction.clearError();
-    setRiskAck(false);
-    setRollbackModal({ planItem, risk: null });
+    setRollbackResult(null);
+    setRollbackTarget({
+      kind: "deployment",
+      planItem,
+      releaseId: planItem.release_id ?? null,
+      deploymentId: planItem.operation_id ?? null,
+      configRevisionId: planItem.config_revision_id ?? null,
+      revision: planItem.revision,
+    });
   };
 
-  const isRiskStage = Boolean(rollbackModal?.risk);
-  const currentReleaseInfo = describeRelease(currentPlan?.release_id, releaseMap, taskTitleMap, currentPlan?.task_title);
-  const rollbackTargetReleaseId = rollbackModal?.risk?.target_release_id ?? rollbackModal?.planItem.release_id ?? null;
-  const targetReleaseInfo = describeRelease(
-    rollbackTargetReleaseId,
+  const openReleaseRollback = () => {
+    rollbackAction.clearError();
+    setRollbackResult(null);
+    const preferred = validReleases.find(r => !r.isCurrent) ?? validReleases[0];
+    setPickedReleaseId(preferred?.id ?? "");
+    setRollbackTarget({
+      kind: "release",
+      releaseId: preferred?.id ?? null,
+    });
+  };
+
+  const currentReleaseInfo = describeRelease(
+    liveConfirmedReleaseId ?? currentPlan?.release_id,
     releaseMap,
     taskTitleMap,
-    rollbackModal?.planItem.task_title,
+    currentPlan?.task_title,
+  );
+  const effectiveTargetReleaseId = rollbackResult?.target_release_id
+    ?? (rollbackTarget?.kind === "release" ? pickedReleaseId : rollbackTarget?.releaseId)
+    ?? null;
+  const targetReleaseInfo = describeRelease(
+    effectiveTargetReleaseId,
+    releaseMap,
+    taskTitleMap,
+    rollbackTarget?.planItem?.task_title,
   );
 
   return (
     <div className="ch-form-stack">
-      <div className="ch-section-head">
+      <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
         <span className="ch-muted" style={{ fontSize: 12 }}>
-          共 {plans.length} 条针对「{envName}」的部署计划
+          共 {plans.length} 条针对「{envName}」的部署计划（应用回滚不动业务数据库，还原数据请前往「数据备份」）
         </span>
         <div className="ch-btn-group">
+          <ActionButton
+            size="sm"
+            disabled={!canManage || validReleases.length === 0 || isRollingBack}
+            disabledReason={
+              manageDisabledReason
+              ?? (validReleases.length === 0 ? "当前项目还没有可回滚的有效 Release" : undefined)
+            }
+            onClick={openReleaseRollback}
+          >
+            <IconRefresh size={12} />
+            <span>按指定 Release 回滚</span>
+          </ActionButton>
           <button type="button" className="ch-btn ch-btn-sm" onClick={() => onDeployOther(bindingId)}>
             <IconRocket size={12} />
             <span>新建部署计划</span>
@@ -173,13 +265,13 @@ export function EnvironmentPlansTab({
         </Callout>
       )}
 
-      {!rollbackModal && rollbackAction.error && <ErrorNotice code={rollbackAction.error} prefix="生成回滚计划失败" />}
+      {!rollbackTarget && rollbackAction.error && <ErrorNotice code={rollbackAction.error} prefix="生成回滚计划失败" />}
 
       {plans.length === 0 ? (
         <EmptyState
           icon={<IconPlan size={18} />}
           title="这个环境还没有部署计划"
-          description="任务完成打包后会自动生成计划，也可以点「新建部署计划」手动创建。"
+          description="任务完成打包后会自动生成计划，也可以点「新建部署计划」或「按指定 Release 回滚」。"
         />
       ) : (
         <div className="ch-table-wrap">
@@ -197,12 +289,14 @@ export function EnvironmentPlansTab({
             <tbody>
               {plans.map(planItem => {
                 const isSucceeded = planItem.status === "succeeded";
-                const isCurrent = currentEnvRevision != null && planItem.revision === currentEnvRevision;
+                const isCurrent = liveConfirmedPlanId
+                  ? planItem.object_id === liveConfirmedPlanId
+                  : (currentEnvRevision != null && planItem.revision === currentEnvRevision);
                 const canRollbackRow = isSucceeded && Boolean(planItem.operation_id || planItem.release_id);
                 const rollbackDisabledReason = !canManage
                   ? manageDisabledReason
                   : isCurrent
-                    ? "当前环境正运行此修订版本"
+                    ? "当前环境已确认运行此版本"
                     : undefined;
                 const relInfo = describeRelease(planItem.release_id, releaseMap, taskTitleMap, planItem.task_title);
 
@@ -236,7 +330,7 @@ export function EnvironmentPlansTab({
                     </td>
                     <td className="ch-mono">
                       r{planItem.revision}
-                      {isCurrent && isSucceeded && <span className="ch-code-tag" style={{ marginLeft: 6 }}>当前</span>}
+                      {isCurrent && isSucceeded && <span className="ch-code-tag" style={{ marginLeft: 6 }}>当前生效</span>}
                     </td>
                     <td>
                       <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
@@ -265,7 +359,7 @@ export function EnvironmentPlansTab({
                             size="sm"
                             disabled={!!rollbackDisabledReason || isRollingBack}
                             disabledReason={rollbackDisabledReason}
-                            onClick={() => openRollbackConfirm(planItem)}
+                            onClick={() => openDeploymentRollback(planItem)}
                           >
                             {rollingBackId === planItem.object_id ? "生成中…" : "回滚到此版本"}
                           </ActionButton>
@@ -283,110 +377,31 @@ export function EnvironmentPlansTab({
         </div>
       )}
 
-      <ConfirmDialog
-        open={rollbackModal !== null}
-        size="md"
-        danger
+      <RollbackPlanModal
+        open={rollbackTarget !== null}
+        hub={hub}
+        projectId={projectId}
+        envName={envName}
+        bindingId={bindingId}
+        currentEnvRevision={currentEnvRevision}
+        envDetail={envDetail}
+        target={rollbackTarget}
+        result={rollbackResult}
+        currentReleaseInfo={currentReleaseInfo}
+        targetReleaseInfo={targetReleaseInfo}
+        availableReleases={validReleases}
+        selectedReleaseId={pickedReleaseId}
+        onSelectReleaseId={setPickedReleaseId}
         busy={isRollingBack}
-        title={isRiskStage ? "确认数据库迁移风险并回滚？" : "确认生成回滚部署计划？"}
-        confirmLabel={isRiskStage ? "确认风险并生成回滚计划" : "确认生成回滚计划"}
-        confirmDisabled={isRiskStage && !riskAck}
-        confirmDisabledReason="请先勾选确认已核对数据库迁移版本差异与兼容性风险"
-        onCancel={() => {
+        error={rollbackAction.error}
+        onClose={() => {
           if (isRollingBack) return;
-          setRollbackModal(null);
-          setRiskAck(false);
+          setRollbackTarget(null);
+          setRollbackResult(null);
           rollbackAction.clearError();
         }}
-        onConfirm={() => {
-          if (!rollbackModal || isRollingBack) return;
-          void requestRollback(rollbackModal.planItem, isRiskStage);
-        }}
-        description={
-          rollbackModal && (
-            <div className="ch-form-stack">
-              {rollbackModal.risk ? (
-                <Callout tone="warn" title="检测到数据库迁移版本变化">
-                  {rollbackModal.risk.risk_summary || "当前数据库迁移版本与回滚目标版本不一致，请先确认旧版代码是否兼容当前数据库结构，或配合备份还原操作。"}
-                </Callout>
-              ) : (
-                <p style={{ margin: 0 }}>
-                  确定为环境「{envName}」生成回滚部署计划？请先核对当前线上版本与目标回滚版本：
-                </p>
-              )}
-
-              <KeyValueGrid
-                items={[
-                  {
-                    label: "当前线上修订",
-                    value: currentEnvRevision != null ? <span className="ch-mono">r{currentEnvRevision}</span> : "—",
-                  },
-                  {
-                    label: "目标回滚修订",
-                    value: <span className="ch-mono">r{rollbackModal.planItem.revision}</span>,
-                  },
-                  {
-                    label: "当前线上版本",
-                    value: currentReleaseInfo ? (
-                      <span>
-                        <strong>{currentReleaseInfo.heading}</strong>
-                        {currentReleaseInfo.shortCommit && (
-                          <span className="ch-code-inline" style={{ marginLeft: 6 }}>{currentReleaseInfo.shortCommit}</span>
-                        )}
-                      </span>
-                    ) : "—",
-                  },
-                  {
-                    label: "目标回滚版本",
-                    value: targetReleaseInfo ? (
-                      <span>
-                        <strong>{targetReleaseInfo.heading}</strong>
-                        {targetReleaseInfo.shortCommit && (
-                          <span className="ch-code-inline" style={{ marginLeft: 6 }}>{targetReleaseInfo.shortCommit}</span>
-                        )}
-                      </span>
-                    ) : "—",
-                  },
-                  ...(rollbackModal.planItem.config_revision_id ? [{
-                    label: "目标配置修订",
-                    value: <IdChip value={rollbackModal.planItem.config_revision_id} />,
-                  }] : []),
-                  ...(rollbackModal.planItem.operation_id ? [{
-                    label: "目标历史操作",
-                    value: <IdChip value={rollbackModal.planItem.operation_id} />,
-                  }] : []),
-                  ...(rollbackModal.risk ? [
-                    {
-                      label: "当前数据库版本",
-                      value: rollbackModal.risk.current_database_revision ?? "无数据库",
-                    },
-                    {
-                      label: "目标数据库版本",
-                      value: rollbackModal.risk.target_database_revision ?? "无数据库",
-                    },
-                  ] : []),
-                ]}
-              />
-
-              {rollbackModal.risk ? (
-                <label className="ch-check" style={{ fontSize: 13 }}>
-                  <input
-                    type="checkbox"
-                    checked={riskAck}
-                    disabled={isRollingBack}
-                    onChange={e => setRiskAck(e.target.checked)}
-                  />
-                  <span>我已核对数据库迁移版本差异与兼容性风险，确认生成此回滚计划。</span>
-                </label>
-              ) : (
-                <p className="ch-muted" style={{ margin: 0 }}>
-                  回滚计划生成后仍需在计划详情中批准才会执行；若检测到数据库迁移差异，将在下一步提示风险确认。
-                </p>
-              )}
-              {rollbackAction.error && <ErrorNotice code={rollbackAction.error} prefix="生成回滚计划失败" />}
-            </div>
-          )
-        }
+        onSubmit={payload => { void submitRollback(payload); }}
+        onOpenBackups={onOpenBackups}
       />
     </div>
   );

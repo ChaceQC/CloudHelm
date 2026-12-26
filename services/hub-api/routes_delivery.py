@@ -7,6 +7,7 @@ from modules.delivery.cancel_application import cancel_deployment
 from modules.delivery.emergency_application import approve_handback
 from modules.delivery.emergency_store import query_maintenance
 from modules.delivery.preauthorization import environment_authorization
+from modules.delivery.rollback import create_rollback_plan
 from modules.projects.delivery_progress import delivery_progress
 from packages.contracts.common.primitives import Identifier
 from packages.contracts.deployments.cancellation import CancelDeploymentRequest, DeploymentCancellation
@@ -17,6 +18,7 @@ from packages.contracts.deployments.prepare import (
     PrepareDeploymentResult,
 )
 from packages.contracts.deployments.readiness import DeploymentReadiness
+from packages.contracts.deployments.rollback import CreateRollbackPlanRequest, RollbackPlanResult
 from packages.contracts.deployments.records import (
     DeliveryObject,
     DeploymentListView,
@@ -199,9 +201,15 @@ def preview_environment_config(
     release_id: Identifier,
     actor: ControlActor,
     delivery_id: Identifier | None = None,
+    config_revision_id: Identifier | None = None,
 ):
     return get_runtime(request).delivery.preview_config(
-        actor, project_id, binding_id, release_id, delivery_id=delivery_id,
+        actor,
+        project_id,
+        binding_id,
+        release_id,
+        delivery_id=delivery_id,
+        config_revision_id=config_revision_id,
     )
 
 
@@ -286,6 +294,33 @@ def prepare_deployment(request: Request, project_id: Identifier, binding_id: Ide
         actor, project_id, binding_id, body, idempotency_key=idempotency_key,
     )
     return JSONResponse(status_code=result.status_code, content=result.body.model_dump(mode="json"))
+
+
+@router.post(
+    "/environments/{binding_id}/rollbacks",
+    response_model=RollbackPlanResult,
+    name="delivery.plan.rollback",
+)
+def create_rollback(
+    request: Request,
+    project_id: Identifier,
+    binding_id: Identifier,
+    actor: NormalActor,
+    idempotency_key: IdempotencyKey,
+    body: CreateRollbackPlanRequest = Depends(strict_body(CreateRollbackPlanRequest)),
+):
+    result = create_rollback_plan(
+        get_runtime(request).delivery, actor, project_id, binding_id, body, idempotency_key=idempotency_key,
+    )
+    if result.outcome == "planned":
+        status_code = 201
+    elif result.outcome in {"migration_risk_confirmation_required", "config_needed"}:
+        status_code = 200
+    elif result.code == "deployment_configuration_invalid":
+        status_code = 422
+    else:
+        status_code = 409
+    return JSONResponse(status_code=status_code, content=result.model_dump(mode="json"))
 
 
 @router.get("/deployment-plans/{plan_id}", response_model=DeploymentView, name="delivery.plan.query")

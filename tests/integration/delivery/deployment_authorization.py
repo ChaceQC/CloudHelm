@@ -237,13 +237,17 @@ def _check(hub, app, remote, api, empty, delivery_id, scope, staging, production
     assert invalid.state == "rejected" and invalid.reason_code == "deployment_policy_changed" and invalid.resume_by
     with TestCase().assertRaisesRegex(TaskBoundaryError, "^deployment_policy_changed$"):
         app.preflight(hub.actor, PROJECT, approved.plan.object_id, check)
-    assert remote.poll(SecretStr(token), poll).code == "deployment_policy_changed"
-    assert remote.poll(SecretStr(other_token), other_poll).status == "idle"
+    polled_revoked = remote.poll(SecretStr(token), poll)
+    assert polled_revoked.kind == "waiting_authorization" and polled_revoked.status == "waiting_authorization"
+    assert polled_revoked.code == "deployment_policy_changed"
+    polled_other = remote.poll(SecretStr(other_token), other_poll)
+    assert polled_other.kind == "idle" and polled_other.status == "idle"
     print("领取前撤销预授权，原计划无法再通过预检，两个节点都没有领到操作。")
 
     grant = change(revoked.revision, scope)
     approved = _plans(hub, app, delivery_id, "after-claim", grant, other_id)
     received = remote.poll(SecretStr(token), poll)
+    assert received.kind == "deployment" and received.status == "ready"
     assert received.code == "original_operation" and received.deployment.operation_id == approved.operation_id
     plan = received.deployment.plan
     first, second = plan.steps[:2]
@@ -259,10 +263,12 @@ def _check(hub, app, remote, api, empty, delivery_id, scope, staging, production
         evidence_digest=delivery_digest({"step": first.step_id, "op": approved.operation_id}),
     )
     assert remote.report(SecretStr(token), result)["status"] == "succeeded"
-    with TestCase().assertRaisesRegex(TaskBoundaryError, "^deployment_policy_changed$"):
+    with TestCase().assertRaisesRegex(TaskBoundaryError, "^deployment_cancel_requested$"):
         compose_release._issue_permit(remote, token, target, received.deployment, second.step_id, result.state, [result])
-    assert remote.poll(SecretStr(token), poll).code == "stop_requested"
-    assert remote.poll(SecretStr(other_token), other_poll).status == "idle"
+    stop_poll = remote.poll(SecretStr(token), poll)
+    assert stop_poll.kind == "deployment" and stop_poll.status == "ready" and stop_poll.code == "stop_requested"
+    other_idle = remote.poll(SecretStr(other_token), other_poll)
+    assert other_idle.kind == "idle" and other_idle.status == "idle"
     assert progress(delivery_id).deployments[0].state == "cancel_requested"
     with hub.worker.normal.connect() as db:
         assert db.scalars(select(environment_revisions.c.binding_id)).one() == binding_id
@@ -275,7 +281,7 @@ def _check(hub, app, remote, api, empty, delivery_id, scope, staging, production
     print("同一 Release 仅预授权环境自动审批、入队并取得首步许可。撤销后拒绝下一步，另一环境始终等待审批。")
 
 
-def _project(hub, *, default_resources=SITE_QUOTA):
+def _project(hub, *, default_resources=SITE_QUOTA, monitoring="disabled"):
     app = DeliveryApplication(hub.api.normal, hub.api.control, enqueue_deployment=None)
     remote = RemoteApplication(hub.worker.normal, client=hub.client)
     with task_project(hub) as body:
@@ -284,7 +290,9 @@ def _project(hub, *, default_resources=SITE_QUOTA):
         bindings = (staging[0], production[0])
         settings = ProjectAutomationSettings(
             default_deployment_binding_ids=bindings,
-            delivery_policy=DeliveryPolicy(target_branch="main", auto_deploy=True, default_resources=default_resources),
+            delivery_policy=DeliveryPolicy(
+                target_branch="main", auto_deploy=True, default_resources=default_resources, monitoring=monitoring,
+            ),
         )
         update = UpdateProjectAutomationRequest(expected_project_revision=body.expected_project_revision,
                                                 automation=settings)

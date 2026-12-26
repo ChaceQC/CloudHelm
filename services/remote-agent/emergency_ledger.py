@@ -45,6 +45,18 @@ def install(ledger):
                     json_extract(NEW.acceptance, '$.grant.binding.generation')
                         < json_extract(receipt, '$.handback.expected_generation')))
             BEGIN SELECT RAISE(ABORT, 'remote_control_identity_stale'); END""")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS emergency_trust_backup BEFORE INSERT ON backup_operations
+            WHEN EXISTS (SELECT 1 FROM (SELECT receipt FROM emergency_sessions ORDER BY rowid DESC LIMIT 1)
+                WHERE receipt IS NOT NULL AND (
+                    NEW.acceptance IS NULL OR
+                    json_extract(NEW.acceptance, '$.grant.binding.generation') IS NULL OR
+                    (json_extract(NEW.acceptance, '$.grant.binding.generation')
+                        = json_extract(receipt, '$.handback.expected_generation') AND
+                        json_extract(NEW.acceptance, '$.grant.binding.hub_incarnation')
+                        IS NOT json_extract(receipt, '$.handback.current_hub_incarnation')) OR
+                    json_extract(NEW.acceptance, '$.grant.binding.generation')
+                        < json_extract(receipt, '$.handback.expected_generation')))
+            BEGIN SELECT RAISE(ABORT, 'remote_control_identity_stale'); END""")
 
 
 def _paired(ledger):
@@ -52,7 +64,8 @@ def _paired(ledger):
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='emergency_sessions'").fetchone()
 
 
-def check_normal(ledger, deployment):
+def check_normal_binding(ledger, binding_id: str, generation: int, environment_revision: int) -> None:
+    """按绑定维度校验本机未处于应急维护期且控制面身份未过期，供重启与备份恢复复用。"""
     if not _paired(ledger):
         return
     row = ledger.db.execute("SELECT receipt FROM emergency_sessions ORDER BY rowid DESC LIMIT 1").fetchone()
@@ -61,11 +74,24 @@ def check_normal(ledger, deployment):
     if row["receipt"] is None:
         raise RemoteError("remote_maintenance_active")
     receipt = EmergencyReceipt.model_validate_json(row["receipt"])
-    plan = deployment.plan
-    if (plan.generation < receipt.handback.expected_generation
-            or plan.binding.binding_id == receipt.handback.resource_scope[0]
-            and plan.expected_state.environment_revision < receipt.environment_revision):
+    if (
+        generation < receipt.handback.expected_generation
+        or (
+            binding_id == receipt.handback.resource_scope[0]
+            and environment_revision < receipt.environment_revision
+        )
+    ):
         raise RemoteError("remote_control_identity_stale")
+
+
+def check_normal(ledger, deployment):
+    plan = deployment.plan
+    check_normal_binding(
+        ledger,
+        plan.binding.binding_id,
+        plan.generation,
+        plan.expected_state.environment_revision,
+    )
 
 
 def is_recovered(ledger, operation_id):
@@ -144,7 +170,7 @@ def stopped(ledger, gate):
                     "WHERE operations.status!='closed_retained' AND (steps.status NOT IN ('succeeded','failed_known') "
                     "OR result IS NULL)").fetchone()
                 or db.execute("SELECT 1 FROM restart_operations WHERE status='unknown'").fetchone()
-                or db.execute("SELECT 1 FROM backup_operations WHERE status='running'").fetchone()):
+                or db.execute("SELECT 1 FROM backup_operations WHERE status IN ('running', 'unknown')").fetchone()):
             raise RemoteError("emergency_execution_unresolved")
         results = {}
         steps = {item.step_id: item for item in deployment.plan.steps}

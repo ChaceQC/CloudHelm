@@ -14,7 +14,11 @@ import type { Hub } from "./useHub";
 import "./styles/environment-authorization.css";
 
 const ACTIONS = [
-  ["deploy", "部署"], ["restart", "重启"], ["rollback", "回滚"], ["repair", "修复"],
+  ["deploy", "部署"],
+  ["restart", "重启"],
+  ["rollback", "回滚"],
+  ["repair", "修复"],
+  ["backup", "自动备份"],
 ] as const;
 const MIB = 1024 * 1024;
 
@@ -33,7 +37,7 @@ export function EnvironmentAuthorizationPanel({ hub }: { hub: Hub }) {
         : environment ? (
         <>
           <p className="ch-field-hint">
-            每个环境单独保存。项目启用自动部署后，只有符合预授权范围的计划才能自动批准，其他计划仍需人工审批。
+            每个环境单独保存。项目启用自动部署或自动维护后，只有符合预授权范围的计划才能自动批准；<strong>覆盖业务数据的恢复不纳入预授权，始终需单独人工批准</strong>。
           </p>
           <label className="ch-field">
             <span className="ch-field-label">授权环境</span>
@@ -243,7 +247,9 @@ function ScopeFields({ hub, draft, source }: {
             </label>
           ))}
         </div>
-        <span className="ch-field-hint">重启、回滚和发起修复仍需手动操作。修复版本要自动部署，需同时允许部署和修复。</span>
+        <span className="ch-field-hint">
+          勾选「自动备份」允许按计划自动执行环境备份；修复版本要自动部署需同时允许部署和修复。覆盖业务数据的恢复不纳入预授权，始终需单独人工批准。
+        </span>
       </div>
       <label className="ch-field">
         <span className="ch-field-label">配置范围</span>

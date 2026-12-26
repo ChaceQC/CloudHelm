@@ -7,16 +7,18 @@ import hashlib
 import inspect
 import json
 import os
+import re
 import secrets
+import shutil
 import socket
 import stat
 import time
+from collections.abc import Iterable
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
-from psycopg import sql
 from pydantic import ValidationError
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
@@ -27,12 +29,13 @@ from modules.delivery.deployment_planning import plan_steps
 from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.deployments.records import EnvironmentState
 from packages.contracts.nodes.remote_channel import RemotePlan
-from . import archive_receipts, archives, containers, emergency_ledger, migration, observations, step_receipts
+from . import archive_receipts, archives, containers, database_prepare, emergency_ledger, migration, observations, step_receipts
 from .evidence import Collector
 from .ledger import RemoteError, private_directory
 from .loopback import ProbeFailure, container_ip, entry_endpoints
 
 _MAX_MANAGED_BYTES = 262_144
+_EXACT_SECRET_VAR_RE = re.compile(r"^\$\{([A-Z][A-Z0-9_]{0,63})\}$")
 _ALLOWED_DB_DRIVERS = frozenset({
     "postgresql", "postgres", "mysql", "mariadb", "sqlite", "mssql", "oracle", "mongodb", "redis", "rediss",
 })
@@ -96,8 +99,17 @@ def _read_verified(path: Path, expected_sha256: str) -> bytes:
     return data
 
 
-def _sql_single_quote(value: str) -> str:
-    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+def _fsync_dir(directory: Path) -> None:
+    try:
+        fd = os.open(directory, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
 
 
 class Backend:
@@ -143,18 +155,49 @@ class Backend:
             raise RemoteError("remote_config_file_unavailable")
         _atomic_write_0400(self._config_file_path(file_version_id, digest), data)
 
-    def has_managed_inputs(self, deployment) -> bool:
+    def _required_slots_for_services(
+        self,
+        deployment,
+        services: Iterable[str] | None,
+    ) -> tuple[set[str], set[str]]:
+        plan = deployment.plan
+        runtime = deployment.manifest.runtime
+        config = plan.configuration.configuration
+        if services is None:
+            return set(config.secret_refs), set(config.config_files)
+        roles = set(services)
+        if not roles:
+            return set(), set()
+        secret_slots: set[str] = set()
+        for slot_name, slot in runtime.secret_reference_contract.items():
+            if roles.intersection(slot.services):
+                secret_slots.add(slot_name)
+        for role in roles:
+            for mount in plan.normalized_spec.secret_file_mounts.get(role, ()):
+                secret_slots.add(mount.slot)
+        config_slots: set[str] = set()
+        for role in roles:
+            for mount in plan.normalized_spec.config_file_mounts.get(role, ()):
+                config_slots.add(mount.slot)
+        return secret_slots, config_slots
+
+    def has_managed_inputs(self, deployment, *, services: Iterable[str] | None = None) -> bool:
         config = deployment.plan.configuration.configuration
         secret_digests = deployment.plan.configuration.secret_digests
-        for slot, ref in config.secret_refs.items():
+        secret_slots, config_slots = self._required_slots_for_services(deployment, services)
+        for slot in secret_slots:
+            ref = config.secret_refs.get(slot)
             digest = secret_digests.get(slot)
-            if not digest:
+            if not ref or not digest:
                 return False
             try:
                 _read_verified(self._secret_path(ref, digest), digest)
             except RemoteError:
                 return False
-        for file_ref in config.config_files.values():
+        for slot in config_slots:
+            file_ref = config.config_files.get(slot)
+            if file_ref is None:
+                return False
             try:
                 _read_verified(
                     self._config_file_path(file_ref.file_version_id, file_ref.content_sha256),
@@ -171,10 +214,20 @@ class Backend:
             if src.credential_id is not None
         }
 
-    def _ensure_bundle_inputs(self, deployment, grant_id: str | None, *, require_registry: bool = False) -> None:
+    def _ensure_bundle_inputs(
+        self,
+        deployment,
+        grant_id: str | None,
+        *,
+        services: tuple[str, ...] | None = None,
+        require_registry: bool = False,
+    ) -> None:
         plan = deployment.plan
         config = plan.configuration.configuration
-        need_secrets_or_configs = bool(config.secret_refs or config.config_files) and not self.has_managed_inputs(deployment)
+        secret_slots, config_slots = self._required_slots_for_services(deployment, services)
+        need_secrets_or_configs = bool(secret_slots or config_slots) and not self.has_managed_inputs(
+            deployment, services=services,
+        )
         required_creds = self._needed_registry_credential_ids(deployment) if require_registry else set()
         cached_creds = self._registry_credentials.get(deployment.operation_id, {})
         need_creds = bool(required_creds - set(cached_creds))
@@ -189,11 +242,14 @@ class Backend:
             grant_id,
             plan.executor_instance,
             plan.generation,
+            services=services,
         )
         if bundle.operation_id != deployment.operation_id or bundle.plan_digest != deployment.plan_digest:
             raise RemoteError("remote_secret_reference_unavailable")
         secret_digests = plan.configuration.secret_digests
         for item in bundle.secrets:
+            if services is not None and item.slot not in secret_slots:
+                raise RemoteError("remote_bundle_scope_invalid")
             expected_ref = config.secret_refs.get(item.slot)
             expected_sha = secret_digests.get(item.slot)
             if expected_ref != item.secret_ref or not expected_sha or item.content_sha256 != expected_sha:
@@ -204,6 +260,8 @@ class Backend:
                 raise RemoteError("remote_secret_reference_unavailable") from None
             self.store_managed_secret(item.secret_ref, expected_sha, raw)
         for item in bundle.config_files:
+            if services is not None and item.slot not in config_slots:
+                raise RemoteError("remote_bundle_scope_invalid")
             expected = config.config_files.get(item.slot)
             if expected is None or expected.file_version_id != item.file_version_id or expected.content_sha256 != item.content_sha256:
                 raise RemoteError("remote_config_file_unavailable")
@@ -229,7 +287,7 @@ class Backend:
                     "username": cred.username,
                     "secret": secret_text,
                 }
-        if (config.secret_refs or config.config_files) and not self.has_managed_inputs(deployment):
+        if (secret_slots or config_slots) and not self.has_managed_inputs(deployment, services=services):
             raise RemoteError("remote_secret_reference_unavailable")
         if require_registry:
             op_creds = self._registry_credentials.get(deployment.operation_id, {})
@@ -273,8 +331,17 @@ class Backend:
                 kwargs["allow_database_restart"] = getattr(plan, "allow_database_restart", False)
             if "rollback_skip_migrations" in sig.parameters:
                 kwargs["rollback_skip_migrations"] = bool(
-                    (plan.step_inputs.get("service_update") or {}).get("rollback_skip_migrations", False)
+                    getattr(plan, "rollback_skip_migrations", False)
+                    or (plan.step_inputs.get("service_update") or {}).get("rollback_skip_migrations", False)
                 )
+            if "rotated_secret_slots" in sig.parameters:
+                prep_slots = (plan.step_inputs.get("database_prepare") or {}).get("rotated_secret_slots")
+                if prep_slots is not None:
+                    kwargs["rotated_secret_slots"] = list(prep_slots)
+                else:
+                    upd_slots = (plan.step_inputs.get("service_update") or {}).get("rotated_secret_slots")
+                    if upd_slots is not None:
+                        kwargs["rotated_secret_slots"] = list(upd_slots)
             steps, inputs = plan_steps(
                 deployment.manifest,
                 plan.binding,
@@ -346,8 +413,12 @@ class Backend:
             "ORDER BY rowid DESC LIMIT 1",
             (binding.binding_id,),
         ).fetchone()
+        service_update_started = bool(
+            row is not None and self.ledger.step(row["id"], "service_update") is not None
+        )
         if self.loopback and (
-            row is None or (row["status"] == "active" and self.ledger.step(row["id"], "service_update"))
+            row is None
+            or (row["status"] in {"active", "stopping"} and service_update_started)
         ):
             self.loopback.close(binding.binding_id)
         if row is not None:
@@ -374,7 +445,18 @@ class Backend:
                 (deployment.operation_id,),
             ).fetchone()
             init_roles = containers.init_services(deployment.plan)
-            if self.loopback and row["status"] in {"succeeded", "closed_retained"}:
+            if row["status"] in {"active", "stopping"} and not service_update_started:
+                # 尚未进入 service_update，旧服务仍在提供服务：绝不关闭既有回环，并保持探针指向旧版部署。
+                prev_row = self.ledger.db.execute(
+                    "SELECT payload FROM operations WHERE binding=? AND status='succeeded' ORDER BY rowid DESC LIMIT 1",
+                    (binding.binding_id,),
+                ).fetchone()
+                if prev_row is not None:
+                    try:
+                        self.observed_deployment = RemotePlan.model_validate_json(prev_row["payload"])
+                    except ValueError:
+                        pass
+            elif self.loopback and row["status"] in {"succeeded", "closed_retained"}:
                 states_ok = all(
                     service.state == ("completed" if role in init_roles else "running")
                     for role, service in state.services.items()
@@ -432,42 +514,71 @@ class Backend:
                 origins[role] = self._service_origin(deployment, state, role)
         return origins
 
+    @staticmethod
+    def _service_env_secret_slots(deployment, role: str) -> dict[str, str]:
+        """从发布声明解析该服务各环境变量与密钥槽位的精确映射（支持多服务同名环境变量绑定不同槽位）。"""
+        runtime = getattr(deployment.manifest, "runtime", None)
+        if runtime is None:
+            return {}
+        service = runtime.services.get(role)
+        if service is None:
+            return {}
+        contract = runtime.secret_reference_contract
+        mapping: dict[str, str] = {}
+        for env_key, raw_value in service.environment.items():
+            match = _EXACT_SECRET_VAR_RE.fullmatch(raw_value)
+            if match is None:
+                continue
+            slot_name = match.group(1)
+            slot = contract.get(slot_name)
+            if slot is not None and slot.kind == "env" and role in slot.services:
+                mapping[env_key] = slot_name
+        return mapping
+
     def _environment(self, deployment, role: str) -> dict[str, str]:
         result = dict(deployment.plan.normalized_spec.services[role].environment)
-        for key, reference in tuple(result.items()):
-            if reference.startswith("secret://"):
-                try:
-                    # 保留密钥原始字节与多行 PEM 空白，禁止 .strip() 破坏格式。
-                    result[key] = self._read_secret_bytes(deployment, key, reference).decode("utf-8")
-                except UnicodeDecodeError:
-                    raise RemoteError("remote_secret_reference_unavailable") from None
+        secret_refs = deployment.plan.configuration.configuration.secret_refs
+        for env_key, slot_name in self._service_env_secret_slots(deployment, role).items():
+            expected_ref = secret_refs.get(slot_name)
+            if not expected_ref or result.get(env_key) != expected_ref:
+                raise RemoteError("remote_secret_reference_unavailable")
+            try:
+                # 保留密钥原始字节与多行 PEM 空白，禁止 .strip() 破坏格式。
+                result[env_key] = self._read_secret_bytes(deployment, slot_name, expected_ref).decode("utf-8")
+            except UnicodeDecodeError:
+                raise RemoteError("remote_secret_reference_unavailable") from None
         return result
 
-    def _resolve_database_revision(self, deployment) -> str | None:
+    def _resolve_database_revision(self, deployment, *, live_only: bool = False) -> str | None:
+        migrate = deployment.plan.step_inputs.get("database_migrate") or {}
+        service_role = migrate.get("service") or migrate.get("migration_service")
+        if service_role and service_role in deployment.plan.normalized_spec.services and self.has_managed_inputs(
+            deployment, services=(service_role,),
+        ):
+            try:
+                cfg_files, sec_files = self._service_file_inputs(deployment, service_role)
+                env = self._environment(deployment, service_role)
+                live_rev = migration.query_live_database_version(
+                    self.docker,
+                    self.resources,
+                    deployment,
+                    revision=self.revision or (deployment.plan.expected_state.environment_revision + 1),
+                    environment=env,
+                    mount_base_dir=self.directory,
+                    config_files=cfg_files,
+                    secret_files=sec_files,
+                    fallback_digests=getattr(self, "_fallback_digests", None),
+                )
+                if live_rev is not None:
+                    return live_rev
+            except RemoteError:
+                pass
+        if live_only:
+            return None
         op_dir = self.directory / deployment.operation_id
         receipt = migration.read_migration_receipt(op_dir, deployment)
         if receipt is not None and receipt.get("status") == "succeeded":
             return receipt.get("database_revision")
-        migrate = deployment.plan.step_inputs.get("database_migrate") or {}
-        if migrate.get("version_command") and self.has_managed_inputs(deployment):
-            service_role = migrate.get("service") or migrate.get("migration_service")
-            if service_role and service_role in deployment.plan.normalized_spec.services:
-                try:
-                    cfg_files, sec_files = self._service_file_inputs(deployment, service_role)
-                    env = self._environment(deployment, service_role)
-                    return migration.query_command_version(
-                        self.docker,
-                        self.resources,
-                        deployment,
-                        revision=self.revision or (deployment.plan.expected_state.environment_revision + 1),
-                        environment=env,
-                        mount_base_dir=self.directory,
-                        config_files=cfg_files,
-                        secret_files=sec_files,
-                        fallback_digests=getattr(self, "_fallback_digests", None),
-                    )
-                except RemoteError:
-                    return None
         return None
 
     def _collect_secret_values(self, deployment) -> list[str]:
@@ -493,6 +604,7 @@ class Backend:
             self.evidence.containers,
             published,
             database_revision_resolver=self._resolve_database_revision,
+            mount_base_dir=self.directory,
             fallback_digests=getattr(self, "_fallback_digests", None),
         )
         if self.loopback:
@@ -505,6 +617,7 @@ class Backend:
         dispatch = {
             "artifact_prepare": lambda dep, st: self._artifacts(dep, st, grant_id=grant_id),
             "runtime_input_check": lambda dep, st: self._inputs(dep, st, grant_id=grant_id),
+            "database_prepare": lambda dep, st: self._database_prepare(dep, st, grant_id=grant_id),
             "database_migrate": lambda dep, st: self._migrate(dep, st, grant_id=grant_id),
             "service_update": lambda dep, st: self._services(dep, st, grant_id=grant_id),
             "health_verify": self._health,
@@ -515,9 +628,27 @@ class Backend:
             code = str(error)
             if step.kind == "artifact_prepare" and archives.known_rejection(deployment.plan, code):
                 result = {"status": "failed_known", "reason_code": code}
-            elif step.kind == "database_migrate" and code == "remote_migration_command_failed":
+            elif step.kind == "database_prepare" and code in {
+                "database_prepare_failed",
+                "database_credentials_unverified",
+                "remote_database_secret_rotation_failed",
+                "remote_database_secret_scope_invalid",
+                "remote_secret_file_permissions_invalid",
+                "remote_secret_mount_ownership_unverified",
+                "remote_bundle_scope_invalid",
+            }:
                 result = {"status": "failed_known", "reason_code": code}
-            elif step.step_id == "service_update" and code == "remote_database_secret_rotation_failed":
+            elif step.kind == "database_migrate" and code in {
+                "remote_migration_command_failed",
+                "database_migration_version_mismatch",
+            }:
+                result = {"status": "failed_known", "reason_code": code}
+            elif step.step_id == "service_update" and code in {
+                "remote_database_secret_rotation_failed",
+                "remote_secret_file_permissions_invalid",
+                "remote_secret_mount_ownership_unverified",
+                "remote_bundle_scope_invalid",
+            }:
                 result = {"status": "failed_known", "reason_code": code}
             elif step.step_id == "service_update" and code == "remote_docker_request_unresolved":
                 result = step_receipts.SERVICE_FAILURE
@@ -529,6 +660,9 @@ class Backend:
             directory = private_directory(self.directory / deployment.operation_id)
             step_receipts.record_completed(directory, deployment, step, grant_id, result)
         return self._observed_result(deployment, step, result)
+
+    def _query_database_prepare(self, deployment, step, *, grant_id: str | None = None) -> dict:
+        return database_prepare.query(self, deployment, step, grant_id=grant_id)
 
     def _query_migration(self, deployment, step) -> dict:
         if migration.is_migration_running(self.docker, deployment.plan):
@@ -543,11 +677,9 @@ class Backend:
             }
         if receipt["status"] != "succeeded":
             return {"status": "unknown"}
-        migrate = deployment.plan.step_inputs.get("database_migrate") or {}
-        if migrate.get("version_command"):
-            live_rev = self._resolve_database_revision(deployment)
-            if live_rev != receipt.get("database_revision"):
-                return {"status": "unknown"}
+        live_rev = self._resolve_database_revision(deployment, live_only=True)
+        if live_rev is None or live_rev != receipt.get("database_revision"):
+            return {"status": "unknown"}
         return {
             "status": "succeeded",
             "database_operation_id": deployment.operation_id,
@@ -563,7 +695,9 @@ class Backend:
         intent = self.ledger.step(deployment.operation_id, step.step_id)
         if intent is None or intent["digest"] != step.input_digest:
             return {"status": "unknown"}
-        if step.kind == "database_migrate":
+        if step.kind == "database_prepare":
+            outcome = self._query_database_prepare(deployment, step, grant_id=intent["grant_id"])
+        elif step.kind == "database_migrate":
             db_role = containers.database_service(deployment.plan)
             if db_role is not None:
                 database = "/" + deployment.plan.binding.namespace + "-" + db_role
@@ -592,6 +726,19 @@ class Backend:
             return outcome
         if state.unregistered_resources:
             return {"status": "unknown"}
+        if step.kind == "database_prepare":
+            if outcome["status"] == "failed_known":
+                return outcome
+            if outcome["status"] != "succeeded":
+                return {"status": "unknown"}
+            prep = plan.step_inputs["database_prepare"]
+            db_role = prep["database_service"]
+            observed_db = state.services.get(db_role)
+            if observed_db is None or observed_db.state != "running":
+                return {"status": "unknown"}
+            if prep["mode"] == "rotate" and state.database_revision != plan.expected_state.database_revision:
+                return {"status": "unknown"}
+            return outcome
         target = (plan.step_inputs.get("health_verify") or {}).get("database_revision")
         if step.kind == "database_migrate":
             if outcome["status"] == "failed_known":
@@ -640,8 +787,8 @@ class Backend:
         return None
 
     def _artifacts(self, deployment, step, *, grant_id=None):
-        has_registry = bool(getattr(deployment.plan, "registry_sources", ()))
-        self._ensure_bundle_inputs(deployment, grant_id, require_registry=has_registry)
+        has_registry = bool(self._needed_registry_credential_ids(deployment))
+        self._ensure_bundle_inputs(deployment, grant_id, services=(), require_registry=has_registry)
         work_deadline = time.monotonic() + step.max_runtime_seconds
         directory = self.directory / deployment.operation_id
         try:
@@ -660,21 +807,22 @@ class Backend:
             self._registry_credentials.pop(deployment.operation_id, None)
         return {"status": "succeeded", "archives": facts}
 
-    def _check_database_inputs(self, deployment, *, running=False):
+    def _preflight_references_and_mounts(self, deployment) -> None:
+        """无明文预检：核对引用完整、挂载路径/权限合法以及目标容器运行账号 UID/GID 可解析。"""
         plan = deployment.plan
-        health = plan.step_inputs.get("health_verify") or {}
-        migrate = plan.step_inputs.get("database_migrate") or {}
-        update = plan.step_inputs["service_update"]
-        database = containers.database_service(plan)
-        migration_service = migrate.get("service") or migrate.get("migration_service") or health.get("migration_service")
-        if migration_service and migration_service in plan.normalized_spec.services:
-            service_env = self._environment(deployment, migration_service)
-            if "DATABASE_URL" in service_env:
-                _application_url(service_env["DATABASE_URL"])
-        if database is None:
-            return None
+        runtime = deployment.manifest.runtime
+        config = plan.configuration.configuration
+        secret_digests = plan.configuration.secret_digests
 
-        refs = plan.configuration.configuration.secret_refs
+        for slot_name in runtime.secret_reference_contract:
+            if not config.secret_refs.get(slot_name) or not secret_digests.get(slot_name):
+                raise RemoteError("remote_secret_reference_unavailable")
+        for slot_name, slot in runtime.config_file_contract.items():
+            file_ref = config.config_files.get(slot_name)
+            if slot.required and (file_ref is None or not file_ref.file_version_id or not file_ref.content_sha256):
+                raise RemoteError("remote_config_file_unavailable")
+
+        refs = config.secret_refs
         if (
             "POSTGRES_PASSWORD" in refs
             and "DATABASE_URL" in refs
@@ -682,10 +830,36 @@ class Backend:
         ):
             raise RemoteError("remote_database_secret_scope_invalid")
 
-        owner = self._environment(deployment, database)
+        for role in plan.normalized_spec.services:
+            specs, _ = containers.expected_readonly_mount_specs(
+                plan, role, fallback_digests=getattr(self, "_fallback_digests", None),
+            )
+            seen_targets: set[str] = set()
+            has_secret_mount = False
+            for item in specs:
+                containers._check_mount_target(item["target"])
+                if item["target"] in seen_targets:
+                    raise RemoteError("remote_mount_target_conflict")
+                seen_targets.add(item["target"])
+                if item["is_secret"]:
+                    has_secret_mount = True
+                    if item["mode"] not in {"0400", "0440"}:
+                        raise RemoteError("remote_secret_file_permissions_invalid")
+                elif item["mode"] not in {"0400", "0440", "0444"}:
+                    raise RemoteError("remote_mount_mode_invalid")
+            if has_secret_mount:
+                uid, _ = containers.resolve_container_uid_gid(self.docker, plan, role)
+                if uid is None:
+                    raise RemoteError("remote_secret_mount_ownership_unverified")
+
+    def _check_database_container_only(self, deployment, *, running: bool = False) -> None:
+        plan = deployment.plan
+        database = containers.database_service(plan)
+        if database is None:
+            return
+        update = plan.step_inputs["service_update"]
         allow_db_restart = bool(update.get("allow_database_restart") or getattr(plan, "allow_database_restart", False))
         downtime = set(update.get("downtime_services") or ())
-
         if running or database in plan.expected_state.services:
             actual = self.docker.inspect(plan.binding.namespace + "-" + database)
             previous = plan.expected_state.services.get(database)
@@ -698,133 +872,45 @@ class Backend:
             if actual["Config"]["Labels"].get("cloudhelm.operation") != operation or actual["Image"] != expected_image:
                 raise RemoteError("remote_actual_state_drift")
             containers.check_database_mount(self.docker, plan, actual)
-            environment = dict(value.split("=", 1) for value in actual["Config"].get("Env", ()) if "=" in value)
-            if any(environment.get(key) != value for key, value in owner.items()):
-                if not allow_db_restart:
-                    raise RemoteError("remote_database_secret_rotation_requires_plan")
-        return owner
-
-    def _rotate_database_credentials(self, deployment, database: str) -> None:
-        """维护窗口内同步已知数据库容器的角色密码，避免仅更新环境变量导致持久化库密码失配。"""
-        plan = deployment.plan
-        name = plan.binding.namespace + "-" + database
-        try:
-            actual = self.docker.inspect(name)
-        except RemoteError:
-            return
-        if not actual.get("State", {}).get("Running"):
-            return
-        current_env = dict(value.split("=", 1) for value in (actual["Config"].get("Env") or ()) if "=" in value)
-        desired_env = self._environment(deployment, database)
-
-        # PostgreSQL 角色密码同步（含 superuser 与依赖服务 DATABASE_URL 中的应用角色）
-        if "POSTGRES_PASSWORD" in desired_env or "POSTGRES_USER" in desired_env:
-            pg_user = current_env.get("POSTGRES_USER") or desired_env.get("POSTGRES_USER") or "postgres"
-            pg_db = current_env.get("POSTGRES_DB") or desired_env.get("POSTGRES_DB") or pg_user
-            statements: list[str] = []
-            new_owner_pw = desired_env.get("POSTGRES_PASSWORD")
-            if new_owner_pw and new_owner_pw != current_env.get("POSTGRES_PASSWORD"):
-                target_user = desired_env.get("POSTGRES_USER") or pg_user
-                statements.append(
-                    sql.SQL("ALTER ROLE {} WITH PASSWORD {};")
-                    .format(sql.Identifier(target_user), sql.Literal(new_owner_pw))
-                    .as_string()
-                )
-            for role, spec in plan.normalized_spec.services.items():
-                if role == database:
-                    continue
-                svc_env = self._environment(deployment, role)
-                db_url_text = svc_env.get("DATABASE_URL")
-                if not db_url_text:
-                    continue
-                try:
-                    url = _application_url(db_url_text)
-                except RemoteError:
-                    continue
-                if url.host == database and url.username and url.password:
-                    statements.append(
-                        sql.SQL(
-                            "DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = {user_lit}) THEN "
-                            "EXECUTE format('ALTER ROLE %I WITH PASSWORD %L', {user_lit}, {pw_lit}); "
-                            "END IF; END $$;"
-                        )
-                        .format(user_lit=sql.Literal(url.username), pw_lit=sql.Literal(url.password))
-                        .as_string()
-                    )
-            if statements:
-                script = ("\n".join(statements) + "\n").encode("utf-8")
-                try:
-                    self.docker.command(
-                        "exec", "-i", name, "psql", "-X", "-v", "ON_ERROR_STOP=1",
-                        "-U", pg_user, "-d", pg_db, "-f", "-",
-                        input_bytes=script, timeout=30,
-                    )
-                except RemoteError:
-                    old_pw = current_env.get("POSTGRES_PASSWORD") or ""
-                    stdin_payload = (old_pw + "\n").encode("utf-8") + script
-                    try:
-                        self.docker.command(
-                            "exec", "-i", name, "sh", "-c",
-                            'IFS= read -r PGPASSWORD; export PGPASSWORD; exec psql -X -v ON_ERROR_STOP=1 -U "$1" -d "$2" -f -',
-                            "sh", pg_user, pg_db,
-                            input_bytes=stdin_payload, timeout=30,
-                        )
-                    except RemoteError:
-                        raise RemoteError("remote_database_secret_rotation_failed") from None
-            return
-
-        # MySQL / MariaDB 密码同步
-        root_key = "MYSQL_ROOT_PASSWORD" if "MYSQL_ROOT_PASSWORD" in desired_env else (
-            "MARIADB_ROOT_PASSWORD" if "MARIADB_ROOT_PASSWORD" in desired_env else None
-        )
-        user_pw_key = "MYSQL_PASSWORD" if "MYSQL_PASSWORD" in desired_env else (
-            "MARIADB_PASSWORD" if "MARIADB_PASSWORD" in desired_env else None
-        )
-        if root_key or user_pw_key:
-            sql_lines: list[str] = []
-            if root_key and desired_env.get(root_key) and desired_env[root_key] != current_env.get(root_key):
-                new_root = _sql_single_quote(desired_env[root_key])
-                sql_lines.append(f"ALTER USER 'root'@'localhost' IDENTIFIED BY {new_root};")
-                sql_lines.append(f"ALTER USER IF EXISTS 'root'@'%' IDENTIFIED BY {new_root};")
-            app_user = desired_env.get("MYSQL_USER") or desired_env.get("MARIADB_USER")
-            if app_user and user_pw_key and desired_env.get(user_pw_key) and desired_env[user_pw_key] != current_env.get(user_pw_key):
-                new_pw = _sql_single_quote(desired_env[user_pw_key])
-                user_lit = _sql_single_quote(app_user)
-                sql_lines.append(f"ALTER USER IF EXISTS {user_lit}@'%' IDENTIFIED BY {new_pw};")
-            if sql_lines:
-                sql_lines.append("FLUSH PRIVILEGES;")
-                old_root = current_env.get(root_key or "MYSQL_ROOT_PASSWORD") or ""
-                stdin_payload = (old_root + "\n" + "\n".join(sql_lines) + "\n").encode("utf-8")
-                try:
-                    self.docker.command(
-                        "exec", "-i", name, "sh", "-c",
-                        'IFS= read -r MYSQL_PWD; export MYSQL_PWD; bin=$(command -v mariadb || command -v mysql); exec "$bin" -u root --protocol=socket',
-                        input_bytes=stdin_payload, timeout=30,
-                    )
-                except RemoteError:
-                    raise RemoteError("remote_database_secret_rotation_failed") from None
 
     def _inputs(self, deployment, step, *, grant_id=None):
-        self._ensure_bundle_inputs(deployment, grant_id)
-        if not self.has_managed_inputs(deployment):
-            raise RemoteError("remote_secret_reference_unavailable")
+        # runtime_input_check 绝不拉取密钥明文，仅做无明文预检。
+        self._preflight_references_and_mounts(deployment)
         if self.loopback:
             self.loopback.require_available(deployment.plan)
         update = deployment.plan.step_inputs["service_update"]
         roles = update.get("order") or list(deployment.plan.normalized_spec.services)
         containers.verify_images(self.docker, update, roles, local_tags=archive_receipts.local_tags(deployment))
-        self._check_database_inputs(deployment)
+        self._check_database_container_only(deployment)
         return {"status": "succeeded", "configuration_digest": delivery_digest(deployment.plan.configuration)}
 
+    def _database_prepare(self, deployment, step, *, grant_id=None):
+        return database_prepare.execute(self, deployment, step, grant_id=grant_id)
+
     def _migrate(self, deployment, step, *, grant_id=None):
-        self._ensure_bundle_inputs(deployment, grant_id)
-        self.check_local_gate()
         plan = deployment.plan
-        containers.prepare_storage(self.docker, deployment, self.revision, self.resources.authorize_network)
+        migrate = plan.step_inputs["database_migrate"]
+        service_role = migrate.get("service") or migrate.get("migration_service")
+        if not service_role or service_role not in plan.normalized_spec.services:
+            raise RemoteError("remote_migration_command_failed")
         database = containers.database_service(plan)
+        need_init_db = (
+            database is not None
+            and database not in plan.expected_state.services
+            and not any(
+                "/" + plan.binding.namespace + "-" + database in item["Names"]
+                for item in containers.inventory(self.docker, deployment)
+            )
+        )
+        fetch_services = (
+            tuple(sorted({service_role, database})) if (need_init_db and database is not None) else (service_role,)
+        )
+        self._ensure_bundle_inputs(deployment, grant_id, services=fetch_services)
+        self.check_local_gate()
+        containers.prepare_storage(self.docker, deployment, self.revision, self.resources.authorize_network)
         if database is not None:
             name = plan.binding.namespace + "-" + database
-            if database not in plan.expected_state.services:
+            if need_init_db:
                 cfg_files, sec_files = self._service_file_inputs(deployment, database)
                 containers.create_service(
                     self.docker, self.resources, deployment, database,
@@ -838,11 +924,10 @@ class Backend:
                 self.docker, name, condition=condition,
                 deadline=time.monotonic() + 60, failure="remote_database_readiness_unresolved",
             )
-            self._check_database_inputs(deployment, running=True)
-        migrate = plan.step_inputs["database_migrate"]
-        service_role = migrate.get("service") or migrate.get("migration_service")
-        if not service_role or service_role not in plan.normalized_spec.services:
-            raise RemoteError("remote_migration_command_failed")
+            self._check_database_container_only(deployment, running=True)
+        migration_env = self._environment(deployment, service_role)
+        if "DATABASE_URL" in migration_env:
+            _application_url(migration_env["DATABASE_URL"])
         cfg_files, sec_files = self._service_file_inputs(deployment, service_role)
         receipt_dir = private_directory(self.directory / deployment.operation_id)
         return migration.execute_command_migration(
@@ -851,7 +936,7 @@ class Backend:
             deployment,
             step,
             revision=self.revision,
-            environment=self._environment(deployment, service_role),
+            environment=migration_env,
             mount_base_dir=self.directory,
             config_files=cfg_files,
             secret_files=sec_files,
@@ -860,16 +945,12 @@ class Backend:
         )
 
     def _services(self, deployment, step, *, grant_id=None):
-        self._ensure_bundle_inputs(deployment, grant_id)
         plan = deployment.plan
-        if not self.has_managed_inputs(deployment):
-            raise RemoteError("remote_secret_reference_unavailable")
         update = plan.step_inputs["service_update"]
         order = list(update.get("order") or plan.normalized_spec.services)
         downtime = set(update.get("downtime_services") if "downtime_services" in update else order)
         restart = [name for name in order if name in downtime]
         init_roles = containers.init_services(plan)
-        allow_db_restart = bool(update.get("allow_database_restart") or getattr(plan, "allow_database_restart", False))
         if self.loopback:
             self.loopback.require_available(plan)
         if containers.database_service(plan) is None or step.kind == "approved_compensation":
@@ -877,10 +958,22 @@ class Backend:
         self.check_local_gate()
         containers.prepare_storage(self.docker, deployment, self.revision, self.resources.authorize_network)
 
-        database = containers.database_service(plan)
-        if allow_db_restart and database is not None:
-            self._rotate_database_credentials(deployment, database)
+        # 逐服务按最小范围拉取并预先落盘校验所有只读配置文件与机密文件属主/权限；任一失败均不触碰正在运行的旧容器。
+        prepared: dict[str, tuple[dict[str, str], tuple[list[dict], str | None]]] = {}
+        for role in restart:
+            self.check_local_gate()
+            self._ensure_bundle_inputs(deployment, grant_id, services=(role,))
+            env = self._environment(deployment, role)
+            if "DATABASE_URL" in env:
+                _application_url(env["DATABASE_URL"])
+            cfg_files, sec_files = self._service_file_inputs(deployment, role)
+            precomputed = containers.materialize_readonly_files(
+                self.directory, deployment, role, cfg_files, sec_files, self.revision,
+                docker=self.docker, fallback_digests=getattr(self, "_fallback_digests", None),
+            )
+            prepared[role] = (env, precomputed)
 
+        database = containers.database_service(plan)
         for role in restart:
             self._wait_dependencies(deployment, role, replaced=False)
         entry_roles = {role for role, _ in entry_endpoints(plan)}
@@ -898,12 +991,10 @@ class Backend:
         for role in restart:
             self._wait_dependencies(deployment, role, replaced=True)
             self.check_local_gate()
-            cfg_files, sec_files = self._service_file_inputs(deployment, role)
+            env, precomputed = prepared[role]
             containers.create_service(
                 self.docker, self.resources, deployment, role,
-                self._environment(deployment, role), self.revision,
-                mount_base_dir=self.directory, config_files=cfg_files, secret_files=sec_files,
-                fallback_digests=getattr(self, "_fallback_digests", None),
+                env, self.revision, precomputed_readonly=precomputed,
             )
             if role in init_roles:
                 containers.wait_ready(
@@ -919,6 +1010,130 @@ class Backend:
                     failure="remote_database_readiness_unresolved",
                 )
         return {"status": "succeeded"}
+
+    def cleanup_unused_config_copies(self) -> dict[str, int]:
+        """在无未结束操作且无未交还应急会话时，安全回收过期的只读挂载与托管密钥/配置副本。"""
+        cleaned = {"mounted_dirs": 0, "secrets": 0, "configs": 0}
+        if not hasattr(self.ledger, "db"):
+            return cleaned
+        db = self.ledger.db
+        if (
+            db.execute("SELECT 1 FROM operations WHERE status IN ('active', 'stopping') LIMIT 1").fetchone()
+            or db.execute("SELECT 1 FROM closeouts WHERE receipt IS NULL LIMIT 1").fetchone()
+            or db.execute("SELECT 1 FROM restart_operations WHERE status='unknown' LIMIT 1").fetchone()
+            or db.execute("SELECT 1 FROM backup_operations WHERE status IN ('running', 'unknown') LIMIT 1").fetchone()
+        ):
+            return cleaned
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='emergency_sessions'"
+        ).fetchone():
+            if db.execute("SELECT 1 FROM emergency_sessions WHERE receipt IS NULL LIMIT 1").fetchone():
+                return cleaned
+
+        kept_mount_dirs: set[Path] = set()
+        kept_op_ids: set[str] = set()
+        try:
+            all_containers = self.docker.api("GET", "/containers/json?all=1") or []
+        except RemoteError:
+            return cleaned
+
+        for item in all_containers:
+            lbls = item.get("Labels") or {}
+            if "cloudhelm.namespace" not in lbls:
+                continue
+            if op_id := lbls.get("cloudhelm.operation"):
+                kept_op_ids.add(op_id)
+            try:
+                detail = self.docker.inspect(item["Id"])
+            except RemoteError:
+                return cleaned
+            for mount in (detail.get("Mounts") or ()):
+                if mount.get("Type") == "bind" and isinstance(mount.get("Source"), str):
+                    src = Path(mount["Source"]).resolve(strict=False)
+                    kept_mount_dirs.add(src.parent)
+
+        for row in db.execute(
+            "SELECT id FROM operations WHERE status='stopped' "
+            "OR rowid IN (SELECT MAX(rowid) FROM operations WHERE status='succeeded' GROUP BY binding)"
+        ).fetchall():
+            kept_op_ids.add(row["id"])
+
+        kept_secret_keys: set[str] = set()
+        kept_config_keys: set[str] = set()
+        for op_id in kept_op_ids:
+            row = db.execute("SELECT payload FROM operations WHERE id=?", (op_id,)).fetchone()
+            if row is None:
+                continue
+            try:
+                dep = RemotePlan.model_validate_json(row["payload"])
+            except ValueError:
+                continue
+            plan = dep.plan
+            cfg = plan.configuration.configuration
+            for slot, ref in cfg.secret_refs.items():
+                digest = plan.configuration.secret_digests.get(slot)
+                if ref and digest:
+                    kept_secret_keys.add(_managed_key(ref, digest))
+            for file_ref in cfg.config_files.values():
+                kept_config_keys.add(_managed_key(file_ref.file_version_id, file_ref.content_sha256))
+            rev_dir = (
+                self.directory.resolve()
+                / plan.binding.namespace
+                / "mounted-configs"
+                / str(plan.expected_state.environment_revision + 1)
+            )
+            for role in plan.normalized_spec.services:
+                kept_mount_dirs.add(rev_dir / role)
+
+        # 清理过期的 mounted-configs/<rev>/<role> 目录
+        root_resolved = self.directory.resolve()
+        for ns_dir in root_resolved.iterdir():
+            if not ns_dir.name.startswith("ch-") or ns_dir.is_symlink() or not ns_dir.is_dir():
+                continue
+            mounted_root = ns_dir / "mounted-configs"
+            if mounted_root.is_symlink() or not mounted_root.is_dir():
+                continue
+            for rev_dir in list(mounted_root.iterdir()):
+                if rev_dir.is_symlink() or not rev_dir.is_dir():
+                    continue
+                for role_dir in list(rev_dir.iterdir()):
+                    if role_dir.is_symlink() or not role_dir.is_dir():
+                        continue
+                    if role_dir.resolve(strict=False) in kept_mount_dirs:
+                        continue
+                    try:
+                        shutil.rmtree(role_dir)
+                        cleaned["mounted_dirs"] += 1
+                    except OSError:
+                        pass
+                _fsync_dir(rev_dir)
+                try:
+                    if not any(rev_dir.iterdir()):
+                        rev_dir.rmdir()
+                except OSError:
+                    pass
+            _fsync_dir(mounted_root)
+
+        # 清理过期的 managed-secrets 与 managed-configs 文件
+        for directory, kept, key in (
+            (self.managed_secrets_dir, kept_secret_keys, "secrets"),
+            (self.managed_configs_dir, kept_config_keys, "configs"),
+        ):
+            touched = False
+            for entry in list(directory.iterdir()):
+                if entry.is_symlink() or not entry.is_file() or entry.name.startswith("."):
+                    continue
+                if entry.name in kept:
+                    continue
+                try:
+                    entry.unlink()
+                    cleaned[key] += 1
+                    touched = True
+                except OSError:
+                    pass
+            if touched:
+                _fsync_dir(directory)
+        return cleaned
 
     def _wait_dependencies(self, deployment, role: str, *, replaced: bool):
         plan = deployment.plan

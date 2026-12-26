@@ -177,11 +177,12 @@ export function PlanApproval({
   const servicesOrder = planValue.step_inputs?.service_update?.order ?? [];
   const downtimeServices = planValue.step_inputs?.service_update?.downtime_services ?? [];
   const hasMigrationStep = Boolean(
-    planValue.steps?.some(step => step.kind === "database_migrate" || step.kind === "database_migration"),
+    planValue.steps?.some(step => step.kind === "database_migrate"),
   );
   const targetDbRev = planValue.step_inputs?.health_verify?.database_revision ?? null;
   const isRecovery = Boolean(planValue.recovery_of);
-  const involvesMigration = !isRecovery && (hasMigrationStep || targetDbRev !== null);
+  const isAppRollback = Boolean(planValue.rollback_skip_migrations || planValue.rollback_source_deployment_id);
+  const involvesMigration = !isRecovery && !isAppRollback && hasMigrationStep;
 
   return (
     <section className="ch-approval-top">
@@ -244,6 +245,19 @@ export function PlanApproval({
                 ? `目标数据库修订：${shortenId(targetDbRev, 16, 6)}。迁移执行后不能自动回退数据结构，建议先确认已有数据备份。`
                 : "部署流程包含数据库迁移步骤，请确认已做好数据备份。"}
             </span>
+          </div>
+        </Callout>
+      ) : isAppRollback ? (
+        <Callout tone="warn" title="应用版本回滚（不改动业务数据库）">
+          <div>
+            仅回滚应用容器，不动业务数据库，保留当前数据库版本
+            {targetDbRev ? `（${shortenId(targetDbRev, 16, 6)}）` : ""}。
+          </div>
+          {planValue.rollback_risk_summary && (
+            <div style={{ marginTop: 4 }}>{planValue.rollback_risk_summary}</div>
+          )}
+          <div className="ch-muted" style={{ marginTop: 4, fontSize: 12 }}>
+            如需还原业务数据，请前往环境的「数据备份」执行恢复。
           </div>
         </Callout>
       ) : isRecovery ? (
@@ -315,9 +329,11 @@ export function PlanApproval({
           <span>
             {involvesMigration
               ? "我已核对预检结果、影响服务和数据库迁移风险，确认批准部署。"
-              : isRecovery
-                ? "我已核对恢复版本和预检结果，确认保留数据库版本并执行恢复。"
-                : "我已核对目标环境、影响服务和预检结果，确认批准部署。"}
+              : isAppRollback
+                ? "我已核对回滚版本、预检结果与风险说明，确认仅回滚应用容器并保留当前数据库版本。"
+                : isRecovery
+                  ? "我已核对恢复版本和预检结果，确认保留数据库版本并执行恢复。"
+                  : "我已核对目标环境、影响服务和预检结果，确认批准部署。"}
           </span>
         </label>
 
@@ -334,7 +350,15 @@ export function PlanApproval({
             disabledReason={disabledReason}
           >
             <IconCheckCircle size={13} />
-            <span>{submitting ? "提交中…" : isRecovery ? "确认批准并恢复" : "确认批准并开始部署"}</span>
+            <span>
+              {submitting
+                ? "提交中…"
+                : isRecovery
+                  ? "确认批准并恢复"
+                  : isAppRollback
+                    ? "确认批准并开始回滚"
+                    : "确认批准并开始部署"}
+            </span>
           </ActionButton>
         </div>
       </form>

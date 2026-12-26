@@ -48,28 +48,29 @@
 | `POST /deployment-plans/{plan_id}/approvals` | 审批人核对 `plan_digest` 与有效期后批准上线（需 `deployment.approve`） |
 | `POST /deployment-operations/{operation_id}/cancel` | 申请取消部署（传 `plan_digest` 与 `expected_control_revision`，202 后按原操作查询停止进度） |
 | `POST /deployment-plans/{plan_id}/closeout` | 核对迁移前中断的节点清理记录（传 `plan_digest` 与 `receipt_digest`），确认后解除环境占用并保留磁盘配额 |
-| `POST /environments/{binding_id}/rollbacks` | 回滚至历史成功部署或指定 Release（自动检测迁移风险，详见[持续运维](operations.md)） |
+| `POST /environments/{binding_id}/rollbacks` | 回滚至历史成功部署或指定 Release（归属交付路由，与正常部署共用统一配置解析、计划生成与校验，应用回滚不动业务库） |
 | `GET /releases/{release_id}` | 查看只读 Release 清单 |
 
 ### 配置、密钥与配额要点
 
 - **首次部署不借验证参数**：发布验证使用的隔离样本留在验证记录中，不进入正式环境。首次部署缺少无默认值必填参数、密钥或配置文件时返回 `outcome=config_needed` 并落库持久化待办；用户通过配置预览补齐并保存采用后，自动按原交付与原 Release 继续准备部署。
-- **密钥托管隔离**：环境密钥由 Hub 使用 `CLOUDHELM_DELIVERY_SECRET_KEY_FILE` 加密保存（`scripts/cloudhelm.sh up` 自动生成 `0600` 文件）。Remote Agent 在部署步骤凭有效许可拉取计划绑定的密钥与配置文件，环境变量进入目标服务进程环境，机密与配置文件只读 bind 挂载。
-- **资源配额申报**：通过 `ResourceVector` 申报 `cpu_millicores`、`memory_mib`、`disk_bytes` 与 `pids`，不得超过宿主机与目标安装的剩余额度。首次部署省略 `resources` 时依次尝试环境历史配置与项目 `delivery_policy.default_resources`，均缺失时返回 `outcome=config_needed`、`missing_resources=true`。
-- **典型部署步骤**：按项目需要依次编排 `artifact_prepare` → `runtime_input_check` →（如有迁移）`database_migrate` → `service_update`（按依赖拓扑只替换变更服务）→ `health_verify`（支持多端口 HTTP/TCP 与零端口进程存活校验）。
+- **密钥托管隔离与按步骤最小下发**：环境密钥由 Hub 使用 `CLOUDHELM_DELIVERY_SECRET_KEY_FILE` 加密保存（`scripts/cloudhelm.sh up` 自动生成 `0600` 文件）。Remote Agent 在部署步骤凭有效许可调用 `bundle-inputs` 按步骤和服务最小化拉取材料：`runtime_input_check` 与 `health_verify` 不下发密钥，`artifact_prepare` 仅发仓库凭据，`service_update` 仅下发受影响服务声明槽位绑定的密钥与配置文件（多服务同名环境变量按声明槽位区分）。只读机密文件在停容器前完成落盘和属主校验，属主设置失败直接停止，不再降级为 `0444`。
+- **逐服务配置差异与配额申报**：通过 `ResourceVector` 申报 `cpu_millicores`、`memory_mib`、`disk_bytes` 与 `pids`，不得超过宿主机与目标安装的剩余额度。首次部署省略 `resources` 时依次尝试环境历史配置与项目 `delivery_policy.default_resources`，均缺失时返回 `outcome=config_needed`、`missing_resources=true`。计划按各服务完整启动输入计算 `service_config_digest`（写入容器标签 `cloudhelm.service_config_digest`），精确得出需要重启的 `downtime_services`。
+- **典型部署步骤**：按项目需要依次编排 `artifact_prepare` → `runtime_input_check` →（如需初始化或轮换库密码）`database_prepare` →（如有迁移）`database_migrate` → `service_update`（按依赖拓扑只替换变更服务）→ `health_verify`（支持多端口 HTTP/TCP 与零端口进程存活校验）。应用回滚与正常部署、中断恢复共用 `create_plan` / `plan_steps`，不动业务库，缺少线上库版本或迁移链不兼容时直接返回 409。
 
 ## 4. 状态采集、预检与环境预授权
 
 - **上报时效**：编计划、审批与预检均要求目标机有距今不超过 60 秒且已核清的观测。更换目标、执行器、配置修订或起始状态后，旧批准自动失效；遇到 `replan_required` 时需核对现场后重新生成计划。
 - **端口冲突**：若预检返回 `deployment_entry_port_conflict`，核对目标机端口占用并等冲突解除与新上报后再检查；若需更换服务监听端口，修改源 Compose 后重新构建、验收并生成 Release。
-- **环境预授权**：同时具备 `project.manage` 与 `deployment.approve` 的用户，可在项目开启自动部署后为单个环境保存预授权范围（来源仓库、分支、动作、资源上限、迁移范围与有效期，可选绑定参考计划）。仅当预检全部通过且匹配预授权时，Worker 才自动批准计划并入队；涉及恢复计划、重启数据库或预授权外改动时仍须人工审批。修改或撤销预授权后，未启动计划不能再领取新许可。
-- **执行权占用**：只有在准备开始首个变更前，`begin_deployment` 才通过 CAS 写入期望修订与 `active_operation_id`。结果不明时持续占用环境，中断恢复与清理见[部署恢复手册](recovery.md)。
+- **环境预授权与上线监测**：同时具备 `project.manage` 与 `deployment.approve` 的用户，可在项目开启自动部署后为单个环境保存预授权范围（来源仓库、分支、动作支持 `deploy`/`restart`/`rollback`/`repair`/`backup` 且严禁包含 `restore`、资源上限、迁移范围与有效期，可选绑定参考计划）。仅当预检全部通过且匹配预授权时，Worker 才自动批准计划并入队；无外部密钥且全部普通参数带安全默认值的计划也可按语义匹配通过，涉及数据恢复或预授权外改动时仍须人工审批。撤销或缩小预授权同事务触发活跃操作停止并阻止旧计划启动。部署确认生效后自动启用监测策略并核对服务入口，等首轮有效样本全部通过后才同事务唤醒下一个目标环境。
+- **线上版本记录与执行权占用**：环境绑定分开记录已采用配置修订、上次确认的线上版本（`confirmed_*`）、当前目标版本（`target_*`）与 `active_operation_id`。准备开始首个变更前，`begin_deployment` 仅通过 CAS 登记目标版本与 `active_operation_id`，不提前改写已确认的线上版本；只有全部步骤和健康检查通过后才更新线上版本。结果不明时持续占用环境，中断恢复与清理见[部署恢复手册](recovery.md)。
 
 ## 5. 相关测试入口
 
 交付控制面、密钥只读挂载、双环境共存、归档清理与通用 Compose 发布验证见[日常检查与测试命令](checks.md)：
 
 ```bash
+uv run --locked --offline --no-sync python -B -m tests.integration.delivery.phase5_environment
 uv run --locked --offline --no-sync python -B -m tests.integration.delivery.secrets_and_mounts
 uv run --locked --offline --no-sync python -B -m tests.integration.delivery.dual_env_static_site
 uv run --locked --offline --no-sync python -B -m tests.integration.delivery.archive_closeout

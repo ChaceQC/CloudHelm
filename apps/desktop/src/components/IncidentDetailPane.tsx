@@ -7,6 +7,7 @@ import { INCIDENT_SOURCE_LABELS, PROBE_SOURCE_LABELS } from "../lib/status";
 import { useCommandAction } from "../lib/useCommandAction";
 import "../styles/ops-settings.css";
 import type {
+  EnvironmentView,
   IncidentDetailView,
   IncidentRepairView,
   IncidentView,
@@ -155,12 +156,20 @@ export function IncidentDetailPane({
     const timer = window.setTimeout(reloadInvestigation, 3000);
     return () => window.clearTimeout(timer);
   }, [inv, reloadInvestigation]);
-  const restarts = useIncidentQuery<RestartListView>(hub, `${route}/restarts`, reload);
+
+  const envBaseRoute = detail.data
+    ? objectPath(detail.data.incident.project_id, "environments", detail.data.incident.binding_id)
+    : "";
+  const envRestartsBaseRoute = envBaseRoute ? `${envBaseRoute}/restarts` : "";
+  const envRestartsListRoute = detail.data && envRestartsBaseRoute
+    ? `${envRestartsBaseRoute}?incident_id=${encodeURIComponent(detail.data.incident.incident_id)}`
+    : "";
+
+  const envDetailQuery = useIncidentQuery<EnvironmentView>(hub, envBaseRoute, reload, Boolean(envBaseRoute));
+  const restarts = useIncidentQuery<RestartListView>(hub, envRestartsListRoute, reload, Boolean(envRestartsListRoute));
   const repair = useIncidentQuery<IncidentRepairView | null>(hub, `${route}/repair`, reload);
 
-  const channelsRoute = detail.data
-    ? `${objectPath(detail.data.incident.project_id, "environments", detail.data.incident.binding_id)}/notification-channels`
-    : "";
+  const channelsRoute = envBaseRoute ? `${envBaseRoute}/notification-channels` : "";
   const channelsQuery = useIncidentQuery<NotificationChannelListView>(
     hub,
     channelsRoute,
@@ -223,9 +232,30 @@ export function IncidentDetailPane({
   const scope = { incident, hub, nav, route, reload };
   const incidentId = incident.incident_id;
   const isOpen = incident.status === "investigating" || incident.status === "observing";
-  const releaseId = inv?.report.release_id ?? null;
-  const releaseMissing = Boolean(inv && !inv.report.release_id && !data.deployment_id);
+  const confirmedPlanId = data.confirmed_plan_id ?? incident.confirmed_plan_id ?? null;
+  const confirmedOperationId = data.confirmed_operation_id ?? incident.confirmed_operation_id ?? data.deployment_id ?? null;
+  const confirmedReleaseId = data.confirmed_release_id ?? incident.confirmed_release_id ?? inv?.report.release_id ?? null;
+  const confirmedServices = (data.confirmed_services && data.confirmed_services.length > 0)
+    ? data.confirmed_services
+    : (incident.confirmed_services ?? []);
+  const releaseId = confirmedReleaseId;
+  const releaseMissing = Boolean(inv && !confirmedReleaseId && !confirmedOperationId && !data.deployment_id);
   const suggested = inv?.agent_requested_action ?? inv?.report.recommendation;
+
+  const snapshotEnvObj = hub.snapshot?.objects.find(
+    o => o.kind === "environment" && o.object_id === incident.binding_id,
+  );
+  const environmentRevision = envDetailQuery.data?.environment_revision ?? snapshotEnvObj?.revision ?? 0;
+  const restartServices = (() => {
+    const rtServices = envDetailQuery.data?.runtime?.services;
+    if (rtServices && Object.keys(rtServices).length > 0) {
+      const longRunning = Object.values(rtServices)
+        .filter(s => s.state !== "completed" && s.state !== "missing")
+        .map(s => s.service);
+      if (longRunning.length > 0) return longRunning;
+    }
+    return services;
+  })();
 
   const claimLockKey = `incident:${incidentId}:claim`;
   const closeLockKey = `incident:${incidentId}:close`;
@@ -240,36 +270,38 @@ export function IncidentDetailPane({
   const claimDisabledReason = list.can_respond ? hub.whyCannot(undefined, claimLockKey) : "没有故障处理权限";
   const closeDisabledReason = list.can_respond ? hub.whyCannot(undefined, closeLockKey) : "没有故障处理权限";
 
-  // 统一顶部快捷操作与 Tab 内部重启权限与条件校验
+  // 统一顶部快捷操作与 Tab 内部重启权限与条件校验（统一走环境维护权限 maintenance.request / maintenance.approve）
   const hasPendingRestart = Boolean(
     restarts.data?.items.some(item => ["pending", "approved", "issued", "unknown"].includes(item.status)),
   );
-  const canQuickApproveRestart = Boolean(list.can_respond && list.can_approve)
-    && hub.can("incident.respond", quickRestartLockKey)
-    && hub.can("incident.approve", quickRestartLockKey);
-  const canRequestOnlyRestart = !canQuickApproveRestart
-    && Boolean(list.can_request)
-    && hub.can("incident.request", quickRestartLockKey);
+  const canApproveMaintenance = (restarts.data?.can_approve ?? hub.can("maintenance.approve"))
+    && hub.can("maintenance.approve", quickRestartLockKey);
+  const canRequestMaintenance = !canApproveMaintenance
+    && (restarts.data?.can_request ?? hub.can("maintenance.request"))
+    && hub.can("maintenance.request", quickRestartLockKey);
+  const canQuickApproveRestart = canApproveMaintenance;
+  const canRequestOnlyRestart = canRequestMaintenance;
+  const liveMutationBlocked = envDetailQuery.data?.runtime?.can_mutate_from_live_source === false;
   const canAnyRestart = incident.status === "investigating"
-    && !releaseMissing
+    && !liveMutationBlocked
     && !hasPendingRestart
-    && services.length > 0
+    && restartServices.length > 0
     && (canQuickApproveRestart || canRequestOnlyRestart);
   const restartDisabledReason = incident.status === "observing"
     ? "服务已进入恢复观察期，暂无需重启"
     : incident.status !== "investigating"
       ? "只有排查中的故障可重启服务"
-      : releaseMissing
-        ? "未关联线上版本，无法按原镜像重启"
+      : liveMutationBlocked
+        ? "节点现场观测尚未核清，请等待重新采集后再重启"
         : hasPendingRestart
           ? "已有重启申请待处理，请先核对原操作"
-          : services.length === 0
-            ? "当前环境暂无可重启的服务"
-            : (!list.can_approve && !list.can_request)
-              ? "当前账号没有重启申请或批准权限"
-              : (hub.whyCannot("incident.approve", quickRestartLockKey)
-                ?? hub.whyCannot("incident.respond", quickRestartLockKey)
-                ?? hub.whyCannot("incident.request", quickRestartLockKey));
+          : restartServices.length === 0
+            ? "当前环境暂无可重启的常驻服务"
+            : (!canQuickApproveRestart && !canRequestOnlyRestart)
+              ? (hub.whyCannot("maintenance.approve", quickRestartLockKey)
+                ?? hub.whyCannot("maintenance.request", quickRestartLockKey)
+                ?? "当前账号没有环境维护申请或审批权限")
+              : undefined;
 
   // 统一顶部快捷操作与 Tab 内部修复权限与验收要求规则
   const hasRepair = Boolean(progress.data?.repair_task_id || repair.data);
@@ -354,13 +386,16 @@ export function IncidentDetailPane({
   };
 
   const submitRestartModal = async () => {
-    if (selectedServices.length === 0 || restarting) return;
-    const endpoint = canQuickApproveRestart ? `${route}/restarts/quick-approve` : `${route}/restarts`;
+    if (selectedServices.length === 0 || restarting || !envRestartsBaseRoute) return;
+    const endpoint = canQuickApproveRestart
+      ? `${envRestartsBaseRoute}/quick-approve`
+      : envRestartsBaseRoute;
     const outcome = await restartAction.run(
       endpoint,
       {
-        incident_revision: incident.revision,
+        expected_environment_revision: environmentRevision,
         services: selectedServices,
+        incident_id: incidentId,
       },
       "POST",
       { lockKey: quickRestartLockKey },
@@ -368,6 +403,7 @@ export function IncidentDetailPane({
     if (outcome.ok) {
       setRestartOpen(false);
       restarts.reload();
+      envDetailQuery.reload();
       onRefresh();
       void hub.refreshInbox();
     }
@@ -702,11 +738,18 @@ export function IncidentDetailPane({
             />
 
             <IncidentRestarts
-              {...scope}
-              services={services}
+              hub={hub}
+              nav={nav}
+              incident={incident}
+              environmentRevision={environmentRevision}
+              envDetail={envDetailQuery.data ?? null}
+              reload={reload}
+              services={restartServices}
               restartsQuery={restarts}
-              releaseMissing={releaseMissing}
-              onChanged={onRefresh}
+              onChanged={() => {
+                envDetailQuery.reload();
+                onRefresh();
+              }}
             />
 
             <IncidentRepair
@@ -855,6 +898,22 @@ export function IncidentDetailPane({
                 ...(incident.resolved_at ? [{ label: "业务恢复", value: <TimeText value={incident.resolved_at} /> }] : []),
                 ...(incident.closed_at ? [{ label: "关闭故障", value: <TimeText value={incident.closed_at} /> }] : []),
                 { label: "关联部署", value: data.deployment_id ? operationChip(data.deployment_id) : "暂无" },
+                ...(confirmedPlanId ? [{
+                  label: "确认部署计划",
+                  value: <IdChip value={confirmedPlanId} onClick={() => nav.openPlan(confirmedPlanId)} />,
+                }] : []),
+                ...(confirmedOperationId ? [{
+                  label: "确认部署操作",
+                  value: operationChip(confirmedOperationId),
+                }] : []),
+                ...(confirmedReleaseId ? [{
+                  label: "确认生效版本",
+                  value: <IdChip value={confirmedReleaseId} onClick={() => nav.openRelease(confirmedReleaseId)} />,
+                }] : []),
+                ...(confirmedServices.length > 0 ? [{
+                  label: "确认运行服务",
+                  value: <span className="ch-mono">{confirmedServices.join("、")}</span>,
+                }] : []),
                 { label: "进行中操作", value: data.active_operation_id ? operationChip(data.active_operation_id) : "无" },
                 ...(incident.previous_id ? [{ label: "上次故障", value: <IdChip value={incident.previous_id} onClick={() => onSelect(incident.previous_id!)} /> }] : []),
                 ...(nextIncident ? [{ label: "关闭后复发", value: <IdChip value={nextIncident.incident_id} onClick={() => onSelect(nextIncident.incident_id)} /> }] : []),
@@ -941,11 +1000,14 @@ export function IncidentDetailPane({
       >
         <p style={{ margin: 0 }}>
           {canQuickApproveRestart
-            ? "选择需要按原镜像重启的服务，重启期间对应服务会短暂中断。"
-            : "选择需要按原镜像重启的服务；提交后需由具备审批权限的成员批准执行。"}
+            ? "选择需要按原镜像重启的常驻服务，重启期间对应服务会短暂中断。"
+            : "选择需要按原镜像重启的常驻服务；提交后需由具备环境维护审批权限的成员批准执行。"}
         </p>
+        <Callout tone="info">
+          重启服务成功后不会自动关闭故障，系统会继续等待健康探测连续通过恢复窗口后再确认业务恢复。
+        </Callout>
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {services.map(name => (
+          {restartServices.map(name => (
             <label key={name} className="ch-check" style={{ fontSize: 13 }}>
               <input
                 type="checkbox"

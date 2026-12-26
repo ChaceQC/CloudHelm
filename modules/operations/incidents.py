@@ -9,14 +9,16 @@ from uuid import uuid4
 
 from sqlalchemy import func, select
 
-from modules.delivery.deployment_tables import deployment_plans, environment_bindings
+from modules.delivery.deployment_tables import environment_bindings
+from modules.delivery.environment_state import confirmed_plan_record, resolve_environment_runtime
 from modules.delivery.target_facts import latest_observation
-from modules.operations.drift import effective_plan_id, latest_drift
+from modules.maintenance.conflicts import restart_unconfirmed
+from modules.maintenance.tables import environment_restarts
+from modules.operations.drift import latest_drift
 from modules.operations.incident_store import persist_incident
-from modules.operations.restart_tables import incident_restarts, restart_unconfirmed
 from modules.operations.sampling import probe_entries
 from modules.operations.tables import incidents, probe_samples
-from packages.contracts.deployments.records import EnvironmentBinding
+from packages.contracts.deployments.records import EnvironmentBinding, EnvironmentRuntimeState
 from packages.contracts.operations.incidents import Incident
 from packages.contracts.operations.probes import ProbeEntry
 
@@ -52,16 +54,11 @@ def _normalize_services(names) -> tuple[str, ...]:
     return tuple(seen)
 
 
-def _service_roles(connection, binding_id: str, environment_revision: int) -> tuple[frozenset[str], frozenset[str]]:
-    plan_id = connection.scalar(select(effective_plan_id(binding_id, environment_revision)))
-    if not plan_id:
+def _service_roles(connection, binding_row) -> tuple[frozenset[str], frozenset[str]]:
+    plan_obj = confirmed_plan_record(connection, binding_row)
+    if plan_obj is None:
         return frozenset(), frozenset()
-    plan_json = connection.scalar(
-        select(deployment_plans.c.value_json).where(deployment_plans.c.plan_id == plan_id)
-    )
-    if not isinstance(plan_json, dict):
-        return frozenset(), frozenset()
-    health = (plan_json.get("step_inputs") or {}).get("health_verify") or {}
+    health = plan_obj.value.step_inputs.get("health_verify") or {}
     required = frozenset(str(item) for item in (health.get("required_services") or ()))
     init_services = frozenset(str(item) for item in (health.get("init_services") or ()))
     return required, init_services
@@ -86,21 +83,29 @@ def _unhealthy_services(
     return _normalize_services(sorted(abnormal))
 
 
+def _confirmed_services_snapshot(runtime: EnvironmentRuntimeState, required_services: frozenset[str], init_services: frozenset[str]) -> tuple[str, ...]:
+    live_names = sorted(
+        name
+        for name, svc in runtime.services.items()
+        if svc.status != "unverified" and svc.state != "missing"
+    )
+    if live_names:
+        return _normalize_services(live_names)
+    return _normalize_services(sorted(required_services | init_services))
+
+
 def _context(connection, binding_id: str, *, lock: bool = False):
     query = select(environment_bindings).where(environment_bindings.c.binding_id == binding_id)
     row = connection.execute(query.with_for_update() if lock else query).mappings().one()
     binding = EnvironmentBinding.model_validate(row["value_json"])
     now = connection.scalar(select(func.clock_timestamp()))
-    deployed = bool(row["release_id"] or row["config_revision_id"])
+    runtime = resolve_environment_runtime(connection, binding.project_id, row, now)
+    deployed = bool(row["confirmed_plan_id"] or any(svc.state != "missing" for svc in runtime.services.values()))
     entries = tuple(item for item in probe_entries(connection, binding, now) if item.policy) if deployed else ()
     drift = latest_drift(connection, binding_id)
     observation = latest_observation(connection, binding, current_only=True)
-    required_services, init_services = (
-        _service_roles(connection, binding_id, row["environment_revision"])
-        if deployed
-        else (frozenset(), frozenset())
-    )
-    return row, binding, now, entries, drift, observation, required_services, init_services
+    required_services, init_services = _service_roles(connection, row) if deployed else (frozenset(), frozenset())
+    return row, binding, now, runtime, deployed, entries, drift, observation, required_services, init_services
 
 
 def _streak(connection, entry: ProbeEntry):
@@ -167,6 +172,8 @@ def _failure(
     now,
     policy,
     *,
+    runtime: EnvironmentRuntimeState,
+    confirmed_services: tuple[str, ...],
     source: str,
     reason: str,
     group_key: str,
@@ -212,6 +219,10 @@ def _failure(
         status="investigating",
         opened_at=now,
         updated_at=now,
+        confirmed_plan_id=runtime.effective_plan_id or runtime.confirmed_plan_id,
+        confirmed_operation_id=runtime.effective_operation_id or runtime.confirmed_operation_id,
+        confirmed_release_id=runtime.effective_release_id or runtime.confirmed_release_id,
+        confirmed_services=confirmed_services,
     )
     persist_incident(connection, incident, "opened", client=client)
 
@@ -231,8 +242,8 @@ def _recovery(
     if restart_unconfirmed(connection, binding.binding_id):
         blocked.append("服务重启结果尚未核实")
     restarted = connection.scalar(
-        select(func.max(incident_restarts.c.finished_at)).where(
-            incident_restarts.c.binding_id == binding.binding_id
+        select(func.max(environment_restarts.c.finished_at)).where(
+            environment_restarts.c.binding_id == binding.binding_id
         )
     )
     if restarted and (not since or restarted > since):
@@ -288,7 +299,7 @@ def _recovery(
 
 
 def recovery_progress(connection, binding_id: str) -> tuple[str, ...]:
-    _, binding, now, entries, drift, observation, required_services, init_services = _context(connection, binding_id)
+    _, binding, now, _, _, entries, drift, observation, required_services, init_services = _context(connection, binding_id)
     since = connection.scalar(
         select(func.max(incidents.c.opened_at)).where(
             incidents.c.binding_id == binding_id,
@@ -321,10 +332,10 @@ def _probe_failure_impact(entry: ProbeEntry) -> str:
 
 
 def evaluate(connection, binding_id: str, *, client=None):
-    row, binding, now, entries, drift, observation, required_services, init_services = _context(
+    row, binding, now, runtime, deployed, entries, drift, observation, required_services, init_services = _context(
         connection, binding_id, lock=True
     )
-    deployed = bool(row["release_id"] or row["config_revision_id"])
+    confirmed_services = _confirmed_services_snapshot(runtime, required_services, init_services)
 
     # 1. 计划外漂移故障（无探针环境同样开单，policy_id=None, command_id=None）。
     if drift and drift.kind == "unexpected":
@@ -334,6 +345,8 @@ def evaluate(connection, binding_id: str, *, client=None):
             binding,
             now,
             None,
+            runtime=runtime,
+            confirmed_services=confirmed_services,
             source="drift",
             reason="unexpected",
             group_key="drift:unexpected",
@@ -359,6 +372,8 @@ def evaluate(connection, binding_id: str, *, client=None):
                 binding,
                 now,
                 None,
+                runtime=runtime,
+                confirmed_services=confirmed_services,
                 source="container",
                 reason="service_not_running",
                 group_key="container:service_not_running",
@@ -379,6 +394,8 @@ def evaluate(connection, binding_id: str, *, client=None):
             binding,
             now,
             entry.policy,
+            runtime=runtime,
+            confirmed_services=confirmed_services,
             source=entry.source,
             reason=result.reason,
             group_key=group_key,

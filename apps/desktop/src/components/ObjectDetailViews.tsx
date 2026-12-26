@@ -4,8 +4,9 @@ import type { AppNavigation } from "../lib/navigation";
 import { buildOperationJump } from "../lib/navigation";
 import type {
   ComposeNetworkSpec, DeliverySummaryItem, EnvironmentConfigFileRef, EnvironmentView,
-  Json, ServiceConfigRequirement,
+  Json, ObservationStatus, ServiceConfigRequirement,
 } from "../types";
+import { EnvironmentRuntimeSection } from "./EnvironmentRuntimeSection";
 import { IconChevronDown } from "./Icons";
 import { Callout, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 
@@ -380,8 +381,12 @@ export function ConfigurationDetailView({ detail }: { detail: Json }) {
   );
 }
 
-const observationLabels = {
-  current: "有最新数据", stale: "已过期", unknown: "待核对", missing: "暂无数据",
+const observationLabels: Record<ObservationStatus, string> = {
+  current: "有最新数据",
+  stale: "已过期",
+  unknown: "待核对",
+  missing: "暂无数据",
+  executor_takeover_pending: "等待新执行器采集",
 };
 
 function ReportedServices({ obs }: { obs: EnvironmentView["observation"] }) {
@@ -433,9 +438,15 @@ export function EnvironmentDetailView({ detail, object, nav, children }: {
           { label: "节点上报（近 60 秒）", value: detail.reported_recently ? "有上报" : obs ? "已过期" : "暂无数据" },
           { label: "数据库修订", value: obs?.state.database_revision ?? "暂无数据" },
         ]} />
-        {obs && status !== "current" &&
-          <Callout tone="warn">上报数据{status === "stale" ? "已过期" : "尚未核对"}，请等待节点重新上报后刷新。</Callout>}
+        {obs && status !== "current" && (
+          <Callout tone="warn">
+            {status === "executor_takeover_pending"
+              ? "新执行器已接管但尚未完成首次现场采集，请等待节点重新上报后刷新。"
+              : `上报数据${status === "stale" ? "已过期" : "尚未核对"}，请等待节点重新上报后刷新。`}
+          </Callout>
+        )}
       </section>
+      <EnvironmentRuntimeSection detail={detail} nav={nav} />
       <section className="ch-section">
         <h3 className="ch-section-title">探测覆盖</h3>
         <KeyValueGrid items={[
@@ -445,7 +456,7 @@ export function EnvironmentDetailView({ detail, object, nav, children }: {
         ]} />
         {children}
       </section>
-      <ReportedServices obs={obs} />
+      {!detail.runtime && <ReportedServices obs={obs} />}
       <section className="ch-section">
         <h3 className="ch-section-title">环境登记信息</h3>
         <KeyValueGrid items={[

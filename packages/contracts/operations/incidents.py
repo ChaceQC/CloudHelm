@@ -48,6 +48,10 @@ class Incident(Contract):
     resolved_at: UtcTimestamp | None = None
     closed_at: UtcTimestamp | None = None
     drift_id: Identifier | None = None
+    confirmed_plan_id: Identifier | None = None
+    confirmed_operation_id: Identifier | None = None
+    confirmed_release_id: Identifier | None = None
+    confirmed_services: tuple[ServiceKey, ...] = Field(default=(), max_length=16)
 
 
 class CreateNotificationChannelRequest(Contract):
@@ -234,6 +238,10 @@ class IncidentDetail(Contract):
     notifications: tuple[NotificationView, ...]
     deployment_id: Identifier | None
     active_operation_id: Identifier | None
+    confirmed_plan_id: Identifier | None = None
+    confirmed_operation_id: Identifier | None = None
+    confirmed_release_id: Identifier | None = None
+    confirmed_services: tuple[ServiceKey, ...] = Field(default=(), max_length=16)
 
 
 class IncidentAction(Contract):

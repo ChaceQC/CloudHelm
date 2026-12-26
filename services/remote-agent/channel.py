@@ -15,17 +15,30 @@ from pydantic import SecretStr, ValidationError
 
 from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.deployments.cancellation import RemoteStopQuery
-from packages.contracts.maintenance.backups import RemoteBackupResult, RemoteRestoreResult
+from packages.contracts.maintenance.backups import (
+    BackupPermit,
+    BackupPermitRequest,
+    RemoteBackupResult,
+    RemoteRestoreResult,
+    RestorePermit,
+    RestorePermitRequest,
+)
 from packages.contracts.maintenance.emergency import EmergencyDecision, EmergencyDecisionQuery
 from packages.contracts.maintenance.restart import RestartPermit
 from packages.contracts.nodes.remote_channel import (
     RemoteBindings,
     RemoteBundleInputs,
     RemoteBundleInputsRequest,
+    RemoteEvidenceReportAck,
+    RemoteEvidenceReportRequest,
     RemoteObservationRequest,
+    RemoteOperationStatus,
+    RemoteOperationStatusRequest,
     RemotePermit,
     RemotePoll,
     RemotePollResult,
+    RemoteProbeReportAck,
+    RemoteProbeReportRequest,
     RemoteTimeSample,
 )
 from .ledger import RemoteError
@@ -86,8 +99,19 @@ _HUB_ERROR_ACTIONS = {
             "project_integration_not_accepted",
             "remote_observation_stale", "target_observation_stale", "target_observation_missing", "target_state_unknown",
             "replan_required", "target_executor_reconciliation_pending", "deployment_entry_port_conflict",
+            "release_invalid", "release_revoked", "release_validation_revoked", "release_validation_not_succeeded",
+            "release_validation_missing", "source_acceptance_revoked", "source_acceptance_not_passed",
+            "human_test_revoked", "human_test_not_passed", "release_verification_incomplete",
+            "deployment_registry_credential_invalid", "registry_artifact_unverified", "artifact_route_replan_required",
+            "resource_pool_not_registered", "resource_environment_or_unknown_occupancy_unverified",
+            "remote_target_capacity_scope_exceeded", "remote_secret_file_permissions_invalid",
+            "remote_secret_mount_ownership_unverified", "remote_bundle_scope_invalid",
+            "database_prepare_failed", "database_credentials_unverified", "database_migration_version_mismatch",
+            "maintenance_conflict",
             "backup_not_found", "backup_state_conflict", "backup_digest_mismatch",
+            "backup_plan_expired_or_changed", "backup_state_changed", "backup_environment_busy",
             "restore_not_found", "restore_state_conflict",
+            "restore_plan_expired_or_changed", "restore_state_changed", "restore_environment_busy",
             "remote_backup_not_found", "remote_restore_not_found",
             "restart_not_found", "restart_environment_busy", "restart_state_changed", "restart_plan_expired_or_changed",
         ),
@@ -256,6 +280,10 @@ class Channel:
         return {"url": self._url, "token_file": self._token_file,
             "verify": self._verify if isinstance(self._verify, bool) else str(self._verify)}
 
+    def clone(self) -> "Channel":
+        """为后台异步探针和采证线程创建独立的通道与 httpx 客户端，避免跨线程竞争。"""
+        return Channel(self._url, self._token_file, verify=self._verify)
+
     def _headers(self):
         return {"Authorization": "Bearer " + self._token.get_secret_value(), "Accept-Encoding": "identity"}
 
@@ -297,61 +325,72 @@ class Channel:
     def poll(self, executor, generation):
         result = self.post("poll", RemotePoll(executor_instance=executor, generation=generation),
             RemotePollResult, retry_on_ambiguous_io=True)
-        if result.restart is not None:
+        if result.kind == "idle":
+            if result.status == "idle" and result.code == "no_pending_plan":
+                return result
+            raise RemoteChannelError("remote_response_invalid")
+        if result.kind == "waiting_authorization":
+            if result.status == "waiting_authorization" and _HUB_ERROR_ACTIONS.get(result.code) == "reconcile_original":
+                return result
+            raise RemoteChannelError("remote_response_invalid")
+        if result.kind == "deployment":
             if (
                 result.status == "ready"
-                and result.code == "restart_service"
-                and result.deployment is None
-                and result.backup is None
-                and result.restore is None
+                and result.deployment is not None
+                and result.code in {"original_operation", "reconcile_original", "stop_requested"}
             ):
                 return result
             raise RemoteChannelError("remote_response_invalid")
-        if result.backup is not None:
-            if (
-                result.status == "ready"
-                and result.code == "backup_environment"
-                and result.deployment is None
-                and result.restart is None
-                and result.restore is None
-            ):
+        if result.kind == "restart":
+            if result.status == "ready" and result.restart is not None and result.code == "restart_service":
                 return result
             raise RemoteChannelError("remote_response_invalid")
-        if result.restore is not None:
-            if (
-                result.status == "ready"
-                and result.code == "restore_environment"
-                and result.deployment is None
-                and result.restart is None
-                and result.backup is None
-            ):
+        if result.kind == "backup":
+            if result.status == "ready" and result.backup is not None and result.code == "backup_environment":
                 return result
             raise RemoteChannelError("remote_response_invalid")
-        if result.deployment is not None:
-            if result.status == "ready" and result.code in {"original_operation", "reconcile_original", "stop_requested"}:
+        if result.kind == "restore":
+            if result.status == "ready" and result.restore is not None and result.code == "restore_environment":
                 return result
             raise RemoteChannelError("remote_response_invalid")
-        if result.status == "idle" and result.code == "no_pending_plan":
-            return result
-        if result.status == "waiting_authorization" and _HUB_ERROR_ACTIONS.get(result.code) == "reconcile_original":
-            return result
         raise RemoteChannelError("remote_response_invalid")
 
     def bindings(self, executor, generation):
         return self.post("bindings", RemotePoll(executor_instance=executor, generation=generation),
             RemoteBindings, retry_on_ambiguous_io=True)
 
+    def operation_status(
+        self,
+        operation_id: str,
+        request: RemoteOperationStatusRequest,
+    ) -> RemoteOperationStatus:
+        return self.post(
+            f"operations/{operation_id}/status",
+            request,
+            RemoteOperationStatus,
+            retry_on_ambiguous_io=True,
+        )
+
     def permit(self, request):
         # 签发部署许可会预留容量、受单步 64 次上限限制且返回短时效许可，读超时不盲目重放。
         return self.post("permits", request, RemotePermit, retry_on_ambiguous_io=False)
 
-    def bundle_inputs(self, operation_id, permit_id, executor_instance, generation):
+    def bundle_inputs(
+        self,
+        operation_id,
+        permit_id,
+        executor_instance,
+        generation,
+        *,
+        services: tuple[str, ...] | None = None,
+    ):
         return self.post(
             f"operations/{operation_id}/bundle-inputs",
             RemoteBundleInputsRequest(
                 permit_id=permit_id,
                 executor_instance=executor_instance,
                 generation=generation,
+                services=tuple(services) if services is not None else None,
             ),
             RemoteBundleInputs,
             response_limit=_BUNDLE_JSON_LIMIT,
@@ -367,6 +406,14 @@ class Channel:
             expected_receipt={"digest": delivery_digest(result), "status": result.status},
             retry_on_ambiguous_io=True)
 
+    def backup_permit(self, request: BackupPermitRequest) -> BackupPermit:
+        # 备份在线许可签发会推进状态并绑定短时效窗口，读超时禁止盲目重放。
+        return self.post("backups/permits", request, BackupPermit, retry_on_ambiguous_io=False)
+
+    def restore_permit(self, request: RestorePermitRequest) -> RestorePermit:
+        # 恢复在线许可签发会推进状态并绑定短时效窗口，读超时禁止盲目重放。
+        return self.post("restores/permits", request, RestorePermit, retry_on_ambiguous_io=False)
+
     def report_backup(self, result: RemoteBackupResult):
         return self.post("backups/results", result,
             expected_receipt={"digest": delivery_digest(result), "status": result.status},
@@ -376,6 +423,12 @@ class Channel:
         return self.post("restores/results", result,
             expected_receipt={"digest": delivery_digest(result), "status": result.status},
             retry_on_ambiguous_io=True)
+
+    def report_probes(self, request: RemoteProbeReportRequest) -> RemoteProbeReportAck:
+        return self.post("probes/reports", request, RemoteProbeReportAck, retry_on_ambiguous_io=True)
+
+    def report_evidence(self, request: RemoteEvidenceReportRequest) -> RemoteEvidenceReportAck:
+        return self.post("evidence", request, RemoteEvidenceReportAck, retry_on_ambiguous_io=True)
 
     def report(self, result):
         return self.post("results", result,
@@ -390,10 +443,11 @@ class Channel:
     def stop_request(self, operation_id, plan_digest):
         query = RemoteStopQuery(operation_id=operation_id, plan_digest=plan_digest)
         result = self.post("stop-requests", query, RemotePollResult, retry_on_ambiguous_io=True)
-        if result.status == "idle" and result.code == "no_pending_plan" and result.deployment is None:
+        if result.kind == "idle" and result.code == "no_pending_plan":
             return None
-        if (result.status != "ready" or result.code != "stop_requested" or result.deployment is None
-                or result.deployment.operation_id != operation_id or result.deployment.plan_digest != plan_digest):
+        if (result.kind != "deployment" or result.status != "ready" or result.code != "stop_requested"
+                or result.deployment is None or result.deployment.operation_id != operation_id
+                or result.deployment.plan_digest != plan_digest):
             raise RemoteChannelError("remote_response_invalid")
         return result
 

@@ -18,7 +18,7 @@ Micros = Annotated[int, Field(strict=True, ge=0, le=9007199254740991)]
 Flag = Annotated[bool, Field(strict=True)]
 TimeDomain = Literal["hub-monotonic-us-v2"]
 StepKind = Literal[
-    "artifact_prepare", "runtime_input_check", "database_migrate",
+    "artifact_prepare", "runtime_input_check", "database_prepare", "database_migrate",
     "service_update", "health_verify", "approved_compensation",
 ]
 StopMode = Literal[
@@ -37,6 +37,7 @@ MAX_ROUND_TRIP_US = 2_000_000
 STEP_LIMITS = MappingProxyType({
     "artifact_prepare": (600, "cancel_transfer_then_reconcile"),
     "runtime_input_check": (60, "stop_read_only"),
+    "database_prepare": (180, "database_transaction_boundary"),
     "database_migrate": (600, "database_transaction_boundary"),
     "service_update": (300, "reconcile_service_transition"),
     "health_verify": (300, "stop_read_only"),

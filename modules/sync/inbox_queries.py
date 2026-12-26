@@ -308,7 +308,7 @@ def _collect_delivery_sections(
         from_rev = mig.get("expected_database_revision")
         target_rev = mig.get("target_database_revision")
         has_migration = bool(target_rev is not None and target_rev != from_rev)
-        action_label = "首次部署" if not binding_row["release_id"] else "版本升级"
+        action_label = "首次部署" if not binding_row["confirmed_release_id"] else "版本升级"
         mig_label = "，包含数据库迁移" if has_migration else "，无数据库迁移"
         if manifest.task_id is not None:
             task_title, task_goal_summary, change_highlights, changed_paths = _task_change_context(
@@ -340,7 +340,7 @@ def _collect_delivery_sections(
             environment_id=plan.binding.environment_id,
             target_id=plan.binding.target_id,
             release_id=plan.release_id,
-            current_release_id=binding_row["release_id"],
+            current_release_id=binding_row["confirmed_release_id"],
             delivery_id=manifest.delivery_id,
             source_revision_id=manifest.source_revision_id,
             task_id=manifest.task_id,
@@ -519,7 +519,7 @@ def _collect_incident_actions(connection, project_id: str, actions: set[str]) ->
     bindings_by_id = {row["binding_id"]: row for row in env_rows}
     release_cache: dict[str, ReleaseManifest] = {}
 
-    can_restart_perm = {"incident.respond", "incident.approve"} <= actions
+    can_restart_perm = {"incident.respond", "maintenance.approve"} <= actions
     can_repair_perm = {
         "incident.respond", "incident.request", "task.command", "project.manage", "fact.archive",
     } <= actions
@@ -530,8 +530,9 @@ def _collect_incident_actions(connection, project_id: str, actions: set[str]) ->
         report = DiagnosisReport.model_validate(row["report_json"]) if row["report_json"] else None
         binding_row = bindings_by_id.get(item.binding_id)
         release_id = (
-            report.release_id if (report is not None and report.release_id is not None)
-            else (binding_row["release_id"] if binding_row is not None else None)
+            item.confirmed_release_id
+            or (report.release_id if (report is not None and report.release_id is not None) else None)
+            or (binding_row["confirmed_release_id"] if binding_row is not None else None)
         )
         services, affected_services = _incident_services(
             connection, project_id, binding_row, release_id, item, release_cache,

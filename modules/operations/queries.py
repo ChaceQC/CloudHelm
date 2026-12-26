@@ -6,8 +6,8 @@ from sqlalchemy import func, or_, select
 
 from database.uow import UnitOfWork
 from modules.delivery.deployment_application import delivery_context
-from modules.delivery.deployment_store import lock_binding
-from modules.delivery.deployment_tables import deployment_plans, environment_revisions
+from modules.delivery.deployment_store import lock_binding, read_object
+from modules.delivery.environment_state import resolve_environment_runtime
 from modules.identity.grants import user_display_names
 from modules.identity.tables import role_bindings
 from modules.operations.application import read_incident
@@ -168,22 +168,30 @@ def incident_detail(engine, actor, project_id, incident_id):
             item.model_copy(update={"owner_display_name": names.get(item.owner_id)})
             if item.owner_id else item
         )
-        revisions = environment_revisions.c
-        health = deployment_plans.c.value_json["step_inputs"]["health_verify"]
-        deployment = db.execute(
-            select(revisions.operation_id, health.label("health"))
-            .select_from(environment_revisions.join(deployment_plans))
-            .where(revisions.binding_id == item.binding_id, revisions.created_at <= item.opened_at)
-            .order_by(revisions.environment_revision.desc())
-            .limit(1)
-        ).one_or_none()
+        now = db.scalar(select(func.clock_timestamp()))
+        runtime = resolve_environment_runtime(db, project_id, row, now)
+
+        confirmed_plan_id = item.confirmed_plan_id or runtime.confirmed_plan_id
+        confirmed_operation_id = item.confirmed_operation_id or runtime.confirmed_operation_id
+        confirmed_release_id = item.confirmed_release_id or runtime.effective_release_id or runtime.confirmed_release_id
 
         service_list: list[str] = []
-        if deployment and isinstance(deployment.health, dict):
-            for key in ("required_services", "init_services"):
-                for svc in deployment.health.get(key) or ():
-                    if svc not in service_list:
-                        service_list.append(svc)
+        if confirmed_plan_id:
+            try:
+                plan = read_object(db, project_id, "plan", confirmed_plan_id).value
+                health = plan.step_inputs.get("health_verify") or {}
+                for key in ("required_services", "init_services"):
+                    for svc in health.get(key) or ():
+                        if svc not in service_list:
+                            service_list.append(svc)
+            except Exception:
+                pass
+        for svc in item.confirmed_services:
+            if svc not in service_list:
+                service_list.append(svc)
+        for svc in sorted(runtime.services):
+            if svc not in service_list:
+                service_list.append(svc)
         for svc in item.affected_services:
             if svc not in service_list:
                 service_list.append(svc)
@@ -193,8 +201,8 @@ def incident_detail(engine, actor, project_id, incident_id):
             policy=settings,
             samples=samples,
             drift=drift,
-            services=tuple(service_list),
-            probes=probe_entries(db, binding, db.scalar(select(func.clock_timestamp()))),
+            services=tuple(service_list)[:16],
+            probes=probe_entries(db, binding, now),
             recovery=recovery_progress(db, item.binding_id) if item.status != "closed" else (),
             notifications=tuple(
                 NotificationView(
@@ -213,6 +221,10 @@ def incident_detail(engine, actor, project_id, incident_id):
                 )
                 for n in notices
             ),
-            deployment_id=deployment.operation_id if deployment else None,
+            deployment_id=confirmed_operation_id,
             active_operation_id=row["active_operation_id"],
+            confirmed_plan_id=confirmed_plan_id,
+            confirmed_operation_id=confirmed_operation_id,
+            confirmed_release_id=confirmed_release_id,
+            confirmed_services=item.confirmed_services,
         )

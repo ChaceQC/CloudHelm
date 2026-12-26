@@ -9,6 +9,7 @@ from packages.contracts.deployments.permits import (
     ONLINE_TIME_DOMAIN,
     PermitBinding,
     PermitGate,
+    PlanStep,
     StepPermit,
     TimeMapping,
     accept_grant,
@@ -73,9 +74,24 @@ def run_checks() -> dict[str, bool]:
     _reject(lambda: _changed(grant, time_domain="hub-monotonic-us-v1"), "literal_error")
     _reject(lambda: _changed(mapping, time_domain="hub-monotonic-us-v1"), "literal_error")
     _reject(lambda: _changed(mapping, support_evidence_digest=DIGEST), "extra_forbidden")
+
+    prepare_step = PlanStep(
+        step_id="database_prepare",
+        kind="database_prepare",
+        input_ref="database_prepare",
+        input_digest=DIGEST,
+        preconditions_digest=DIGEST,
+        postconditions_digest=DIGEST,
+        max_runtime_seconds=180,
+        stop_mode="database_transaction_boundary",
+        result_query_ref="database_prepare",
+    )
+    assert prepare_step.kind == "database_prepare"
+    _reject(lambda: _changed(prepare_step, max_runtime_seconds=181), "UNSUPPORTED_STEP_BOUNDARY")
     return {
         "conservative_clock_bounds_and_first_acceptance_window": True,
         "stale_time_epoch_closes_start": True,
         "expiry_equality_closes_start": True,
         "legacy_domain_and_proof_rejected": True,
+        "database_prepare_step_boundary": True,
     }

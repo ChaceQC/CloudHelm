@@ -158,6 +158,9 @@ export function DeliveryConfigFields({
   current,
   refresh,
   onInputsCreated,
+  hideTargetSelectors = false,
+  hideResources = false,
+  initialOnlyMissing = false,
 }: {
   hub: Hub;
   projectId: string;
@@ -196,8 +199,11 @@ export function DeliveryConfigFields({
   current: boolean;
   refresh: () => void;
   onInputsCreated: () => void;
+  hideTargetSelectors?: boolean;
+  hideResources?: boolean;
+  initialOnlyMissing?: boolean;
 }) {
-  const [onlyMissing, setOnlyMissing] = useState(false);
+  const [onlyMissing, setOnlyMissing] = useState(initialOnlyMissing);
   const [quickSecretSlot, setQuickSecretSlot] = useState<string | null>(null);
   const [quickSecretText, setQuickSecretText] = useState("");
   const [quickSecretMultiline, setQuickSecretMultiline] = useState(false);
@@ -278,35 +284,37 @@ export function DeliveryConfigFields({
 
   return (
     <>
-      <div className="ch-form-row">
-        <label className="ch-field">
-          <span className="ch-field-label">目标环境</span>
-          <select className="ch-select" value={bindingId} onChange={e => setBindingId(e.target.value)} required>
-            {environments.length === 0 && <option value="">请先绑定目标环境</option>}
-            {environments.map(env => {
-              const detail = envDetailMap.get(env.object_id);
-              const envName = detail?.value.environment_id ?? env.environment_id ?? shortenId(env.object_id, 14, 4);
-              const targetName = detail?.value.target_id ?? env.target_id ?? "未绑定节点";
-              return (
-                <option key={env.object_id} value={env.object_id}>
-                  {envName} · {targetName}
+      {!hideTargetSelectors && (
+        <div className="ch-form-row">
+          <label className="ch-field">
+            <span className="ch-field-label">目标环境</span>
+            <select className="ch-select" value={bindingId} onChange={e => setBindingId(e.target.value)} required>
+              {environments.length === 0 && <option value="">请先绑定目标环境</option>}
+              {environments.map(env => {
+                const detail = envDetailMap.get(env.object_id);
+                const envName = detail?.value.environment_id ?? env.environment_id ?? shortenId(env.object_id, 14, 4);
+                const targetName = detail?.value.target_id ?? env.target_id ?? "未绑定节点";
+                return (
+                  <option key={env.object_id} value={env.object_id}>
+                    {envName} · {targetName}
+                  </option>
+                );
+              })}
+            </select>
+          </label>
+          <label className="ch-field">
+            <span className="ch-field-label">依据版本 (Release)</span>
+            <select className="ch-select" value={releaseId} onChange={e => setReleaseId(e.target.value)} required>
+              <option value="">{releases.length ? "请选择要发布的版本" : "请先创建 Release"}</option>
+              {releases.map(rel => (
+                <option key={rel.object_id} value={rel.object_id}>
+                  {formatReleaseOption(rel, releaseMap.get(rel.object_id), taskTitleMap, nowMs)}
                 </option>
-              );
-            })}
-          </select>
-        </label>
-        <label className="ch-field">
-          <span className="ch-field-label">依据版本 (Release)</span>
-          <select className="ch-select" value={releaseId} onChange={e => setReleaseId(e.target.value)} required>
-            <option value="">{releases.length ? "请选择要发布的版本" : "请先创建 Release"}</option>
-            {releases.map(rel => (
-              <option key={rel.object_id} value={rel.object_id}>
-                {formatReleaseOption(rel, releaseMap.get(rel.object_id), taskTitleMap, nowMs)}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
 
       {selectedTarget && selectedTarget.heartbeat_status !== "online" && (
         <Callout
@@ -356,11 +364,13 @@ export function DeliveryConfigFields({
         </div>
       )}
 
-      <DeploymentResourceFields
-        value={resources}
-        onChange={setResources}
-        availableCapacity={preview?.available_capacity ?? envDetail?.available_capacity ?? null}
-      />
+      {!hideResources && (
+        <DeploymentResourceFields
+          value={resources}
+          onChange={setResources}
+          availableCapacity={preview?.available_capacity ?? envDetail?.available_capacity ?? null}
+        />
+      )}
       <div className="ch-section-head">
         <span className="ch-field-hint">
           {current ? "同一节点上的多个环境共享可用资源。" : "节点离线时也可以先保存配置修订，部署前再核对节点状态。"}

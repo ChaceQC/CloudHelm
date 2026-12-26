@@ -66,22 +66,23 @@
 
 ## 按服务重启、版本回滚与修复交付
 
-处置权限按职责拆分：申请人需要 `incident.request`（申请重启、创建修复任务、申请应急预算），审批人需要 `incident.approve`（批准重启、批准优先排队、审批应急预算），批准版本上线或回滚部署需要 `deployment.approve`。
+处置权限按职责拆分：环境服务重启、在线备份与数据恢复使用独立权限 `maintenance.request`（申请）与 `maintenance.approve`（审批）；事故关联的修复任务、优先排队与应急预算使用 `incident.request` 与 `incident.approve`；批准版本上线或回滚部署需要 `deployment.approve`。
 
 ### 按原镜像重启指定服务
 
-支持对环境内任意 1～16 个已部署服务按原镜像重启，兼容有数据库和无数据库项目（契约见 [restart.py](../../packages/contracts/maintenance/restart.py)）。
+支持在任意时刻（无需存在活跃故障）对环境内 1～16 个已部署常驻服务按原镜像重启，自动排除初始化服务，兼容有数据库和无数据库项目（契约见 [restart.py](../../packages/contracts/maintenance/restart.py)，接口挂载在 `/api/projects/{project_id}/environments/{binding_id}/restarts*`）。
 
-1. 故障处于 `investigating` 且环境无未核清的部署或重启操作时，提交 `POST .../incidents/{incident_id}/restarts`（传 `incident_revision` 和 `services`），生成 10 分钟有效的重启计划。
-2. 审批人核对目标机、环境修订、服务状态与镜像摘要后，调用 `POST .../restarts/{operation_id}/approve` 提交 `plan_digest` 签发许可；同时具备响应与审批权限时，也可在界面一键调用 `POST .../restarts/quick-approve`。
-3. 请求响应丢失时，沿用原 `operation_id` 刷新查询状态（`approved` / `issued` / `unknown`），不要重复发起重启。节点会校验容器身份、镜像未变及重启前后启动时间变化后回报 `succeeded`。
+1. 环境无未核清的部署或维护操作时，提交 `POST /api/projects/{project_id}/environments/{binding_id}/restarts`（传 `services` 及可选 `incident_id`），生成 10 分钟有效的重启计划。
+2. 环境预授权包含 `restart` 且范围匹配时可自动审批；否则由具备 `maintenance.approve` 权限的审批人核对目标机、环境修订、逐服务实际版本来源与镜像摘要后，调用 `POST .../restarts/{operation_id}/approve` 提交 `plan_digest` 签发许可，或通过 `POST .../restarts/quick-approve` 一步申请并批准。
+3. 请求响应丢失时，沿用原 `operation_id` 刷新查询状态（`approved` / `issued` / `unknown`），不要重复发起重启。节点校验容器身份、镜像未变及重启前后启动时间变化后回报 `succeeded`；关联故障时，重启成功不会自动关闭故障。
 
 ### 常规版本回滚
 
-无需紧急修复代码时，可在环境详情的「备份与回滚」或调用 `POST /api/projects/{project_id}/environments/{binding_id}/rollbacks`（需 `project.manage`）回滚至历史成功部署（`target_deployment_id`）或指定 Release（`target_release_id`）。
+无需紧急修复代码时，可在环境详情的「备份与回滚」或调用交付路由 `POST /api/projects/{project_id}/environments/{binding_id}/rollbacks`（需 `project.manage`）回滚至历史成功部署（`target_deployment_id`）或指定 Release（`target_release_id`）。
 
-- Hub 自动核对线上当前数据库迁移版本与目标版本是否一致。若目标版本迁移较旧或未声明一致迁移链，首次请求返回 `outcome="migration_risk_confirmation_required"`（HTTP 200）并说明风险。
-- 建议先按[备份与恢复](backup.md)创建在线备份，再勾选确认（`acknowledge_migration_risk=true`）重新提交。Hub 将生成一份跳过前向 `database_migrate` 步骤、保留当前数据库版本的标准 `DeploymentPlan`，走常规部署审批和执行流程上线。
+- 应用回滚与正常部署、中断恢复共用同一套配置解析、计划生成和校验逻辑，缺参数或密钥时返回 `config_needed`。
+- 应用回滚不动业务数据库。Hub 核对线上当前数据库版本与目标 Release 的迁移链：缺少库版本或迁移链不兼容时直接返回 409；若目标版本迁移较旧但链前缀兼容，首次请求返回 `outcome="migration_risk_confirmation_required"`（HTTP 200）并说明风险。
+- 建议先按[备份与恢复](backup.md)创建在线备份，再勾选确认（`acknowledge_migration_risk=true`）重新提交。Hub 将通过标准 `create_plan` 生成跳过前向 `database_migrate` 步骤的只读 `DeploymentPlan`，走常规部署审批和执行流程上线。
 
 ### 从线上版本创建修复任务
 
@@ -110,11 +111,11 @@
 | `/environments/{binding_id}/services/{service}/logs` | `GET` 查询脱敏日志尾部或建立实时 SSE 日志流（`follow=true`） |
 | `/environments/{binding_id}/notification-channels` | `GET`/`POST` 管理通知渠道；`.../{channel_id}/test` 与 `/delete` 测试或删除渠道 |
 | `/environments/{binding_id}/notification-policy` | `GET`/`POST` 查看或保存环境通知策略 |
-| `/environments/{binding_id}/rollbacks` | `POST` 生成常规版本回滚部署计划（含数据库迁移风险检测） |
+| `/environments/{binding_id}/rollbacks` | `POST` 生成常规版本回滚部署计划（归属交付路由，含统一校验与数据库迁移兼容检查） |
+| `/environments/{binding_id}/restarts` | `GET`/`POST` 查或申请环境常驻服务重启（可按 `incident_id` 关联或筛选）；`.../{operation_id}/approve` 或 `/quick-approve` 审批 |
 | `/incidents`、`/incidents/{incident_id}` | `GET` 查询项目故障列表与单条详情 |
 | `/incidents/{incident_id}/actions` | `POST` 执行 `claim`、`acknowledge` 或 `close` |
 | `/incidents/{incident_id}/investigation` | `GET` 查预设诊断与调查状态；`POST` 启动独立只读调查（202） |
-| `/incidents/{incident_id}/restarts` | `GET`/`POST` 查或申请多服务重启；`.../{operation_id}/approve` 或 `/quick-approve` 审批 |
 | `/incidents/{incident_id}/repair-source`、`/repair`、`/repair-progress` | `GET` 核对线上版本与修复进度；`POST /repair` 或 `/repair/quick-start` 创建修复任务 |
 | `/incidents/{incident_id}/priority`、`/budgets` | 管理优先排队与应急预算（审批走 `/budgets/{budget_id}/decision`） |
 

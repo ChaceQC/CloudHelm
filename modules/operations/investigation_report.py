@@ -5,11 +5,11 @@ from datetime import timedelta
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
-from modules.delivery.deployment_store import lock_binding, read_object
+from modules.delivery.deployment_store import lock_binding
+from modules.delivery.environment_state import confirmed_plan_record, resolve_environment_runtime
 from modules.delivery.target_facts import latest_observation
-from modules.operations.drift import effective_plan_id
+from modules.maintenance.tables import environment_restarts
 from modules.operations.investigation_tables import incident_investigations
-from modules.operations.restart_tables import incident_restarts
 from modules.operations.sampling import probe_entries
 from packages.contracts.operations.investigation import DiagnosisReport
 
@@ -175,28 +175,27 @@ def diagnose(incident, release_id, observation, probes, *, init_services=(), rec
     )
 
 
-def _deployed_init_services(connection, project_id: str, binding_id: str, environment_revision: int) -> tuple[str, ...]:
-    plan_id = connection.scalar(select(effective_plan_id(binding_id, environment_revision)))
-    if not plan_id:
+def _deployed_init_services(connection, binding_row) -> tuple[str, ...]:
+    plan_obj = confirmed_plan_record(connection, binding_row)
+    if plan_obj is None:
         return ()
-    plan = read_object(connection, project_id, "plan", plan_id).value
-    return tuple(plan.step_inputs.get("health_verify", {}).get("init_services") or ())
+    return tuple((plan_obj.value.step_inputs.get("health_verify") or {}).get("init_services") or ())
 
 
 def record_diagnosis(connection, incident):
     row, binding = lock_binding(connection, incident.project_id, incident.binding_id)
+    runtime = resolve_environment_runtime(connection, incident.project_id, row, incident.updated_at)
     observation = latest_observation(connection, binding, current_only=True)
     probes = probe_entries(connection, binding, incident.updated_at)
-    init_services = _deployed_init_services(
-        connection, incident.project_id, incident.binding_id, row["environment_revision"],
-    )
+    init_services = _deployed_init_services(connection, row)
     since = incident.updated_at - timedelta(minutes=30)
-    restarts = tuple(connection.scalars(select(incident_restarts.c.value_json).where(
-        incident_restarts.c.binding_id == incident.binding_id,
-        incident_restarts.c.created_at >= since,
-    ).order_by(incident_restarts.c.created_at.desc()).limit(8)))
+    restarts = tuple(connection.scalars(select(environment_restarts.c.value_json).where(
+        environment_restarts.c.binding_id == incident.binding_id,
+        environment_restarts.c.created_at >= since,
+    ).order_by(environment_restarts.c.created_at.desc()).limit(8)))
+    release_id = incident.confirmed_release_id or runtime.effective_release_id or runtime.confirmed_release_id
     report = diagnose(
-        incident, row["release_id"], observation, probes,
+        incident, release_id, observation, probes,
         init_services=init_services, recent_restarts=restarts,
     ).model_dump(mode="json")
     connection.execute(insert(incident_investigations).values(

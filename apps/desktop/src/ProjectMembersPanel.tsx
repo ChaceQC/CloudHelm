@@ -17,7 +17,11 @@ const ROLE_DEFAULT_ACTIONS: Record<MemberRole, string[]> = {
   ],
   reviewer: ["resource.read", "review.submit"],
   tester: ["human_test.enter", "human_test.pass", "human_test.request_changes", "human_test.skip"],
-  deployment_approver: ["resource.read", "deployment.approve", "incident.respond", "incident.request", "incident.approve"],
+  deployment_approver: [
+    "resource.read", "deployment.approve",
+    "incident.respond", "incident.request", "incident.approve",
+    "maintenance.request", "maintenance.approve",
+  ],
 };
 
 const ROLE_PAGE_LIMIT = 50;

@@ -195,7 +195,8 @@ def delivery_objects(connection, project_id):
                              task_title=task_titles.get(release_task_id) if release_task_id else None)
             elif kind == "environment":
                 extra = dict(binding_id=row["binding_id"], revision=row["environment_revision"],
-                             release_id=row["release_id"], config_revision_id=row["config_revision_id"],
+                             release_id=row["confirmed_release_id"],
+                             config_revision_id=row["confirmed_config_revision_id"],
                              target_id=value["target_id"], operation_id=row["active_operation_id"],
                              environment_id=row["environment_id"], created_at=None, task_title=None)
             elif kind == "configuration":

@@ -627,65 +627,141 @@ x-cloudhelm:
                 )
                 assert r_no_permit.status_code == 403 and r_no_permit.json()["code"] == "remote_bundle_permit_invalid", r_no_permit.text
 
-                # 轮询拿到 RemotePlan 并按正常流程签发 artifact_prepare 步级许可
-                from packages.contracts.nodes.remote_channel import RemoteHello, RemotePermitRequest, RemotePoll
+                # 轮询拿到 RemotePlan 并按 ENV-03 步骤最小范围规约依次验证 bundle-inputs
+                from packages.contracts.nodes.remote_channel import (
+                    RemoteBundleInputs,
+                    RemoteHello,
+                    RemotePermitRequest,
+                    RemotePoll,
+                    RemoteStepResult,
+                )
                 polled = remote_app.poll(SecretStr(remote_token), RemotePoll(executor_instance=reg_a.executor_instance, generation=1))
-                assert polled.status == "ready" and polled.deployment is not None
+                assert polled.kind == "deployment" and polled.status == "ready" and polled.deployment is not None
                 deployment = polled.deployment
 
-                hello = RemoteHello(
-                    executor_instance=reg_a.executor_instance, generation=1,
-                    mapping_epoch="m-epoch-1", clock_continuity_id="clk-1", sample_nonce="a" * 32,
-                )
-                sample = remote_app.sample(SecretStr(remote_token), hello)
                 from packages.contracts.deployments.permits import (
                     ONLINE_RATE_MARGIN_PPM,
                     ONLINE_READ_ERROR_US,
                     ONLINE_SAMPLE_ERROR_US,
                     TimeMapping,
                 )
-                mapping = TimeMapping(
-                    mapping_id="map-1",
-                    executor_instance=reg_a.executor_instance,
-                    hub_incarnation=sample.hub_incarnation,
-                    time_epoch=sample.time_epoch,
-                    mapping_epoch=hello.mapping_epoch,
-                    clock_continuity_id=hello.clock_continuity_id,
-                    channel_binding_id=sample.channel_binding_id,
-                    sample_nonce=hello.sample_nonce,
-                    sent_mono_us=0,
-                    received_mono_us=10,
-                    hub_sample_us=sample.hub_sample_us,
-                    hub_sample_error_us=ONLINE_SAMPLE_ERROR_US,
-                    local_read_error_us=ONLINE_READ_ERROR_US,
-                    relative_rate_ppm=ONLINE_RATE_MARGIN_PPM,
-                )
-                permit = remote_app.permit(
-                    SecretStr(remote_token),
-                    RemotePermitRequest(
+
+                def _issue_step_permit(step_id: str, prev_results: list[RemoteStepResult]):
+                    hello = RemoteHello(
+                        executor_instance=reg_a.executor_instance, generation=1,
+                        mapping_epoch="m-epoch-1", clock_continuity_id="clk-1", sample_nonce=uuid4().hex,
+                    )
+                    sample = remote_app.sample(SecretStr(remote_token), hello)
+                    mapping = TimeMapping(
+                        mapping_id="map-" + uuid4().hex[:12],
+                        executor_instance=reg_a.executor_instance,
+                        hub_incarnation=sample.hub_incarnation,
+                        time_epoch=sample.time_epoch,
+                        mapping_epoch=hello.mapping_epoch,
+                        clock_continuity_id=hello.clock_continuity_id,
+                        channel_binding_id=sample.channel_binding_id,
+                        sample_nonce=hello.sample_nonce,
+                        sent_mono_us=0,
+                        received_mono_us=10,
+                        hub_sample_us=sample.hub_sample_us,
+                        hub_sample_error_us=ONLINE_SAMPLE_ERROR_US,
+                        local_read_error_us=ONLINE_READ_ERROR_US,
+                        relative_rate_ppm=ONLINE_RATE_MARGIN_PPM,
+                    )
+                    return remote_app.permit(
+                        SecretStr(remote_token),
+                        RemotePermitRequest(
+                            operation_id=operation_id,
+                            plan_digest=deployment.plan_digest,
+                            step_id=step_id,
+                            mapping=mapping,
+                            actual_state_digest=delivery_digest(deployment.plan.expected_state),
+                            predecessor_results_digest=delivery_digest(
+                                [item.model_dump(mode="json") for item in prev_results],
+                            ),
+                        ),
+                    )
+
+                def _report_step_ok(step_id: str, step_permit) -> RemoteStepResult:
+                    step_obj = next(s for s in deployment.plan.steps if s.step_id == step_id)
+                    step_res = RemoteStepResult(
                         operation_id=operation_id,
                         plan_digest=deployment.plan_digest,
-                        step_id="artifact_prepare",
-                        mapping=mapping,
-                        actual_state_digest=delivery_digest(deployment.plan.expected_state),
-                        predecessor_results_digest=delivery_digest([]),
-                    ),
-                )
+                        step_id=step_id,
+                        input_digest=step_obj.input_digest,
+                        grant_id=step_permit.grant.grant_id,
+                        executor_instance=reg_a.executor_instance,
+                        generation=1,
+                        status="succeeded",
+                        state=deployment.plan.expected_state,
+                        evidence_digest=delivery_digest({"step": step_id, "op": operation_id}),
+                        observed_at=datetime.now(UTC),
+                    )
+                    assert remote_app.report(SecretStr(remote_token), step_res)["status"] == "succeeded"
+                    return step_res
 
-                # 用有效步级许可通过真实 HTTP /remote/v1/operations/{op}/bundle-inputs 拉取
-                r_bundle = remote_client.post(
+                # 1) artifact_prepare 许可绝不下发业务密钥或配置文件，且传业务服务名返回 403 remote_bundle_scope_invalid
+                step_results: list[RemoteStepResult] = []
+                permit_art = _issue_step_permit("artifact_prepare", step_results)
+                r_bundle_art = remote_client.post(
                     f"/remote/v1/operations/{operation_id}/bundle-inputs",
                     headers={"Authorization": f"Bearer {remote_token}"},
                     json={
-                        "permit_id": permit.grant.grant_id,
+                        "permit_id": permit_art.grant.grant_id,
                         "executor_instance": reg_a.executor_instance,
                         "generation": 1,
                     },
                 )
-                assert r_bundle.status_code == 200, r_bundle.text
-                from packages.contracts.nodes.remote_channel import RemoteBundleInputs
-                bundle_obj = RemoteBundleInputs.model_validate(r_bundle.json())
-                assert len(bundle_obj.secrets) == 2 and len(bundle_obj.config_files) == 1
+                assert r_bundle_art.status_code == 200, r_bundle_art.text
+                bundle_art = RemoteBundleInputs.model_validate(r_bundle_art.json())
+                assert len(bundle_art.secrets) == 0 and len(bundle_art.config_files) == 0, bundle_art
+
+                r_art_scope = remote_client.post(
+                    f"/remote/v1/operations/{operation_id}/bundle-inputs",
+                    headers={"Authorization": f"Bearer {remote_token}"},
+                    json={
+                        "permit_id": permit_art.grant.grant_id,
+                        "executor_instance": reg_a.executor_instance,
+                        "generation": 1,
+                        "services": ["api"],
+                    },
+                )
+                assert r_art_scope.status_code == 403 and r_art_scope.json()["code"] == "remote_bundle_scope_invalid", r_art_scope.text
+                step_results.append(_report_step_ok("artifact_prepare", permit_art))
+
+                # 2) runtime_input_check 许可调 bundle-inputs 返回 403 remote_bundle_permit_invalid
+                permit_rt = _issue_step_permit("runtime_input_check", step_results)
+                r_rt_denied = remote_client.post(
+                    f"/remote/v1/operations/{operation_id}/bundle-inputs",
+                    headers={"Authorization": f"Bearer {remote_token}"},
+                    json={
+                        "permit_id": permit_rt.grant.grant_id,
+                        "executor_instance": reg_a.executor_instance,
+                        "generation": 1,
+                    },
+                )
+                assert r_rt_denied.status_code == 403 and r_rt_denied.json()["code"] == "remote_bundle_permit_invalid", r_rt_denied.text
+                step_results.append(_report_step_ok("runtime_input_check", permit_rt))
+
+                # 3) service_update 许可按服务范围返回 2 个业务密钥和 1 个配置文件，且不附带 registry_credentials
+                permit = _issue_step_permit("service_update", step_results)
+                for req_services in (None, ["api"]):
+                    payload = {
+                        "permit_id": permit.grant.grant_id,
+                        "executor_instance": reg_a.executor_instance,
+                        "generation": 1,
+                    }
+                    if req_services is not None:
+                        payload["services"] = req_services
+                    r_bundle = remote_client.post(
+                        f"/remote/v1/operations/{operation_id}/bundle-inputs",
+                        headers={"Authorization": f"Bearer {remote_token}"},
+                        json=payload,
+                    )
+                    assert r_bundle.status_code == 200, r_bundle.text
+                    bundle_obj = RemoteBundleInputs.model_validate(r_bundle.json())
+                    assert len(bundle_obj.secrets) == 2 and len(bundle_obj.config_files) == 1, bundle_obj
+                    assert not bundle_obj.registry_credentials, bundle_obj
 
                 # 在真实 WSL Docker 上验证 Backend 拉取落盘（0400）+ 只读 bind 挂载 + 容器内读取 + 断网重启
                 with TemporaryDirectory(prefix="stagec-node-", dir="/tmp") as node_tmp:
@@ -702,11 +778,14 @@ x-cloudhelm:
                         )
 
                         class _TestChannel:
-                            def bundle_inputs(self, op_id, permit_id, exec_inst, gen):
+                            def bundle_inputs(self, op_id, permit_id, exec_inst, gen, *, services=None):
+                                payload = {"permit_id": permit_id, "executor_instance": exec_inst, "generation": gen}
+                                if services is not None:
+                                    payload["services"] = list(services)
                                 resp = remote_client.post(
                                     f"/remote/v1/operations/{op_id}/bundle-inputs",
                                     headers={"Authorization": f"Bearer {remote_token}"},
-                                    json={"permit_id": permit_id, "executor_instance": exec_inst, "generation": gen},
+                                    json=payload,
                                 )
                                 assert resp.status_code == 200, resp.text
                                 return RemoteBundleInputs.model_validate(resp.json())
@@ -715,8 +794,8 @@ x-cloudhelm:
                         backend.validate(deployment)
                         assert not backend.has_managed_inputs(deployment)
 
-                        # 拉取并原子落盘到节点私有目录（0400）
-                        backend._ensure_bundle_inputs(deployment, permit.grant.grant_id)
+                        # 用 service_update 许可按服务拉取并原子落盘到节点私有目录（0400）
+                        backend._ensure_bundle_inputs(deployment, permit.grant.grant_id, services=("api",))
                         assert backend.has_managed_inputs(deployment)
                         for p in backend.managed_secrets_dir.iterdir():
                             assert (p.stat().st_mode & 0o777) == 0o400, oct(p.stat().st_mode)

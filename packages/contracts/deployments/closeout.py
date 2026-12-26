@@ -12,20 +12,32 @@ ArchiveCloseoutScope = Literal["first_install_before_runtime", "upgrade_before_r
 
 
 def archive_closeout_scope(plan) -> ArchiveCloseoutScope | None:
-    """Hub 与节点只允许清理同一类归档计划。"""
+    """判断计划在尚未改动运行中服务前是否允许走异常清理关闭流程。"""
+    if getattr(plan, "recovery_of", None) is not None:
+        return None
     state = plan.expected_state
     archive = plan.step_inputs.get("artifact_prepare", {})
-    if (state.unregistered_resources or plan.expected_state_digest != delivery_digest(state)
-            or plan.steps[0].step_id != "artifact_prepare" or plan.steps[0].kind != "artifact_prepare"
-            or archive.get("delivery_mode") not in ("archive", "ghcr")
-            or archive.get("total_writable_disk_limit_bytes") != plan.configuration.resources.disk_bytes):
+    if (
+        state.unregistered_resources
+        or plan.expected_state_digest != delivery_digest(state)
+        or not plan.steps
+        or plan.steps[0].step_id != "artifact_prepare"
+        or plan.steps[0].kind != "artifact_prepare"
+        or archive.get("delivery_mode") not in ("archive", "registry", "ghcr")
+        or archive.get("total_writable_disk_limit_bytes") != plan.configuration.resources.disk_bytes
+    ):
         return None
-    if state.environment_revision == 0:
-        if not (state.release_id or state.config_revision_id or state.services or state.database_revision):
-            return "first_install_before_runtime"
-    elif (state.release_id and state.config_revision_id and state.database_revision
-            and set(state.services) == {"postgres", "backend", "frontend"}
-            and all(service.state == "running" for service in state.services.values())):
+    if not (state.release_id or state.config_revision_id or state.services or state.database_revision):
+        return "first_install_before_runtime"
+    if (
+        state.release_id
+        and state.config_revision_id
+        and state.services
+        and all(service.state in ("running", "completed") for service in state.services.values())
+    ):
+        expected_db_revision = plan.step_inputs.get("database_migrate", {}).get("expected_database_revision")
+        if expected_db_revision and state.database_revision != expected_db_revision:
+            return None
         return "upgrade_before_runtime"
     return None
 

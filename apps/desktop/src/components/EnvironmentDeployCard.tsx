@@ -21,6 +21,8 @@ import {
 } from "./DeploymentAttentionCallout";
 import { EnvironmentPlansTab } from "./EnvironmentPlansTab";
 import { EnvironmentProbes } from "./EnvironmentProbes";
+import { EnvironmentRestartsPanel } from "./EnvironmentRestartsPanel";
+import { EnvironmentRuntimeSection } from "./EnvironmentRuntimeSection";
 import { EnvironmentSecretsPanel } from "./EnvironmentSecretsPanel";
 import { IconActivity, IconCheckCircle, IconChevronDown, IconRocket, IconServer, IconTerminal } from "./Icons";
 import { ApprovalChangeDetails, ApprovalDiffButton } from "./InboxDeliveryCards";
@@ -42,9 +44,17 @@ const PROBE_LABELS: Record<string, string> = {
   stale: "结果过期",
   missing: "未配置",
   unknown: "待核对",
+  executor_takeover_pending: "待新执行器采集",
 };
 
-type CardTab = "status" | "secrets" | "plans" | "logs" | "backups";
+const MONITORING_SHORT_LABELS: Record<string, string> = {
+  pending_first_sample: "待首轮样本",
+  passed: "观察通过",
+  failed: "观察失败",
+  gap: "监测缺口",
+};
+
+type CardTab = "status" | "secrets" | "restarts" | "plans" | "logs" | "backups";
 type LogsSegment = "live" | "monitor";
 
 const ACTIVE_PLAN_STATUSES = new Set([
@@ -172,14 +182,24 @@ export function EnvironmentDeployCard({
     [hub.tasks],
   );
 
+  const runtime = envDetail?.runtime ?? null;
   const runningPlan = envPlans.find(p =>
     Boolean(p.status && ACTIVE_PLAN_STATUSES.has(p.status))
-    || Boolean(envDetail?.active_operation_id && p.operation_id === envDetail.active_operation_id),
+    || Boolean(envDetail?.active_operation_id && p.operation_id === envDetail.active_operation_id)
+    || Boolean(runtime?.target_plan_id && p.object_id === runtime.target_plan_id && runtime.active_operation_id),
   );
-  const currentEnvRevision = envObj.revision;
+  const currentEnvRevision = envDetail?.environment_revision ?? envObj.revision;
   const attentionPlan = pickAttentionPlan(envPlans, envObj.operation_id, currentEnvRevision);
-  const succeededPlan = currentEnvRevision > 0
-    ? envPlans.find(p => p.status === "succeeded" && p.revision === currentEnvRevision)
+  // 优先按 runtime.confirmed_plan_id / confirmed_operation_id 定位已确认生效计划，避免按环境修订号粗找。
+  const confirmedPlanId = runtime?.confirmed_plan_id
+    ?? (runtime?.confirmed_operation_id
+      ? envPlans.find(p => p.operation_id === runtime.confirmed_operation_id)?.object_id
+      : undefined)
+    ?? (currentEnvRevision > 0
+      ? envPlans.find(p => p.status === "succeeded" && p.revision === currentEnvRevision)?.object_id
+      : undefined);
+  const succeededPlan = confirmedPlanId
+    ? envPlans.find(p => p.object_id === confirmedPlanId)
     : undefined;
 
   const activeDeploymentQuery = useScopedQuery<Deployment>({
@@ -202,12 +222,12 @@ export function EnvironmentDeployCard({
 
   const liveDeploymentQuery = useScopedQuery<Deployment>({
     hub,
-    route: succeededPlan ? objectPath(projectId, "deployment-plans", succeededPlan.object_id) : undefined,
-    enabled: Boolean(projectId && succeededPlan),
-    resetKey: `${hub.generation ?? ""}\0${projectId}\0live-plan\0${succeededPlan?.object_id ?? ""}`,
-    deps: [envRev, succeededPlan?.revision ?? 0],
+    route: confirmedPlanId ? objectPath(projectId, "deployment-plans", confirmedPlanId) : undefined,
+    enabled: Boolean(projectId && confirmedPlanId),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0live-plan\0${confirmedPlanId ?? ""}`,
+    deps: [envRev, succeededPlan?.revision ?? 0, runtime?.confirmed_operation_id ?? ""],
   });
-  const liveDeployment = succeededPlan ? (liveDeploymentQuery.data ?? null) : null;
+  const liveDeployment = confirmedPlanId ? (liveDeploymentQuery.data ?? null) : null;
 
   const latestEnvPlan = envPlans[0];
   const latestPlanActive = Boolean(latestEnvPlan?.status && ACTIVE_PLAN_STATUSES.has(latestEnvPlan.status));
@@ -267,18 +287,30 @@ export function EnvironmentDeployCard({
 
   const envName = envDetail?.value?.environment_id ?? envObj.environment_id ?? shortenId(bindingId, 14, 4);
   const targetName = envDetail?.value?.target_id ?? envObj.target_id ?? "未绑定节点";
-  const currentReleaseId = envDetail?.observation?.state?.release_id ?? null;
-  const obsStatus = envDetail?.observation_status ?? "missing";
+  const isMixedVersion = runtime?.version_status === "mixed";
+  const confirmedReleaseId = runtime
+    ? (isMixedVersion ? null : (runtime.confirmed_release_id ?? runtime.effective_release_id ?? null))
+    : (envDetail?.observation?.state?.release_id ?? null);
+  const activeTargetReleaseId = runtime?.active_operation_id ? (runtime.target_release_id ?? null) : null;
+  const obsStatus = runtime?.observation_status ?? envDetail?.observation_status ?? "missing";
   const nodeOnline = target ? target.heartbeat_status === "online" : obsStatus === "current";
-  const hasNewerRelease = !!latestReleaseId && latestReleaseId !== currentReleaseId;
-  const services = Object.entries(envDetail?.observation?.state?.services ?? {});
-  const serviceNames = services.length > 0
-    ? services.map(([name]) => name)
-    : (liveDeployment?.plan.value.step_inputs.service_update.order ?? []);
+  const hasNewerRelease = !!latestReleaseId && !isMixedVersion && latestReleaseId !== confirmedReleaseId;
+  const runtimeServiceEntries = Object.values(runtime?.services ?? {});
+  const obsServiceEntries = Object.entries(envDetail?.observation?.state?.services ?? {});
+  const serviceNames = runtimeServiceEntries.length > 0
+    ? runtimeServiceEntries.map(s => s.service)
+    : obsServiceEntries.length > 0
+      ? obsServiceEntries.map(([name]) => name)
+      : (liveDeployment?.plan.value.step_inputs.service_update.order ?? []);
+  const runningServiceCount = runtimeServiceEntries.length > 0
+    ? runtimeServiceEntries.filter(s => s.state === "running").length
+    : obsServiceEntries.filter(([, s]) => s.state === "running").length;
+  const totalServiceCount = runtimeServiceEntries.length > 0 ? runtimeServiceEntries.length : obsServiceEntries.length;
   const attentionStatus = attentionPlan?.status ?? null;
   const attentionMeta = attentionStatus ? ATTENTION_PLAN_META[attentionStatus] : undefined;
 
-  const currentReleaseMeta = formatReleaseMeta(currentReleaseId, releaseMap, taskTitleMap);
+  const currentReleaseMeta = formatReleaseMeta(confirmedReleaseId, releaseMap, taskTitleMap);
+  const activeTargetMeta = formatReleaseMeta(activeTargetReleaseId, releaseMap, taskTitleMap);
   const latestReleaseMeta = formatReleaseMeta(latestReleaseId, releaseMap, taskTitleMap);
   const approvalReleaseMeta = inboxApproval
     ? formatReleaseMeta(
@@ -300,11 +332,15 @@ export function EnvironmentDeployCard({
       ? { value: "approval_pending", label: "待批准部署" }
       : inboxConfig
         ? { value: "blocked", label: "缺少配置" }
-        : isDeploying
-          ? { value: "running", label: "部署中" }
-          : hasNewerRelease
-            ? { value: "ready", label: "有新版本" }
-            : null;
+        : obsStatus === "executor_takeover_pending"
+          ? { value: "executor_takeover_pending", label: "待新执行器采集" }
+          : isMixedVersion
+            ? { value: "mixed", label: "混合版本" }
+            : isDeploying
+              ? { value: "running", label: "部署中" }
+              : hasNewerRelease
+                ? { value: "ready", label: "有新版本" }
+                : null;
 
   const approveLockKey = inboxApproval ? `plan:${inboxApproval.plan_id}:approve` : `env:${bindingId}:approve`;
   const approveDisabledReason = inboxApproval
@@ -346,7 +382,14 @@ export function EnvironmentDeployCard({
   };
 
   const envBaseRoute = objectPath(projectId, "environments", bindingId);
-  const activeReleaseForSlots = currentReleaseId ?? latestReleaseId ?? inboxApproval?.release_id ?? inboxConfig?.release_id ?? null;
+  const activeReleaseForSlots = confirmedReleaseId ?? latestReleaseId ?? inboxApproval?.release_id ?? inboxConfig?.release_id ?? null;
+  const showLiveDeployedApp = Boolean(
+    liveDeployment
+    && liveDeployment.status === "succeeded"
+    && (runtime
+      ? runtime.version_status === "confirmed" && runtime.confirmed_plan_id === liveDeployment.plan.object_id
+      : liveDeployment.execution_revision === liveDeployment.environment_revision),
+  );
 
   return (
     <article className="ch-detail-pane">
@@ -439,6 +482,15 @@ export function EnvironmentDeployCard({
             type="button"
             role="tab"
             className="ch-tab"
+            aria-selected={tab === "restarts"}
+            onClick={() => setTab("restarts")}
+          >
+            <span>服务重启</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className="ch-tab"
             aria-selected={tab === "plans"}
             onClick={() => setTab("plans")}
           >
@@ -474,41 +526,67 @@ export function EnvironmentDeployCard({
           <>
             <div className="ch-stat-strip">
               <div className="ch-stat-tile">
-                <span className="ch-stat-label">当前线上版本</span>
+                <span className="ch-stat-label">上次确认生效版本</span>
                 <span className="ch-stat-value">
-                  <ReleaseLinkTileValue
-                    releaseId={currentReleaseId}
-                    meta={currentReleaseMeta}
-                    emptyText="尚未部署"
-                    onOpen={id => nav.openRelease(id)}
-                  />
+                  {isMixedVersion ? (
+                    <span style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                      <StatusBadge value="mixed" label="混合版本（见逐服务来源）" domain="deployment" />
+                    </span>
+                  ) : runtime?.version_status === "unknown" ? (
+                    <StatusBadge value="unknown" label="版本待核实" domain="deployment" />
+                  ) : (
+                    <ReleaseLinkTileValue
+                      releaseId={confirmedReleaseId}
+                      meta={currentReleaseMeta}
+                      emptyText="尚未部署"
+                      onOpen={id => nav.openRelease(id)}
+                    />
+                  )}
                 </span>
               </div>
               <div className="ch-stat-tile">
-                <span className="ch-stat-label">最新可用版本</span>
+                <span className="ch-stat-label">{activeTargetReleaseId ? "当前进行中目标版本" : "最新可用版本"}</span>
                 <span className="ch-stat-value">
-                  <ReleaseLinkTileValue
-                    releaseId={latestReleaseId}
-                    meta={latestReleaseMeta}
-                    emptyText="暂无版本"
-                    onOpen={id => nav.openRelease(id)}
-                  />
+                  {activeTargetReleaseId ? (
+                    <ReleaseLinkTileValue
+                      releaseId={activeTargetReleaseId}
+                      meta={activeTargetMeta}
+                      emptyText="—"
+                      onOpen={id => nav.openRelease(id)}
+                    />
+                  ) : (
+                    <ReleaseLinkTileValue
+                      releaseId={latestReleaseId}
+                      meta={latestReleaseMeta}
+                      emptyText="暂无版本"
+                      onOpen={id => nav.openRelease(id)}
+                    />
+                  )}
                 </span>
               </div>
               <div className="ch-stat-tile">
                 <span className="ch-stat-label">运行服务</span>
                 <span className="ch-stat-value">
-                  {services.length > 0
-                    ? `${services.filter(([, s]) => s.state === "running").length} / ${services.length} 运行中`
+                  {totalServiceCount > 0
+                    ? `${runningServiceCount} / ${totalServiceCount} 运行中`
                     : <span className="ch-muted">暂无服务</span>}
                 </span>
               </div>
               <div className="ch-stat-tile">
-                <span className="ch-stat-label">健康探测</span>
+                <span className="ch-stat-label">健康探测与上线观察</span>
                 <span className="ch-stat-value" style={{ fontSize: 12 }}>
-                  {envDetail?.probe_coverage
-                    ? `机内 ${PROBE_LABELS[envDetail.probe_coverage.internal_http] ?? envDetail.probe_coverage.internal_http} · 机外 ${PROBE_LABELS[envDetail.probe_coverage.external_http] ?? envDetail.probe_coverage.external_http}`
-                    : <span className="ch-muted">读取中…</span>}
+                  {envDetail?.monitoring_observation ? (
+                    <span>
+                      {MONITORING_SHORT_LABELS[envDetail.monitoring_observation.status] ?? envDetail.monitoring_observation.status}
+                      {envDetail.monitoring_observation.required_probe_keys.length > 0
+                        ? ` (${envDetail.monitoring_observation.passed_probe_keys.length}/${envDetail.monitoring_observation.required_probe_keys.length})`
+                        : ""}
+                    </span>
+                  ) : envDetail?.probe_coverage ? (
+                    `机内 ${PROBE_LABELS[envDetail.probe_coverage.internal_http] ?? envDetail.probe_coverage.internal_http} · 机外 ${PROBE_LABELS[envDetail.probe_coverage.external_http] ?? envDetail.probe_coverage.external_http}`
+                  ) : (
+                    <span className="ch-muted">读取中…</span>
+                  )}
                 </span>
               </div>
             </div>
@@ -576,10 +654,19 @@ export function EnvironmentDeployCard({
               </Callout>
             )}
 
-            {liveDeployment
-              && liveDeployment.status === "succeeded"
-              && liveDeployment.execution_revision === liveDeployment.environment_revision && (
+            {showLiveDeployedApp && liveDeployment && (
               <DeployedApp hub={hub} deployment={liveDeployment} />
+            )}
+
+            {envDetail?.runtime && (
+              <div className="ch-card-subtle">
+                <EnvironmentRuntimeSection
+                  detail={envDetail}
+                  nav={nav}
+                  releaseMap={releaseMap}
+                  taskTitleMap={taskTitleMap}
+                />
+              </div>
             )}
 
             {activeDeployment && (
@@ -706,12 +793,13 @@ export function EnvironmentDeployCard({
                   missingConfigFiles={inboxConfig.missing_config_files ?? []}
                   initialResources={envDetail?.resources ?? null}
                   availableCapacity={envDetail?.available_capacity ?? null}
+                  envDetail={envDetail}
                   disabledReason={!inboxConfig.can_manage ? "需要项目管理权限" : hub.whyCannot("project.manage")}
                 />
               </div>
             )}
 
-            {!inboxApproval && !inboxConfig && !activeDeployment && !attentionPlan && !liveDeployment && (
+            {!inboxApproval && !inboxConfig && !activeDeployment && !attentionPlan && !liveDeployment && !envDetail?.runtime && (
               <div className="ch-card-subtle">
                 <span className="ch-muted">当前环境没有待处理的部署任务。可以点击右上角「部署其他版本」手动选择 Release。</span>
               </div>
@@ -722,8 +810,25 @@ export function EnvironmentDeployCard({
             hub={hub}
             projectId={projectId}
             bindingId={bindingId}
+            envDetail={envDetail}
             activeReleaseId={activeReleaseForSlots}
             onChanged={() => { void hub.refreshInbox(); }}
+          />
+        ) : tab === "restarts" ? (
+          <EnvironmentRestartsPanel
+            hub={hub}
+            nav={nav}
+            projectId={projectId}
+            bindingId={bindingId}
+            envName={envName}
+            environmentRevision={currentEnvRevision}
+            envDetail={envDetail}
+            services={serviceNames}
+            onChanged={() => {
+              reloadEnvDetail();
+              void hub.refresh();
+              void hub.refreshInbox();
+            }}
           />
         ) : tab === "plans" ? (
           <EnvironmentPlansTab
@@ -732,10 +837,12 @@ export function EnvironmentDeployCard({
             envName={envName}
             bindingId={bindingId}
             currentEnvRevision={currentEnvRevision}
+            envDetail={envDetail}
             plans={envPlans}
             releaseItems={releaseItems}
             nav={nav}
             onDeployOther={onDeployOther}
+            onOpenBackups={() => setTab("backups")}
           />
         ) : tab === "logs" ? (
           <div className="ch-form-stack">

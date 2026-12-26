@@ -4,10 +4,12 @@ import type { Hub } from "../useHub";
 import { useCommandAction } from "./useCommandAction";
 import { useScopedQuery } from "./useScopedQuery";
 
+export type PreauthorizationAction = "deploy" | "restart" | "rollback" | "repair" | "backup";
+
 export interface AuthorizationScope {
   source_id: string;
   target_branch: string;
-  actions: ("deploy" | "restart" | "rollback" | "repair")[];
+  actions: PreauthorizationAction[];
   configuration_plan_id: string | null;
   resources: ResourceVector;
   migration: "none" | "alembic";

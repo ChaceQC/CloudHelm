@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from uuid import uuid4
 
-from packages.contracts.common.primitives import delivery_digest
-from packages.contracts.common.primitives import Contract
+from packages.contracts.common.primitives import Contract, delivery_digest
 from packages.contracts.deployments.permits import accept_grant, check_start
+from packages.contracts.deployments.records import TargetObservation
 from packages.contracts.maintenance.restart import RestartJob, RestartPermitRequest, RestartResult
+from packages.contracts.nodes.remote_channel import RemotePlan
 from . import containers, emergency_ledger, observations
 from .ledger import RemoteError
 
@@ -51,26 +53,82 @@ def _save(ledger, result: RestartResult) -> RestartResult:
     return result
 
 
-def _inspect(backend, plan):
-    deployment, status = emergency_ledger.original(backend.ledger, plan.deployment_id)
-    if (
-        status != "succeeded"
-        or deployment.plan.binding != plan.binding
-        or deployment.plan.release_id != plan.release_id
-        or deployment.plan.configuration.configuration.config_revision_id != plan.config_revision_id
-        or not set(plan.services) <= set(deployment.plan.normalized_spec.services)
-    ):
+def _resolve_service_origins(backend, plan) -> tuple[RemotePlan, dict[str, RemotePlan]]:
+    """按 service_sources 或 deployment_id 解析各目标服务的来源部署，兼容混合版本与无单一 deployment_id。"""
+    origins: dict[str, RemotePlan] = {}
+    anchor: RemotePlan | None = None
+
+    if plan.deployment_id:
+        dep, status = emergency_ledger.original(backend.ledger, plan.deployment_id)
+        if status not in {"succeeded", "closed_retained"} or dep.plan.binding != plan.binding:
+            raise RemoteError("remote_original_operation_binding_invalid")
+        if plan.release_id is not None and dep.plan.release_id != plan.release_id:
+            raise RemoteError("remote_original_operation_binding_invalid")
+        if (
+            plan.config_revision_id is not None
+            and dep.plan.configuration.configuration.config_revision_id != plan.config_revision_id
+        ):
+            raise RemoteError("remote_original_operation_binding_invalid")
+        anchor = dep
+
+    if plan.service_sources:
+        for service in plan.services:
+            source = plan.service_sources.get(service)
+            if source is None:
+                raise RemoteError("remote_original_operation_binding_invalid")
+            dep, status = emergency_ledger.original(backend.ledger, source.operation_id)
+            if (
+                status not in {"succeeded", "closed_retained"}
+                or dep.plan.binding != plan.binding
+                or service not in dep.plan.normalized_spec.services
+            ):
+                raise RemoteError("remote_original_operation_binding_invalid")
+            if source.release_id is not None and dep.plan.release_id != source.release_id:
+                raise RemoteError("remote_original_operation_binding_invalid")
+            if (
+                source.config_revision_id is not None
+                and dep.plan.configuration.configuration.config_revision_id != source.config_revision_id
+            ):
+                raise RemoteError("remote_original_operation_binding_invalid")
+            if source.loaded_image_id is not None and source.loaded_image_id != plan.loaded_image_ids[service]:
+                raise RemoteError("remote_original_operation_binding_invalid")
+            origins[service] = dep
+            if anchor is None:
+                anchor = dep
+    elif anchor is not None:
+        if not set(plan.services) <= set(anchor.plan.normalized_spec.services):
+            raise RemoteError("remote_original_operation_binding_invalid")
+        for service in plan.services:
+            origins[service] = anchor
+    else:
         raise RemoteError("remote_original_operation_binding_invalid")
-    backend.current = deployment
-    backend.resources.verify(deployment.plan.configuration.resources)
-    if not backend.has_managed_inputs(deployment):
-        raise RemoteError("remote_secret_reference_unavailable")
-    state = backend.observe(deployment)
-    init_roles = containers.init_services(deployment.plan)
-    expected_services = set(deployment.plan.normalized_spec.services)
+
+    # 优先以该绑定最新一条操作作为环境观测锚点，覆盖应急交还后的混合运行状态。
+    latest_row = backend.ledger.db.execute(
+        "SELECT id, payload FROM operations WHERE binding=? ORDER BY rowid DESC LIMIT 1",
+        (plan.binding.binding_id,),
+    ).fetchone()
+    if latest_row is not None:
+        latest_dep = RemotePlan.model_validate_json(latest_row["payload"])
+        if latest_dep.plan.binding == plan.binding:
+            anchor = latest_dep
+
+    return anchor, origins
+
+
+def _inspect(backend, plan):
+    anchor, origins = _resolve_service_origins(backend, plan)
+    backend.current = anchor
+    backend.resources.verify(anchor.plan.configuration.resources)
+    for service, origin in origins.items():
+        if not backend.has_managed_inputs(origin, services=(service,)):
+            raise RemoteError("remote_secret_reference_unavailable")
+
+    state = backend.observe_binding(plan.binding)
+    init_roles = containers.init_services(anchor.plan)
     if (
         state.unregistered_resources
-        or set(state.services) != expected_services
+        or not set(plan.services) <= set(state.services)
         or state.environment_revision != plan.environment_revision
         or (plan.database_revision is not None and state.database_revision != plan.database_revision)
         or any(
@@ -86,24 +144,27 @@ def _inspect(backend, plan):
     for service in plan.services:
         actual = backend.docker.inspect(namespace + "-" + service)
         observed = state.services[service]
-        origin = deployment
-        if observed.operation_id and observed.operation_id != deployment.operation_id:
-            origin, _ = emergency_ledger.original(backend.ledger, observed.operation_id)
+        origin = origins[service]
         host = actual.get("HostConfig") or {}
         if (
             actual["Image"] != plan.loaded_image_ids[service]
-            or observed.operation_id is None
-            or actual["Config"]["Labels"].get("cloudhelm.operation") != observed.operation_id
+            or observed.operation_id != origin.operation_id
+            or actual["Config"]["Labels"].get("cloudhelm.operation") != origin.operation_id
             or actual["State"]["Status"] not in ("running", "exited")
             or host.get("CgroupParent") != backend.resources.parent
             or host.get("Privileged")
             or not observations.container_matches_spec(
-                backend.docker, origin, service, actual, backend._environment(origin, service),
+                backend.docker,
+                origin,
+                service,
+                actual,
+                backend._environment(origin, service),
+                mount_base_dir=backend.directory,
             )
         ):
             raise RemoteError("remote_actual_state_drift")
         actuals[service] = actual
-    return deployment, state, actuals
+    return anchor, origins, state, actuals
 
 
 def _query(agent, intent: RestartIntent, row) -> RestartResult:
@@ -120,7 +181,7 @@ def _query(agent, intent: RestartIntent, row) -> RestartResult:
     if saved and saved.status != "unknown":
         return saved
     try:
-        _, state, actuals = _inspect(agent.backend, job.plan)
+        _, origins, state, actuals = _inspect(agent.backend, job.plan)
     except RemoteError:
         return saved or _save(agent.ledger, _result(agent, job, "unknown"))
 
@@ -129,14 +190,15 @@ def _query(agent, intent: RestartIntent, row) -> RestartResult:
         actuals[service]["State"]["Status"] == "running"
         and actuals[service]["State"]["StartedAt"] != intent.before_started_at.get(service)
         and actuals[service]["Image"] == job.plan.loaded_image_ids[service]
+        and state.services[service].operation_id == origins[service].operation_id
         for service in job.plan.services
     )
     if (
         not all_restarted
         or _container_digest(job.plan.services, actuals) != request.container_digest
         or after == request.before_digest
-        or state.release_id != job.plan.release_id
-        or state.config_revision_id != job.plan.config_revision_id
+        or (job.plan.release_id is not None and state.release_id != job.plan.release_id)
+        or (job.plan.config_revision_id is not None and state.config_revision_id != job.plan.config_revision_id)
     ):
         return saved or _save(agent.ledger, _result(agent, job, "unknown"))
     return _save(
@@ -167,10 +229,32 @@ def _start(agent, job: RestartJob):
     ).fetchone():
         return _result(agent, job, "not_started")
     try:
-        deployment, state, actuals = _inspect(agent.backend, plan)
+        anchor, origins, state, actuals = _inspect(agent.backend, plan)
         agent.backend.check_local_gate()
     except RemoteError:
         return _result(agent, job, "not_started")
+
+    # 拿在线许可前同步上报实时现场观测，绝不使用后台缓存样本。
+    target = agent.registration
+    observation = TargetObservation(
+        observation_id="remote-observation-" + uuid4().hex,
+        binding_id=plan.binding.binding_id,
+        target_id=target.target_id,
+        installation_id=target.installation_id,
+        executor_instance=target.executor_instance,
+        generation=target.generation,
+        reconciled=not bool(state.unregistered_resources),
+        state=state,
+        conflicting_loopback_ports=agent.backend.loopback.conflicting_ports(
+            exclude_binding_id=plan.binding.binding_id,
+        ) if agent.backend.loopback else (),
+        active_loopback_ports=agent.backend.loopback.active_ports(
+            plan.binding.binding_id,
+        ) if agent.backend.loopback else (),
+        observed_at=agent.backend.utc_now(),
+    )
+    channel.observe(observation)
+
     if delivery_digest(state) != plan.state_digest:
         return _result(agent, job, "not_started")
 
@@ -199,8 +283,16 @@ def _start(agent, job: RestartJob):
 
     job = job.model_copy(update={"grant_id": grant.grant_id})
     mapping = agent.clock.sample(channel, plan.executor_instance, plan.generation)
-    acceptance = accept_grant(grant, mapping, agent._gate(grant, mapping))
-    _, live_state, live_actuals = _inspect(agent.backend, plan)
+    gate = agent.maintenance_gate(
+        grant,
+        mapping,
+        binding_id=plan.binding.binding_id,
+        generation=plan.generation,
+        environment_revision=plan.environment_revision,
+        resources_vector=anchor.plan.configuration.resources,
+    )
+    acceptance = accept_grant(grant, mapping, gate)
+    _, _, live_state, live_actuals = _inspect(agent.backend, plan)
     if (
         live_state != state
         or _container_digest(plan.services, live_actuals) != container_digest
@@ -230,12 +322,20 @@ def _start(agent, job: RestartJob):
             ),
         )
     try:
-        check_start(acceptance, mapping, agent._gate(grant, mapping))
+        gate = agent.maintenance_gate(
+            grant,
+            mapping,
+            binding_id=plan.binding.binding_id,
+            generation=plan.generation,
+            environment_revision=plan.environment_revision,
+            resources_vector=anchor.plan.configuration.resources,
+        )
+        check_start(acceptance, mapping, gate)
     except (RemoteError, ValueError):
         return _save(ledger, _result(agent, job, "not_started"))
 
     for service in plan.services:
-        spec = deployment.plan.normalized_spec.services[service]
+        spec = origins[service].plan.normalized_spec.services[service]
         stop_timeout = containers.parse_duration_seconds(spec.stop_grace_period, default=20)
         try:
             agent.backend.docker.api("POST", f"/containers/{live_actuals[service]['Id']}/restart?t={stop_timeout}")
@@ -245,6 +345,18 @@ def _start(agent, job: RestartJob):
 
     row = ledger.db.execute("SELECT * FROM restart_operations WHERE id=?", (job.operation_id,)).fetchone()
     return _query(agent, intent, row)
+
+
+def reconcile_local(agent, row) -> RestartResult:
+    """进程重启或重连后核对并补报本地未确认的重启操作，绝不重新触发重启。"""
+    intent = RestartIntent.model_validate_json(row["payload"])
+    with agent.ledger.locked(row["binding"]):
+        fresh = agent.ledger.db.execute("SELECT * FROM restart_operations WHERE id=?", (row["id"],)).fetchone()
+        if fresh is None:
+            raise RemoteError("remote_original_operation_missing")
+        result = _query(agent, intent, fresh)
+        agent.channel.restart_result(result)
+        return result
 
 
 def run(agent, job: RestartJob) -> str:

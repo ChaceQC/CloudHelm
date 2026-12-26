@@ -75,8 +75,18 @@ def apply_runtime_permissions(connection: Connection) -> None:
             f"ON cloudhelm.incident_investigations TO {name}"
         )
         connection.exec_driver_sql(
-            f"GRANT UPDATE (status, finished_at, value_json) ON cloudhelm.incident_restarts TO {name}"
+            "GRANT INSERT, UPDATE (status, approval_revision, preauthorization_revision, grant_id, value_json, "
+            f"updated_at, finished_at) ON cloudhelm.environment_restarts TO {name}"
         )
+        connection.exec_driver_sql(
+            "GRANT INSERT, UPDATE (status, plan_digest, grant_id, preauthorization_revision, size_bytes, "
+            f"sha256_digest, manifest_json, completed_at) ON cloudhelm.environment_backups TO {name}"
+        )
+        connection.exec_driver_sql(
+            "GRANT INSERT, UPDATE (status, reason_code, value_json, updated_at, passed_at) "
+            f"ON cloudhelm.deployment_monitoring_observations TO {name}"
+        )
+        connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.probe_policies TO {name}")
         connection.exec_driver_sql(
             "GRANT INSERT, UPDATE (runner_id, physical_host_id, status, last_verified_at, last_error_code, metadata_json, updated_at) "
             f"ON cloudhelm.artifact_locations TO {name}"
@@ -109,7 +119,7 @@ def apply_runtime_permissions(connection: Connection) -> None:
                 f"GRANT INSERT, UPDATE (active_target, record_json) ON cloudhelm.github_actions_operations TO {name}"
             )
             connection.exec_driver_sql(
-                f"GRANT INSERT ON cloudhelm.probe_policies, cloudhelm.probe_trials, cloudhelm.notification_policies TO {name}"
+                f"GRANT INSERT ON cloudhelm.probe_trials, cloudhelm.notification_policies TO {name}"
             )
             connection.exec_driver_sql(
                 f"GRANT INSERT, UPDATE (name, config_json, secret_sha256, enabled, updated_at), DELETE ON cloudhelm.notification_channels TO {name}"
@@ -119,16 +129,14 @@ def apply_runtime_permissions(connection: Connection) -> None:
                 f"GRANT INSERT, UPDATE (ciphertext), DELETE ON cloudhelm.notification_channel_secret_payloads TO {name}"
             )
             connection.exec_driver_sql(
-                f"GRANT INSERT, UPDATE (status, size_bytes, sha256_digest, manifest_json, completed_at) ON cloudhelm.environment_backups TO {name}"
-            )
-            connection.exec_driver_sql(
-                f"GRANT INSERT, UPDATE (status, plan_json, result_json, approval_command_id, finished_at) ON cloudhelm.environment_restores TO {name}"
+                "GRANT INSERT, UPDATE (status, plan_digest, grant_id, plan_json, result_json, "
+                f"approval_command_id, finished_at) ON cloudhelm.environment_restores TO {name}"
             )
             connection.exec_driver_sql(
                 f"GRANT UPDATE (acknowledged_at, acknowledged_by) ON cloudhelm.notification_outbox TO {name}"
             )
             connection.exec_driver_sql(
-                f"GRANT INSERT ON cloudhelm.incident_restarts, cloudhelm.incident_repairs, cloudhelm.priority_grants TO {name}"
+                f"GRANT INSERT ON cloudhelm.incident_repairs, cloudhelm.priority_grants TO {name}"
             )
             connection.exec_driver_sql(
                 "GRANT INSERT, UPDATE (status, decision_command_id, decided_by, decided_at) "
@@ -151,10 +159,7 @@ def apply_runtime_permissions(connection: Connection) -> None:
                 f"GRANT UPDATE (status, attempts, next_attempt_at, delivered_at) ON cloudhelm.notification_outbox TO {name}"
             )
             connection.exec_driver_sql(
-                f"GRANT UPDATE (status, size_bytes, sha256_digest, manifest_json, completed_at) ON cloudhelm.environment_backups TO {name}"
-            )
-            connection.exec_driver_sql(
-                f"GRANT UPDATE (status, plan_json, result_json, finished_at) ON cloudhelm.environment_restores TO {name}"
+                f"GRANT UPDATE (status, grant_id, plan_json, result_json, finished_at) ON cloudhelm.environment_restores TO {name}"
             )
         if role == "api":
             connection.exec_driver_sql(f"GRANT UPDATE (human_conclusion_key) ON cloudhelm.task_inputs TO {name}")
@@ -255,7 +260,10 @@ def apply_runtime_permissions(connection: Connection) -> None:
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.environment_authorizations TO {name}")
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.deployment_closeouts TO {name}")
             connection.exec_driver_sql(
-                "GRANT UPDATE (config_revision, active_operation_id, release_id, config_revision_id) "
+                "GRANT UPDATE (config_revision, adopted_config_revision_id, active_operation_id, "
+                "target_plan_id, target_release_id, target_config_revision_id, "
+                "confirmed_plan_id, confirmed_operation_id, confirmed_release_id, "
+                "confirmed_config_revision_id, confirmed_at, confirmed_state_source) "
                 f"ON cloudhelm.environment_bindings TO {name}"
             )
             connection.exec_driver_sql(
@@ -291,7 +299,10 @@ def apply_runtime_permissions(connection: Connection) -> None:
                 f"GRANT UPDATE (digest) ON cloudhelm.delivery_targets TO {name}"
             )
             connection.exec_driver_sql(
-                "GRANT UPDATE (environment_revision, config_revision, release_id, config_revision_id, active_operation_id) "
+                "GRANT UPDATE (environment_revision, config_revision, adopted_config_revision_id, "
+                "confirmed_plan_id, confirmed_operation_id, confirmed_release_id, "
+                "confirmed_config_revision_id, confirmed_at, confirmed_state_source, "
+                "target_plan_id, target_release_id, target_config_revision_id, active_operation_id) "
                 f"ON cloudhelm.environment_bindings TO {name}"
             )
     connection.exec_driver_sql(f"REVOKE ALL ON ALL TABLES IN SCHEMA dbos FROM {DBOS_RUNTIME_ROLE}")

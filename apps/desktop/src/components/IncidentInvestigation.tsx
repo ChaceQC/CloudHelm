@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ReadonlyAgentRunDetail } from "../agent-contract.generated";
+import { objectPath } from "../api";
 import { amountPattern, type IncidentQueryResult, useIncidentQuery } from "../lib/incidents";
 import type { AppNavigation } from "../lib/navigation";
 import { useCommandAction } from "../lib/useCommandAction";
@@ -210,16 +211,20 @@ export function IncidentInvestigation(props: InvestigationProps) {
 
 function ActionReview(props: InvestigationProps & { action: RequestedAction; fromAgent: boolean }) {
   const { action, fromAgent, canRequest, incident, progress, hub, onReview } = props;
-  const reason = canRequest ? hub.whyCannot() : "当前账号没有申请权限。";
   if (action === "request_restart") {
+    const canMaintRestart = hub.can("maintenance.request") || hub.can("maintenance.approve");
+    const restartReason = incident.status === "investigating"
+      ? (canMaintRestart ? hub.whyCannot() : "当前账号没有环境维护申请或审批权限。")
+      : "只有排查中的故障可以申请重启。";
     return (
       <RestartReview
         {...props}
         title={fromAgent ? "运维 Agent 申请重启服务" : "预设诊断建议核对重启条件"}
-        reason={incident.status === "investigating" ? reason : "只有排查中的故障可以申请重启。"}
+        reason={restartReason}
       />
     );
   }
+  const reason = canRequest ? hub.whyCannot() : "当前账号没有申请权限。";
   const title = fromAgent ? "运维 Agent 申请代码修复" : "预设诊断建议核对修复条件";
   const active = incident.status === "investigating" || incident.status === "observing";
   const blocked = active ? reason : "只有排查中或观察中的故障可以创建修复任务。";
@@ -245,9 +250,10 @@ const restartSummary = {
   succeeded: "重启成功", not_started: "未开始重启", expired: "已过期", invalidated: "计划已失效",
 };
 
-function RestartReview({ hub, route, reload, title, reason, restarts, onReview }:
+function RestartReview({ hub, incident, reload, title, reason, restarts, onReview }:
   InvestigationProps & { title: string; reason?: string }) {
-  const fallback = useIncidentQuery<RestartListView>(hub, route + "/restarts", reload, restarts === undefined);
+  const envRestartsRoute = `${objectPath(incident.project_id, "environments", incident.binding_id)}/restarts?incident_id=${encodeURIComponent(incident.incident_id)}`;
+  const fallback = useIncidentQuery<RestartListView>(hub, envRestartsRoute, reload, restarts === undefined);
   const query = restarts ?? fallback;
   const { data, error, refreshError, reload: reloadRestarts } = query;
   if (!data && !error) return <Callout title={title}>正在查询重启申请…</Callout>;

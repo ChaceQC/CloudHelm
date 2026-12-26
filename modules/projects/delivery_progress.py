@@ -22,15 +22,13 @@ from modules.delivery.deployment_tables import (
     deployment_plans,
     environment_authorizations,
     environment_bindings,
-    environment_revisions,
 )
 from modules.identity.actors import Actor, AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.integration.merge_tables import merge_queue
-from modules.operations.drift import effective_plan_id
 from modules.operations.investigation_tables import incident_investigations
 from modules.operations.repair_tables import incident_repairs
-from modules.operations.tables import incidents
+from modules.operations.tables import deployment_monitoring_observations, incidents
 from modules.projects.tables import project_deliveries
 from modules.releases.tables import release_validations, releases
 from modules.sync.tables import event_log
@@ -305,7 +303,7 @@ def _pending_push(connection, row):
                         resume_by="推送成功后自动开始发布验证")
 
 
-def _deployments(connection, row):
+def _deployments(connection, row, policy: DeliveryPolicy):
     release_id = row.resolved_release_id
     if not release_id or not row.binding_ids:
         return ()
@@ -361,6 +359,22 @@ def _deployments(connection, row):
         .where(b.project_id == row.project_id, p.project_id == row.project_id,
                p.value_json["release_id"].astext == release_id, b.binding_id.in_(row.binding_ids))
         .distinct(b.binding_id).order_by(b.binding_id, active.desc(), p.created_at.desc(), p.plan_id.desc()))}
+
+    mon = deployment_monitoring_observations.c
+    mon_rows = connection.execute(
+        select(mon.operation_id, mon.binding_id, mon.status, mon.reason_code, mon.value_json)
+        .where(
+            mon.project_id == row.project_id,
+            mon.release_id == release_id,
+            mon.binding_id.in_(row.binding_ids),
+        )
+        .order_by(mon.confirmed_at.desc(), mon.operation_id.desc())
+    ).mappings().all()
+    mon_by_op = {m["operation_id"]: m for m in mon_rows}
+    mon_by_binding: dict[str, dict] = {}
+    for m in mon_rows:
+        mon_by_binding.setdefault(m["binding_id"], m)
+
     targets = []
     for binding_id in row.binding_ids:
         plan, attempt, open_todo = plans.get(binding_id), attempts.get(binding_id), open_todos.get(binding_id)
@@ -370,20 +384,32 @@ def _deployments(connection, row):
                 state="config_needed",
                 reason_code="deployment_configuration_required",
                 resume_by="环境管理员补齐配置并保存采用后自动继续",
+                monitoring_status="disabled" if policy.monitoring == "disabled" else None,
             ))
         elif attempt and attempt.outcome != "planned" and (
             not plan or not plan.active and attempt.created_at > plan.created_at
         ):
-            targets.append(DeliveryDeployment(binding_id=binding_id, state=attempt.outcome, reason_code=attempt.code,
-                                              resume_by="环境管理员补齐配置或排查原因后重新准备计划"))
+            targets.append(DeliveryDeployment(
+                binding_id=binding_id,
+                state=attempt.outcome,
+                reason_code=attempt.code,
+                resume_by="环境管理员补齐配置或排查原因后重新准备计划",
+                monitoring_status="disabled" if policy.monitoring == "disabled" else None,
+            ))
         elif not plan:
-            targets.append(DeliveryDeployment(binding_id=binding_id))
+            targets.append(DeliveryDeployment(
+                binding_id=binding_id,
+                monitoring_status="disabled" if policy.monitoring == "disabled" else None,
+            ))
         else:
-            targets.append(_deployment(connection, row.project_id, plan))
+            mon_row = mon_by_op.get(plan.operation_id) if plan.operation_id else None
+            if mon_row is None:
+                mon_row = mon_by_binding.get(binding_id)
+            targets.append(_deployment(connection, row.project_id, plan, policy=policy, monitoring_row=mon_row))
     return tuple(targets)
 
 
-def _deployment(connection, project_id, plan):
+def _deployment(connection, project_id, plan, *, policy: DeliveryPolicy, monitoring_row=None):
     refs = SimpleNamespace(plan_id=plan.plan_id, binding=plan,
                            steps=tuple(SimpleNamespace(step_id=s["step_id"]) for s in plan.steps))
     state = project_deployment_status(connection, project_id, refs, plan._mapping, plan if plan.operation_id else None)
@@ -411,8 +437,36 @@ def _deployment(connection, project_id, plan):
         else:
             code = "deployment_manual_approval_required"
     completed_at = plan.observed_at if state == "succeeded" else plan.created_at
-    return DeliveryDeployment(binding_id=plan.binding_id, plan_id=plan.plan_id, operation_id=plan.operation_id,
-                              state=state, reason_code=code, resume_by=resume, last_completed_at=completed_at)
+
+    monitoring_status = None
+    monitoring_reason = None
+    required_probes = 0
+    passed_probes = 0
+    if policy.monitoring == "disabled":
+        monitoring_status = "disabled"
+    elif state == "succeeded":
+        if monitoring_row is not None:
+            payload = monitoring_row["value_json"] if isinstance(monitoring_row["value_json"], dict) else {}
+            monitoring_status = monitoring_row["status"]
+            monitoring_reason = monitoring_row["reason_code"]
+            required_probes = len(payload.get("required_probe_keys") or ())
+            passed_probes = len(payload.get("passed_probe_keys") or ())
+        else:
+            monitoring_status = "pending_first_sample"
+
+    return DeliveryDeployment(
+        binding_id=plan.binding_id,
+        plan_id=plan.plan_id,
+        operation_id=plan.operation_id,
+        state=state,
+        reason_code=code,
+        resume_by=resume,
+        last_completed_at=completed_at,
+        monitoring_status=monitoring_status,
+        monitoring_reason=monitoring_reason,
+        required_probes=required_probes,
+        passed_probes=passed_probes,
+    )
 
 
 def _related(connection, row):
@@ -420,13 +474,14 @@ def _related(connection, row):
     if not release_id and row.origin not in ("incident_repair", "deployment_rework"):
         return ()
     i, r, e, p, d = incidents.c, incident_repairs.c, event_log.c, deployment_plans.c, project_deliveries.c
-    v, report = environment_revisions.c, incident_investigations.c.report_json
+    report = incident_investigations.c.report_json
     source = r.value_json["source"]
-    release = func.coalesce(source["release_id"].astext, report["release_id"].astext)
-    diagnosed_revision = select(func.max(v.environment_revision)).where(
-        v.binding_id == i.binding_id, v.created_at <= report["generated_at"].astext.cast(DateTime(timezone=True)),
-    ).correlate(incidents, incident_investigations).scalar_subquery()
-    revision = func.coalesce(source["environment_revision"].as_integer(), diagnosed_revision)
+    release = func.coalesce(
+        source["release_id"].astext,
+        i.value_json["confirmed_release_id"].astext,
+        report["release_id"].astext,
+    )
+    incident_plan_id = i.value_json["confirmed_plan_id"].astext
 
     rel_conds = [releases.c.delivery_id == row.delivery_id]
     if release_id is not None:
@@ -449,8 +504,8 @@ def _related(connection, row):
     ).select_from(incidents).join(incident_investigations, incident_investigations.c.incident_id == i.incident_id
     ).outerjoin(incident_repairs, and_(r.project_id == row.project_id, r.incident_id == i.incident_id)
     ).outerjoin(deployment_plans, and_(
-        p.project_id == row.project_id, p.plan_id == effective_plan_id(i.binding_id, revision),
-        p.value_json["release_id"].astext == release,
+        p.project_id == row.project_id,
+        p.plan_id == incident_plan_id,
     )).outerjoin(project_deliveries, and_(d.project_id == row.project_id, d.task_id == r.task_id)
     ).where(i.project_id == row.project_id, fault_filter)
     rework = select(
@@ -540,8 +595,26 @@ def _summary(row, policy, final_check, release_check, job, targets):
     if failure:
         return last, None, failure
     if policy.monitoring == "environment":
-        return last, DeliveryStep(kind="monitoring", object_id=release_id, state="waiting_external",
-                                  reason_code="monitoring_observation_pending", resume_by="确认目标环境的上线观察结果"), None
+        for target in targets:
+            if target.monitoring_status in ("gap", "failed"):
+                return last, DeliveryStep(
+                    kind="monitoring",
+                    object_id=target.operation_id or release_id,
+                    state="waiting_user",
+                    reason_code=target.monitoring_reason or f"monitoring_{target.monitoring_status}",
+                    resume_by="检查目标环境的监测探针与首轮样本结果",
+                ), None
+        for target in targets:
+            if target.monitoring_status != "passed":
+                return last, DeliveryStep(
+                    kind="monitoring",
+                    object_id=target.operation_id or release_id,
+                    state="waiting_external",
+                    reason_code="monitoring_observation_pending",
+                    resume_by="等待目标环境完成首轮有效监测样本",
+                ), None
+        completed_mon = DeliveryStep(kind="monitoring", object_id=release_id, state="passed")
+        return completed_mon, None, completed_mon
     return last, None, last
 
 
@@ -557,7 +630,7 @@ def delivery_progress(engine: Engine, actor: Actor, project_id: str, delivery_id
         policy = DeliveryPolicy.model_validate(row.policy_json)
         final_check, release_check, build_id, configuration = _checks(uow.connection, row)
         job = _automatic_step(uow.connection, row)
-        targets = _deployments(uow.connection, row)
+        targets = _deployments(uow.connection, row, policy)
         last, current, result = _summary(row, policy, final_check, release_check, job, targets)
         return DeliveryProgress(
             project_id=project_id,

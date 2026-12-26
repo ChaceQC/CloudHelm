@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
 
 from sqlalchemy import select
@@ -17,6 +17,7 @@ from modules.delivery.deployment_store import lock_binding, read_object, write_o
 from modules.delivery.deployment_tables import deployment_closeouts, environment_revisions
 from modules.delivery.environment_commands import check_resources
 from modules.delivery.environment_secrets import get_active_registry_credential, validate_binding_references
+from modules.maintenance.conflicts import environment_operation_conflict
 from modules.releases.validation_recipe import delivery_digest, parameter_contract_digest
 from modules.delivery.remote_capacity import remaining_target_capacity
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
@@ -26,7 +27,14 @@ from packages.contracts.deployments.records import DeploymentPlan
 from packages.contracts.execution.resources import ResourceVector
 from packages.contracts.releases.registry import RegistryImageSource
 
-STEP_KINDS = ("artifact_prepare", "runtime_input_check", "database_migrate", "service_update", "health_verify")
+STEP_KINDS = (
+    "artifact_prepare",
+    "runtime_input_check",
+    "database_prepare",
+    "database_migrate",
+    "service_update",
+    "health_verify",
+)
 SUPPORTED_STEPS = (*STEP_KINDS, "approved_compensation")
 
 
@@ -324,12 +332,24 @@ def _health_checks(
 
 
 def _service_config_digest(manifest, config, normalized, role: str) -> str:
+    """纯函数计算单服务完整启动输入摘要，供规划停机范围与 Remote Agent 离线复算共用。"""
     spec = normalized.services[role]
-    params = {
-        name: config.configuration.parameters.get(name, slot.default)
-        for name, slot in sorted(manifest.runtime.parameter_contract.items())
-        if role in slot.services
-    }
+    limits = config.resources
+    effective_memory_bytes = (
+        min(spec.mem_limit_bytes, limits.memory_mib * 1024**2)
+        if spec.mem_limit_bytes is not None
+        else limits.memory_mib * 1024**2
+    )
+    effective_cpu_millicores = (
+        min(spec.cpus_millicores, limits.cpu_millicores)
+        if spec.cpus_millicores is not None
+        else limits.cpu_millicores
+    )
+    effective_pids = (
+        min(spec.pids_limit, limits.pids)
+        if spec.pids_limit is not None
+        else limits.pids
+    )
     secrets = {
         name: {
             "ref": config.configuration.secret_refs.get(name),
@@ -362,13 +382,116 @@ def _service_config_digest(manifest, config, normalized, role: str) -> str:
     ]
     return delivery_digest({
         "role": role,
-        "image": spec.image,
-        "parameters": params,
+        "spec": spec.model_dump(mode="json"),
         "secrets": secrets,
         "config_file_mounts": config_files,
         "secret_file_mounts": secret_files,
         "inline_configs": inline_configs,
+        "effective_resources": {
+            "memory_bytes": effective_memory_bytes,
+            "cpu_millicores": effective_cpu_millicores,
+            "pids": effective_pids,
+        },
     })
+
+
+service_config_digest = _service_config_digest
+
+
+def _slot_binds_database_url(manifest, role: str, slot_name: str, slot) -> bool:
+    if slot.kind != "env":
+        return False
+    if slot.target == "environment.DATABASE_URL":
+        return True
+    for env_key, _ in manifest.runtime._service_secret_env_bindings(role, slot_name, slot):
+        if env_key == "DATABASE_URL":
+            return True
+    return False
+
+
+def _service_points_to_database(manifest, normalized, role: str, database_role: str) -> bool:
+    spec = normalized.services.get(role)
+    if spec is None:
+        return False
+    if database_role in (spec.depends_on or {}):
+        return True
+    raw_url = spec.environment.get("DATABASE_URL") or ""
+    if f"@{database_role}:" in raw_url or f"@{database_role}/" in raw_url or f"//{database_role}:" in raw_url:
+        return True
+    order = list(service_start_order(normalized.services))
+    migration_role = _migration_service_role(manifest.definition, normalized.services, order, database_role)
+    return role == migration_role
+
+
+def _database_related_secret_slots(manifest, normalized, database_role: str | None) -> tuple[str, ...]:
+    """返回数据库服务自身密钥槽位以及指向该数据库服务的 DATABASE_URL 密钥槽位。"""
+    if database_role is None:
+        return ()
+    slots: set[str] = set()
+    for slot_name, slot in manifest.runtime.secret_reference_contract.items():
+        if database_role in slot.services:
+            slots.add(slot_name)
+            continue
+        for role in slot.services:
+            if _slot_binds_database_url(manifest, role, slot_name, slot) and _service_points_to_database(
+                manifest, normalized, role, database_role,
+            ):
+                slots.add(slot_name)
+                break
+    return tuple(sorted(slots))
+
+
+def detect_database_secret_rotation(
+    connection,
+    project_id: str,
+    manifest,
+    config,
+    state,
+    *,
+    normalized=None,
+) -> tuple[str, ...]:
+    """比对现网与目标配置，精确识别数据库服务及其 DATABASE_URL 的真实密钥变更槽位。"""
+    norm_obj = normalized if normalized is not None else manifest.runtime
+    database_role = _database_service_role(manifest.definition, norm_obj.services)
+    if database_role is None:
+        return ()
+    live_db = state.services.get(database_role)
+    if live_db is None:
+        return ()
+    candidate_slots = _database_related_secret_slots(manifest, norm_obj, database_role)
+    if not candidate_slots:
+        return ()
+
+    prev_cache: dict[str, object | None] = {}
+
+    def _load_prev(config_id: str | None):
+        if not config_id or config_id == config.configuration.config_revision_id:
+            return None
+        if config_id not in prev_cache:
+            try:
+                prev_cache[config_id] = read_object(connection, project_id, "configuration", config_id).value
+            except TaskBoundaryError:
+                prev_cache[config_id] = None
+        return prev_cache[config_id]
+
+    rotated: set[str] = set()
+    for slot_name in candidate_slots:
+        slot = manifest.runtime.secret_reference_contract[slot_name]
+        check_roles = (database_role,) if database_role in slot.services else slot.services
+        for role in check_roles:
+            live_svc = state.services.get(role)
+            if live_svc is None or not live_svc.config_revision_id:
+                continue
+            prev_cfg = _load_prev(live_svc.config_revision_id)
+            if prev_cfg is None:
+                continue
+            if (
+                prev_cfg.configuration.secret_refs.get(slot_name) != config.configuration.secret_refs.get(slot_name)
+                or prev_cfg.secret_digests.get(slot_name) != config.secret_digests.get(slot_name)
+            ):
+                rotated.add(slot_name)
+                break
+    return tuple(sorted(rotated))
 
 
 def _dependent_services(normalized, seed_roles: set[str]) -> set[str]:
@@ -424,45 +547,34 @@ def check_database_secret_rotation_allowed(
     state,
     *,
     allow_database_restart: bool,
-) -> None:
-    """数据库密钥槽位相对现网版本发生变化时，必须显式开启 allow_database_restart。"""
-    if allow_database_restart:
-        return
-    database_role = _database_service_role(manifest.definition, manifest.runtime.services)
-    if database_role is None:
-        return
-    live_db = state.services.get(database_role)
-    if live_db is None or not live_db.config_revision_id:
-        return
-    if live_db.config_revision_id == config.configuration.config_revision_id:
-        return
-    db_secret_slots = [
-        name
-        for name, slot in manifest.runtime.secret_reference_contract.items()
-        if database_role in slot.services
-    ]
-    if not db_secret_slots:
-        return
-    try:
-        previous_config = read_object(connection, project_id, "configuration", live_db.config_revision_id).value
-    except TaskBoundaryError:
-        return
-    for slot_name in db_secret_slots:
-        if (
-            previous_config.configuration.secret_refs.get(slot_name) != config.configuration.secret_refs.get(slot_name)
-            or previous_config.secret_digests.get(slot_name) != config.secret_digests.get(slot_name)
-        ):
-            raise TaskBoundaryError("deployment_database_restart_required")
+    normalized=None,
+) -> tuple[str, ...]:
+    """检测数据库关联密钥槽位是否发生真实变更，未授权重启数据库时阻止执行。"""
+    rotated = detect_database_secret_rotation(
+        connection,
+        project_id,
+        manifest,
+        config,
+        state,
+        normalized=normalized,
+    )
+    if rotated and not allow_database_restart:
+        raise TaskBoundaryError("deployment_database_restart_required")
+    return rotated
 
 
 def check_baseline(connection, project_id, row, observation):
     state = observation.state
     applied_migrations = ()
-    mixed = row["release_id"] is None and row["config_revision_id"] is not None
+    confirmed_release_id = row["confirmed_release_id"]
+    confirmed_config_id = row["confirmed_config_revision_id"]
+    confirmed_plan_id = row["confirmed_plan_id"]
+    confirmed_source = row["confirmed_state_source"] or "none"
+    mixed = confirmed_source == "emergency_handback" and confirmed_release_id is None
     if (
         state.environment_revision != row["environment_revision"]
-        or state.release_id != row["release_id"]
-        or (not mixed and state.config_revision_id != row["config_revision_id"])
+        or state.release_id != confirmed_release_id
+        or (not mixed and state.config_revision_id != confirmed_config_id)
         or state.unregistered_resources
     ):
         raise TaskBoundaryError("replan_required")
@@ -478,7 +590,7 @@ def check_baseline(connection, project_id, row, observation):
         from modules.delivery.emergency_reconciliation import mixed_release
 
         applied_migrations = _release_migrations(mixed_release(connection, project_id, row, observation))
-    elif row["release_id"] is None and row["config_revision_id"] is None:
+    elif confirmed_release_id is None and confirmed_config_id is None and confirmed_source == "none":
         revision = connection.execute(select(environment_revisions.c.operation_id, environment_revisions.c.plan_id).where(
             environment_revisions.c.binding_id == row["binding_id"],
             environment_revisions.c.environment_revision == row["environment_revision"],
@@ -503,13 +615,26 @@ def check_baseline(connection, project_id, row, observation):
         ):
             raise TaskBoundaryError("replan_required")
     else:
-        if row["release_id"] is None or row["config_revision_id"] is None:
+        if confirmed_release_id is None or confirmed_config_id is None:
             raise TaskBoundaryError("replan_required")
-        current = read_object(connection, project_id, "release", row["release_id"]).value
+        current = read_object(connection, project_id, "release", confirmed_release_id).value
+        confirmed_plan = (
+            read_object(connection, project_id, "plan", confirmed_plan_id).value
+            if confirmed_plan_id is not None
+            else None
+        )
         applied_migrations = _release_migrations(current)
         if set(state.services) != {item.role for item in current.artifacts}:
             raise TaskBoundaryError("replan_required")
-        if applied_migrations:
+        if confirmed_plan is not None and confirmed_plan.rollback_skip_migrations:
+            expected_db_rev = (confirmed_plan.step_inputs.get("health_verify") or {}).get("database_revision")
+            if state.database_revision != expected_db_rev:
+                raise TaskBoundaryError("replan_required")
+            if state.database_revision is not None and all(
+                item.revision != state.database_revision for item in applied_migrations
+            ):
+                applied_migrations = ()
+        elif applied_migrations:
             if state.database_revision != applied_migrations[-1].revision:
                 raise TaskBoundaryError("replan_required")
         elif not current.definition.has_migrations and state.database_revision is not None:
@@ -528,6 +653,40 @@ def check_baseline(connection, project_id, row, observation):
     return applied_migrations
 
 
+def _resolve_effective_rotated_slots(
+    *,
+    eligible_slots: set[str],
+    allow_database_restart: bool,
+    live_db,
+    db_config_changed: bool,
+    rotated_secret_slots: Sequence[str] | None,
+    target,
+) -> list[str]:
+    if rotated_secret_slots is not None:
+        declared = list(rotated_secret_slots)
+    elif hasattr(target, "step_inputs") and isinstance(getattr(target, "step_inputs", None), Mapping):
+        step_inputs = target.step_inputs
+        prep_slots = (step_inputs.get("database_prepare") or {}).get("rotated_secret_slots")
+        if prep_slots is not None:
+            declared = list(prep_slots)
+        else:
+            upd_slots = (step_inputs.get("service_update") or {}).get("rotated_secret_slots")
+            declared = list(upd_slots) if upd_slots is not None else []
+    else:
+        declared = sorted(eligible_slots) if (allow_database_restart and db_config_changed and eligible_slots) else []
+
+    normalized_slots = sorted(set(declared))
+    if not normalized_slots:
+        return []
+    if (
+        not allow_database_restart
+        or live_db is None
+        or any(slot not in eligible_slots for slot in normalized_slots)
+    ):
+        raise TaskBoundaryError("deployment_plan_binding_invalid")
+    return normalized_slots
+
+
 def plan_steps(
     manifest,
     binding,
@@ -541,6 +700,7 @@ def plan_steps(
     registry_sources: tuple[RegistryImageSource, ...] = (),
     allow_database_restart: bool = False,
     rollback_skip_migrations: bool = False,
+    rotated_secret_slots: Sequence[str] | None = None,
 ):
     artifacts = {item.role: item for item in manifest.artifacts}
     definition = manifest.definition
@@ -548,6 +708,10 @@ def plan_steps(
         raise TaskBoundaryError("deployment_platform_mismatch", status_code=422)
     if not definition.matches_services(manifest.artifacts) or set(artifacts) != set(normalized.services):
         raise TaskBoundaryError("release_artifact_roles_incomplete")
+
+    effective_skip_migrations = bool(
+        rollback_skip_migrations or getattr(target, "rollback_skip_migrations", False)
+    )
 
     registry_map: dict[str, RegistryImageSource] = {}
     for source in registry_sources:
@@ -565,7 +729,7 @@ def plan_steps(
 
     chain = _release_migrations(manifest)
     order = list(service_start_order(normalized.services))
-    if not rollback_skip_migrations and chain and (
+    if not effective_skip_migrations and chain and (
         chain[:len(applied_migrations)] != applied_migrations
         or (state.database_revision is not None and all(item.revision != state.database_revision for item in chain))
     ):
@@ -577,7 +741,7 @@ def plan_steps(
     init_set = set(init_services)
     database_role = _database_service_role(definition, normalized.services)
     migration_service = _migration_service_role(definition, normalized.services, order, database_role)
-    target_revision = state.database_revision if rollback_skip_migrations else (chain[-1].revision if chain else None)
+    target_revision = state.database_revision if effective_skip_migrations else (chain[-1].revision if chain else None)
 
     local_tags = {
         role: f"cloudhelm/{binding.namespace}/{role}:{item.config_digest[7:]}"
@@ -601,16 +765,17 @@ def plan_steps(
         database_service=database_role,
     )
 
-    # 逐服务比对现网状态与目标配置，计算待更新服务列表和数据库凭据轮换槽位
-    db_secret_slots = sorted(
-        name
-        for name, slot in manifest.runtime.secret_reference_contract.items()
-        if database_role is not None and database_role in slot.services
-    )
+    # 逐服务比对现网状态与目标启动输入摘要，精确计算待停机更新的服务与数据库凭据轮换。
+    eligible_db_slots = set(_database_related_secret_slots(manifest, normalized, database_role))
     live_db = state.services.get(database_role) if database_role is not None else None
     db_config_changed = (
         live_db is not None
-        and live_db.config_revision_id != config.configuration.config_revision_id
+        and database_role is not None
+        and (
+            live_db.service_config_digest != service_config_digests[database_role]
+            if live_db.service_config_digest is not None
+            else live_db.config_revision_id != config.configuration.config_revision_id
+        )
     )
     db_image_changed = (
         live_db is not None
@@ -621,16 +786,19 @@ def plan_steps(
             or live_db.loaded_image_id != expected_loaded_image_ids[database_role]
         )
     )
-    rotated_secret_slots = (
-        list(db_secret_slots)
-        if allow_database_restart and db_config_changed and db_secret_slots
-        else []
+    effective_rotated_slots = _resolve_effective_rotated_slots(
+        eligible_slots=eligible_db_slots,
+        allow_database_restart=allow_database_restart,
+        live_db=live_db,
+        db_config_changed=db_config_changed,
+        rotated_secret_slots=rotated_secret_slots,
+        target=target,
     )
     restart_database = (
         database_role is not None
         and live_db is not None
         and allow_database_restart
-        and (bool(rotated_secret_slots) or db_image_changed or db_config_changed or live_db.state != "running")
+        and (bool(effective_rotated_slots) or db_image_changed or db_config_changed or live_db.state != "running")
     )
 
     downtime_set: set[str] = set()
@@ -644,26 +812,28 @@ def plan_steps(
                 downtime_set.add(role)
             continue
         expected_live_state = "completed" if role in init_set else "running"
+        config_changed = (
+            live.service_config_digest != service_config_digests[role]
+            if (live is not None and live.service_config_digest is not None)
+            else (live is not None and live.config_revision_id != config.configuration.config_revision_id)
+        )
         if (
             live is None
             or live.state != expected_live_state
             or live.manifest_digest != artifacts[role].manifest_digest
             or live.config_digest != artifacts[role].config_digest
             or live.loaded_image_id != expected_loaded_image_ids[role]
-            or live.config_revision_id != config.configuration.config_revision_id
+            or config_changed
         ):
             downtime_set.add(role)
 
     if restart_database and database_role is not None:
         affected = _dependent_services(normalized, {database_role})
-        for slot_name in rotated_secret_slots:
+        for slot_name in effective_rotated_slots:
             slot = manifest.runtime.secret_reference_contract.get(slot_name)
             if slot is not None:
                 affected.update(slot.services)
         downtime_set.update(affected)
-
-    if not recovery_of and not downtime_set and state.release_id is not None and state.release_id != manifest.release_id:
-        downtime_set.update(role for role in order if role != database_role)
 
     downtime_services = [role for role in order if role in downtime_set]
 
@@ -712,7 +882,36 @@ def plan_steps(
         },
     }
 
-    if definition.has_migrations and not rollback_skip_migrations:
+    # 数据库前置准备步骤：首装迁移前初始化数据库；升级发生真实凭据轮换时在迁移或服务更新前轮换凭据。
+    if not recovery_of and database_role is not None:
+        if definition.has_migrations and not effective_skip_migrations and live_db is None:
+            inputs["database_prepare"] = {
+                "mode": "init",
+                "namespace": binding.namespace,
+                "database_service": database_role,
+                "local_tag": local_tags[database_role],
+                "expected_loaded_image_id": expected_loaded_image_ids[database_role],
+                "service_config_digest": service_config_digests[database_role],
+                "rotated_secret_slots": [],
+                "allow_database_restart": bool(allow_database_restart),
+                "migration_service": migration_service,
+                "target_database_revision": target_revision,
+            }
+        elif live_db is not None and allow_database_restart and effective_rotated_slots:
+            inputs["database_prepare"] = {
+                "mode": "rotate",
+                "namespace": binding.namespace,
+                "database_service": database_role,
+                "local_tag": local_tags[database_role],
+                "expected_loaded_image_id": expected_loaded_image_ids[database_role],
+                "service_config_digest": service_config_digests[database_role],
+                "rotated_secret_slots": effective_rotated_slots,
+                "allow_database_restart": True,
+                "migration_service": migration_service,
+                "target_database_revision": target_revision,
+            }
+
+    if definition.has_migrations and not effective_skip_migrations:
         if not migration_service:
             raise TaskBoundaryError("deployment_migration_chain_required", status_code=422)
         if definition.migration_config is not None:
@@ -748,11 +947,11 @@ def plan_steps(
         "downtime_services": downtime_services,
         "init_services": init_services,
         "allow_database_restart": bool(allow_database_restart),
-        "rotated_secret_slots": rotated_secret_slots,
+        "rotated_secret_slots": effective_rotated_slots,
         "pull": "never",
         "build": False,
     }
-    if rollback_skip_migrations:
+    if effective_skip_migrations:
         service_update["rollback_skip_migrations"] = True
     inputs["service_update"] = service_update
     inputs["health_verify"] = health
@@ -760,11 +959,7 @@ def plan_steps(
     if recovery_of:
         if state.unregistered_resources:
             raise TaskBoundaryError("deployment_recovery_incompatible")
-        if (
-            target_revision is not None
-            and state.database_revision is not None
-            and state.database_revision != target_revision
-        ):
+        if target_revision is not None and state.database_revision != target_revision:
             raise TaskBoundaryError("deployment_recovery_incompatible")
         if database_role is not None and live_db is not None and not allow_database_restart:
             if (
@@ -780,17 +975,24 @@ def plan_steps(
                     recovery_downtime.append(role)
                 continue
             expected_live_state = "completed" if role in init_set else "running"
+            config_changed = (
+                live.service_config_digest != service_config_digests[role]
+                if (live is not None and live.service_config_digest is not None)
+                else (live is not None and live.config_revision_id != config.configuration.config_revision_id)
+            )
             if (
                 live is None
                 or live.state != expected_live_state
-                or live.release_id != manifest.release_id
-                or live.config_revision_id != config.configuration.config_revision_id
                 or live.loaded_image_id != expected_loaded_image_ids[role]
+                or live.manifest_digest != artifacts[role].manifest_digest
+                or live.config_digest != artifacts[role].config_digest
+                or (live.operation_id == recovery_of and live.release_id != manifest.release_id)
+                or config_changed
             ):
                 recovery_downtime.append(role)
         if restart_database and database_role is not None:
             affected = _dependent_services(normalized, {database_role})
-            for slot_name in rotated_secret_slots:
+            for slot_name in effective_rotated_slots:
                 slot = manifest.runtime.secret_reference_contract.get(slot_name)
                 if slot is not None:
                     affected.update(slot.services)
@@ -838,6 +1040,8 @@ def make_steps(inputs, state, *, recovery_of=None):
 
 def create_plan(context, binding_id, request):
     connection = context.uow.connection
+    if request.rollback_skip_migrations and request.recovery_of is not None:
+        raise TaskBoundaryError("deployment_plan_input_binding_invalid", status_code=422)
     validate_registry_credentials(connection, context.project_id, request.registry_sources)
     release = read_object(connection, context.project_id, "release", request.release_id)
     require_release_valid(connection, context.project_id, request.release_id)
@@ -850,6 +1054,13 @@ def create_plan(context, binding_id, request):
     if request.recovery_of and target_reconciliation_pending(connection, binding.installation_id):
         raise TaskBoundaryError("target_executor_reconciliation_pending")
     target, observed, now = fresh_target(connection, binding)
+    if environment_operation_conflict(
+        connection,
+        binding_id,
+        active_deployment_operation_id=None if request.recovery_of else row["active_operation_id"],
+        now=now,
+    ) is not None:
+        raise TaskBoundaryError("environment_execution_pending")
     if release.value.definition.platform != target.platform:
         raise TaskBoundaryError("deployment_platform_mismatch", status_code=422)
     applied_migrations = deployment_baseline(
@@ -870,15 +1081,16 @@ def create_plan(context, binding_id, request):
         connection, context.project_id, binding_id, release.value.runtime, config.configuration,
         expected_secret_digests=config.secret_digests,
     )
-    check_database_secret_rotation_allowed(
+    normalized = bind_environment_config(release.value.runtime, config.configuration)
+    rotated_secret_slots = check_database_secret_rotation_allowed(
         connection,
         context.project_id,
         release.value,
         config,
         observed.state,
         allow_database_restart=request.allow_database_restart,
+        normalized=normalized,
     )
-    normalized = bind_environment_config(release.value.runtime, config.configuration)
     steps, inputs = plan_steps(
         release.value,
         binding,
@@ -890,6 +1102,8 @@ def create_plan(context, binding_id, request):
         recovery_of=request.recovery_of,
         registry_sources=request.registry_sources,
         allow_database_restart=request.allow_database_restart,
+        rollback_skip_migrations=request.rollback_skip_migrations,
+        rotated_secret_slots=rotated_secret_slots,
     )
     if any(step.kind not in target.supported_steps for step in steps):
         raise TaskBoundaryError("deployment_step_unsupported")
@@ -970,6 +1184,9 @@ def create_plan(context, binding_id, request):
         step_inputs=inputs,
         start_before=request.start_before,
         recovery_of=request.recovery_of,
+        rollback_skip_migrations=request.rollback_skip_migrations,
+        rollback_source_deployment_id=request.rollback_source_deployment_id,
+        rollback_risk_summary=request.rollback_risk_summary,
         compensation="approved_compensation" if request.recovery_of else "stop_and_reconcile",
         max_runtime_seconds=sum(step.max_runtime_seconds for step in steps),
         policy_revision=context.authorization.envelope.policy_revision,
@@ -1037,6 +1254,6 @@ def deployment_baseline(connection, project_id, row, observed, recovery_of, mani
             or database.manifest_digest != db_artifact.manifest_digest
         ):
             raise TaskBoundaryError("deployment_recovery_incompatible")
-    if target_chain and observed.state.database_revision is not None and observed.state.database_revision != target_chain[-1].revision:
+    if target_chain and observed.state.database_revision != target_chain[-1].revision:
         raise TaskBoundaryError("deployment_recovery_incompatible")
     return target_chain or chain

@@ -1,8 +1,8 @@
 """部署计划的逐次审批、环境预授权和执行前复核。"""
 
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import func, insert, select, update
 
 from database.readiness import assert_schema_ready
 from modules.artifacts.locations import (
@@ -20,6 +20,7 @@ from modules.delivery.deployment_tables import deployment_approvals, environment
 from modules.delivery.environment_commands import check_resources
 from modules.delivery.environment_secrets import validate_binding_references
 from modules.delivery.preauthorization import covers_plan, current_authorization
+from modules.maintenance.conflicts import active_maintenance_operation
 from modules.releases.validation_recipe import delivery_digest
 from modules.delivery.remote_capacity import remaining_target_capacity
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
@@ -27,11 +28,12 @@ from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, a
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
 from modules.identity.tables import device_sessions
-from modules.operations.restart_tables import restart_unconfirmed
 from modules.releases.validity import check_release_validity, require_release_valid
 from modules.sync.events import append_event
+from packages.contracts.deployments.preauthorization import PreauthorizationSummary
 from packages.contracts.deployments.records import (
     DeploymentApproval,
+    DeploymentPlan,
     DeploymentPreflight,
     DeploymentRegisteredEvent,
 )
@@ -41,11 +43,11 @@ from packages.contracts.execution.resources import ResourceVector
 def current_plan_target(context, plan):
     connection = context.uow.connection
     row, binding = lock_binding(connection, context.project_id, plan.binding.binding_id)
-    if restart_unconfirmed(connection, binding.binding_id):
-        raise TaskBoundaryError("environment_execution_pending")
     if target_reconciliation_pending(connection, binding.installation_id):
         raise TaskBoundaryError("target_executor_reconciliation_pending")
     target, observation, now = fresh_target(connection, binding)
+    if active_maintenance_operation(connection, binding.binding_id, now=now) is not None:
+        raise TaskBoundaryError("environment_execution_pending")
     check_target_binding(plan, row, binding, target)
     return row, target, observation, now
 
@@ -136,20 +138,22 @@ def check_plan_inputs(context, plan, row, target, observation, now):
         or bind_environment_config(release.value.runtime, configuration.configuration) != plan.normalized_spec
     ):
         raise TaskBoundaryError("deployment_plan_binding_invalid")
-    check_database_secret_rotation_allowed(
+    rotated_secret_slots = check_database_secret_rotation_allowed(
         connection,
         context.project_id,
         release.value,
         configuration,
         observation.state,
         allow_database_restart=plan.allow_database_restart,
+        normalized=plan.normalized_spec,
     )
     applied_migrations = deployment_baseline(
         connection, context.project_id, row, observation, plan.recovery_of,
         release.value, configuration,
     )
     rollback_skip_migrations = bool(
-        (plan.step_inputs.get("service_update") or {}).get("rollback_skip_migrations", False)
+        plan.rollback_skip_migrations
+        or (plan.step_inputs.get("service_update") or {}).get("rollback_skip_migrations", False)
     )
     steps, inputs = plan_steps(
         release.value,
@@ -163,6 +167,7 @@ def check_plan_inputs(context, plan, row, target, observation, now):
         registry_sources=plan.registry_sources,
         allow_database_restart=plan.allow_database_restart,
         rollback_skip_migrations=rollback_skip_migrations,
+        rotated_secret_slots=rotated_secret_slots,
     )
     if steps != plan.steps or inputs != plan.step_inputs:
         raise TaskBoundaryError("deployment_plan_binding_invalid")
@@ -223,14 +228,31 @@ def approve_plan(context, plan_id, request):
     if request.plan_digest != plan.digest:
         raise TaskBoundaryError("deployment_approval_digest_mismatch", status_code=422)
     manifest, now = validate_preflight(context, plan)
+    preauthorization_command_id = None
+    preauthorization_summary = None
+    effective_delivery_id = getattr(context, "delivery_id", None) or manifest.delivery_id
     if revision is not None:
         db = context.uow.connection
         grant = current_authorization(db, context.project_id, plan.value.binding.binding_id)
         if (grant.revision != revision or grant.command_id != context.actor.command_id
+                or grant.scope is None
                 or not covers_plan(db, grant, plan.value, manifest, now,
-                                   delivery_id=getattr(context, "delivery_id", None))):
+                                   delivery_id=effective_delivery_id)):
             raise TaskBoundaryError("deployment_manual_approval_required")
         expires_at = min(plan.value.start_before, grant.scope.expires_at)
+        preauthorization_command_id = grant.command_id
+        preauthorization_summary = PreauthorizationSummary(
+            revision=grant.revision,
+            command_id=grant.command_id,
+            granted_by=grant.updated_by,
+            source_id=grant.scope.source_id,
+            target_branch=grant.scope.target_branch,
+            actions=grant.scope.actions,
+            configuration_plan_id=grant.scope.configuration_plan_id,
+            migration=grant.scope.migration,
+            resources=grant.scope.resources,
+            expires_at=grant.scope.expires_at,
+        )
     elif request.expires_at is None:
         session_expires_at = context.uow.connection.scalar(select(device_sessions.c.expires_at).where(
             device_sessions.c.session_id == context.actor.audit_session_id,
@@ -269,7 +291,10 @@ def approve_plan(context, plan_id, request):
         raise TaskBoundaryError("deployment_handoff_unavailable")
     value = DeploymentApproval(
         approval_id="approval-" + plan.digest[7:],
+        delivery_id=effective_delivery_id,
         preauthorization_revision=revision,
+        preauthorization_command_id=preauthorization_command_id,
+        preauthorization_summary=preauthorization_summary,
         plan_id=plan_id,
         plan_digest=plan.digest,
         binding_id=plan.value.binding.binding_id,
@@ -341,8 +366,24 @@ def check_approval_current(context, plan, approval, now, *, for_repair=False):
         db = context.uow.connection
         grant = current_authorization(db, context.project_id, approval.binding_id)
         manifest = read_object(db, context.project_id, "release", plan.value.release_id).value
-        if (grant.revision != approval.preauthorization_revision or grant.updated_by != approval.approver_user_id
-                or not covers_plan(db, grant, plan.value, manifest, now, for_repair=for_repair)):
+        if grant.scope is None:
+            raise TaskBoundaryError("deployment_policy_changed")
+        if now >= grant.scope.expires_at:
+            raise TaskBoundaryError("deployment_approval_expired")
+        if (
+            grant.revision != approval.preauthorization_revision
+            or grant.updated_by != approval.approver_user_id
+            or (approval.preauthorization_command_id and grant.command_id != approval.preauthorization_command_id)
+            or not covers_plan(
+                db,
+                grant,
+                plan.value,
+                manifest,
+                now,
+                for_repair=for_repair,
+                delivery_id=approval.delivery_id,
+            )
+        ):
             raise TaskBoundaryError("deployment_policy_changed")
         return
     if for_repair:
@@ -389,8 +430,9 @@ def begin_deployment(context, plan_id, digest):
     ).values(
         environment_revision=revision,
         active_operation_id=approval.operation_id,
-        release_id=plan.value.release_id,
-        config_revision_id=approval.config_revision_id,
+        target_plan_id=plan_id,
+        target_release_id=plan.value.release_id,
+        target_config_revision_id=approval.config_revision_id,
     ))
     if changed.rowcount != 1:
         raise TaskBoundaryError("replan_required")
@@ -412,3 +454,35 @@ def begin_deployment(context, plan_id, digest):
         payload=DeploymentRegisteredEvent(plan_id=plan_id, plan_digest=digest, environment_revision=revision),
     )
     return revision
+
+
+def confirm_deployment_in_uow(
+    connection,
+    binding_id: str,
+    plan: DeploymentPlan,
+    approval: DeploymentApproval,
+    confirmed_at: datetime | None = None,
+) -> None:
+    """部署全部步骤与健康核对通过后，在环境行锁内更新上次确认生效状态并清空进行中目标。"""
+    plan_val = plan.value if hasattr(plan, "value") else plan
+    approval_val = approval.value if hasattr(approval, "value") else approval
+    effective_time = confirmed_at or connection.scalar(select(func.clock_timestamp()))
+    connection.execute(
+        update(environment_bindings)
+        .where(
+            environment_bindings.c.binding_id == binding_id,
+            environment_bindings.c.active_operation_id == approval_val.operation_id,
+        )
+        .values(
+            confirmed_plan_id=plan_val.plan_id,
+            confirmed_operation_id=approval_val.operation_id,
+            confirmed_release_id=plan_val.release_id,
+            confirmed_config_revision_id=approval_val.config_revision_id,
+            confirmed_at=effective_time,
+            confirmed_state_source="deployment",
+            active_operation_id=None,
+            target_plan_id=None,
+            target_release_id=None,
+            target_config_revision_id=None,
+        )
+    )

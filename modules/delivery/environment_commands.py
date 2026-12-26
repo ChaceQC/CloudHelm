@@ -202,7 +202,10 @@ def create_config(context, binding_id, request, *, resume_todos: bool = True):
     result = write_object(context, "configuration", request.configuration.config_revision_id, value)
     context.uow.connection.execute(update(environment_bindings).where(
         environment_bindings.c.binding_id == binding_id,
-    ).values(config_revision=value.revision))
+    ).values(
+        config_revision=value.revision,
+        adopted_config_revision_id=result.object_id,
+    ))
     if resume_todos:
         wake = lambda: _resolve_and_wake_config_todos(
             context,

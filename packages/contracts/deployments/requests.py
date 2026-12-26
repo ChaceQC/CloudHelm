@@ -37,6 +37,9 @@ class CreateDeploymentPlanRequest(Contract):
     registry_sources: tuple[RegistryImageSource, ...] = Field(default=(), max_length=16)
     allow_database_restart: StrictBool = False
     recovery_of: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
+    rollback_skip_migrations: StrictBool = False
+    rollback_source_deployment_id: Identifier | None = None
+    rollback_risk_summary: str | None = Field(default=None, max_length=1024)
     config_revision_id: Identifier
     expected_environment_revision: Revision
     expected_state_digest: Digest

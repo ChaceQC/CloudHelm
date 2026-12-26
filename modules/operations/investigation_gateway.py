@@ -2,7 +2,11 @@
 
 from datetime import timedelta
 
+from sqlalchemy import select
+
 from modules.collaboration.errors import TaskBoundaryError
+from modules.delivery.deployment_tables import environment_bindings
+from modules.delivery.environment_state import resolve_environment_runtime
 from modules.delivery.target_facts import latest_observation
 from modules.operations.evidence import read_window
 from modules.operations.sampling import probe_entries
@@ -24,12 +28,27 @@ def read_investigation_tool(db, row, route, arguments, now):
                 "probes": [entry.model_dump(mode="json", include={"source", "coverage", "latest"})
                            for entry in probe_entries(db, binding, now)]}
     if route == "incident.version":
+        binding_row = db.execute(
+            select(environment_bindings).where(
+                environment_bindings.c.project_id == project_id,
+                environment_bindings.c.binding_id == binding.binding_id,
+            )
+        ).mappings().one_or_none()
+        runtime = resolve_environment_runtime(db, project_id, binding_row, now) if binding_row is not None else None
         observation = latest_observation(db, binding, current_only=True)
-        return {"release_id_at_diagnosis": report.release_id, "source_commit": release.source_commit,
-                "current_expected_release_id": row["current_release_id"], "now": now.isoformat(),
-                "observation": observation.model_dump(mode="json", include={
-                    "observed_at": True, "reconciled": True, "state": {"services", "environment_revision"},
-                }) if observation else None}
+        return {
+            "release_id_at_diagnosis": report.release_id,
+            "source_commit": release.source_commit,
+            "current_confirmed_release_id": (
+                runtime.confirmed_release_id if runtime is not None else row["current_release_id"]
+            ),
+            "current_effective_release_id": runtime.effective_release_id if runtime is not None else None,
+            "version_status": runtime.version_status if runtime is not None else "unknown",
+            "now": now.isoformat(),
+            "observation": observation.model_dump(mode="json", include={
+                "observed_at": True, "reconciled": True, "state": {"services", "environment_revision"},
+            }) if observation else None,
+        }
     if route == "incident.evidence":
         if arguments.service not in release.runtime.services:
             return {"status": "rejected", "code": "incident_service_unavailable"}

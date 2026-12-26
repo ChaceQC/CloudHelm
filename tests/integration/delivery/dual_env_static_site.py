@@ -8,18 +8,26 @@ import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
 from pydantic import SecretStr
+from sqlalchemy import select
 
 from modules.delivery.permit_clock import ExecutorClock
 from modules.delivery.preauthorization import environment_authorization
 from modules.projects.delivery_progress import delivery_progress
+from modules.workflow.tables import autopilot_jobs
 from packages.contracts.deployments.preauthorization import SetEnvironmentAuthorization
-from packages.contracts.nodes.remote_channel import RemoteObservationRequest, RemotePoll
-from tests.integration.delivery.deployment_authorization import SITE_QUOTA, _plans, _project, _worker
+from packages.contracts.nodes.remote_channel import (
+    RemoteObservationRequest,
+    RemotePoll,
+    RemoteProbeReportRequest,
+)
+from packages.contracts.operations.probes import ProbeReport, ProbeResult
+from tests.integration.delivery.deployment_authorization import SITE_QUOTA, _plans, _project, _result, _worker
 from tests.fixtures.task_project import PROJECT
 from tests.e2e import universal_compose_release as compose_release
 from tests.fixtures.hub import isolated_hub, services
@@ -50,7 +58,7 @@ def _run_node(root, remote, staging, images, tags):
         observe=lambda obs: remote.observe(credential, RemoteObservationRequest(observation=obs)),
     )
     received = remote.poll(credential, poll)
-    assert received.code == "original_operation", received.code
+    assert received.kind == "deployment" and received.code == "original_operation", received
     deployment = received.deployment
     resources = SimpleNamespace(mount=root, parent="", verify=lambda req: {"available_bytes": req.disk_bytes},
                                 authorize_network=lambda network, namespace: None)
@@ -85,7 +93,8 @@ def _run_node(root, remote, staging, images, tags):
             client.request("GET", "/")
             response = client.getresponse()
             assert response.status == 200 and "观星手册" in response.read().decode("utf-8")
-        assert remote.poll(credential, poll).status == "idle"
+        idle = remote.poll(credential, poll)
+        assert idle.kind == "idle" and idle.status == "idle", idle
         print(f"预授权环境完成 {len(results)} 步，健康检查采样 {health['health_samples']} 次，首页返回 200。")
 
 
@@ -94,7 +103,7 @@ def main():
     with TemporaryDirectory(prefix="ch-site-") as path, patch.dict(os.environ, CLOUDHELM_STATE_ROOT=path):
         try:
             with isolated_hub() as source, services(*source) as hub:
-                app, remote, _, delivery_id, scope, staging, production = _project(hub)
+                app, remote, _, delivery_id, scope, staging, production = _project(hub, monitoring="environment")
                 images = _build(hub.directory / "static-site" / "site", tags)
                 grant = environment_authorization(hub.api.normal, hub.actor, PROJECT, staging[0],
                     SetEnvironmentAuthorization(expected_revision=0, scope=scope), "auto-site")
@@ -109,11 +118,71 @@ def main():
                     assert target.allocated_capacity == SITE_QUOTA and target.available_capacity == SITE_QUOTA
                     print("站点占用 500 毫核、256 MiB、1 GiB 磁盘配额和 64 个进程名额，安装还剩一半额度。")
                     assert deployed.state == "succeeded" and deployed.operation_id == approved.operation_id
+                    assert pending.state is None and pending.plan_id is None and pending.operation_id is None
+                    print("首轮监测样本未上报前，第二环境保持等待，不提前生成部署计划。")
+
+                    release_id = approved.plan.value.release_id
+                    with hub.api.control.connect() as db:
+                        before_workflows = set(db.scalars(select(autopilot_jobs.c.workflow_id).where(
+                            autopilot_jobs.c.action == "release.prepare_deployments",
+                            autopilot_jobs.c.subject_id == release_id,
+                        )))
+
+                    staging_id, staging_target, staging_token = staging
+                    staging_cred = SecretStr(staging_token)
+                    staging_poll = RemotePoll(
+                        executor_instance=staging_target.executor_instance,
+                        generation=staging_target.generation,
+                    )
+                    time.sleep(0.05)
+                    bindings = remote.bindings(staging_cred, staging_poll)
+                    due_probes = tuple(job for job in bindings.probes if job.binding_id == staging_id)
+                    assert due_probes, bindings
+                    observed_at = bindings.hub_time
+                    reports = tuple(
+                        ProbeReport(
+                            job=job,
+                            observed_at=observed_at,
+                            result=ProbeResult(
+                                status_code=200 if job.settings.kind == "http" else None,
+                                duration_ms=10,
+                                passed=True,
+                                reason="ok",
+                            ),
+                        )
+                        for job in due_probes
+                    )
+                    ack = remote.report_probes(
+                        staging_cred,
+                        RemoteProbeReportRequest(
+                            binding_id=staging_id,
+                            executor_instance=staging_target.executor_instance,
+                            generation=staging_target.generation,
+                            observed_at=observed_at,
+                            probes=reports,
+                        ),
+                    )
+                    assert ack.accepted == len(reports), ack
+
+                    with hub.api.control.connect() as db:
+                        after_workflows = list(db.scalars(select(autopilot_jobs.c.workflow_id).where(
+                            autopilot_jobs.c.action == "release.prepare_deployments",
+                            autopilot_jobs.c.subject_id == release_id,
+                        )))
+                    woken_workflows = [wf for wf in after_workflows if wf not in before_workflows]
+                    assert woken_workflows, "首轮监测通过后未唤醒后续环境的 release.prepare_deployments 工作流"
+                    for wf in woken_workflows:
+                        _result(hub, wf)
+
+                    view = delivery_progress(hub.api.control, hub.actor, PROJECT, delivery_id)
+                    deployed, pending = view.deployments
+                    assert deployed.state == "succeeded" and deployed.operation_id == approved.operation_id
                     assert pending.state == "approval_pending" and pending.operation_id is None
-                    _, target, token = production
-                    poll = RemotePoll(executor_instance=target.executor_instance, generation=target.generation)
-                    assert remote.poll(SecretStr(token), poll).status == "idle"
-                    print("同一版本在另一环境仍待审批，节点没有领到操作。")
+                    _, prod_target, prod_token = production
+                    poll = RemotePoll(executor_instance=prod_target.executor_instance, generation=prod_target.generation)
+                    prod_polled = remote.poll(SecretStr(prod_token), poll)
+                    assert prod_polled.kind == "idle" and prod_polled.status == "idle", prod_polled
+                    print("首轮监测探针上报通过后已唤醒第二环境进入待审批，节点仍为空闲未领到操作。")
         finally:
             print("本次清理", compose_release._cleanup_docker_resources(namespaces, tags))
 

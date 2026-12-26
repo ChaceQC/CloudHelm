@@ -31,11 +31,10 @@ TABLE_MODULES = (
     "modules.operations.tables",
     "modules.operations.evidence_tables",
     "modules.operations.investigation_tables",
-    "modules.operations.restart_tables",
     "modules.operations.repair_tables",
-    "modules.operations.backup_tables",
     "modules.operations.priority_tables",
     "modules.operations.budget_tables",
+    "modules.maintenance.tables",
 )
 
 

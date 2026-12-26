@@ -115,6 +115,7 @@ def _live(backend, deployment, service: str, *, require_db_running: bool = False
         or host.get("Privileged")
         or not observations.container_matches_spec(
             docker, origin, service, actual, backend._environment(origin, service),
+            mount_base_dir=backend.directory,
         )
     ):
         raise RemoteError("remote_actual_state_drift")

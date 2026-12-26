@@ -45,7 +45,11 @@ from modules.integration.merge_validity import (
     task_acceptance_mode,
 )
 from modules.integration.validity import require_verified_report, selected_verification
-from modules.operations.restart_tables import restart_unconfirmed
+from modules.maintenance.conflicts import environment_operation_conflict, maintenance_unconfirmed
+from modules.operations.monitoring_activation import (
+    latest_monitoring_observation,
+    resolve_monitoring_policy,
+)
 from modules.projects.deliveries import delivery_targets
 from modules.projects.tables import project_deliveries, projects
 from modules.releases.commands import create_release
@@ -667,37 +671,66 @@ def handle_after_release_validation(ctx: AutopilotContext) -> AutopilotOutcome:
     return AutopilotOutcome("ready", "release_created") if ok else AutopilotOutcome("failed", code)
 
 
-def _environment_passed_release(connection, project_id: str, binding_row, release_id: str) -> bool:
-    """确认目标环境当前生效该 Release 且最近一次对应部署已通过 health_verify 上线观察。"""
-    if binding_row["release_id"] != release_id:
-        return False
+def _environment_release_gate(
+    connection,
+    project_id: str,
+    binding_row,
+    release_id: str,
+    *,
+    monitoring_policy: str,
+) -> tuple[bool, AutopilotOutcome | None]:
+    """核对目标环境是否已确认生效该 Release，并在策略要求时确认部署后监测已通过首轮样本。"""
+    if binding_row["confirmed_release_id"] != release_id:
+        return False, None
     if binding_row["active_operation_id"] is not None:
-        return False
+        return False, None
     binding_id = binding_row["binding_id"]
-    if restart_unconfirmed(connection, binding_id):
-        return False
-    rev_row = connection.execute(
-        select(environment_revisions.c.operation_id, environment_revisions.c.plan_id)
-        .where(
-            environment_revisions.c.binding_id == binding_id,
-            environment_revisions.c.environment_revision == binding_row["environment_revision"],
-        )
-        .limit(1)
-    ).one_or_none()
-    if rev_row is None:
-        return False
-    if operation_closed(connection, rev_row.operation_id) or cancellation_status(connection, rev_row.operation_id):
-        return False
-    plan = read_object(connection, project_id, "plan", rev_row.plan_id).value
+    if maintenance_unconfirmed(connection, binding_id):
+        return False, None
+    confirmed_op = binding_row["confirmed_operation_id"]
+    confirmed_plan_id = binding_row["confirmed_plan_id"]
+    if not confirmed_op or not confirmed_plan_id:
+        return False, None
+    if operation_closed(connection, confirmed_op) or cancellation_status(connection, confirmed_op):
+        return False, None
+    plan = read_object(connection, project_id, "plan", confirmed_plan_id).value
     if plan.release_id != release_id:
-        return False
-    results = step_results(connection, rev_row.operation_id)
+        return False, None
+    results = step_results(connection, confirmed_op)
     if any(res.status in {"failed_known", "unknown"} for res in results.values()):
-        return False
+        return False, None
     if not all(step.step_id in results and results[step.step_id].status == "succeeded" for step in plan.steps):
-        return False
+        return False, None
     health = results.get("health_verify")
-    return health is not None and health.status == "succeeded" and health.state.release_id == release_id
+    if health is None or health.status != "succeeded" or health.state.release_id != release_id:
+        return False, None
+
+    if monitoring_policy != "environment":
+        return True, None
+    obs = latest_monitoring_observation(connection, binding_id, operation_id=confirmed_op)
+    if obs is None or obs.status == "pending_first_sample":
+        return False, AutopilotOutcome("waiting_external", "monitoring_observation_pending")
+    if obs.status in {"gap", "failed"}:
+        return False, AutopilotOutcome("waiting_user", obs.reason_code or f"monitoring_{obs.status}")
+    return obs.status == "passed", None
+
+
+def _environment_passed_release(
+    connection,
+    project_id: str,
+    binding_row,
+    release_id: str,
+    *,
+    monitoring_policy: str = "environment",
+) -> bool:
+    passed, _ = _environment_release_gate(
+        connection,
+        project_id,
+        binding_row,
+        release_id,
+        monitoring_policy=monitoring_policy,
+    )
+    return passed
 
 
 def _has_approved_unstarted_plan(connection, project_id: str, binding_row, release_id: str, now) -> bool:
@@ -844,13 +877,28 @@ def _prepare_deployments_in_order(
         )).mappings().all()
         bindings = {row["binding_id"]: row for row in rows}
         now = db.scalar(select(func.clock_timestamp()))
+        monitoring_policy = resolve_monitoring_policy(
+            db,
+            ctx.project_id,
+            delivery_id=delivery_id,
+            release_id=release_id,
+        )
 
         for binding_id in targets:
             row = bindings.get(binding_id)
             if row is None:
                 return AutopilotOutcome("failed", "environment_binding_not_found")
-            if _environment_passed_release(db, ctx.project_id, row, release_id):
+            passed, monitoring_hold = _environment_release_gate(
+                db,
+                ctx.project_id,
+                row,
+                release_id,
+                monitoring_policy=monitoring_policy,
+            )
+            if passed:
                 continue
+            if monitoring_hold is not None:
+                return monitoring_hold
 
             # 停在第一个尚未通过上线观察的环境，绝不同时启动排在后面的环境。
             active_op = row["active_operation_id"]
@@ -859,7 +907,7 @@ def _prepare_deployments_in_order(
                 if any(res.status in {"failed_known", "unknown"} for res in results.values()):
                     return AutopilotOutcome("waiting_user", "environment_execution_pending")
                 return AutopilotOutcome("waiting_external", "environment_execution_pending")
-            if restart_unconfirmed(db, binding_id):
+            if environment_operation_conflict(db, binding_id, now=now) is not None:
                 return AutopilotOutcome("waiting_external", "environment_execution_pending")
             binding = EnvironmentBinding.model_validate(row["value_json"])
             if target_reconciliation_pending(db, binding.installation_id):

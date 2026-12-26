@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 import re
+import stat
+from pathlib import Path
 from urllib.parse import quote
 
 from packages.contracts.deployments.records import EnvironmentState, ObservedService
@@ -11,6 +15,7 @@ from . import containers
 from .ledger import RemoteError
 
 DB_REVISION_RE = re.compile(r"^[A-Za-z0-9._:@/-]{1,128}$")
+_SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
 def parse_version_output(raw: bytes | str) -> str | None:
@@ -30,7 +35,11 @@ def parse_version_output(raw: bytes | str) -> str | None:
 def _origin(ledger, deployment, labels, role, database):
     operation = labels.get("cloudhelm.operation")
     if database:
-        if ledger.step(operation, "database_migrate") is None and ledger.step(operation, "service_update") is None:
+        if (
+            ledger.step(operation, "database_prepare") is None
+            and ledger.step(operation, "database_migrate") is None
+            and ledger.step(operation, "service_update") is None
+        ):
             return None
     elif ledger.step(operation, "service_update") is None:
         return None
@@ -54,35 +63,131 @@ def _origin(ledger, deployment, labels, role, database):
     return None
 
 
-def _mounts_match(origin, role, actual, *, fallback_digests=None) -> bool:
+def _verify_readonly_file(
+    source_path: str,
+    spec: dict,
+    *,
+    expected_dir: Path | None,
+    container_uid: int | None,
+    container_gid: int | None,
+) -> bool:
+    if not source_path:
+        return False
+    path = Path(source_path)
+    if path.name != spec["filename"]:
+        return False
+    if expected_dir is not None:
+        try:
+            expected_path = (expected_dir / spec["filename"]).resolve(strict=False)
+            if path.resolve(strict=False) != expected_path:
+                return False
+        except OSError:
+            return False
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return False
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        actual_mode = stat.S_IMODE(info.st_mode)
+        expected_mode = int(spec["mode"], 8)
+        if spec["is_secret"]:
+            if (info.st_mode & 0o007) != 0 or actual_mode != expected_mode:
+                return False
+            if container_uid is None:
+                return False
+            if container_uid != 0:
+                owner_ok = info.st_uid == container_uid and bool(actual_mode & 0o400)
+                group_ok = (
+                    actual_mode == 0o440
+                    and container_gid is not None
+                    and info.st_gid == container_gid
+                    and bool(actual_mode & 0o040)
+                )
+                if not (owner_ok or group_ok):
+                    return False
+        else:
+            if actual_mode not in (expected_mode, 0o444):
+                return False
+        hasher = hashlib.sha256()
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            while chunk := stream.read(65_536):
+                hasher.update(chunk)
+        return "sha256:" + hasher.hexdigest() == spec["sha256"]
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def _mounts_match(
+    docker,
+    origin,
+    role,
+    actual,
+    *,
+    mount_base_dir: Path | None = None,
+    fallback_digests=None,
+) -> bool:
     plan = origin.plan
     spec = plan.normalized_spec.services[role]
     namespace = plan.binding.namespace
-    expected_entries, expected_digest = containers.expected_readonly_mounts(
+    expected_specs, expected_digest = containers.expected_readonly_mount_specs(
         plan, role, fallback_digests=fallback_digests,
     )
-    actual_digest = (actual["Config"].get("Labels") or {}).get("cloudhelm.mounted_config_digest")
+    actual_labels = actual["Config"].get("Labels") or {}
+    actual_digest = actual_labels.get("cloudhelm.mounted_config_digest")
     if expected_digest != actual_digest:
         return False
     expected_volumes = {
         (namespace + "-" + mount.source, mount.target, not mount.read_only)
         for mount in spec.volumes
     }
-    expected_binds = {entry["target"] for entry in expected_entries}
+    expected_binds = {entry["target"]: entry for entry in expected_specs}
     actual_mounts = actual.get("Mounts") or ()
     if len(actual_mounts) != len(expected_volumes) + len(expected_binds):
         return False
     actual_volumes: set[tuple[str | None, str | None, bool]] = set()
-    actual_binds: set[str | None] = set()
+    actual_binds: dict[str, str] = {}
     for item in actual_mounts:
         kind = item.get("Type")
         if kind == "volume":
             actual_volumes.add((item.get("Name"), item.get("Destination"), bool(item.get("RW", True))))
         elif kind == "bind" and item.get("RW") is False:
-            actual_binds.add(item.get("Destination"))
+            dest = item.get("Destination")
+            source = item.get("Source")
+            if not isinstance(dest, str) or not isinstance(source, str) or dest in actual_binds:
+                return False
+            actual_binds[dest] = source
         else:
             return False
-    return actual_volumes == expected_volumes and actual_binds == expected_binds
+    if actual_volumes != expected_volumes or set(actual_binds) != set(expected_binds):
+        return False
+    if not expected_binds:
+        return True
+
+    expected_dir: Path | None = None
+    if mount_base_dir is not None:
+        env_rev = actual_labels.get("cloudhelm.environment_revision")
+        if not env_rev or not env_rev.isdecimal():
+            return False
+        expected_dir = Path(mount_base_dir).resolve() / namespace / "mounted-configs" / env_rev / role
+
+    uid, gid = containers.resolve_container_uid_gid(docker, plan, role)
+    for target, mount_spec in expected_binds.items():
+        if not _verify_readonly_file(
+            actual_binds[target],
+            mount_spec,
+            expected_dir=expected_dir,
+            container_uid=uid,
+            container_gid=gid,
+        ):
+            return False
+    return True
 
 
 def _image_config(docker, image_id: str, cache: dict[str, dict]) -> dict:
@@ -105,6 +210,7 @@ def container_matches_spec(
     expected_env: dict[str, str],
     *,
     image_cache: dict[str, dict] | None = None,
+    mount_base_dir: Path | None = None,
     fallback_digests: dict[str, str] | None = None,
 ) -> bool:
     """与 containers.service_payload 1:1 核对全部容器运行字段、网络集合和精确挂载集合。"""
@@ -119,7 +225,9 @@ def container_matches_spec(
     if any(values.get(key) != value for key, value in expected_env.items()):
         return False
 
-    if not _mounts_match(origin, role, actual, fallback_digests=fallback_digests):
+    if not _mounts_match(
+        docker, origin, role, actual, mount_base_dir=mount_base_dir, fallback_digests=fallback_digests,
+    ):
         return False
 
     ports = containers.port_bindings(spec)
@@ -254,17 +362,25 @@ def _service(
     *,
     init_roles,
     image_cache,
+    mount_base_dir: Path | None = None,
     fallback_digests=None,
 ):
     plan = deployment.plan
     svc_state = _service_state(role, actual, init_roles)
+    actual_labels = actual["Config"].get("Labels") or {}
+    raw_svc_cfg_digest = actual_labels.get("cloudhelm.service_config_digest")
+    observed_svc_cfg_digest = (
+        raw_svc_cfg_digest
+        if isinstance(raw_svc_cfg_digest, str) and _SHA256_RE.fullmatch(raw_svc_cfg_digest)
+        else None
+    )
     identity = dict(
         loaded_image_id=actual["Image"],
         docker_identity_kind=plan.docker_identity_kind,
         state=svc_state,
     )
     database = role == containers.database_service(plan)
-    origin = _origin(ledger, deployment, actual["Config"].get("Labels") or {}, role, database)
+    origin = _origin(ledger, deployment, actual_labels, role, database)
     if origin is None:
         unknown.append("unregistered-" + role)
         return ObservedService(**identity, manifest_digest=None, config_digest=None), False
@@ -279,14 +395,20 @@ def _service(
     values = dict(value.split("=", 1) for value in actual["Config"].get("Env", ()) if "=" in value)
     config = origin.plan.configuration.configuration.config_revision_id
     published = {key: value for key, value in (actual["NetworkSettings"].get("Ports") or {}).items() if value}
+    expected_origin_svc_digest = (
+        (origin.plan.step_inputs.get("service_update") or {}).get("service_config_digests") or {}
+    ).get(role)
     try:
         origin_env = environment(origin, role)
         spec_ok = container_matches_spec(
             docker, origin, role, actual, origin_env,
             image_cache=image_cache,
+            mount_base_dir=mount_base_dir,
             fallback_digests=fallback_digests if origin is deployment else None,
         )
     except RemoteError:
+        spec_ok = False
+    if expected_origin_svc_digest is not None and observed_svc_cfg_digest != expected_origin_svc_digest:
         spec_ok = False
     if not spec_ok:
         unknown.append("configuration-drift-" + role)
@@ -301,6 +423,7 @@ def _service(
         config_revision_id=config,
         manifest_digest=artifact.manifest_digest,
         config_digest=artifact.config_digest,
+        service_config_digest=observed_svc_cfg_digest,
     )
 
     update = plan.step_inputs["service_update"]
@@ -312,18 +435,21 @@ def _service(
     else:
         updated = origin is deployment
 
+    desired_svc_cfg_digest = (update.get("service_config_digests") or {}).get(role)
+    svc_cfg_digest_ok = desired_svc_cfg_digest is None or observed_svc_cfg_digest == desired_svc_cfg_digest
     try:
         desired_env = environment(deployment, role)
         _, desired_mount_digest = containers.expected_readonly_mounts(
             plan, role, fallback_digests=fallback_digests,
         )
-        desired_mounts_ok = (actual["Config"].get("Labels") or {}).get("cloudhelm.mounted_config_digest") == desired_mount_digest
+        desired_mounts_ok = actual_labels.get("cloudhelm.mounted_config_digest") == desired_mount_digest
     except RemoteError:
         desired_env = None
         desired_mounts_ok = False
 
     matches = (
         updated
+        and svc_cfg_digest_ok
         and desired_env is not None
         and desired_mounts_ok
         and actual["Image"] == update["expected_loaded_image_ids"][role]
@@ -360,6 +486,7 @@ def _recorded_database_revision(ledger, deployment) -> str | None:
 
 
 def _observe_database_revision(docker, ledger, deployment, services, *, database_revision_resolver=None):
+    """实时查数据库优先，只有在无法实时查询时才回退本地回执与账本记录。"""
     plan = deployment.plan
     baseline = plan.expected_state
     health = plan.step_inputs.get("health_verify") or {}
@@ -377,6 +504,7 @@ def _observe_database_revision(docker, ledger, deployment, services, *, database
     version_command = migrate.get("version_command")
     migration_service = migrate.get("service") or migrate.get("migration_service") or health.get("migration_service")
 
+    # 1. 实时查询优先：有 version_command 先在运行中容器内执行，否则尝试数据库或运行中迁移容器实测。
     if version_command:
         if migration_service and migration_service in services and services[migration_service].state == "running":
             try:
@@ -389,27 +517,42 @@ def _observe_database_revision(docker, ledger, deployment, services, *, database
             except RemoteError:
                 pass
         if database_revision_resolver is not None:
-            resolved = database_revision_resolver(deployment)
+            resolved = database_revision_resolver(deployment, live_only=True)
+            if resolved is not None:
+                return resolved
+    else:
+        if database is not None and database in services:
+            db_user, db_name = containers.database_credentials(plan)
+            if db_user and db_name and "POSTGRES_USER" in plan.normalized_spec.services[database].environment:
+                pg_rev = containers.database_revision(
+                    docker, plan.binding.namespace + "-" + database, user=db_user, database=db_name,
+                )
+                if pg_rev is not None:
+                    return pg_rev
+        if migration_service and migration_service in services and services[migration_service].state == "running":
+            try:
+                raw = docker.command(
+                    "exec", plan.binding.namespace + "-" + migration_service, "alembic", "current", timeout=30,
+                )
+                parsed = parse_version_output(raw)
+                if parsed is not None:
+                    return parsed
+            except RemoteError:
+                pass
+        if database_revision_resolver is not None:
+            resolved = database_revision_resolver(deployment, live_only=True)
             if resolved is not None:
                 return resolved
 
-    if database_revision_resolver is not None and not version_command:
-        resolved = database_revision_resolver(deployment)
+    # 2. 实时查询均无法获取时，再回退到本地回执与账本记录。
+    if database_revision_resolver is not None:
+        resolved = database_revision_resolver(deployment, live_only=False)
         if resolved is not None:
             return resolved
 
     recorded = _recorded_database_revision(ledger, deployment)
     if recorded is not None:
         return recorded
-
-    if database is not None and database in services:
-        db_user, db_name = containers.database_credentials(plan)
-        if db_user and db_name and "POSTGRES_USER" in plan.normalized_spec.services[database].environment:
-            pg_rev = containers.database_revision(
-                docker, plan.binding.namespace + "-" + database, user=db_user, database=db_name,
-            )
-            if pg_rev is not None:
-                return pg_rev
 
     return None
 
@@ -423,6 +566,7 @@ def observe(
     published_ports,
     *,
     database_revision_resolver=None,
+    mount_base_dir: Path | None = None,
     fallback_digests=None,
 ):
     plan, services, unknown, matches = deployment.plan, {}, [], []
@@ -439,7 +583,8 @@ def observe(
         actual = docker.inspect(names[0])
         services[role], desired = _service(
             docker, ledger, deployment, role, actual, environment, unknown, published_ports,
-            init_roles=init_roles, image_cache=image_cache, fallback_digests=fallback_digests,
+            init_roles=init_roles, image_cache=image_cache,
+            mount_base_dir=mount_base_dir, fallback_digests=fallback_digests,
         )
         if services[role].operation_id:
             registered[role] = actual["Id"]
@@ -455,6 +600,15 @@ def observe(
     elif revision is None and baseline.database_revision is not None:
         unknown.append("database-revision-unavailable")
 
+    prep_input = plan.step_inputs.get("database_prepare") or {}
+    db_role = containers.database_service(plan)
+    prepared_init = (
+        prep_input.get("mode") == "init"
+        and db_role is not None
+        and db_role in services
+        and db_role not in baseline.services
+        and ledger.step(deployment.operation_id, "database_prepare") is not None
+    )
     migrated = (
         target is not None
         and revision == target
@@ -480,7 +634,7 @@ def observe(
     elif changed or unknown:
         release, config = None, None
     return EnvironmentState(
-        environment_revision=baseline.environment_revision + int(migrated or updating),
+        environment_revision=baseline.environment_revision + int(prepared_init or migrated or updating),
         release_id=release,
         config_revision_id=config,
         services=services,

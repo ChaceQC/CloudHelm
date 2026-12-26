@@ -294,20 +294,28 @@ function OfflineBackupViewer({ embedded = false }: { embedded?: boolean }) {
 const BACKUP_STATUS_LABELS: Record<BackupOperationView["status"], string> = {
   pending: "待审批",
   approved: "已批准，等待节点执行",
+  issued: "已发执行许可，等待节点执行",
   running: "备份中",
   succeeded: "备份成功",
   failed: "备份失败",
   unknown: "结果待核对",
+  not_started: "未开始",
+  expired: "已过期",
+  invalidated: "计划已失效",
   deleted: "已删除",
 };
 
 const RESTORE_STATUS_LABELS: Record<RestoreOperationView["status"], string> = {
   pending: "待审批",
   approved: "已批准，等待节点执行",
+  issued: "已发执行许可，等待节点执行",
   running: "还原中",
   succeeded: "还原成功",
   failed: "还原失败",
   unknown: "结果待核对",
+  not_started: "未开始",
+  expired: "已过期",
+  invalidated: "计划已失效",
 };
 
 function OnlineEnvironmentBackups({
@@ -364,8 +372,8 @@ function OnlineEnvironmentBackups({
   const restoreAction = useCommandAction(hub);
   const approveRestoreAction = useCommandAction(hub);
 
-  const canManage = backups?.can_manage ?? hub.can("project.manage");
-  const canApprove = backups?.can_approve ?? hub.can("deployment.approve");
+  const canManage = backups?.can_manage ?? hub.can("maintenance.request");
+  const canApprove = backups?.can_approve ?? hub.can("maintenance.approve");
 
   const createLockKey = `env:${bindingId}:backup:create`;
   const creating = createAction.isRunning(createLockKey) || hub.isBusy(createLockKey);
@@ -409,7 +417,10 @@ function OnlineEnvironmentBackups({
     if (approveBackupAction.isRunning(lockKey) || hub.isBusy(lockKey)) return;
     const outcome = await approveBackupAction.run(
       `${basePath}/backups/${encodeURIComponent(backup.backup_id)}/approve`,
-      { backup_id: backup.backup_id },
+      {
+        backup_id: backup.backup_id,
+        ...(backup.plan_digest ? { plan_digest: backup.plan_digest } : {}),
+      },
       "POST",
       { lockKey, actionKey: lockKey },
     );
@@ -456,7 +467,10 @@ function OnlineEnvironmentBackups({
     if (!approveRestoreTarget || approveRestoreBusy) return;
     const outcome = await approveRestoreAction.run(
       `${basePath}/restores/${encodeURIComponent(approveRestoreTarget.restore_id)}/approve`,
-      { expected_sha256: approveRestoreTarget.expected_sha256 },
+      {
+        expected_sha256: approveRestoreTarget.expected_sha256,
+        ...(approveRestoreTarget.plan_digest ? { plan_digest: approveRestoreTarget.plan_digest } : {}),
+      },
       "POST",
       { lockKey: approveRestoreLockKey, actionKey: approveRestoreLockKey },
     );
@@ -467,6 +481,7 @@ function OnlineEnvironmentBackups({
   };
 
   const topActionError = createValidationError || createAction.error || approveBackupAction.error;
+  const partialOverwrites = restores.filter(rs => Boolean(rs.partial_overwrite));
 
   return (
     <div className="ch-form-stack">
@@ -498,6 +513,27 @@ function OnlineEnvironmentBackups({
       )}
       {topActionError && <ErrorNotice code={topActionError} prefix="备份或还原操作失败" />}
 
+      {partialOverwrites.length > 0 && (
+        <Callout tone="danger" title="检测到还原部分覆盖告警（操作已暂停，请勿直接重试）">
+          {partialOverwrites.map(rs => (
+            <div key={rs.restore_id} style={{ marginTop: 4 }}>
+              <div>
+                还原 <IdChip value={rs.restore_id} /> 在写入部分数据后中断，已停止继续覆盖。
+              </div>
+              <div style={{ fontSize: 12, marginTop: 2 }}>
+                已受影响数据卷：{rs.touched_volumes?.length ? rs.touched_volumes.join("、") : "无"}
+                {" · "}数据库是否已写入：{rs.database_touched ? "是（已写入）" : "否"}
+                {rs.post_database_revision ? ` · 还原后数据库修订：${rs.post_database_revision}` : ""}
+              </div>
+            </div>
+          ))}
+        </Callout>
+      )}
+
+      <Callout tone="info" title="维护审批规则">
+        备份可按环境预授权自动执行；<strong>恢复覆盖业务数据，始终需有「审批环境维护」权限的用户单独人工批准</strong>。
+      </Callout>
+
       {canManage && (
         <section className="ch-card">
           <h4 className="ch-section-title">触发新备份</h4>
@@ -528,7 +564,7 @@ function OnlineEnvironmentBackups({
                 size="sm"
                 variant="primary"
                 disabled={!hub.writable || creating}
-                disabledReason={hub.whyCannot(undefined, createLockKey)}
+                disabledReason={hub.whyCannot("maintenance.request", createLockKey)}
               >
                 <IconPlus size={12} />
                 <span>{creating ? "提交中…" : "发起环境备份"}</span>
@@ -567,18 +603,40 @@ function OnlineEnvironmentBackups({
                       </div>
                     </td>
                     <td>
-                      <StatusBadge value={bk.status} label={BACKUP_STATUS_LABELS[bk.status]} />
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        <StatusBadge value={bk.status} label={BACKUP_STATUS_LABELS[bk.status]} />
+                        {bk.preauthorization_revision != null && (
+                          <span className="ch-code-tag">预授权 r{bk.preauthorization_revision}</span>
+                        )}
+                      </div>
+                      {bk.start_before && bk.status === "pending" && (
+                        <div className="ch-muted" style={{ fontSize: 11 }}>
+                          有效期至 <TimeText value={bk.start_before} mode="countdown" />
+                        </div>
+                      )}
                       {bk.reason_code && <div className="ch-muted" style={{ fontSize: 12 }}>{explainCode(bk.reason_code).title}</div>}
                     </td>
                     <td>
                       <div className="ch-mono">{formatBytes(bk.size_bytes)}</div>
                       {bk.sha256_digest && <IdChip value={bk.sha256_digest} />}
+                      {bk.plan_digest && (
+                        <div className="ch-muted" style={{ fontSize: 11 }}>
+                          计划 <IdChip value={bk.plan_digest} />
+                        </div>
+                      )}
                     </td>
                     <td>
                       <div>{bk.release_id ? <IdChip value={bk.release_id} /> : <span className="ch-muted">—</span>}</div>
                       <div className="ch-muted" style={{ fontSize: 12 }}>
                         迁移：{bk.database_revision ?? "无数据库"}
                       </div>
+                      {(bk.database_service || (bk.volumes && bk.volumes.length > 0)) && (
+                        <div className="ch-muted" style={{ fontSize: 11 }}>
+                          {bk.database_service ? `库服务 ${bk.database_service}` : ""}
+                          {bk.database_service && bk.volumes?.length ? " · " : ""}
+                          {bk.volumes?.length ? `卷 ${bk.volumes.join("、")}` : ""}
+                        </div>
+                      )}
                     </td>
                     <td>
                       {bk.note && <div style={{ fontSize: 12 }}>{bk.note}</div>}
@@ -598,7 +656,7 @@ function OnlineEnvironmentBackups({
                               size="sm"
                               variant="primary"
                               disabled={!hub.writable || approvingBk}
-                              disabledReason={hub.whyCannot(undefined, approveKey)}
+                              disabledReason={hub.whyCannot("maintenance.approve", approveKey)}
                               onClick={() => void approveBackup(bk)}
                             >
                               {approvingBk ? "审批中…" : "审批备份"}
@@ -609,7 +667,7 @@ function OnlineEnvironmentBackups({
                           <ActionButton
                             size="sm"
                             disabled={!hub.writable || hub.isBusy(`env:${bindingId}:backup:${bk.backup_id}:restore`)}
-                            disabledReason={hub.whyCannot(undefined, `env:${bindingId}:backup:${bk.backup_id}:restore`)}
+                            disabledReason={hub.whyCannot("maintenance.request", `env:${bindingId}:backup:${bk.backup_id}:restore`)}
                             onClick={() => {
                               restoreAction.clearError();
                               setRestoreTarget(bk);
@@ -625,7 +683,7 @@ function OnlineEnvironmentBackups({
                             size="sm"
                             variant="danger"
                             disabled={!hub.writable || hub.isBusy(`env:${bindingId}:backup:${bk.backup_id}:delete`)}
-                            disabledReason={hub.whyCannot(undefined, `env:${bindingId}:backup:${bk.backup_id}:delete`)}
+                            disabledReason={hub.whyCannot("maintenance.request", `env:${bindingId}:backup:${bk.backup_id}:delete`)}
                             onClick={() => {
                               deleteAction.clearError();
                               setDeleteTarget(bk);
@@ -657,6 +715,7 @@ function OnlineEnvironmentBackups({
                 <tr>
                   <th>还原 ID / 备份</th>
                   <th>状态</th>
+                  <th>锁定覆盖范围与停机</th>
                   <th>核对条件</th>
                   <th>目标版本 / 迁移</th>
                   <th>时间</th>
@@ -671,17 +730,44 @@ function OnlineEnvironmentBackups({
                       <div className="ch-muted" style={{ fontSize: 12 }}>备份 <IdChip value={rs.backup_id} /></div>
                     </td>
                     <td>
-                      <StatusBadge value={rs.status} label={RESTORE_STATUS_LABELS[rs.status]} />
-                      {rs.reason_code && <div className="ch-muted" style={{ fontSize: 12 }}>{explainCode(rs.reason_code).title}</div>}
+                      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                        <StatusBadge value={rs.status} label={RESTORE_STATUS_LABELS[rs.status]} />
+                        {rs.partial_overwrite && (
+                          <StatusBadge value="failed" label="已发生部分覆盖" />
+                        )}
+                        {rs.reason_code && <div className="ch-muted" style={{ fontSize: 12 }}>{explainCode(rs.reason_code).title}</div>}
+                      </div>
+                    </td>
+                    <td style={{ fontSize: 12 }}>
+                      {rs.overwrite_summary && <div>{rs.overwrite_summary}</div>}
+                      {rs.overwrite_database_service && (
+                        <div className="ch-muted">覆盖数据库：{rs.overwrite_database_service}</div>
+                      )}
+                      {rs.overwrite_volumes && rs.overwrite_volumes.length > 0 && (
+                        <div className="ch-muted">覆盖卷：{rs.overwrite_volumes.join("、")}</div>
+                      )}
+                      {rs.downtime_services && rs.downtime_services.length > 0 && (
+                        <div className="ch-muted">停机服务：{rs.downtime_services.join("、")}</div>
+                      )}
+                      {rs.partial_overwrite && (
+                        <div style={{ color: "var(--danger-fg)", marginTop: 4 }}>
+                          受影响卷：{rs.touched_volumes?.length ? rs.touched_volumes.join("、") : "无"} ·
+                          数据库写入：{rs.database_touched ? "是" : "否"}
+                          {rs.post_database_revision ? ` · 修订 ${rs.post_database_revision}` : ""}
+                        </div>
+                      )}
                     </td>
                     <td>
                       <div className="ch-mono" style={{ fontSize: 12 }}>环境修订 r{rs.expected_environment_revision}</div>
                       <IdChip value={rs.expected_sha256} />
+                      {rs.plan_digest && (
+                        <div className="ch-muted" style={{ fontSize: 11 }}>计划 <IdChip value={rs.plan_digest} /></div>
+                      )}
                     </td>
                     <td>
                       <div>{rs.target_release_id ? <IdChip value={rs.target_release_id} /> : <span className="ch-muted">—</span>}</div>
                       <div className="ch-muted" style={{ fontSize: 12 }}>
-                        迁移：{rs.target_database_revision ?? "无数据库"}
+                        迁移：{rs.post_database_revision ?? rs.target_database_revision ?? "无数据库"}
                       </div>
                     </td>
                     <td>
@@ -697,7 +783,7 @@ function OnlineEnvironmentBackups({
                             size="sm"
                             variant="danger"
                             disabled={!hub.writable || rsBusy}
-                            disabledReason={hub.whyCannot(undefined, rsLockKey)}
+                            disabledReason={hub.whyCannot("maintenance.approve", rsLockKey)}
                             onClick={() => {
                               approveRestoreAction.clearError();
                               setApproveRestoreTarget(rs);
@@ -782,7 +868,7 @@ function OnlineEnvironmentBackups({
 
       <ModalShell
         open={!!approveRestoreTarget}
-        size="sm"
+        size="md"
         busy={approveRestoreBusy}
         dirty={false}
         onClose={() => {
@@ -808,12 +894,36 @@ function OnlineEnvironmentBackups({
       >
         {approveRestoreTarget && (
           <>
-            <p style={{ margin: 0 }}>批准后将立即向目标节点下发还原作业，覆盖当前环境数据。</p>
+            <Callout tone="danger" title="恢复覆盖业务数据，始终需单独人工批准">
+              {approveRestoreTarget.overwrite_summary
+                || "批准后将立即按下方锁定的计划摘要向目标节点下发还原作业，覆盖当前环境数据并短暂停机受影响服务。"}
+            </Callout>
             <KeyValueGrid items={[
               { label: "还原编号", value: <IdChip value={approveRestoreTarget.restore_id} /> },
               { label: "来源备份", value: <IdChip value={approveRestoreTarget.backup_id} /> },
               { label: "核对 SHA-256", value: <IdChip value={approveRestoreTarget.expected_sha256} /> },
+              ...(approveRestoreTarget.plan_digest ? [{ label: "锁定计划摘要", value: <IdChip value={approveRestoreTarget.plan_digest} /> }] : []),
               { label: "环境修订", value: <span className="ch-mono">r{approveRestoreTarget.expected_environment_revision}</span> },
+              {
+                label: "覆盖数据库服务",
+                value: approveRestoreTarget.overwrite_database_service ?? "不涉及数据库",
+              },
+              {
+                label: "覆盖数据卷",
+                value: approveRestoreTarget.overwrite_volumes?.length
+                  ? approveRestoreTarget.overwrite_volumes.join("、")
+                  : "不涉及数据卷",
+              },
+              {
+                label: "停机服务",
+                value: approveRestoreTarget.downtime_services?.length
+                  ? approveRestoreTarget.downtime_services.join("、")
+                  : "—",
+              },
+              ...(approveRestoreTarget.start_before ? [{
+                label: "计划有效期至",
+                value: <TimeText value={approveRestoreTarget.start_before} mode="countdown" />,
+              }] : []),
             ]} />
             {approveRestoreAction.error && <ErrorNotice code={approveRestoreAction.error} prefix="审批还原失败" />}
           </>

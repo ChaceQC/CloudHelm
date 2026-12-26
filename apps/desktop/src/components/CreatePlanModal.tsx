@@ -3,16 +3,21 @@ import { codeOf, objectPath, sessionChanged } from "../api";
 import { formatRelativeTime, shortenId } from "../lib/format";
 import { useHubTime } from "../lib/hubTime";
 import type {
-  BuildPlatform, ComposeNetworkSpec, DeliverySummaryItem, EnvironmentListView, EnvironmentView,
-  Json, PrepareDeploymentResult, RegistryCredentialListView, RegistryCredentialView,
-  RegistryImageSource, ReleaseListItem, ReleaseListView, ResourceVector, Task,
+  BuildPlatform, ComposeNetworkSpec, DeliverySummaryItem, EnvironmentConfigFileListView,
+  EnvironmentConfigFileRef, EnvironmentConfigFileView, EnvironmentConfigPreview, EnvironmentListView,
+  EnvironmentSecretListView, EnvironmentSecretView, EnvironmentView, Json, PrepareDeploymentResult,
+  RegistryCredentialListView, RegistryCredentialView, RegistryImageSource, ReleaseListItem,
+  ReleaseListView, ResourceVector, Task,
 } from "../types";
 import type { Hub } from "../useHub";
+import {
+  type ConfigFileSlotSpec, DeliveryConfigFields, type ParamSlotSpec, type SecretSlotSpec,
+} from "./DeliveryConfigFields";
 import { DeploymentResourceFields } from "./DeploymentResourceFields";
 import { IconChevronDown, IconPlus, IconRocket } from "./Icons";
 import { MissingConfigForm } from "./MissingConfigForm";
 import { ModalShell } from "./ModalShell";
-import { ActionButton, Callout, ErrorNotice, StatusBadge } from "./Primitives";
+import { ActionButton, Callout, ErrorNotice, IdChip, StatusBadge } from "./Primitives";
 
 export interface RegistrySourceDraft {
   role: string;
@@ -347,8 +352,25 @@ export function CreatePlanModal({
   const [registryRows, setRegistryRows] = useState<RegistrySourceDraft[]>([]);
   const userSelectedRelease = useRef(Boolean(initialReleaseId));
   const [submitting, setSubmitting] = useState(false);
+  const [savingConfig, setSavingConfig] = useState(false);
   const [error, setError] = useState("");
+  const [configNotice, setConfigNotice] = useState("");
   const [missingResult, setMissingResult] = useState<PrepareDeploymentResult | null>(null);
+
+  // 逐服务配置预览与可编辑草稿（建计划前即可预览并主动修改参数、切换密钥或卸下可选文件）
+  const [configPreview, setConfigPreview] = useState<EnvironmentConfigPreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+  const [hubSecrets, setHubSecrets] = useState<EnvironmentSecretView[]>([]);
+  const [hubConfigFiles, setHubConfigFiles] = useState<EnvironmentConfigFileView[]>([]);
+  const [paramValues, setParamValues] = useState<Record<string, string>>({});
+  const [secretValues, setSecretValues] = useState<Record<string, string>>({});
+  const [configFileValues, setConfigFileValues] = useState<Record<string, EnvironmentConfigFileRef>>({});
+  const [clearConfigFiles, setClearConfigFiles] = useState<string[]>([]);
+  const [configTouched, setConfigTouched] = useState(false);
+  const [configExpanded, setConfigExpanded] = useState(false);
+  const [adoptedConfigRevisionId, setAdoptedConfigRevisionId] = useState<string | null>(null);
+  const [previewReload, setPreviewReload] = useState(0);
 
   useEffect(() => {
     if (!initialReleaseId) return;
@@ -399,12 +421,110 @@ export function CreatePlanModal({
     [envDetails],
   );
   const environment = envDetailMap.get(bindingId);
-  const resources = resourceDraft ?? missingResult?.resources ?? environment?.resources ?? null;
+  const resources = resourceDraft ?? missingResult?.resources ?? configPreview?.resources ?? environment?.resources ?? null;
 
   const selectedReleaseItem = useMemo(
     () => serverReleases.find(rel => rel.object_id === releaseId) ?? null,
     [serverReleases, releaseId],
   );
+
+  useEffect(() => {
+    setParamValues({});
+    setSecretValues({});
+    setConfigFileValues({});
+    setClearConfigFiles([]);
+    setConfigTouched(false);
+    setAdoptedConfigRevisionId(null);
+    setConfigNotice("");
+    setConfigPreview(null);
+    setPreviewError("");
+  }, [bindingId, releaseId]);
+
+  useEffect(() => {
+    if (!projectId || !bindingId || !canRead) {
+      setHubSecrets([]);
+      setHubConfigFiles([]);
+      return;
+    }
+    let active = true;
+    const base = `/api/projects/${encodeURIComponent(projectId)}/environments/${encodeURIComponent(bindingId)}`;
+    void hub.query<EnvironmentSecretListView>(`${base}/secrets`, () => active)
+      .then(data => { if (active) setHubSecrets(data.items); })
+      .catch(() => { if (active) setHubSecrets([]); });
+    void hub.query<EnvironmentConfigFileListView>(`${base}/config-files`, () => active)
+      .then(data => { if (active) setHubConfigFiles(data.items); })
+      .catch(() => { if (active) setHubConfigFiles([]); });
+    return () => { active = false; };
+  }, [projectId, bindingId, canRead, previewReload]);
+
+  useEffect(() => {
+    if (!projectId || !bindingId || !releaseId || !canRead) {
+      setConfigPreview(null);
+      setPreviewLoading(false);
+      setPreviewError("");
+      return;
+    }
+    let active = true;
+    setPreviewLoading(true);
+    setPreviewError("");
+    const query = new URLSearchParams({ release_id: releaseId });
+    const route = `/api/projects/${encodeURIComponent(projectId)}/environments/${encodeURIComponent(bindingId)}/config-preview?${query.toString()}`;
+    void hub.query<EnvironmentConfigPreview>(route, () => active)
+      .then(data => {
+        if (!active) return;
+        setConfigPreview(data);
+        if (!data.compatible || data.missing_resources) {
+          setConfigExpanded(true);
+        }
+      })
+      .catch(reason => {
+        if (!active || sessionChanged(reason)) return;
+        setPreviewError(codeOf(reason));
+        setConfigPreview(null);
+      })
+      .finally(() => {
+        if (active) setPreviewLoading(false);
+      });
+    return () => { active = false; };
+  }, [projectId, bindingId, releaseId, canRead, previewReload]);
+
+  useEffect(() => {
+    if (!configPreview || configTouched) return;
+    if (configPreview.binding_id !== bindingId || configPreview.release_id !== releaseId) return;
+    const nextParams: Record<string, string> = {};
+    const nextSecrets: Record<string, string> = {};
+    const nextFiles: Record<string, EnvironmentConfigFileRef> = {};
+    const nextCleared: string[] = [];
+
+    for (const item of configPreview.items) {
+      if (item.scope === "runtime_parameter") {
+        if ((item.status === "reused" || item.status === "defaulted") && item.next_value != null) {
+          nextParams[item.source_name] = item.next_value;
+        }
+      } else if (item.scope === "runtime_secret_env" || item.scope === "runtime_secret_file") {
+        if (item.status === "reused" && item.next_value) {
+          nextSecrets[item.source_name] = item.next_value;
+        }
+      } else if (item.scope === "runtime_config_file") {
+        if (item.status === "reused" && item.next_value) {
+          const matched = hubConfigFiles.find(f => f.file_version_id === item.next_value);
+          if (matched) {
+            nextFiles[item.source_name] = {
+              file_version_id: matched.file_version_id,
+              content_sha256: matched.content_sha256,
+            };
+          }
+        } else if (item.status === "unmounted" && !nextCleared.includes(item.source_name)) {
+          nextCleared.push(item.source_name);
+        }
+      }
+    }
+
+    setParamValues(nextParams);
+    setSecretValues(nextSecrets);
+    setConfigFileValues(nextFiles);
+    setClearConfigFiles(nextCleared);
+  }, [configPreview, hubConfigFiles, bindingId, releaseId, configTouched]);
 
   useEffect(() => {
     if (!projectId || !releaseId || !canRead) {
@@ -427,6 +547,12 @@ export function CreatePlanModal({
   const runtime = (releaseDetail?.runtime as Json | undefined) ?? {};
   const releaseNetworks = (runtime.networks as Record<string, ComposeNetworkSpec> | undefined) ?? {};
   const releaseServices = Object.keys((runtime.services as Record<string, Json> | undefined) ?? {});
+  const paramContract = (runtime.parameter_contract as Record<string, ParamSlotSpec> | undefined) ?? {};
+  const secretContract = (runtime.secret_reference_contract as Record<string, SecretSlotSpec> | undefined) ?? {};
+  const configFileContract = (runtime.config_file_contract as Record<string, ConfigFileSlotSpec> | undefined) ?? {};
+  const hasAnyConfigContract = Object.keys(paramContract).length > 0
+    || Object.keys(secretContract).length > 0
+    || Object.keys(configFileContract).length > 0;
   const releaseArtifacts = (releaseDetail?.artifacts as ReleaseArtifactMeta[] | undefined) ?? [];
   const releasePlatform = ((releaseDetail?.definition as Json | undefined)?.platform as BuildPlatform | undefined)
     ?? releaseArtifacts[0]?.platform
@@ -466,6 +592,54 @@ export function CreatePlanModal({
     if (planId && onPlanned) onPlanned(planId);
   };
 
+  const saveAndAdoptConfig = async (): Promise<string | null> => {
+    if (!bindingId || !releaseId || !resources) {
+      setError("请先填写目标环境的资源配额");
+      return null;
+    }
+    setError("");
+    setConfigNotice("");
+    setSavingConfig(true);
+    const nextRevId = `cfg-${crypto.randomUUID()}`;
+    const cleanParams: Record<string, string> = {};
+    for (const [k, v] of Object.entries(paramValues)) {
+      if (v !== "") cleanParams[k] = v;
+    }
+    const cleanSecrets: Record<string, string> = {};
+    for (const [k, v] of Object.entries(secretValues)) {
+      if (v.trim() !== "") cleanSecrets[k] = v.trim();
+    }
+    const cleanFiles: Record<string, EnvironmentConfigFileRef> = {};
+    for (const [k, v] of Object.entries(configFileValues)) {
+      if (!clearConfigFiles.includes(k) && v?.file_version_id) {
+        cleanFiles[k] = v;
+      }
+    }
+    const route = `/api/projects/${encodeURIComponent(project.project_id)}/environments/${encodeURIComponent(bindingId)}/configurations`;
+    const outcome = await hub.command(route, {
+      release_id: releaseId,
+      expected_config_revision: configPreview?.expected_config_revision ?? environment?.config_revision ?? 0,
+      configuration: {
+        config_revision_id: nextRevId,
+        parameters: cleanParams,
+        secret_refs: cleanSecrets,
+        config_files: cleanFiles,
+      },
+      resources,
+      ...(clearConfigFiles.length > 0 ? { clear_config_files: clearConfigFiles } : {}),
+    });
+    setSavingConfig(false);
+    if (!outcome.ok) {
+      setError(outcome.error || "保存运行配置未通过");
+      return null;
+    }
+    setAdoptedConfigRevisionId(nextRevId);
+    setConfigTouched(false);
+    setConfigNotice(`已保存并采用配置修订 ${nextRevId}，生成计划时将直接使用该配置。`);
+    setPreviewReload(n => n + 1);
+    return nextRevId;
+  };
+
   const handlePrepare = async (e: React.FormEvent) => {
     e.preventDefault();
     if (disabledReason) return;
@@ -476,8 +650,26 @@ export function CreatePlanModal({
     setError("");
     setMissingResult(null);
     setSubmitting(true);
+
+    let effectiveConfigRevId = adoptedConfigRevisionId ?? configPreview?.adopted_config_revision_id ?? null;
+    // 用户在建计划前主动改过运行配置，或预览提示尚有缺项且已填配额时，先保存采用再显式携带 config_revision_id 准备计划。
+    if ((configTouched || (configPreview && !configPreview.compatible && hasAnyConfigContract)) && resources) {
+      const savedId = await saveAndAdoptConfig();
+      if (!savedId) {
+        setSubmitting(false);
+        return;
+      }
+      effectiveConfigRevId = savedId;
+    }
+
     const route = `/api/projects/${encodeURIComponent(project.project_id)}/environments/${encodeURIComponent(bindingId)}/prepare-deployment`;
     const payload: Record<string, unknown> = { release_id: releaseId, resources };
+    if (effectiveConfigRevId) {
+      payload.config_revision_id = effectiveConfigRevId;
+    }
+    if (clearConfigFiles.length > 0 && !effectiveConfigRevId) {
+      payload.clear_config_files = clearConfigFiles;
+    }
     if (validatedSources.length > 0) {
       payload.registry_sources = validatedSources;
     }
@@ -503,6 +695,7 @@ export function CreatePlanModal({
   const isDirty = bindingId !== initialBinding
     || !!resourceDraft
     || releaseTouched
+    || configTouched
     || allowDatabaseRestart
     || registryRows.length > 0
     || Boolean(missingResult);
@@ -610,10 +803,87 @@ export function CreatePlanModal({
         {!missingResult && (
           <DeploymentResourceFields
             value={resources}
-            onChange={setResourceDraft}
-            availableCapacity={environment?.available_capacity ?? null}
-            disabled={submitting}
+            onChange={next => { setResourceDraft(next); setConfigTouched(true); }}
+            availableCapacity={configPreview?.available_capacity ?? environment?.available_capacity ?? null}
+            disabled={submitting || savingConfig}
           />
+        )}
+
+        {!missingResult && bindingId && releaseId && (
+          <details
+            className="ch-disclosure"
+            open={configExpanded}
+            onToggle={e => setConfigExpanded(e.currentTarget.open)}
+          >
+            <summary>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <span>逐服务运行配置预览与调整</span>
+                {previewLoading ? (
+                  <span className="ch-muted" style={{ fontSize: 12 }}>正在检查…</span>
+                ) : configPreview ? (
+                  <StatusBadge
+                    value={configPreview.compatible ? "valid" : "missing"}
+                    domain="config"
+                    label={configPreview.compatible ? "配置齐全（可展开修改）" : "存在缺项或待确认"}
+                  />
+                ) : null}
+                {adoptedConfigRevisionId && (
+                  <span className="ch-code-tag">将使用 <IdChip value={adoptedConfigRevisionId} /></span>
+                )}
+              </span>
+              <IconChevronDown size={13} />
+            </summary>
+            <div className="ch-disclosure-body ch-form-stack">
+              <DeliveryConfigFields
+                hub={hub}
+                projectId={project.project_id}
+                environments={environments}
+                envDetails={envDetails}
+                releases={objects.filter(o => o.kind === "release")}
+                releaseItems={serverReleases}
+                bindingId={bindingId}
+                setBindingId={setBindingId}
+                releaseId={releaseId}
+                setReleaseId={setReleaseId}
+                envDetail={environment ?? null}
+                preview={configPreview}
+                previewLoading={previewLoading}
+                previewError={previewError}
+                paramContract={paramContract}
+                secretContract={secretContract}
+                configFileContract={configFileContract}
+                hubSecrets={hubSecrets}
+                hubConfigFiles={hubConfigFiles}
+                paramValues={paramValues}
+                setParamValues={next => { setParamValues(next); setConfigTouched(true); setConfigNotice(""); }}
+                secretValues={secretValues}
+                setSecretValues={next => { setSecretValues(next); setConfigTouched(true); setConfigNotice(""); }}
+                configFileValues={configFileValues}
+                setConfigFileValues={next => { setConfigFileValues(next); setConfigTouched(true); setConfigNotice(""); }}
+                clearConfigFiles={clearConfigFiles}
+                setClearConfigFiles={next => { setClearConfigFiles(next); setConfigTouched(true); setConfigNotice(""); }}
+                resources={resources}
+                setResources={next => { setResourceDraft(next); setConfigTouched(true); }}
+                current={environment?.observation_status === "current"}
+                refresh={() => setPreviewReload(n => n + 1)}
+                onInputsCreated={() => { setPreviewReload(n => n + 1); setConfigTouched(true); }}
+                hideTargetSelectors
+                hideResources
+              />
+              {configNotice && <Callout tone="success">{configNotice}</Callout>}
+              <div className="ch-btn-group" style={{ justifyContent: "flex-end" }}>
+                <ActionButton
+                  type="button"
+                  size="sm"
+                  disabled={savingConfig || submitting || !hub.can("project.manage") || !resources}
+                  disabledReason={hub.whyCannot("project.manage") ?? (!resources ? "请先填写环境资源配额" : undefined)}
+                  onClick={() => { void saveAndAdoptConfig(); }}
+                >
+                  {savingConfig ? "正在保存采用…" : "仅保存并采用配置"}
+                </ActionButton>
+              </div>
+            </div>
+          </details>
         )}
 
         <ReleaseNetworksSummary networks={releaseNetworks} />

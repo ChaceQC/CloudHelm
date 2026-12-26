@@ -204,6 +204,7 @@ def query_command_version(
     config_files: dict[str, bytes] | None = None,
     secret_files: dict[str, bytes] | None = None,
     fallback_digests: dict[str, str] | None = None,
+    timeout: int = 120,
 ) -> str | None:
     migrate = deployment.plan.step_inputs.get("database_migrate") or {}
     version_command = migrate.get("version_command")
@@ -214,13 +215,62 @@ def query_command_version(
         docker, resources, deployment, service_role, environment, version_command,
         name_suffix="migration-version", revision=revision,
         mount_base_dir=mount_base_dir, config_files=config_files, secret_files=secret_files,
-        fallback_digests=fallback_digests, timeout=120, capture_stdout=True,
+        fallback_digests=fallback_digests, timeout=timeout, capture_stdout=True,
     )
     if exit_code != 0:
         return None
     parsed = parse_version_output(stdout)
     if parsed is not None and DB_REVISION_RE.fullmatch(parsed):
         return parsed
+    return None
+
+
+def query_live_database_version(
+    docker,
+    resources,
+    deployment,
+    *,
+    revision: int,
+    environment: dict[str, str],
+    mount_base_dir: Path | None = None,
+    config_files: dict[str, bytes] | None = None,
+    secret_files: dict[str, bytes] | None = None,
+    fallback_digests: dict[str, str] | None = None,
+    timeout: int = 120,
+) -> str | None:
+    """实测当前数据库的真实迁移版本：有 version_command 走声明命令，否则实测 alembic current 或 alembic_version 表。"""
+    plan = deployment.plan
+    migrate = plan.step_inputs.get("database_migrate") or {}
+    if migrate.get("version_command"):
+        return query_command_version(
+            docker, resources, deployment, revision=revision, environment=environment,
+            mount_base_dir=mount_base_dir, config_files=config_files, secret_files=secret_files,
+            fallback_digests=fallback_digests, timeout=timeout,
+        )
+    service_role = migrate.get("service") or migrate.get("migration_service")
+    if service_role and service_role in plan.normalized_spec.services:
+        try:
+            exit_code, stdout = run_container_command(
+                docker, resources, deployment, service_role, environment, ["alembic", "current"],
+                name_suffix="migration-version", revision=revision,
+                mount_base_dir=mount_base_dir, config_files=config_files, secret_files=secret_files,
+                fallback_digests=fallback_digests, timeout=timeout, capture_stdout=True,
+            )
+            if exit_code == 0:
+                parsed = parse_version_output(stdout)
+                if parsed is not None and DB_REVISION_RE.fullmatch(parsed):
+                    return parsed
+        except RemoteError:
+            pass
+    database = containers.database_service(plan)
+    if database is not None and database in plan.normalized_spec.services:
+        db_user, db_name = containers.database_credentials(plan)
+        if db_user and db_name:
+            pg_rev = containers.database_revision(
+                docker, plan.binding.namespace + "-" + database, user=db_user, database=db_name,
+            )
+            if pg_rev is not None and DB_REVISION_RE.fullmatch(pg_rev):
+                return pg_rev
     return None
 
 
@@ -238,21 +288,22 @@ def execute_command_migration(
     fallback_digests: dict[str, str] | None = None,
     receipt_dir: Path | None = None,
 ) -> dict:
-    """执行通用迁移命令并按需调用 version_command 获取最新数据库版本。"""
+    """执行通用迁移命令并实测最新数据库版本，不凭退出码盲填目标版本。"""
     migrate = deployment.plan.step_inputs["database_migrate"]
     service_role = migrate.get("service") or migrate.get("migration_service")
     command = migrate.get("command")
-    version_command = migrate.get("version_command")
     expected_rev = migrate.get("expected_database_revision")
     target_rev = migrate.get("target_database_revision")
     if not service_role or service_role not in deployment.plan.normalized_spec.services or not command:
         raise RemoteError("remote_migration_command_failed")
 
+    step_timeout = int(getattr(step, "max_runtime_seconds", 600) or 600)
+    started = time.monotonic()
     exit_code, _ = run_container_command(
         docker, resources, deployment, service_role, environment, command,
         name_suffix="migration", revision=revision,
         mount_base_dir=mount_base_dir, config_files=config_files, secret_files=secret_files,
-        fallback_digests=fallback_digests, timeout=600, capture_stdout=False,
+        fallback_digests=fallback_digests, timeout=step_timeout, capture_stdout=False,
     )
     if exit_code != 0:
         fact = {
@@ -266,16 +317,14 @@ def execute_command_migration(
             record_migration_receipt(receipt_dir, deployment, step, fact)
         return fact
 
-    if version_command:
-        observed_rev = query_command_version(
-            docker, resources, deployment, revision=revision, environment=environment,
-            mount_base_dir=mount_base_dir, config_files=config_files, secret_files=secret_files,
-            fallback_digests=fallback_digests,
-        )
-        if observed_rev is None or (target_rev is not None and observed_rev != target_rev):
-            return {"status": "unknown"}
-    else:
-        observed_rev = target_rev
+    remaining = max(15, min(120, int(step_timeout - (time.monotonic() - started))))
+    observed_rev = query_live_database_version(
+        docker, resources, deployment, revision=revision, environment=environment,
+        mount_base_dir=mount_base_dir, config_files=config_files, secret_files=secret_files,
+        fallback_digests=fallback_digests, timeout=remaining,
+    )
+    if observed_rev is None or (target_rev is not None and observed_rev != target_rev):
+        return {"status": "unknown", "reason_code": "database_migration_version_mismatch"}
 
     fact = {
         "status": "succeeded",

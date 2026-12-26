@@ -28,7 +28,7 @@ Phase 5 矩阵的每一项要求，支持 `--only A,B,C,D` 单测或全量运行
   1. 同目标机部署 `env-quad-a`（40% 配额）与 `env-quad-b`（40% 配额），验证共存、端口不冲突与剩余容量准确；
   2. 验证 5 服务心跳上报 `RemoteObservationRequest` 不崩溃零漂移，0 端口 `job-worker` 与 `cron-scheduler` 走 `process` 探针；
   3. 通过真实 Hub API 验证 `job-worker` 与 `core-api` 实时日志 SSE 脱敏推送；
-  4. 指定重启 `job-worker`（`RestartRequest(services=("job-worker",))` + `incident.approve`），验证独立账本与其余服务不受影响；
+  4. 指定重启 `job-worker`（`/environments/{binding_id}/restarts` + `RestartRequest(expected_environment_revision=..., services=("job-worker",), incident_id=...)` + `maintenance.approve`），验证独立账本与其余服务不受影响；
   5. 在线加密备份 `env-quad-a`（落盘 `backup.enc` 核对 SHA-256）-> 升级 v2 -> `POST .../rollbacks`
      一键回滚回 v1（先验证未确认风险返回 `migration_risk_confirmation_required`，确认后生成跳过前向迁移计划并真实部署恢复到 v1）。
 """
@@ -986,7 +986,10 @@ def _deploy_plan_real(
 
         extra: dict[str, object] = {}
         if step.step_id == "artifact_prepare":
-            backend._ensure_bundle_inputs(deployment, permit.grant.grant_id)
+            if backend._needed_registry_credential_ids(deployment):
+                backend._ensure_bundle_inputs(
+                    deployment, permit.grant.grant_id, services=(), require_registry=True,
+                )
             _tag_local_images_for_plan(deployment, role_images, cleanup_images)
             next_state = current_state
         elif step.step_id == "health_verify":
@@ -2591,7 +2594,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
             )
             assert appr_r.status_code == 200, appr_r.text
             polled = remote_app.poll(SecretStr(tok_spa), RemotePoll(executor_instance=reg_spa.executor_instance, generation=1))
-            assert polled.status == "ready" and polled.deployment is not None
+            assert polled.kind == "deployment" and polled.status == "ready" and polled.deployment is not None
             dep_spa = polled.deployment
             cleaner.namespaces.add(dep_spa.plan.binding.namespace)
             assert "database_migrate" not in dep_spa.plan.step_inputs
@@ -3936,7 +3939,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
             )
             assert appr_r.status_code == 200, appr_r.text
             polled = remote_app.poll(SecretStr(tok_go), RemotePoll(executor_instance=reg_go.executor_instance, generation=1))
-            assert polled.status == "ready" and polled.deployment is not None
+            assert polled.kind == "deployment" and polled.status == "ready" and polled.deployment is not None
             dep_go = polled.deployment
             ns_go = dep_go.plan.binding.namespace
             cleaner.namespaces.add(ns_go)
@@ -5822,7 +5825,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             )
             assert appr_a.status_code == 200, appr_a.text
             polled_a = remote_app.poll(SecretStr(tok_quad), RemotePoll(executor_instance=reg_quad.executor_instance, generation=1))
-            assert polled_a.status == "ready" and polled_a.deployment is not None
+            assert polled_a.kind == "deployment" and polled_a.status == "ready" and polled_a.deployment is not None
             dep_a_v1 = polled_a.deployment
             ns_a = dep_a_v1.plan.binding.namespace
             cleaner.namespaces.add(ns_a)
@@ -5886,7 +5889,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             )
             assert appr_b.status_code == 200, appr_b.text
             polled_b = remote_app.poll(SecretStr(tok_quad), RemotePoll(executor_instance=reg_quad.executor_instance, generation=1))
-            assert polled_b.status == "ready" and polled_b.deployment is not None
+            assert polled_b.kind == "deployment" and polled_b.status == "ready" and polled_b.deployment is not None
             dep_b_v1 = polled_b.deployment
             ns_b = dep_b_v1.plan.binding.namespace
             cleaner.namespaces.add(ns_b)
@@ -5966,7 +5969,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
                 assert QUAD_SENSITIVE_API_KEY not in joined, f"{label} SSE 泄漏 API Key"
                 assert "[REDACTED]" in joined, f"{label} SSE 未出现脱敏标记: {joined}"
 
-            # 4. 指定重启自定义服务 job-worker（RestartRequest + incident.approve + 独立 restart_operations 账本）
+            # 4. 指定重启自定义服务 job-worker（环境重启路由 + RestartRequest + maintenance.approve + 独立 restart_operations 账本）
             other_roles = ("portal", "core-api", "cron-scheduler", "primary-db")
             before_started = {
                 role: docker_quad.inspect(f"{ns_a}-{role}")["State"]["StartedAt"]
@@ -5987,21 +5990,23 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             inc_id = worker_inc["incident_id"]
 
             restart_req_model = RestartRequest(
-                incident_revision=worker_inc["revision"],
+                expected_environment_revision=state_a_v1.environment_revision,
                 services=("job-worker",),
+                incident_id=inc_id,
             )
             req_restart = http.post(
-                f"/api/projects/{project_id}/incidents/{inc_id}/restarts",
+                f"/api/projects/{project_id}/environments/{env_quad_a}/restarts",
                 headers={**hdr, "Idempotency-Key": "mx-d-restart-job-worker"},
                 json=restart_req_model.model_dump(mode="json"),
             )
             assert req_restart.status_code == 201, req_restart.text
             restart_op = req_restart.json()
             restart_op_id = restart_op["operation_id"]
+            assert restart_op["incident_id"] == inc_id
             assert restart_op["plan"]["services"] == ["job-worker"]
 
             appr_restart = http.post(
-                f"/api/projects/{project_id}/incidents/{inc_id}/restarts/{restart_op_id}/approve",
+                f"/api/projects/{project_id}/environments/{env_quad_a}/restarts/{restart_op_id}/approve",
                 headers={**hdr, "Idempotency-Key": "mx-d-approve-job-worker"},
                 json={"plan_digest": restart_op["plan_digest"]},
             )
@@ -6038,10 +6043,12 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             )
             assert bk_create.status_code == 201, bk_create.text
             backup_id = bk_create.json()["backup_id"]
+            bk_plan_digest = bk_create.json()["plan_digest"]
+            assert bk_plan_digest
             bk_appr = http.post(
                 f"/api/projects/{project_id}/environments/{env_quad_a}/backups/{backup_id}/approve",
                 headers={**hdr, "Idempotency-Key": "mx-d-backup-approve"},
-                json={"backup_id": backup_id},
+                json={"backup_id": backup_id, "plan_digest": bk_plan_digest},
             )
             assert bk_appr.status_code == 200, bk_appr.text
 
@@ -6055,7 +6062,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             assert enc_bytes.startswith(b"CHBK1") and QUAD_BACKUP_TEXT.encode("utf-8") not in enc_bytes
             bk_items = http.get(f"/api/projects/{project_id}/environments/{env_quad_a}/backups", headers=hdr).json()["items"]
             bk_done = next(item for item in bk_items if item["backup_id"] == backup_id)
-            assert bk_done["status"] == "succeeded" and bk_done["encrypted"] is True
+            assert bk_done["status"] == "succeeded" and bk_done["encrypted"] is True and bk_done["grant_id"] is not None
             assert bk_done["sha256_digest"] == _sha(enc_bytes)
 
             # 5b. 升级 env-quad-a 到 v2（更高迁移版本 20261224-quad-v2）
@@ -6080,7 +6087,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             )
             assert appr_v2.status_code == 200, appr_v2.text
             polled_v2 = remote_app.poll(SecretStr(tok_quad), RemotePoll(executor_instance=reg_quad.executor_instance, generation=1))
-            assert polled_v2.status == "ready" and polled_v2.deployment is not None
+            assert polled_v2.kind == "deployment" and polled_v2.status == "ready" and polled_v2.deployment is not None
             dep_a_v2 = polled_v2.deployment
             state_a_v2 = _deploy_plan_real(
                 remote_app=remote_app, remote_token=tok_quad, reg=reg_quad,
@@ -6130,7 +6137,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             )
             assert appr_rb.status_code == 200, appr_rb.text
             polled_rb = remote_app.poll(SecretStr(tok_quad), RemotePoll(executor_instance=reg_quad.executor_instance, generation=1))
-            assert polled_rb.status == "ready" and polled_rb.deployment is not None
+            assert polled_rb.kind == "deployment" and polled_rb.status == "ready" and polled_rb.deployment is not None
             dep_rb = polled_rb.deployment
             state_rb = _deploy_plan_real(
                 remote_app=remote_app, remote_token=tok_quad, reg=reg_quad,

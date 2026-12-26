@@ -76,7 +76,7 @@ def parse_duration_seconds(duration: str | None, default: int = 20) -> int:
     return (ns + 1_000_000_000 - 1) // 1_000_000_000
 
 
-def labels(deployment, revision, *, mounted_config_digest=None):
+def labels(deployment, revision, *, mounted_config_digest=None, service_config_digest=None):
     plan = deployment.plan
     result = {
         "cloudhelm.namespace": plan.binding.namespace,
@@ -89,6 +89,8 @@ def labels(deployment, revision, *, mounted_config_digest=None):
     }
     if mounted_config_digest is not None:
         result["cloudhelm.mounted_config_digest"] = mounted_config_digest
+    if service_config_digest is not None:
+        result["cloudhelm.service_config_digest"] = service_config_digest
     return result
 
 
@@ -296,6 +298,11 @@ def _atomic_write_readonly(
 ) -> None:
     if path.is_symlink():
         raise RemoteError("remote_mount_path_invalid")
+    if is_secret:
+        if mode not in (0o400, 0o440):
+            raise RemoteError("remote_secret_file_permissions_invalid")
+        if uid is None:
+            raise RemoteError("remote_secret_mount_ownership_unverified")
     tmp = path.with_name(f".{path.name}.tmp-{secrets.token_hex(6)}")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     fd = os.open(tmp, flags, 0o600)
@@ -306,37 +313,52 @@ def _atomic_write_readonly(
             os.fsync(handle.fileno())
             final_mode = mode
             my_uid = os.getuid() if hasattr(os, "getuid") else None
-            if uid is not None and uid != 0 and uid != my_uid and hasattr(os, "fchown"):
-                try:
-                    os.fchown(handle.fileno(), uid, gid if gid is not None else -1)
-                except PermissionError:
-                    if not is_secret:
-                        final_mode = 0o444
-                    else:
-                        groups = set(os.getgroups()) if hasattr(os, "getgroups") else set()
-                        if hasattr(os, "getgid"):
-                            groups.add(os.getgid())
-                        if gid is not None and gid in groups:
-                            try:
-                                os.fchown(handle.fileno(), -1, gid)
-                                final_mode = 0o440
-                            except PermissionError:
-                                _LOGGER.warning(
-                                    "无法修改机密文件属主/属组，降级可读权限以保证非 root 容器访问: service=%s target=%s",
+            if uid is not None and uid != 0 and uid != my_uid:
+                if not hasattr(os, "fchown"):
+                    if is_secret:
+                        raise RemoteError("remote_secret_file_permissions_invalid")
+                    final_mode = 0o444
+                else:
+                    try:
+                        os.fchown(handle.fileno(), uid, gid if gid is not None else -1)
+                    except PermissionError:
+                        if not is_secret:
+                            final_mode = 0o444
+                        else:
+                            groups = set(os.getgroups()) if hasattr(os, "getgroups") else set()
+                            if hasattr(os, "getgid"):
+                                groups.add(os.getgid())
+                            if mode == 0o440 and gid is not None and gid in groups:
+                                try:
+                                    os.fchown(handle.fileno(), -1, gid)
+                                    final_mode = 0o440
+                                except PermissionError:
+                                    _LOGGER.error(
+                                        "机密文件无法设置目标属组，拒绝放宽权限: service=%s target=%s",
+                                        role,
+                                        target,
+                                    )
+                                    raise RemoteError("remote_secret_file_permissions_invalid") from None
+                            else:
+                                _LOGGER.error(
+                                    "机密文件无法设置为目标运行账号可读且不允许放宽其他用户权限: service=%s target=%s",
                                     role,
                                     target,
                                 )
-                                final_mode = 0o444
-                        else:
-                            _LOGGER.warning(
-                                "非特权环境无法 chown 机密文件，降级可读权限以保证非 root 容器访问: service=%s target=%s",
-                                role,
-                                target,
-                            )
-                            final_mode = 0o444
+                                raise RemoteError("remote_secret_file_permissions_invalid") from None
             elif uid is None and not is_secret:
                 final_mode = 0o444
             os.fchmod(handle.fileno(), final_mode)
+            if is_secret:
+                info = os.fstat(handle.fileno())
+                actual_mode = stat.S_IMODE(info.st_mode)
+                if (info.st_mode & 0o007) != 0 or actual_mode != final_mode:
+                    raise RemoteError("remote_secret_file_permissions_invalid")
+                if uid != 0:
+                    owner_ok = info.st_uid == uid and bool(actual_mode & 0o400)
+                    group_ok = final_mode == 0o440 and gid is not None and info.st_gid == gid and bool(actual_mode & 0o040)
+                    if not (owner_ok or group_ok):
+                        raise RemoteError("remote_secret_file_permissions_invalid")
         os.replace(tmp, path)
     finally:
         if tmp.exists():
@@ -349,6 +371,54 @@ def _check_mount_target(target: str) -> None:
         raise RemoteError("remote_mount_path_invalid")
 
 
+def expected_readonly_mount_specs(
+    plan,
+    role: str,
+    *,
+    fallback_digests: dict[str, str] | None = None,
+) -> tuple[list[dict], str | None]:
+    """返回指定服务全部只读挂载文件明细（含文件名、目标路径、权限模式、SHA-256 与是否机密）及其摘要。"""
+    spec = plan.normalized_spec.services[role]
+    specs: list[dict] = []
+    inline_configs = plan.normalized_spec.configs or {}
+    for idx, mount in enumerate(spec.configs or ()):
+        obj = inline_configs.get(mount.source)
+        if obj is None:
+            raise RemoteError("remote_mount_source_missing")
+        specs.append({
+            "filename": f"inline-{idx}.cfg",
+            "target": mount.target,
+            "mode": mount.mode,
+            "sha256": obj.content_digest,
+            "is_secret": False,
+        })
+    for idx, mount in enumerate(plan.normalized_spec.config_file_mounts.get(role, ())):
+        sha = (fallback_digests or {}).get(f"config:{mount.slot}") or mount.content_sha256
+        specs.append({
+            "filename": f"envcfg-{idx}.cfg",
+            "target": mount.target,
+            "mode": mount.mode,
+            "sha256": sha,
+            "is_secret": False,
+        })
+    for idx, mount in enumerate(plan.normalized_spec.secret_file_mounts.get(role, ())):
+        digest = (fallback_digests or {}).get(f"secret:{mount.slot}") or plan.configuration.secret_digests.get(mount.slot)
+        if not digest:
+            raise RemoteError("remote_secret_reference_unavailable")
+        specs.append({
+            "filename": f"secret-{idx}.sec",
+            "target": mount.target,
+            "mode": mount.mode,
+            "sha256": digest,
+            "is_secret": True,
+        })
+    if not specs:
+        return [], None
+    specs.sort(key=lambda item: item["target"])
+    summary = [{"target": item["target"], "mode": item["mode"], "sha256": item["sha256"]} for item in specs]
+    return specs, delivery_digest(summary)
+
+
 def expected_readonly_mounts(
     plan,
     role: str,
@@ -356,26 +426,11 @@ def expected_readonly_mounts(
     fallback_digests: dict[str, str] | None = None,
 ) -> tuple[list[dict], str | None]:
     """根据已批准的部署计划计算指定服务应挂载的所有只读文件摘要。"""
-    spec = plan.normalized_spec.services[role]
-    entries: list[dict] = []
-    inline_configs = plan.normalized_spec.configs or {}
-    for mount in (spec.configs or ()):
-        obj = inline_configs.get(mount.source)
-        if obj is None:
-            raise RemoteError("remote_mount_source_missing")
-        entries.append({"target": mount.target, "mode": mount.mode, "sha256": obj.content_digest})
-    for mount in plan.normalized_spec.config_file_mounts.get(role, ()):
-        sha = (fallback_digests or {}).get(f"config:{mount.slot}") or mount.content_sha256
-        entries.append({"target": mount.target, "mode": mount.mode, "sha256": sha})
-    for mount in plan.normalized_spec.secret_file_mounts.get(role, ()):
-        digest = (fallback_digests or {}).get(f"secret:{mount.slot}") or plan.configuration.secret_digests.get(mount.slot)
-        if not digest:
-            raise RemoteError("remote_secret_reference_unavailable")
-        entries.append({"target": mount.target, "mode": mount.mode, "sha256": digest})
-    if not entries:
+    specs, digest = expected_readonly_mount_specs(plan, role, fallback_digests=fallback_digests)
+    if not specs:
         return [], None
-    entries.sort(key=lambda item: item["target"])
-    return entries, delivery_digest(entries)
+    entries = [{"target": item["target"], "mode": item["mode"], "sha256": item["sha256"]} for item in specs]
+    return entries, digest
 
 
 def _materialize_readonly_files(
@@ -474,6 +529,9 @@ def _materialize_readonly_files(
 
     summary.sort(key=lambda item: item["target"])
     return docker_mounts, delivery_digest(summary)
+
+
+materialize_readonly_files = _materialize_readonly_files
 
 
 def prepare_storage(docker, deployment, revision, authorize_network):
@@ -636,7 +694,17 @@ def service_payload(
         ]
 
     merged_labels = dict(spec.labels or {})
-    merged_labels.update(labels(deployment, revision, mounted_config_digest=mounted_config_digest))
+    service_config_digest = (
+        (plan.step_inputs.get("service_update") or {}).get("service_config_digests") or {}
+    ).get(role)
+    merged_labels.update(
+        labels(
+            deployment,
+            revision,
+            mounted_config_digest=mounted_config_digest,
+            service_config_digest=service_config_digest,
+        )
+    )
     merged_labels["cloudhelm.service"] = role
     if role == database_service(plan):
         merged_labels["cloudhelm.database"] = role
@@ -691,13 +759,17 @@ def create_service(
     config_files: dict[str, bytes] | None = None,
     secret_files: dict[str, bytes] | None = None,
     fallback_digests: dict[str, str] | None = None,
+    precomputed_readonly: tuple[list[dict], str | None] | None = None,
 ):
-    readonly_mounts, mounted_digest = ([], None)
-    if mount_base_dir is not None:
+    if precomputed_readonly is not None:
+        readonly_mounts, mounted_digest = precomputed_readonly
+    elif mount_base_dir is not None:
         readonly_mounts, mounted_digest = _materialize_readonly_files(
             mount_base_dir, deployment, role, config_files or {}, secret_files or {}, revision,
             docker=docker, fallback_digests=fallback_digests,
         )
+    else:
+        readonly_mounts, mounted_digest = ([], None)
     payload = service_payload(
         resources, deployment, role, environment, revision,
         readonly_mounts=readonly_mounts, mounted_config_digest=mounted_digest,

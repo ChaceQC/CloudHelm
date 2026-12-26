@@ -20,11 +20,25 @@ def lock_original(connection, project_id, report):
         environment_revisions.c.operation_id == gate.original_operation_id,
         environment_revisions.c.binding_id == binding.binding_id,
         environment_revisions.c.plan_id == plan.object_id))
+    if row["active_operation_id"] == approval.operation_id:
+        binding_matches = (
+            row["target_plan_id"] in (None, plan.object_id)
+            and row["target_release_id"] == plan.value.release_id
+            and row["target_config_revision_id"] == approval.config_revision_id
+        )
+    elif row["active_operation_id"] is None:
+        binding_matches = (
+            row["confirmed_operation_id"] == approval.operation_id
+            and row["confirmed_plan_id"] == plan.object_id
+            and row["confirmed_release_id"] == plan.value.release_id
+            and row["confirmed_config_revision_id"] == approval.config_revision_id
+        )
+    else:
+        binding_matches = False
     if (plan.digest != report.original_plan_digest or plan.value.binding != binding
             or report.target_id != binding.target_id or gate.installation_id != binding.installation_id
             or gate.executor_instance != plan.value.executor_instance or report.generation != plan.value.generation
-            or revision != row["environment_revision"] or row["active_operation_id"] not in (None, approval.operation_id)
-            or row["config_revision_id"] != approval.config_revision_id or row["release_id"] != plan.value.release_id
+            or revision != row["environment_revision"] or not binding_matches
             or operation_closed(connection, approval.operation_id)):
         raise TaskBoundaryError("emergency_binding_invalid")
     return original, plan.value, revision

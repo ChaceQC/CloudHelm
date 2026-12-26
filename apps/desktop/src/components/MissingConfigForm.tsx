@@ -1,17 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { codeOf } from "../api";
+import { codeOf, objectPath } from "../api";
 import { clearDraft, makeDraftKey, readDraft, writeDraft } from "../lib/drafts";
 import { formatBytes } from "../lib/format";
 import type {
   EnvironmentConfigFileListView, EnvironmentConfigFileRef, EnvironmentConfigFileView,
   EnvironmentConfigPreview, EnvironmentSecretListView, EnvironmentSecretView,
-  MissingConfigFileSlot, MissingParameterSlot, MissingSecretSlot,
+  EnvironmentView, Json, MissingConfigFileSlot, MissingParameterSlot, MissingSecretSlot,
   PrepareDeploymentResult, RegistryImageSource, ResourceVector,
 } from "../types";
 import type { Hub } from "../useHub";
+import {
+  type ConfigFileSlotSpec, DeliveryConfigFields, type ParamSlotSpec, type SecretSlotSpec,
+} from "./DeliveryConfigFields";
 import { DeploymentResourceFields } from "./DeploymentResourceFields";
 import { bytesToBase64 } from "./EnvironmentSecretsPanel";
-import { ActionButton, Callout, ErrorNotice } from "./Primitives";
+import { ActionButton, Callout, ErrorNotice, SegmentedControl } from "./Primitives";
 
 /**
  * 仅持久化非敏感的配置选择草稿：参数值、已选 secret_ref 引用名、已选配置文件版本引用。
@@ -144,6 +147,7 @@ export function MissingConfigForm({
   initialResources,
   onResourcesChange,
   availableCapacity,
+  envDetail = null,
   registrySources,
   allowDatabaseRestart = false,
   disabledReason,
@@ -162,6 +166,7 @@ export function MissingConfigForm({
   initialResources: ResourceVector | null;
   onResourcesChange?: (value: ResourceVector | null) => void;
   availableCapacity: ResourceVector | null;
+  envDetail?: EnvironmentView | null;
   registrySources?: RegistryImageSource[];
   allowDatabaseRestart?: boolean;
   disabledReason?: string;
@@ -171,6 +176,15 @@ export function MissingConfigForm({
   const secretSlots = missingSecretSlots ?? [];
   const configSlots = missingConfigFiles ?? [];
   const effectiveSubmitLabel = submitLabel ?? (deliveryId && !onPrepared ? "保存并采用配置" : "保存并生成计划");
+  const [viewMode, setViewMode] = useState<"missing" | "all">("missing");
+  const [relDetail, setRelDetail] = useState<Json | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+  const [fullParams, setFullParams] = useState<Record<string, string>>({});
+  const [fullSecrets, setFullSecrets] = useState<Record<string, string>>({});
+  const [fullFiles, setFullFiles] = useState<Record<string, EnvironmentConfigFileRef>>({});
+  const [fullClearedFiles, setFullClearedFiles] = useState<string[]>([]);
+  const [fullInitialized, setFullInitialized] = useState(false);
   const draftKey = useMemo(
     () => makeDraftKey("missing-config", projectId, bindingId, releaseId, deliveryId ?? "", todoId ?? ""),
     [projectId, bindingId, releaseId, deliveryId, todoId],
@@ -311,18 +325,111 @@ export function MissingConfigForm({
     void hub.query<EnvironmentConfigFileListView>(`${basePath}/config-files`, () => active)
       .then(data => { if (active) setHubConfigFiles(data.items); })
       .catch(() => {});
-    if (releaseId && deliveryId && !onPrepared) {
-      const q = new URLSearchParams({ release_id: releaseId, delivery_id: deliveryId });
+    if (releaseId) {
+      setPreviewLoading(true);
+      setPreviewError("");
+      const q = new URLSearchParams({ release_id: releaseId });
+      if (deliveryId) q.set("delivery_id", deliveryId);
       void hub.query<EnvironmentConfigPreview>(`${basePath}/config-preview?${q.toString()}`, () => active)
         .then(data => { if (active) setConfigPreview(data); })
-        .catch(() => { if (active) setConfigPreview(null); });
+        .catch(reason => {
+          if (active) {
+            setConfigPreview(null);
+            setPreviewError(codeOf(reason));
+          }
+        })
+        .finally(() => { if (active) setPreviewLoading(false); });
+      void hub.query<Json>(objectPath(projectId, "releases", releaseId), () => active)
+        .then(data => { if (active) setRelDetail(data); })
+        .catch(() => { if (active) setRelDetail(null); });
     } else {
       setConfigPreview(null);
+      setRelDetail(null);
     }
     return () => { active = false; };
-  }, [basePath, projectId, bindingId, releaseId, deliveryId, onPrepared, reloadInputs]);
+  }, [basePath, projectId, bindingId, releaseId, deliveryId, reloadInputs]);
+
+  useEffect(() => {
+    setFullInitialized(false);
+    setFullParams({});
+    setFullSecrets({});
+    setFullFiles({});
+    setFullClearedFiles([]);
+  }, [bindingId, releaseId, deliveryId]);
+
+  // 进入「查看全部配置」前，用服务端配置预览加上当前缺项表单已填写的值合并初始化，避免丢弃用户输入。
+  useEffect(() => {
+    if (!configPreview || fullInitialized) return;
+    const nextParams: Record<string, string> = {};
+    const nextSecrets: Record<string, string> = {};
+    const nextFiles: Record<string, EnvironmentConfigFileRef> = {};
+    const nextCleared: string[] = [];
+
+    for (const item of configPreview.items) {
+      if (item.scope === "runtime_parameter") {
+        if ((item.status === "reused" || item.status === "defaulted") && item.next_value != null) {
+          nextParams[item.source_name] = item.next_value;
+        }
+      } else if (item.scope === "runtime_secret_env" || item.scope === "runtime_secret_file") {
+        if (item.status === "reused" && item.next_value) {
+          nextSecrets[item.source_name] = item.next_value;
+        }
+      } else if (item.scope === "runtime_config_file") {
+        if (item.status === "reused" && item.next_value) {
+          const matched = hubConfigFiles.find(f => f.file_version_id === item.next_value);
+          if (matched) {
+            nextFiles[item.source_name] = {
+              file_version_id: matched.file_version_id,
+              content_sha256: matched.content_sha256,
+            };
+          }
+        } else if (item.status === "unmounted" && !nextCleared.includes(item.source_name)) {
+          nextCleared.push(item.source_name);
+        }
+      }
+    }
+
+    for (const [k, v] of Object.entries(formRef.current.params)) {
+      if (v.trim() !== "") nextParams[k] = v;
+    }
+    for (const [k, v] of Object.entries(formRef.current.secrets)) {
+      if (v.trim() !== "") nextSecrets[k] = v;
+    }
+    for (const [k, v] of Object.entries(formRef.current.configFiles)) {
+      if (v?.file_version_id) nextFiles[k] = v;
+    }
+    setFullParams(nextParams);
+    setFullSecrets(nextSecrets);
+    setFullFiles(nextFiles);
+    setFullClearedFiles(nextCleared);
+    setFullInitialized(true);
+  }, [configPreview, hubConfigFiles, fullInitialized]);
+
+  const relRuntime = ((relDetail?.value as Json | undefined)?.runtime as Json | undefined) ?? {};
+  const paramContract = (relRuntime.parameter_contract as Record<string, ParamSlotSpec> | undefined) ?? {};
+  const secretContract = (relRuntime.secret_reference_contract as Record<string, SecretSlotSpec> | undefined) ?? {};
+  const configFileContract = (relRuntime.config_file_contract as Record<string, ConfigFileSlotSpec> | undefined) ?? {};
 
   const incomplete = useMemo(() => {
+    if (viewMode === "all") {
+      if (!resources) return "请填写环境资源配额";
+      for (const [slotName, slot] of Object.entries(paramContract)) {
+        if (slot.default == null && !(fullParams[slotName] ?? "").trim()) {
+          return `请填写参数 ${slotName}`;
+        }
+      }
+      for (const slotName of Object.keys(secretContract)) {
+        if (!(fullSecrets[slotName] ?? "").trim()) {
+          return `请为密钥槽位 ${slotName} 选择或录入密钥`;
+        }
+      }
+      for (const [slotName, slot] of Object.entries(configFileContract)) {
+        if (slot.required !== false && !fullFiles[slotName]?.file_version_id) {
+          return `请为配置文件槽位 ${slotName} 选择或上传文件`;
+        }
+      }
+      return undefined;
+    }
     for (const slot of missingParameters) {
       if (!(params[slot.name] ?? "").trim()) return `请填写参数 ${slot.name}`;
     }
@@ -333,7 +440,11 @@ export function MissingConfigForm({
       if (!configFiles[slot.name]?.file_version_id) return `请为配置文件槽位 ${slot.name} 选择或上传文件`;
     }
     return undefined;
-  }, [missingParameters, secretSlots, configSlots, params, secrets, configFiles]);
+  }, [
+    viewMode, resources, paramContract, secretContract, configFileContract,
+    fullParams, fullSecrets, fullFiles,
+    missingParameters, secretSlots, configSlots, params, secrets, configFiles,
+  ]);
 
   const handleQuickSecretSave = async (slotName: string, kind: "env" | "file") => {
     if (quickBusy) return;
@@ -394,6 +505,79 @@ export function MissingConfigForm({
     setAdoptedMessage("");
     setSubmitting(true);
     const submitKey = draftKeyRef.current;
+
+    // 全部配置模式：先保存并采用完整配置修订，透传 delivery_id（或在 onPrepared 场景显式带 config_revision_id 调 prepare-deployment）。
+    if (viewMode === "all" && configPreview && resources) {
+      const nextRevId = `cfg-${crypto.randomUUID()}`;
+      const cleanParams: Record<string, string> = {};
+      for (const [k, v] of Object.entries(fullParams)) {
+        if (v !== "") cleanParams[k] = v;
+      }
+      const cleanSecrets: Record<string, string> = {};
+      for (const [k, v] of Object.entries(fullSecrets)) {
+        if (v.trim() !== "") cleanSecrets[k] = v.trim();
+      }
+      const cleanFiles: Record<string, EnvironmentConfigFileRef> = {};
+      for (const [k, v] of Object.entries(fullFiles)) {
+        if (!fullClearedFiles.includes(k) && v?.file_version_id) {
+          cleanFiles[k] = v;
+        }
+      }
+      const adoptOutcome = await hub.command(`${basePath}/configurations`, {
+        release_id: releaseId,
+        expected_config_revision: configPreview.expected_config_revision,
+        configuration: {
+          config_revision_id: nextRevId,
+          parameters: cleanParams,
+          secret_refs: cleanSecrets,
+          config_files: cleanFiles,
+        },
+        resources,
+        ...(deliveryId ? { delivery_id: deliveryId } : {}),
+        ...(fullClearedFiles.length > 0 ? { clear_config_files: fullClearedFiles } : {}),
+      });
+      if (!adoptOutcome.ok) {
+        setSubmitting(false);
+        setError(adoptOutcome.error || "保存配置未通过");
+        return;
+      }
+      if (!onPrepared) {
+        setSubmitting(false);
+        clearDraft(submitKey);
+        if (draftKeyRef.current === submitKey) setRestoredDraft(false);
+        setAdoptedMessage(
+          deliveryId
+            ? "已保存并采用全部配置，后端将自动按原交付和原 Release 续跑部署准备。"
+            : "已保存并采用最新运行配置。",
+        );
+        void hub.refresh();
+        void hub.refreshInbox();
+        return;
+      }
+      // 有 onPrepared 回调时，显式携带刚刚采用的配置修订 ID 调 prepare-deployment。
+      const prepBody: Record<string, unknown> = {
+        release_id: releaseId,
+        config_revision_id: nextRevId,
+        resources,
+      };
+      if (deliveryId) prepBody.delivery_id = deliveryId;
+      if (registrySources && registrySources.length > 0) prepBody.registry_sources = registrySources;
+      if (allowDatabaseRestart) prepBody.allow_database_restart = true;
+      const prepOutcome = await hub.command(`${basePath}/prepare-deployment`, prepBody);
+      setSubmitting(false);
+      if (prepOutcome.ok && prepOutcome.receipt) {
+        const result = prepOutcome.receipt.result as unknown as PrepareDeploymentResult;
+        if (result.outcome === "planned") {
+          clearDraft(submitKey);
+          if (draftKeyRef.current === submitKey) setRestoredDraft(false);
+          void hub.refreshInbox();
+        }
+        onPrepared(result);
+      } else if (prepOutcome.error) {
+        setError(prepOutcome.error);
+      }
+      return;
+    }
 
     // 自动交付的缺配置待办：优先将已有复用配置与本次补齐合并，走 POST /configurations（带 delivery_id）保存并采用，由后端自动按原交付和原 Release 续跑。
     if (deliveryId && !onPrepared && configPreview && resources) {
@@ -507,20 +691,74 @@ export function MissingConfigForm({
 
   return (
     <form className="ch-form-stack" onSubmit={handleSubmit}>
-      {restoredDraft && (
-        <div className="ch-section-head">
-          <span className="ch-code-tag" role="status">已恢复上次未提交的配置选择</span>
-          <button type="button" className="ch-btn ch-btn-sm" disabled={submitting} onClick={resetDraft}>
-            重置表单
-          </button>
-        </div>
-      )}
+      <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
+        <SegmentedControl<"missing" | "all">
+          ariaLabel="配置填写范围"
+          value={viewMode}
+          onChange={next => {
+            if (next === "all") {
+              setFullParams(prev => ({ ...prev, ...params }));
+              setFullSecrets(prev => ({ ...prev, ...secrets }));
+              setFullFiles(prev => ({ ...prev, ...configFiles }));
+            }
+            setViewMode(next);
+          }}
+          options={[
+            { value: "missing", label: "只看缺项" },
+            { value: "all", label: "查看全部配置" },
+          ]}
+        />
+        {restoredDraft && viewMode === "missing" && (
+          <div className="ch-btn-group">
+            <span className="ch-code-tag" role="status">已恢复上次未提交的配置选择</span>
+            <button type="button" className="ch-btn ch-btn-sm" disabled={submitting} onClick={resetDraft}>
+              重置表单
+            </button>
+          </div>
+        )}
+      </div>
       <DeploymentResourceFields
         value={resources}
         onChange={onResourcesChange ?? setResourceDraft}
-        availableCapacity={availableCapacity}
+        availableCapacity={configPreview?.available_capacity ?? availableCapacity}
         disabled={submitting || !!disabledReason}
       />
+      {viewMode === "all" ? (
+        <DeliveryConfigFields
+          hub={hub}
+          projectId={projectId}
+          environments={[]}
+          releases={[]}
+          bindingId={bindingId}
+          setBindingId={() => {}}
+          releaseId={releaseId}
+          setReleaseId={() => {}}
+          envDetail={envDetail}
+          preview={configPreview}
+          previewLoading={previewLoading}
+          previewError={previewError}
+          paramContract={paramContract}
+          secretContract={secretContract}
+          configFileContract={configFileContract}
+          hubSecrets={hubSecrets}
+          hubConfigFiles={hubConfigFiles}
+          paramValues={fullParams}
+          setParamValues={setFullParams}
+          secretValues={fullSecrets}
+          setSecretValues={setFullSecrets}
+          configFileValues={fullFiles}
+          setConfigFileValues={setFullFiles}
+          clearConfigFiles={fullClearedFiles}
+          setClearConfigFiles={setFullClearedFiles}
+          resources={resources}
+          setResources={onResourcesChange ?? setResourceDraft}
+          current={envDetail?.observation_status === "current"}
+          refresh={() => setReloadInputs(n => n + 1)}
+          onInputsCreated={() => setReloadInputs(n => n + 1)}
+          hideTargetSelectors
+          hideResources
+        />
+      ) : (
       <div className="ch-form-stack">
         {missingParameters.map(slot => (
           <label className="ch-field" key={slot.name}>
@@ -797,6 +1035,7 @@ export function MissingConfigForm({
           );
         })}
       </div>
+      )}
 
       {adoptedMessage && <Callout tone="success">{adoptedMessage}</Callout>}
       {error && <ErrorNotice code={error} prefix="提交配置失败" />}

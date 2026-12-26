@@ -101,6 +101,7 @@ export const STATUS_META: Record<string, StatusInfo> = {
   missing: { label: "尚未上报", tone: "neutral" },
   current: { label: "状态最新", tone: "success" },
   stale: { label: "上报已过期", tone: "warn" },
+  executor_takeover_pending: { label: "等待新执行器采集", tone: "warn" },
   stopped: { label: "已停止", tone: "neutral" },
   healthy: { label: "运行正常", tone: "success" },
   degraded: { label: "部分降级", tone: "warn" },
@@ -115,6 +116,20 @@ export const STATUS_META: Record<string, StatusInfo> = {
   investigating: { label: "排查中", tone: "warn" },
   observing: { label: "观察中", tone: "info" },
   configured: { label: "已配置", tone: "success" },
+  uninitialized: { label: "尚未部署", tone: "neutral" },
+  confirmed: { label: "已确认生效", tone: "success" },
+  mixed: { label: "混合版本", tone: "warn" },
+  matched: { label: "与确认版本一致", tone: "success" },
+  retained: { label: "按计划保留", tone: "info" },
+  transitioning: { label: "正在切换", tone: "info" },
+  partial_interrupted: { label: "部分服务更新后中断", tone: "warn" },
+  drifted: { label: "计划外变动", tone: "danger" },
+  unverified: { label: "来源待核实", tone: "warn" },
+  pending_first_sample: { label: "等待首轮样本", tone: "info" },
+  gap: { label: "监测缺口", tone: "warn" },
+  issued: { label: "已发许可", tone: "info" },
+  invalidated: { label: "计划已失效", tone: "neutral" },
+  not_started: { label: "未开始", tone: "neutral" },
 
   // 发布验证、配置预览与自动交付
   cleanup: { label: "清理资源中", tone: "info" },
@@ -251,6 +266,9 @@ export const AGGREGATE_LABELS: Record<string, string> = {
   incident_investigation: "故障调查",
   incident_repair: "故障修复",
   incident_restart: "服务重启",
+  environment_restart: "环境服务重启",
+  environment_backup: "环境备份",
+  environment_restore: "环境还原",
   emergency_priority: "紧急排序",
   emergency_budget: "应急预算",
   project: "项目",
@@ -339,8 +357,10 @@ export const ACTION_META: Record<string, { label: string; group: string }> = {
   "deployment.approve": { label: "批准部署计划", group: "发布交付" },
   "actions.dispatch": { label: "触发 GitHub Actions 工作流", group: "工程执行" },
   "incident.respond": { label: "认领和关闭故障、确认通知、参与模型调查", group: "发布交付" },
-  "incident.request": { label: "申请重启、创建修复任务和申请应急预算", group: "发布交付" },
-  "incident.approve": { label: "批准重启、紧急排序和应急预算", group: "发布交付" },
+  "incident.request": { label: "创建故障修复任务和申请应急预算", group: "发布交付" },
+  "incident.approve": { label: "批准紧急排序和应急预算", group: "发布交付" },
+  "maintenance.request": { label: "申请环境维护", group: "发布交付" },
+  "maintenance.approve": { label: "审批环境维护", group: "发布交付" },
   "project.manage": { label: "管理项目设置、角色和部署分析", group: "项目管理" },
   "fact.archive": { label: "归档延迟到达的记录", group: "项目管理" },
 };
@@ -1419,6 +1439,103 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   build_arg_sensitive_value: { title: "编译参数不能包含密钥或敏感值", hint: "运行密钥请改为在部署环境的运行配置中单独绑定。" },
   build_source_revision_required: { title: "直接源码构建需要指定已登记的源码版本" },
   config_confirmation_required: { title: "有服务新增读取了现有密钥或配置文件，需先确认授权后再部署" },
+  executor_takeover_pending: {
+    title: "新执行器刚接管，尚未完成首次现场采集",
+    hint: "请等待目标节点完成新一轮状态上报，再发起变更、重启或修复。",
+  },
+  partial_interrupted: {
+    title: "上次部署更新了部分服务后中断",
+    hint: "请核对各服务实际运行的镜像和配置版本，确认后再发起恢复或新部署。",
+  },
+  pending_first_sample: {
+    title: "部署已确认生效，正在等待首轮监测样本",
+    hint: "请稍候，系统收到健康探针的首轮有效样本后会更新观察结论。",
+  },
+  gap: {
+    title: "上线监测存在缺口，暂未确认业务持续正常",
+    hint: "请查看具体缺口原因并检查环境探针配置或节点连接状态。",
+  },
+  monitoring_entry_mismatch: {
+    title: "监测探针指向的服务或端口与当前部署不一致",
+    hint: "请前往环境的「日志与监控 → 探针与通知」核对并更新探针目标服务与端口。",
+  },
+  monitoring_probe_unconfigured: {
+    title: "当前环境尚未启用可用的监测探针",
+    hint: "请前往环境的「日志与监控 → 探针与通知」添加并启用健康探针。",
+  },
+  monitoring_first_sample_failed: {
+    title: "上线后的首轮健康探测未通过",
+    hint: "请查看探针返回结果与服务日志，排查服务启动或接口异常。",
+  },
+  monitoring_first_sample_timeout: {
+    title: "上线后超时未收到首轮探测样本",
+    hint: "请检查目标节点心跳和探针执行是否正常。",
+  },
+  rollback_database_revision_unverified: {
+    title: "无法核实当前数据库版本，已阻止生成回滚计划",
+    hint: "请等待节点上报最新的数据库修订记录；如需还原业务数据，请前往「数据备份」发起还原。",
+  },
+  rollback_database_migration_incompatible: {
+    title: "目标版本与当前数据库迁移版本不兼容，已阻止回滚",
+    hint: "应用回滚不会回退数据库结构。如需连同数据一起回退，请前往「数据备份」执行恢复。",
+  },
+  remote_secret_file_permissions_invalid: {
+    title: "目标机机密文件权限不符合安全要求，已停止启动",
+    hint: "系统不会放宽机密文件权限，请检查容器运行用户与节点挂载目录权限。",
+  },
+  remote_secret_mount_ownership_unverified: {
+    title: "无法核实机密文件挂载属主，已停止启动",
+    hint: "请检查容器运行账号和文件属主配置，修复后重新部署。",
+  },
+  remote_bundle_scope_invalid: {
+    title: "步骤请求的密钥或配置文件超出了当前计划允许的范围",
+    hint: "请核对版本配置声明并重新生成部署计划。",
+  },
+  database_prepare_failed: {
+    title: "数据库准备阶段执行失败",
+    hint: "请检查数据库服务状态、挂载卷和日志输出。",
+  },
+  database_credentials_unverified: {
+    title: "无法核实数据库凭据是否可用",
+    hint: "请核对环境绑定的数据库密钥版本与连接状态。",
+  },
+  database_migration_version_mismatch: {
+    title: "迁移完成后数据库版本与预期不一致",
+    hint: "请检查 Alembic 迁移脚本及目标库当前版本。",
+  },
+  observation_missing: {
+    title: "缺少目标节点的现场观测记录",
+    hint: "请确认节点在线并等待首次上报。",
+  },
+  observation_stale: {
+    title: "目标节点的现场观测已过期",
+    hint: "请等待节点重新采集后再核对。",
+  },
+  observation_unreconciled: {
+    title: "目标节点尚未完成容器与资源清点",
+    hint: "请等待节点完成本轮核对上报。",
+  },
+  service_origin_unverified: {
+    title: "部分服务的实际版本来源尚未核清",
+    hint: "请核对容器镜像、配置标识与来源部署记录。",
+  },
+  restart_environment_revision_mismatch: {
+    title: "环境修订号已变化，请刷新后重新发起重启",
+  },
+  restart_no_long_running_services: {
+    title: "当前环境没有可重启的常驻服务",
+    hint: "一次性初始化或迁移服务不能通过环境重启入口重跑。",
+  },
+  backup_plan_digest_mismatch: {
+    title: "备份计划摘要已变化，请刷新后重新核对审批",
+  },
+  restore_plan_digest_mismatch: {
+    title: "还原计划摘要已变化，请刷新后重新核对审批",
+  },
+  restore_partial_overwrite: {
+    title: "还原写入部分数据后中断，已暂停后续覆盖",
+    hint: "请先核对已受影响的数据卷和数据库状态，切勿直接重复覆盖。",
+  },
 };
 
 export function explainCode(raw: string): CodeExplanation {

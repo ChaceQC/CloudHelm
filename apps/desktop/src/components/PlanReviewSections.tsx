@@ -114,8 +114,8 @@ function formatProbeLine(probe: DeploymentHealthProbe): string {
 }
 
 export function PlanBaselineSection({ deployment }: { deployment: Deployment }) {
-  const { expected_state: expectedState, steps, step_inputs, platform } = deployment.plan.value;
-  const hasDbMigration = steps.some(step => step.kind === "database_migrate" || step.kind === "database_migration");
+  const { expected_state: expectedState, steps, step_inputs, platform, rollback_skip_migrations, rollback_risk_summary } = deployment.plan.value;
+  const hasDbMigration = steps.some(step => step.kind === "database_migrate");
   const startRev = expectedState.environment_revision;
   const revDrift = deployment.status === "approval_pending" && startRev !== deployment.environment_revision;
   const dbRev = expectedState.database_revision as string | null | undefined;
@@ -145,8 +145,17 @@ export function PlanBaselineSection({ deployment }: { deployment: Deployment }) 
         </h3>
         {hasDbMigration
           ? <StatusBadge value="waiting" label="包含数据库迁移步骤" />
-          : <StatusBadge value="idle" label="无数据库迁移步骤" />}
+          : rollback_skip_migrations
+            ? <StatusBadge value="info" label="应用回滚（不动业务数据库）" />
+            : <StatusBadge value="idle" label="无数据库迁移步骤" />}
       </div>
+
+      {rollback_skip_migrations && (
+        <Callout tone="warn" title="应用版本回滚（保留当前数据库版本）">
+          <div>仅回滚应用容器与配置，不改动业务数据库。</div>
+          {rollback_risk_summary && <div style={{ marginTop: 4 }}>{rollback_risk_summary}</div>}
+        </Callout>
+      )}
 
       {revDrift && (
         <Callout tone="warn" title={`计划基于 r${startRev}，Hub 已登记 r${deployment.environment_revision}`}>
@@ -573,7 +582,7 @@ export function PlanStepperSection({ deployment }: { deployment: Deployment }) {
         {steps.map((step, index) => {
           const input = stepInputs[step.step_id];
           const progress = deployment.step_progress.find(item => item.step_id === step.step_id)!;
-          const isDb = step.kind === "database_migrate" || step.kind === "database_migration";
+          const isDb = step.kind === "database_migrate";
           return (
             <div
               className="ch-step-item"

@@ -10,6 +10,7 @@ import type {
   EnvironmentConfigFileView,
   EnvironmentSecretListView,
   EnvironmentSecretView,
+  EnvironmentView,
   ReleaseListView,
 } from "../types";
 import type { Hub } from "../useHub";
@@ -43,14 +44,16 @@ interface ReleaseSlotSuggestions {
 
 interface SecretGroup {
   name: string;
-  current: EnvironmentSecretView;
+  latest: EnvironmentSecretView;
+  featured: EnvironmentSecretView[];
   history: EnvironmentSecretView[];
-  hasActive: boolean;
+  hasUnrevoked: boolean;
 }
 
 interface ConfigFileGroup {
   slotName: string;
   latest: EnvironmentConfigFileView;
+  featured: EnvironmentConfigFileView[];
   history: EnvironmentConfigFileView[];
 }
 
@@ -116,6 +119,45 @@ function parseReleaseSlots(releaseValue: Record<string, unknown> | null, release
   return { releaseId, secrets, configFiles };
 }
 
+function VersionStateTags({
+  revokedAt,
+  liveServices,
+  adoptedServices,
+  isLatest,
+}: {
+  revokedAt?: string | null;
+  liveServices?: string[];
+  adoptedServices?: string[];
+  isLatest: boolean;
+}) {
+  const live = liveServices ?? [];
+  const adopted = adoptedServices ?? [];
+  const unused = !revokedAt && live.length === 0 && adopted.length === 0;
+  return (
+    <>
+      {live.length > 0 && (
+        <StatusBadge
+          value="current"
+          label={`线上实际生效（${live.join("、")}）`}
+        />
+      )}
+      {adopted.length > 0 && (
+        <StatusBadge
+          value="ready"
+          label={`下次选用（${adopted.join("、")}）`}
+        />
+      )}
+      {unused && (
+        <StatusBadge
+          value="idle"
+          label={isLatest ? "最近上传" : "历史未选用"}
+        />
+      )}
+      {revokedAt && <StatusBadge value="failed" label="已撤销" />}
+    </>
+  );
+}
+
 function groupSecretsByName(items: EnvironmentSecretView[]): SecretGroup[] {
   const map = new Map<string, EnvironmentSecretView[]>();
   for (const item of items) {
@@ -126,13 +168,20 @@ function groupSecretsByName(items: EnvironmentSecretView[]): SecretGroup[] {
   const groups: SecretGroup[] = [];
   for (const [name, list] of map.entries()) {
     const sorted = [...list].sort((a, b) => b.version - a.version);
-    const active = sorted.find(item => !item.revoked_at);
-    const current = active ?? sorted[0];
-    const history = sorted.filter(item => item.secret_version_id !== current.secret_version_id);
-    groups.push({ name, current, history, hasActive: Boolean(active) });
+    const latest = sorted[0];
+    const hasUnrevoked = sorted.some(item => !item.revoked_at);
+    const featuredIds = new Set<string>([latest.secret_version_id]);
+    for (const item of sorted) {
+      if ((item.live_services?.length ?? 0) > 0 || (item.adopted_services?.length ?? 0) > 0) {
+        featuredIds.add(item.secret_version_id);
+      }
+    }
+    const featured = sorted.filter(item => featuredIds.has(item.secret_version_id));
+    const history = sorted.filter(item => !featuredIds.has(item.secret_version_id));
+    groups.push({ name, latest, featured, history, hasUnrevoked });
   }
   groups.sort((a, b) => {
-    if (a.hasActive !== b.hasActive) return a.hasActive ? -1 : 1;
+    if (a.hasUnrevoked !== b.hasUnrevoked) return a.hasUnrevoked ? -1 : 1;
     return a.name.localeCompare(b.name);
   });
   return groups;
@@ -148,7 +197,16 @@ function groupConfigFilesBySlot(items: EnvironmentConfigFileView[]): ConfigFileG
   const groups: ConfigFileGroup[] = [];
   for (const [slotName, list] of map.entries()) {
     const sorted = [...list].sort((a, b) => b.version - a.version);
-    groups.push({ slotName, latest: sorted[0], history: sorted.slice(1) });
+    const latest = sorted[0];
+    const featuredIds = new Set<string>([latest.file_version_id]);
+    for (const item of sorted) {
+      if ((item.live_services?.length ?? 0) > 0 || (item.adopted_services?.length ?? 0) > 0) {
+        featuredIds.add(item.file_version_id);
+      }
+    }
+    const featured = sorted.filter(item => featuredIds.has(item.file_version_id));
+    const history = sorted.filter(item => !featuredIds.has(item.file_version_id));
+    groups.push({ slotName, latest, featured, history });
   }
   groups.sort((a, b) => a.slotName.localeCompare(b.slotName));
   return groups;
@@ -158,12 +216,14 @@ export function EnvironmentSecretsPanel({
   hub,
   projectId,
   bindingId,
+  envDetail,
   activeReleaseId,
   onChanged,
 }: {
   hub: Hub;
   projectId: string;
   bindingId: string;
+  envDetail?: EnvironmentView | null;
   activeReleaseId?: string | null;
   onChanged?: () => void;
 }) {
@@ -261,7 +321,7 @@ export function EnvironmentSecretsPanel({
   const secretGroups = useMemo(() => groupSecretsByName(secrets), [secrets]);
   const configGroups = useMemo(() => groupConfigFilesBySlot(configFiles), [configFiles]);
   const activeSecretNames = useMemo(
-    () => new Set(secretGroups.filter(g => g.hasActive).map(g => g.name)),
+    () => new Set(secretGroups.filter(g => g.hasUnrevoked).map(g => g.name)),
     [secretGroups],
   );
   const configuredSlotNames = useMemo(
@@ -318,10 +378,10 @@ export function EnvironmentSecretsPanel({
     }
     setSecretFileError("");
     saveSecretAction.clearError();
-    const existingGroup = secretGroups.find(g => g.name === slot.name && g.hasActive);
+    const existingGroup = secretGroups.find(g => g.name === slot.name && g.hasUnrevoked);
     setRotatingSecret(
       existingGroup
-        ? { name: existingGroup.name, currentVersion: existingGroup.current.version, kind: slot.kind }
+        ? { name: existingGroup.name, currentVersion: existingGroup.latest.version, kind: slot.kind }
         : null,
     );
     focusSecretValueField(slot.kind, secretMultiline);
@@ -511,13 +571,24 @@ export function EnvironmentSecretsPanel({
         />
       )}
 
+      <Callout tone="info" title="状态说明：最近上传 / 下次选用 / 线上实际生效">
+        只上传新密钥或新配置文件不会影响线上正在运行的服务。要先在「运行配置」中保存采用（标记为<strong>下次选用</strong>），并在部署完成、节点核对容器后，才会更新<strong>线上实际生效</strong>标记。
+        {envDetail?.runtime && envDetail.runtime.observation_status !== "current" && (
+          <div style={{ marginTop: 4 }}>
+            当前环境现场观测状态为「<StatusBadge value={envDetail.runtime.observation_status} domain="deployment" />」，线上实际生效标记将在节点重新上报后刷新。
+          </div>
+        )}
+      </Callout>
+
       {/* 环境密钥区 */}
       <section className="ch-card-subtle" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <div className="ch-section-head">
           <strong>
             环境密钥（{secretGroups.length} 项{secrets.length !== secretGroups.length ? ` · 共 ${secrets.length} 个版本` : ""}）
           </strong>
-          <span className="ch-muted" style={{ fontSize: 12 }}>默认展示当前生效版本，历史版本折叠归档</span>
+          <span className="ch-muted" style={{ fontSize: 12 }}>
+            按服务逐项展示「最近上传 / 下次选用 / 线上实际生效」，未选用历史版本折叠归档
+          </span>
         </div>
 
         {secretGroups.length === 0 ? (
@@ -525,64 +596,80 @@ export function EnvironmentSecretsPanel({
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
             {secretGroups.map(group => {
-              const item = group.current;
-              const rowKey = `env:${bindingId}:secret:${item.secret_version_id}:revoke`;
-              const rowRevoking = revokeAction.isRunning(rowKey);
+              const latest = group.latest;
               return (
                 <div key={group.name} className="ch-secret-group">
                   <div className="ch-secret-head">
-                    <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                        <span className="ch-mono" style={{ fontWeight: 600 }}>{item.name}</span>
-                        <span className="ch-code-tag">v{item.version}</span>
-                        <span className="ch-code-tag">{item.kind === "env" ? "环境变量" : "机密文件"}</span>
-                        {item.filename && <span className="ch-mono ch-muted" style={{ fontSize: 12 }}>{item.filename}</span>}
-                        <StatusBadge
-                          value={item.revoked_at ? "failed" : "passed"}
-                          label={item.revoked_at ? "已撤销" : "当前生效"}
-                        />
-                      </div>
-                      <div className="ch-muted" style={{ fontSize: 12, display: "flex", gap: 10, flexWrap: "wrap" }}>
-                        <span className="ch-mono">{item.secret_ref}</span>
-                        <span>{formatBytes(item.size_bytes)}</span>
-                        <span className="ch-mono">{item.content_sha256.slice(0, 19)}…</span>
-                        <span><TimeText value={item.created_at} /></span>
-                      </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", minWidth: 0 }}>
+                      <span className="ch-mono" style={{ fontWeight: 600 }}>{group.name}</span>
+                      <span className="ch-code-tag">{latest.kind === "env" ? "环境变量" : "机密文件"}</span>
+                      <span className="ch-muted" style={{ fontSize: 12 }}>
+                        最新 v{latest.version} · 共 {group.featured.length + group.history.length} 个版本
+                      </span>
                     </div>
-
                     <div className="ch-btn-group">
                       <ActionButton
                         type="button"
                         size="sm"
                         disabled={!canManage}
                         disabledReason={manageDisabledReason}
-                        onClick={() => startRotateSecret(item)}
+                        onClick={() => startRotateSecret(latest)}
                       >
                         <IconRefresh size={12} />
-                        <span>{group.hasActive ? "轮换" : "录入新版本"}</span>
+                        <span>{group.hasUnrevoked ? "上传新版本" : "录入新版本"}</span>
                       </ActionButton>
-                      {!item.revoked_at && (
-                        <ActionButton
-                          type="button"
-                          size="sm"
-                          variant="danger"
-                          disabled={!canManage || revokeAction.running}
-                          disabledReason={manageDisabledReason}
-                          onClick={() => {
-                            revokeAction.clearError();
-                            setRevokeTarget(item);
-                          }}
-                        >
-                          {rowRevoking ? "撤销中…" : "撤销"}
-                        </ActionButton>
-                      )}
                     </div>
+                  </div>
+
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+                    {group.featured.map(item => {
+                      const rowKey = `env:${bindingId}:secret:${item.secret_version_id}:revoke`;
+                      const rowRevoking = revokeAction.isRunning(rowKey);
+                      const isLatest = item.secret_version_id === latest.secret_version_id;
+                      return (
+                        <div key={item.secret_version_id} className="ch-secret-history-row">
+                          <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                              <span className="ch-code-tag">v{item.version}</span>
+                              {item.filename && <span className="ch-mono ch-muted" style={{ fontSize: 12 }}>{item.filename}</span>}
+                              <VersionStateTags
+                                revokedAt={item.revoked_at}
+                                liveServices={item.live_services}
+                                adoptedServices={item.adopted_services}
+                                isLatest={isLatest}
+                              />
+                            </div>
+                            <div className="ch-muted" style={{ fontSize: 12, display: "flex", gap: 10, flexWrap: "wrap" }}>
+                              <span className="ch-mono">{item.secret_ref}</span>
+                              <span>{formatBytes(item.size_bytes)}</span>
+                              <span className="ch-mono">{item.content_sha256.slice(0, 19)}…</span>
+                              <span><TimeText value={item.created_at} /></span>
+                            </div>
+                          </div>
+                          {!item.revoked_at && (
+                            <ActionButton
+                              type="button"
+                              size="sm"
+                              variant="danger"
+                              disabled={!canManage || revokeAction.running}
+                              disabledReason={manageDisabledReason}
+                              onClick={() => {
+                                revokeAction.clearError();
+                                setRevokeTarget(item);
+                              }}
+                            >
+                              {rowRevoking ? "撤销中…" : "撤销"}
+                            </ActionButton>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
 
                   {group.history.length > 0 && (
                     <details className="ch-disclosure">
                       <summary>
-                        <span>历史与已撤销版本（{group.history.length}）</span>
+                        <span>其他历史与已撤销版本（{group.history.length}）</span>
                         <IconChevronDown size={14} />
                       </summary>
                       <div className="ch-disclosure-body" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -594,9 +681,11 @@ export function EnvironmentSecretsPanel({
                               <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                                 <span className="ch-code-tag">v{oldItem.version}</span>
                                 <span className="ch-code-tag">{oldItem.kind === "env" ? "环境变量" : "机密文件"}</span>
-                                <StatusBadge
-                                  value={oldItem.revoked_at ? "failed" : "neutral"}
-                                  label={oldItem.revoked_at ? "已撤销" : "旧版本"}
+                                <VersionStateTags
+                                  revokedAt={oldItem.revoked_at}
+                                  liveServices={oldItem.live_services}
+                                  adoptedServices={oldItem.adopted_services}
+                                  isLatest={false}
                                 />
                                 <span className="ch-muted">{formatBytes(oldItem.size_bytes)}</span>
                                 <span className="ch-mono ch-muted">{oldItem.content_sha256.slice(0, 14)}…</span>
@@ -660,7 +749,7 @@ export function EnvironmentSecretsPanel({
 
           {rotatingSecret && (
             <Callout tone="info">
-              正在为 <span className="ch-code-inline">{rotatingSecret.name}</span> 生成新版本（当前版本 v{rotatingSecret.currentVersion}）。提交后将创建新版本，旧版本自动归入历史记录。
+              正在为 <span className="ch-code-inline">{rotatingSecret.name}</span> 上传新版本（当前最新版本 v{rotatingSecret.currentVersion}）。提交后仅新增一个待用版本，不会改变当前线上服务正在使用的密钥版本；需在「运行配置」选用并完成部署后才会生效。
             </Callout>
           )}
 
@@ -835,18 +924,11 @@ export function EnvironmentSecretsPanel({
               return (
                 <div key={group.slotName} className="ch-secret-group">
                   <div className="ch-secret-head">
-                    <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                        <span className="ch-mono" style={{ fontWeight: 600 }}>{latest.slot_name}</span>
-                        <span className="ch-code-tag">v{latest.version}</span>
-                        <StatusBadge value="passed" label="当前版本" />
-                        <span className="ch-muted" style={{ fontSize: 12 }}>{formatBytes(latest.size_bytes)}</span>
-                        <span className="ch-muted" style={{ fontSize: 12 }}><TimeText value={latest.created_at} /></span>
-                      </div>
-                      <div className="ch-muted" style={{ fontSize: 12, display: "flex", gap: 10, flexWrap: "wrap" }}>
-                        <span className="ch-mono">{latest.file_version_id}</span>
-                        <span className="ch-mono">{latest.content_sha256.slice(0, 19)}…</span>
-                      </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", minWidth: 0 }}>
+                      <span className="ch-mono" style={{ fontWeight: 600 }}>{group.slotName}</span>
+                      <span className="ch-muted" style={{ fontSize: 12 }}>
+                        最新 v{latest.version} · 共 {group.featured.length + group.history.length} 个版本
+                      </span>
                     </div>
                     <ActionButton
                       type="button"
@@ -859,34 +941,59 @@ export function EnvironmentSecretsPanel({
                     </ActionButton>
                   </div>
 
-                  <details className="ch-disclosure">
-                    <summary>
-                      <span>查看文件内容（v{latest.version}）</span>
-                      <IconChevronDown size={14} />
-                    </summary>
-                    <div className="ch-disclosure-body">
-                      <pre
-                        className="ch-mono"
-                        style={{
-                          margin: 0,
-                          padding: 8,
-                          borderRadius: 6,
-                          background: "var(--bg-subtle)",
-                          fontSize: 12,
-                          maxHeight: 220,
-                          overflow: "auto",
-                          whiteSpace: "pre-wrap",
-                        }}
-                      >
-                        {latest.content_utf8}
-                      </pre>
-                    </div>
-                  </details>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+                    {group.featured.map(file => {
+                      const isLatest = file.file_version_id === latest.file_version_id;
+                      return (
+                        <div key={file.file_version_id} className="ch-secret-history-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}>
+                          <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                              <span className="ch-code-tag">v{file.version}</span>
+                              <VersionStateTags
+                                liveServices={file.live_services}
+                                adoptedServices={file.adopted_services}
+                                isLatest={isLatest}
+                              />
+                              <span className="ch-muted" style={{ fontSize: 12 }}>{formatBytes(file.size_bytes)}</span>
+                              <span className="ch-muted" style={{ fontSize: 12 }}><TimeText value={file.created_at} /></span>
+                            </div>
+                            <div className="ch-muted" style={{ fontSize: 12, display: "flex", gap: 10, flexWrap: "wrap" }}>
+                              <span className="ch-mono">{file.file_version_id}</span>
+                              <span className="ch-mono">{file.content_sha256.slice(0, 19)}…</span>
+                            </div>
+                          </div>
+                          <details className="ch-disclosure">
+                            <summary>
+                              <span>查看文件内容（v{file.version}）</span>
+                              <IconChevronDown size={14} />
+                            </summary>
+                            <div className="ch-disclosure-body">
+                              <pre
+                                className="ch-mono"
+                                style={{
+                                  margin: 0,
+                                  padding: 8,
+                                  borderRadius: 6,
+                                  background: "var(--bg-subtle)",
+                                  fontSize: 12,
+                                  maxHeight: 220,
+                                  overflow: "auto",
+                                  whiteSpace: "pre-wrap",
+                                }}
+                              >
+                                {file.content_utf8}
+                              </pre>
+                            </div>
+                          </details>
+                        </div>
+                      );
+                    })}
+                  </div>
 
                   {group.history.length > 0 && (
                     <details className="ch-disclosure">
                       <summary>
-                        <span>历史版本（{group.history.length}）</span>
+                        <span>其他历史版本（{group.history.length}）</span>
                         <IconChevronDown size={14} />
                       </summary>
                       <div className="ch-disclosure-body" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -894,6 +1001,11 @@ export function EnvironmentSecretsPanel({
                           <details key={oldFile.file_version_id} className="ch-secret-history-row" style={{ display: "block" }}>
                             <summary style={{ cursor: "pointer", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                               <span className="ch-code-tag">v{oldFile.version}</span>
+                              <VersionStateTags
+                                liveServices={oldFile.live_services}
+                                adoptedServices={oldFile.adopted_services}
+                                isLatest={false}
+                              />
                               <span className="ch-muted">{formatBytes(oldFile.size_bytes)}</span>
                               <span className="ch-mono ch-muted">{oldFile.content_sha256.slice(0, 14)}…</span>
                               <span className="ch-muted"><TimeText value={oldFile.created_at} /></span>

@@ -1,12 +1,7 @@
-"""Exactly one finite local progression; durable intent is never an automatic retry."""
+"""节点端控制循环：优先补报原操作与核对占坑，快路径领控制命令，后台异步探测与采证。"""
 
 from __future__ import annotations
 
-import http.client
-import json
-import socket
-from contextlib import closing
-from time import monotonic
 from typing import get_args
 from uuid import uuid4
 
@@ -15,276 +10,292 @@ from packages.contracts.deployments.cancellation import RemoteStopReceipt
 from packages.contracts.deployments.permits import PermitGate, accept_grant, check_start
 from packages.contracts.deployments.records import TargetObservation
 from packages.contracts.nodes.remote_channel import (
+    RemoteOperationStatusRequest,
     RemotePermitRequest,
     RemotePlan,
     RemoteStepReason,
     RemoteStepResult,
 )
-from packages.contracts.operations.probes import ProbeJob, ProbeReport, ProbeResult, ProbeSettings
-from . import backups, restart
+from packages.contracts.operations.probes import ProbeJob
+from . import backups, emergency_ledger, probes, restart
 from .channel import RemoteChannelError
 from .ledger import RemoteError
-from .loopback import FrontendLoopback, container_ip, entry_endpoints
-
+from .loopback import FrontendLoopback
 
 BINDING_WAIT_CODES = ("delivery_target_unavailable", "remote_executor_stale")
-_MAX_PROBE_BYTES = 64 * 1024
-
-
-def _resolve_json_path(data: object, dotted_path: str) -> tuple[bool, object]:
-    current = data
-    for segment in dotted_path.split("."):
-        if isinstance(current, dict) and segment in current:
-            current = current[segment]
-        elif isinstance(current, list) and segment.isdecimal():
-            index = int(segment)
-            if 0 <= index < len(current):
-                current = current[index]
-            else:
-                return False, None
-        else:
-            return False, None
-    return True, current
-
-
-def _json_value_matches(actual: object, expected: object) -> bool:
-    if isinstance(actual, bool) or isinstance(expected, bool):
-        return type(actual) is type(expected) and actual == expected
-    if expected is None:
-        return actual is None
-    if isinstance(expected, (int, float)) and isinstance(actual, (int, float)):
-        return actual == expected
-    return type(actual) is type(expected) and actual == expected
-
-
-def _execute_http_probe(host: str, port: int, host_header: str, settings: ProbeSettings) -> ProbeResult:
-    started = monotonic()
-    deadline = started + settings.timeout_seconds
-    status: int | None = None
-
-    def make(reason: str) -> ProbeResult:
-        return ProbeResult(
-            status_code=status,
-            duration_ms=int((monotonic() - started) * 1000),
-            passed=reason == "ok",
-            reason=reason,
-        )
-
-    headers = {"Host": host_header, "Accept-Encoding": "identity", "Connection": "close"}
-    headers.update(settings.headers)
-    try:
-        remaining = deadline - monotonic()
-        if remaining <= 0:
-            return make("timeout")
-        with closing(http.client.HTTPConnection(host, port, timeout=remaining)) as conn:
-            conn.request(settings.method, settings.path or "/", headers=headers)
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                return make("timeout")
-            if conn.sock is not None:
-                conn.sock.settimeout(remaining)
-            response = conn.getresponse()
-            if not (100 <= response.status <= 599):
-                return make("invalid_response")
-            status = response.status
-            if status not in settings.expected_statuses:
-                return make("http_status")
-            content_length = response.getheader("Content-Length")
-            if content_length is not None and content_length.strip().isdecimal():
-                if int(content_length.strip()) > _MAX_PROBE_BYTES:
-                    return make("too_large")
-            body = bytearray()
-            if settings.method != "HEAD":
-                while True:
-                    remaining = deadline - monotonic()
-                    if remaining <= 0:
-                        return make("timeout")
-                    if conn.sock is not None:
-                        conn.sock.settimeout(remaining)
-                    chunk = response.read(8192)
-                    if not chunk:
-                        break
-                    if len(body) + len(chunk) > _MAX_PROBE_BYTES:
-                        return make("too_large")
-                    body.extend(chunk)
-    except TimeoutError:
-        return make("timeout")
-    except http.client.HTTPException:
-        return make("invalid_response")
-    except OSError:
-        return make("unreachable")
-
-    if settings.body_contains is not None:
-        text = body.decode("utf-8", errors="replace")
-        if settings.body_contains not in text:
-            return make("assertion_failed")
-
-    if settings.json_assertions:
-        try:
-            parsed = json.loads(body.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError, RecursionError):
-            return make("invalid_response")
-        for path, expected in settings.json_assertions.items():
-            found, actual = _resolve_json_path(parsed, path)
-            if not found or not _json_value_matches(actual, expected):
-                return make("assertion_failed")
-
-    return make("ok")
-
-
-def _execute_tcp_probe(host: str, port: int, timeout_seconds: int) -> ProbeResult:
-    started = monotonic()
-
-    def make(reason: str) -> ProbeResult:
-        return ProbeResult(
-            status_code=None,
-            duration_ms=int((monotonic() - started) * 1000),
-            passed=reason == "ok",
-            reason=reason,
-        )
-
-    try:
-        with socket.create_connection((host, port), timeout=timeout_seconds):
-            return make("ok")
-    except TimeoutError:
-        return make("timeout")
-    except ConnectionRefusedError:
-        return make("tcp_refused")
-    except OSError:
-        return make("unreachable")
+_MAX_PROBE_BATCHES = 8
 
 
 class Agent:
-    def __init__(self, ledger, channel, clock, backend, registration):
+    def __init__(self, ledger, channel, clock, backend, registration, *, probe_channel=None):
         self.ledger, self.channel, self.clock = ledger, channel, clock
         self.backend, self.registration = backend, registration
         self.backend.loopback = FrontendLoopback()
         self._pending_result_operation_id: str | None = None
         self._unaccepted_grants: dict[tuple[str, str], set[str]] = {}
+        self._confirmed_maintenance: set[tuple[str, str, str]] = set()
+        self._reported_step_digests: set[tuple[str, str, str]] = set()
+        self._probe_worker = probes.AsyncProbeWorker(
+            docker=backend.docker,
+            registration=registration,
+            utc_now=backend.utc_now,
+            channel_factory=lambda: self._build_probe_channel(probe_channel),
+        )
 
-    def _current_binding_plan(self, binding_id: str):
-        row = self.ledger.db.execute(
-            "SELECT payload FROM operations WHERE binding=? AND status='succeeded' ORDER BY rowid DESC LIMIT 1",
-            (binding_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        try:
-            return RemotePlan.model_validate_json(row["payload"]).plan
-        except ValueError:
-            return None
+    def _build_probe_channel(self, explicit_channel):
+        if explicit_channel is not None:
+            return explicit_channel, False
+        if hasattr(self.channel, "clone"):
+            return self.channel.clone(), True
+        return self.channel, False
 
-    def run_once(self) -> str:
+    def close(self) -> None:
+        self._probe_worker.close()
+        if self.backend.loopback is not None:
+            self.backend.loopback.close()
+
+    def _clear_unaccepted_for_operation(self, operation_id: str) -> None:
+        for key in [k for k in self._unaccepted_grants if k[0] == operation_id]:
+            self._unaccepted_grants.pop(key, None)
+
+    def _query_operation_status(self, operation_id: str, *, plan_digest: str | None = None):
+        if not hasattr(self.channel, "operation_status"):
+            return None
+        target = self.registration
+        return self.channel.operation_status(
+            operation_id,
+            RemoteOperationStatusRequest(
+                executor_instance=target.executor_instance,
+                generation=target.generation,
+                plan_digest=plan_digest,
+            ),
+        )
+
+    def _reconcile_pending_results(self) -> str | None:
+        """重启或重连后优先补报本地未确认的部署、重启和备份/恢复结果，绝不重复启动旧步骤。"""
         if self._pending_result_operation_id is not None:
             operation_id = self._pending_result_operation_id
             self._pending_result_operation_id = None
             return self.reconcile(operation_id)
+
+        if not hasattr(self.ledger, "unconfirmed_maintenance_operations"):
+            return None
+        pending = self.ledger.unconfirmed_maintenance_operations()
+
+        for row in pending.get("restart", ()):
+            op_id = row["id"]
+            saved_digest = delivery_digest(row["result"]) if row["result"] else ""
+            marker = ("restart", op_id, saved_digest)
+            if saved_digest and marker in self._confirmed_maintenance:
+                continue
+            if row["result"] is None:
+                result = restart.reconcile_local(self, row)
+                self._confirmed_maintenance.add(("restart", op_id, delivery_digest(result.model_dump_json())))
+                return result.status
+            status = self._query_operation_status(op_id, plan_digest=row["digest"])
+            if status is not None and status.status in {"active", "unknown"}:
+                result = restart.reconcile_local(self, row)
+                self._confirmed_maintenance.add(("restart", op_id, delivery_digest(result.model_dump_json())))
+                return result.status
+            self._confirmed_maintenance.add(marker)
+
+        for row in pending.get("backup", ()):
+            op_id = row["id"]
+            kind = row["kind"]
+            saved_digest = delivery_digest(row["result"]) if row["result"] else ""
+            marker = (kind, op_id, saved_digest)
+            if saved_digest and marker in self._confirmed_maintenance:
+                continue
+            if row["result"] is None:
+                result = backups.reconcile_local(self, row)
+                self._confirmed_maintenance.add((kind, op_id, delivery_digest(result.model_dump_json())))
+                return result.status
+            status = self._query_operation_status(op_id, plan_digest=row["plan_digest"])
+            if status is not None and status.status in {"active", "unknown"}:
+                result = backups.reconcile_local(self, row)
+                self._confirmed_maintenance.add((kind, op_id, delivery_digest(result.model_dump_json())))
+                return result.status
+            self._confirmed_maintenance.add(marker)
+
+        return None
+
+    def _has_unreported_steps(self, operation_id: str) -> bool:
+        rows = self.ledger.db.execute(
+            "SELECT step, status, result FROM steps WHERE operation=? ORDER BY rowid",
+            (operation_id,),
+        ).fetchall()
+        for row in rows:
+            if row["result"] is None:
+                return True
+            marker = (operation_id, row["step"], delivery_digest(row["result"]))
+            if marker not in self._reported_step_digests:
+                return True
+        return False
+
+    def _reconcile_local_active_operations(self) -> str | None:
+        """在 poll 和 observe_binding 之前核对本地 active/stopping 操作，清理首次许可前断线占坑。"""
+        if not hasattr(self.ledger, "active_operations"):
+            return None
         target = self.registration
-        try:
+        db = self.ledger.db
+        for row in self.ledger.active_operations():
+            try:
+                deployment = RemotePlan.model_validate_json(row["payload"])
+            except ValueError:
+                continue
+            plan = deployment.plan
+            if plan.executor_instance != target.executor_instance or plan.generation != target.generation:
+                continue
+            op_id = deployment.operation_id
+            need_step_reconcile = False
+            with self.ledger.locked(plan.binding.binding_id):
+                fresh = db.execute("SELECT * FROM operations WHERE id=?", (op_id,)).fetchone()
+                if fresh is None or fresh["status"] not in ("active", "stopping"):
+                    continue
+                has_grants = bool(db.execute("SELECT 1 FROM grants WHERE operation=? LIMIT 1", (op_id,)).fetchone())
+                has_steps = bool(db.execute("SELECT 1 FROM steps WHERE operation=? LIMIT 1", (op_id,)).fetchone())
+                has_closeouts = bool(db.execute("SELECT 1 FROM closeouts WHERE operation=? LIMIT 1", (op_id,)).fetchone())
+                status = self._query_operation_status(op_id, plan_digest=deployment.plan_digest)
+                if status is None:
+                    continue
+
+                # 分支 A：Hub 确认从未签发许可且允许丢弃，且本地全无许可/步骤/清理记录时安全退坑。
+                if (
+                    status.can_discard_unissued
+                    and not status.ever_issued_permit
+                    and not status.issued_grant_ids
+                    and not has_grants
+                    and not has_steps
+                    and not has_closeouts
+                    and fresh["status"] == "active"
+                ):
+                    if self.ledger.discard_unissued(deployment):
+                        self._clear_unaccepted_for_operation(op_id)
+                    continue
+
+                # 分支 B：Hub 已签发许可但本地尚未落盘（许可响应丢失），绝不删除，记录未受理许可。
+                if status.issued_grant_ids and not has_grants and not has_steps:
+                    first_step = plan.steps[0].step_id
+                    self._unaccepted_grants.setdefault((op_id, first_step), set()).update(status.issued_grant_ids)
+                    continue
+
+                # 分支 C：仅当存在尚未向 Hub 确认送达的步骤结果时，沿原 operation_id 优先补报。
+                if has_steps and self._has_unreported_steps(op_id):
+                    need_step_reconcile = True
+
+            if need_step_reconcile:
+                return self.reconcile(op_id, expected=deployment)
+        return None
+
+    def _observe_and_dispatch_probes(self) -> None:
+        """快速上报容器状态，并将到期探针与采证只读快照投递给后台线程，绝不阻塞控制通道。"""
+        target = self.registration
+        seen_probe_keys: set[tuple[str, str, int]] = set()
+        reported_bindings: set[str] = set()
+
+        for batch_index in range(_MAX_PROBE_BATCHES):
             bindings = self.channel.bindings(target.executor_instance, target.generation)
+            self.backend.sync_hub_time(bindings.hub_time)
+
+            if batch_index == 0:
+                active_binding_ids = {binding.binding_id for binding in bindings.bindings}
+                for stale_id in list(self.backend.loopback.active_binding_ids() - active_binding_ids):
+                    self.backend.loopback.close(stale_id)
+
+            jobs_by_binding: dict[str, list[ProbeJob]] = {}
+            for job in bindings.probes:
+                dedup_key = (job.binding_id, job.probe_key, job.sequence)
+                if dedup_key in seen_probe_keys:
+                    continue
+                seen_probe_keys.add(dedup_key)
+                jobs_by_binding.setdefault(job.binding_id, []).append(job)
+
+            for binding in bindings.bindings:
+                binding_id = binding.binding_id
+                due_jobs = tuple(jobs_by_binding.get(binding_id, ()))
+                first_pass = binding_id not in reported_bindings
+                if not first_pass and not due_jobs:
+                    continue
+                state = self.backend.observe_binding(binding)
+                now = self.backend.utc_now()
+                if first_pass:
+                    observation = TargetObservation(
+                        observation_id="remote-observation-" + uuid4().hex,
+                        binding_id=binding_id,
+                        target_id=target.target_id,
+                        installation_id=target.installation_id,
+                        executor_instance=target.executor_instance,
+                        generation=target.generation,
+                        reconciled=not bool(state.unregistered_resources),
+                        state=state,
+                        conflicting_loopback_ports=self.backend.loopback.conflicting_ports(
+                            exclude_binding_id=binding_id,
+                        ),
+                        active_loopback_ports=self.backend.loopback.active_ports(binding_id),
+                        observed_at=now,
+                    )
+                    # 主控制通道仅上报轻量状态观测，慢探针与日志采证交给后台独立通道异步上报。
+                    self.channel.observe(observation)
+                    reported_bindings.add(binding_id)
+
+                observed_dep = self.backend.observed_deployment
+                snapshot = probes.ProbeEvidenceSnapshot(
+                    binding=binding,
+                    plan=observed_dep.plan if observed_dep is not None else None,
+                    service_states={name: svc.state for name, svc in state.services.items()},
+                    containers_map=dict(self.backend.evidence.containers),
+                    secret_values=self.backend.evidence.secrets.get(binding_id, ()),
+                    has_loopback=bool(self.backend.loopback),
+                    observed_at=now,
+                    jobs=due_jobs,
+                    collect_evidence=first_pass,
+                )
+                self._probe_worker.submit(snapshot)
+
+            if not getattr(bindings, "has_more_probes", False):
+                break
+
+    def run_once(self) -> str:
+        # 1. 重启/重连优先补报本地未确认原操作（部署/重启/备份/恢复）。
+        try:
+            reconciled = self._reconcile_pending_results()
+            if reconciled is not None:
+                return reconciled
+            # 2. 在 poll 和 observe_binding 之前核对本地活跃操作，清理首次许可前断线占坑。
+            active_reconciled = self._reconcile_local_active_operations()
+            if active_reconciled is not None:
+                return active_reconciled
+            # 3. 快路径领取控制命令，绝不被慢探针或慢日志阻塞。
+            target = self.registration
+            result = self.channel.poll(target.executor_instance, target.generation)
         except RemoteChannelError as error:
             if error.code in BINDING_WAIT_CODES:
                 self.backend.loopback.close()
                 return error.code
             raise
-        self.backend.sync_hub_time(bindings.hub_time)
-        active_binding_ids = {binding.binding_id for binding in bindings.bindings}
-        for stale_id in list(self.backend.loopback.active_binding_ids() - active_binding_ids):
-            self.backend.loopback.close(stale_id)
 
-        jobs_by_binding: dict[str, list[ProbeJob]] = {}
-        for job in bindings.probes:
-            jobs_by_binding.setdefault(job.binding_id, []).append(job)
-
-        for binding in bindings.bindings:
-            state = self.backend.observe_binding(binding)
-            reports: list[ProbeReport] = []
-            for job in jobs_by_binding.get(binding.binding_id, ()):
-                outcome = self._probe(binding, job, state)
-                reports.append(ProbeReport(job=job, observed_at=self.backend.utc_now(), result=outcome))
-            observation = TargetObservation(
-                observation_id="remote-observation-" + uuid4().hex,
-                binding_id=binding.binding_id,
-                target_id=target.target_id,
-                installation_id=target.installation_id,
-                executor_instance=target.executor_instance,
-                generation=target.generation,
-                reconciled=not bool(state.unregistered_resources),
-                state=state,
-                conflicting_loopback_ports=self.backend.loopback.conflicting_ports(
-                    exclude_binding_id=binding.binding_id,
-                ),
-                active_loopback_ports=self.backend.loopback.active_ports(binding.binding_id),
-                observed_at=reports[-1].observed_at if reports else self.backend.utc_now(),
-            )
-            evidence = self.backend.evidence.collect(self.backend.docker, observation)
-            self.channel.observe(observation, probes=tuple(reports), evidence=evidence)
-
-        result = self.channel.poll(target.executor_instance, target.generation)
-        if result.restart is not None:
+        if result.kind == "restart":
             return restart.run(self, result.restart)
-        if result.backup is not None:
-            plan = self._current_binding_plan(result.backup.binding.binding_id)
-            outcome = backups.execute_backup(
-                self.ledger, self.backend.docker, self.backend.resources, result.backup, plan=plan,
-            )
-            self.channel.report_backup(outcome)
-            return outcome.status
-        if result.restore is not None:
-            plan = self._current_binding_plan(result.restore.binding.binding_id)
-            outcome = backups.execute_restore(
-                self.ledger, self.backend.docker, self.backend.resources, result.restore, plan=plan,
-            )
-            self.channel.report_restore(outcome)
-            return outcome.status
-        if result.deployment is None:
-            return result.code
-        if result.code == "stop_requested":
-            return self.confirm_stop(result)
-        if result.code == "reconcile_original":
-            return self.reconcile(result.deployment.operation_id, expected=result.deployment)
-        return self.advance(result.deployment, result.issued_grant_ids)
+        if result.kind == "backup":
+            return backups.run_backup(self, result.backup)
+        if result.kind == "restore":
+            return backups.run_restore(self, result.restore)
+        if result.kind == "deployment":
+            if result.code == "stop_requested":
+                return self.confirm_stop(result)
+            if result.code == "reconcile_original":
+                return self.reconcile(result.deployment.operation_id, expected=result.deployment)
+            return self.advance(result.deployment, result.issued_grant_ids)
 
-    def _probe(self, binding, job: ProbeJob, state) -> ProbeResult:
-        settings = job.settings
-        unavailable = ProbeResult(status_code=None, duration_ms=0, passed=False, reason="unreachable")
-        deployment = self.backend.observed_deployment
-        if deployment is None or deployment.plan.binding != binding:
-            return unavailable
-        if job.plan_id is not None and job.plan_id != deployment.plan.plan_id:
-            return unavailable
-        service = settings.service
-        observed_service = state.services.get(service)
-        if observed_service is None or observed_service.state != "running":
-            return unavailable
-
-        plan = deployment.plan
-        if settings.source == "internal_http":
-            if self.backend.loopback:
-                for role, port in entry_endpoints(plan):
-                    if role == service and port.target == settings.port:
-                        return _execute_http_probe(
-                            port.host_ip,
-                            port.published,
-                            f"{port.host_ip}:{port.published}",
-                            settings,
-                        )
-            try:
-                actual = self.backend.docker.inspect(plan.binding.namespace + "-" + service)
-                ip = container_ip(self.backend.docker, plan, service, actual)
-            except RemoteError:
-                return unavailable
-            return _execute_http_probe(ip, settings.port, f"{service}:{settings.port}", settings)
-
-        if settings.source == "internal_tcp":
-            try:
-                actual = self.backend.docker.inspect(plan.binding.namespace + "-" + service)
-                ip = container_ip(self.backend.docker, plan, service, actual)
-            except RemoteError:
-                return unavailable
-            return _execute_tcp_probe(ip, settings.port, settings.timeout_seconds)
-
-        return unavailable
+        # 4. 控制通道无待执行命令（idle / waiting_authorization）时同步上报绑定状态并投递异步探针。
+        try:
+            self._observe_and_dispatch_probes()
+        except RemoteChannelError as error:
+            if error.code in BINDING_WAIT_CODES:
+                self.backend.loopback.close()
+                return error.code
+            raise
+        return result.code
 
     def observe(self, deployment):
         plan, target = deployment.plan, self.registration
@@ -305,6 +316,27 @@ class Agent:
             observed_at=self.backend.utc_now(),
         )
 
+    def _try_discard_after_terminal_error(self, deployment, step_id: str) -> None:
+        """捕获终止错误时先通过 operation_status 核对 Hub 真实状态，再决定是否清理本地占坑。"""
+        op_id = deployment.operation_id
+        db = self.ledger.db
+        has_grants = bool(db.execute("SELECT 1 FROM grants WHERE operation=? LIMIT 1", (op_id,)).fetchone())
+        has_steps = bool(db.execute("SELECT 1 FROM steps WHERE operation=? LIMIT 1", (op_id,)).fetchone())
+        has_closeouts = bool(db.execute("SELECT 1 FROM closeouts WHERE operation=? LIMIT 1", (op_id,)).fetchone())
+        if has_grants or has_steps or has_closeouts:
+            return
+        try:
+            status = self._query_operation_status(op_id, plan_digest=deployment.plan_digest)
+        except RemoteChannelError:
+            return
+        if status is None:
+            return
+        if status.can_discard_unissued and not status.ever_issued_permit and not status.issued_grant_ids:
+            if self.ledger.discard_unissued(deployment):
+                self._clear_unaccepted_for_operation(op_id)
+        elif status.issued_grant_ids:
+            self._unaccepted_grants.setdefault((op_id, step_id), set()).update(status.issued_grant_ids)
+
     def advance(self, deployment, issued_grant_ids):
         self.ledger.require_open(deployment.operation_id)
         plan = deployment.plan
@@ -322,14 +354,14 @@ class Agent:
                     try:
                         result = self._new_step(deployment, step, issued_grant_ids)
                     except RemoteChannelError as error:
-                        if error.code == "deployment_cancel_requested" and not issued_grant_ids:
-                            self.ledger.discard_unissued(deployment)
-                            self._unaccepted_grants.pop((deployment.operation_id, step.step_id), None)
+                        if error.action == "reconcile_original":
+                            self._try_discard_after_terminal_error(deployment, step.step_id)
                         raise
                 self._report_result(result)
                 if result.status != "succeeded":
                     return "needs_reconciliation"
             self.ledger.complete(deployment, result.state)
+            self.backend.cleanup_unused_config_copies()
             return "succeeded"
 
     def confirm_stop(self, request, *, maintenance=False):
@@ -382,13 +414,18 @@ class Agent:
 
     def reconcile(self, operation_id, *, expected=None, maintenance=False):
         if operation_id.startswith("restart-"):
-            row = self.ledger.db.execute("SELECT payload FROM restart_operations WHERE id=?", (operation_id,)).fetchone()
+            row = self.ledger.db.execute("SELECT * FROM restart_operations WHERE id=?", (operation_id,)).fetchone()
             if row is None:
                 raise RemoteError("remote_original_operation_missing")
-            job = restart.RestartIntent.model_validate_json(row[0]).job
+            job = restart.RestartIntent.model_validate_json(row["payload"]).job
             if job.operation_id != operation_id or not job.grant_id:
                 raise RemoteError("remote_original_operation_binding_invalid")
             return restart.run(self, job)
+        if operation_id.startswith(("backup-", "restore-")):
+            row = self.ledger.db.execute("SELECT * FROM backup_operations WHERE id=?", (operation_id,)).fetchone()
+            if row is None:
+                raise RemoteError("remote_original_operation_missing")
+            return backups.reconcile_local(self, row).status
         row = self.ledger.db.execute("SELECT payload FROM operations WHERE id=?", (operation_id,)).fetchone()
         if row is None:
             raise RemoteError("remote_original_operation_missing")
@@ -410,7 +447,6 @@ class Agent:
             if (len(lineage) != 1 or lineage[0][0] != binding.installation_id
                     or target.installation_id != binding.installation_id or target.target_id != binding.target_id):
                 raise RemoteError("remote_original_target_mismatch")
-            # A completed operation may be replayed after a newer deployment on the same binding.
             if current["status"] == "succeeded":
                 return "succeeded"
             self.backend.current = deployment
@@ -436,6 +472,7 @@ class Agent:
                 if result.status != "succeeded":
                     return "needs_reconciliation"
             self.ledger.complete(deployment, result.state)
+            self.backend.cleanup_unused_config_copies()
             return "succeeded"
 
     def _report_result(self, result):
@@ -445,6 +482,10 @@ class Agent:
             if error.action == "reconnect":
                 self._pending_result_operation_id = result.operation_id
             raise
+        if result.status != "running":
+            self._reported_step_digests.add(
+                (result.operation_id, result.step_id, delivery_digest(result.model_dump_json()))
+            )
 
     def _original(self, deployment, step, existing, *, reason=None):
         if existing["digest"] != step.input_digest:
@@ -452,7 +493,6 @@ class Agent:
         saved = None if existing["result"] is None else RemoteStepResult.model_validate_json(existing["result"])
         if saved is not None and saved.status != "unknown":
             return saved
-        # A crash, lost receipt or ambiguous daemon response is queried, never re-executed.
         outcome = self.backend.query(deployment, step)
         result = self._result(deployment, step, existing["grant_id"], outcome, state=self.backend.last_state,
             reason=reason or (saved.reason_code if saved else None))
@@ -463,10 +503,10 @@ class Agent:
 
     def _new_step(self, deployment, step, issued_grant_ids):
         self.ledger.close_unstarted(deployment.operation_id, step.step_id)
+        # 步前同步核对保底：始终实时采集并上报观测，绝不使用后台缓存样本申请许可。
         observation = self.observe(deployment)
         self.channel.observe(observation)
         mapping = self.clock.sample(self.channel, self.registration.executor_instance, self.registration.generation)
-        # 只关闭本进程请求过、Hub 确认已签发且尚未接受的许可。已写入启动意图的步骤不会进入此处。
         key = (deployment.operation_id, step.step_id)
         unaccepted = self._unaccepted_grants.setdefault(key, set())
         unaccepted.intersection_update(issued_grant_ids)
@@ -477,7 +517,6 @@ class Agent:
             step_id=step.step_id, mapping=mapping, actual_state_digest=delivery_digest(observation.state),
             predecessor_results_digest=delivery_digest(self.ledger.results(deployment.operation_id)),
             closed_unstarted_grants=tuple(sorted(closed)))
-        # Hub 按请求摘要生成许可 ID。即使旧响应迟到，也只接受当前请求对应的许可。
         expected_id = "grant-" + delivery_digest(request)[7:]
         unaccepted.add(expected_id)
         permission = self.channel.permit(request)
@@ -485,7 +524,6 @@ class Agent:
         if grant.grant_id != expected_id:
             raise RemoteError("remote_grant_binding_invalid")
         self._check_binding(deployment, step, grant, request)
-        # The sample may predate issuance; a fresh sample moves the full lower bound beyond it.
         mapping = self.clock.sample(self.channel, self.registration.executor_instance, self.registration.generation)
         gate = self._gate(grant, mapping)
         acceptance = accept_grant(grant, mapping, gate)
@@ -497,10 +535,8 @@ class Agent:
         del self._unaccepted_grants[key]
         intent = self.ledger.step(deployment.operation_id, step.step_id)
         try:
-            # Report the executor's durable start, not merely receipt of a permit.
             self.channel.report(self._result(deployment, step, grant.grant_id,
                 {"status": "running", "intent": dict(intent)}, state=observation.state))
-            # Neither fsync nor the report may extend the original start window.
             check_start(acceptance, mapping, self._gate(grant, mapping))
             outcome = self.backend.execute(deployment, step, permission.environment_revision, grant_id=grant.grant_id)
         except Exception as error:
@@ -533,6 +569,37 @@ class Agent:
                 or binding.actual_state_digest != request.actual_state_digest
                 or binding.predecessor_results_digest != request.predecessor_results_digest):
             raise RemoteError("remote_grant_binding_invalid")
+
+    def maintenance_gate(
+        self,
+        grant,
+        mapping,
+        *,
+        binding_id: str,
+        generation: int,
+        environment_revision: int,
+        resources_vector=None,
+    ) -> PermitGate:
+        """为重启、备份与恢复等维护操作构造本地许可校验门禁。"""
+        emergency_ledger.check_normal_binding(self.ledger, binding_id, generation, environment_revision)
+        if resources_vector is not None:
+            self.backend.resources.verify(resources_vector)
+        return PermitGate(
+            binding=grant.binding,
+            time_epoch=mapping.time_epoch,
+            mapping_epoch=mapping.mapping_epoch,
+            clock_continuity_id=self.clock.continuity,
+            channel_binding_id=mapping.channel_binding_id,
+            now_mono_us=self.clock.now(),
+            authenticated=True,
+            obtained_online=True,
+            authorized=True,
+            prerequisites_met=True,
+            resources_reserved=True,
+            step_known_unstarted=True,
+            other_grants_closed=True,
+            maintenance_active=False,
+        )
 
     def _gate(self, grant, mapping):
         self.backend.check_local_gate()

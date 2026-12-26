@@ -36,7 +36,7 @@ export function DeliveryDestination({ hub, settings }: { hub: Hub; settings: Pro
       <strong>{condition}后进行发布验证，通过后生成 Release，按顺序准备部署计划</strong>
       <span>{targets.join(" → ")}</span>
       <span>{policy.auto_deploy ? "仅符合环境预授权的计划可自动部署，其余需人工审批。" : "每份部署计划都需人工审批。"}</span>
-      <span>监测设置 · {policy.monitoring === "environment" ? "采用环境策略，当前需手动启用" : "不随部署启用监测"}</span>
+      <span>监测设置 · {policy.monitoring === "environment" ? "部署生效后自动启用环境监测并等待首轮样本" : "不随部署启用监测"}</span>
       <span>自动调查故障 · {investigate
         ? `每起故障总预算 ${settings.incident_investigation_budget_amount} ${settings.default_budget_currency}` : "关闭"}</span>
       {!!manualActions.length && <span>项目允许但仍需手动发起 · {manualActions.join("、")}</span>}
@@ -168,7 +168,7 @@ export function ProjectDeliveryFields({ hub, settings, disabled, onChange }: {
           <option value="disabled">不随部署启用监测</option>
           <option value="environment">使用环境监测策略</option>
         </select>
-        <span className="ch-field-hint">当前只保存监测设置，部署后请在环境中配置探针。</span>
+        <span className="ch-field-hint">启用后，部署确认生效时会自动启动该环境的监测策略并等待首轮有效样本；缺少探针或入口不匹配时会提示监测缺口。</span>
       </label>
       <div className="ch-field">
         <span className="ch-field-label">允许自动处理故障的方式</span>

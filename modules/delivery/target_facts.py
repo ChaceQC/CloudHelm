@@ -347,6 +347,35 @@ def latest_observation(connection, binding, *, current_only=False):
     return value.model_copy(update={"observed_at": row["observed_at"]})
 
 
+def latest_previous_executor_observation(
+    connection,
+    binding,
+    *,
+    current_executor: str,
+    current_generation: int,
+) -> TargetObservation | None:
+    """查询旧执行器（实例名或代次与当前登记不同）留下的最后一次观测，仅用于追溯展示。"""
+    observations = target_observations.c
+    row = connection.execute(
+        select(target_observations)
+        .where(
+            observations.binding_id == binding.binding_id,
+            or_(
+                observations.value_json["executor_instance"].astext != current_executor,
+                observations.value_json["generation"].astext != str(current_generation),
+            ),
+        )
+        .order_by(observations.observed_at.desc(), observations.observation_id.desc())
+        .limit(1)
+    ).mappings().first()
+    if row is None:
+        return None
+    value = TargetObservation.model_validate(row["value_json"])
+    if delivery_digest(value) != row["digest"] or value.binding_id != binding.binding_id:
+        raise TaskBoundaryError("target_observation_invalid")
+    return value.model_copy(update={"observed_at": row["observed_at"]})
+
+
 def fresh_target(connection, binding):
     target = read_target(connection, binding.project_id, binding.target_id, binding.installation_id)
     value = latest_observation(connection, binding)

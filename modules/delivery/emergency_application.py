@@ -178,9 +178,22 @@ def receive_receipt(connection, credential, receipt, incarnation):
     connection.execute(insert(environment_revisions).values(binding_id=report.plan.binding_id,
         environment_revision=decision.environment_revision, plan_id=plan.plan_id,
         operation_id=report.gate.recovery_operation_id))
-    # 混合版本仍沿用原配置和资源预留，实际各服务版本保存在维护报告内。
+    # 混合版本时 confirmed_release_id 和 confirmed_config_revision_id 均置空，实际各服务来源保存在维护报告与现场观测中。
+    single_version = report.state.release_id is not None and report.state.config_revision_id is not None
     connection.execute(update(environment_bindings).where(environment_bindings.c.binding_id == report.plan.binding_id)
-        .values(environment_revision=decision.environment_revision, active_operation_id=None, release_id=report.state.release_id))
+        .values(
+            environment_revision=decision.environment_revision,
+            active_operation_id=None,
+            target_plan_id=None,
+            target_release_id=None,
+            target_config_revision_id=None,
+            confirmed_plan_id=plan.plan_id,
+            confirmed_operation_id=report.gate.recovery_operation_id,
+            confirmed_release_id=report.state.release_id if single_version else None,
+            confirmed_config_revision_id=report.state.config_revision_id if single_version else None,
+            confirmed_at=receipt.unlocked_at,
+            confirmed_state_source="emergency_handback",
+        ))
     append_event(connection, command_id=decision.hub_confirmation_ref.object_id, project_id=project_id,
         aggregate_kind="maintenance", aggregate_id=handback.maintenance_id, aggregate_version=state.version + 1,
         event_id=report_key(project_id, handback.maintenance_id) + "-unlocked",

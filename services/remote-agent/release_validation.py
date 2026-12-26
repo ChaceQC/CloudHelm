@@ -215,23 +215,6 @@ class _LocalBackend(Backend):
                 if actual_sha != expected_sha:
                     self._fallback_digests[f"secret:{slot_name}"] = actual_sha
 
-        # 兜底遍历 normalized_spec 各服务环境变量中直接出现的 secret:// 引用。
-        for spec in plan.normalized_spec.services.values():
-            for env_key, value in spec.environment.items():
-                if not value.startswith("secret://"):
-                    continue
-                if value in self._env_by_ref:
-                    continue
-                if env_key in db_pw_slots:
-                    generated = db_password
-                else:
-                    generated = self._synthesize_env_value(
-                        env_key, env_key,
-                        db_role=db_role, db_user=db_user, db_name=db_name,
-                        db_kind=db_kind, db_password=db_password, redis_host=redis_host,
-                    )
-                self._env_by_ref[value] = generated
-
         # 遍历全部已声明或已绑定的机密文件挂载与环境配置文件挂载。
         for mounts in plan.normalized_spec.secret_file_mounts.values():
             for mount in mounts:
@@ -267,19 +250,21 @@ class _LocalBackend(Backend):
                     if actual_sha != mount.content_sha256:
                         self._fallback_digests[f"config:{mount.slot}"] = actual_sha
 
-    def has_managed_inputs(self, deployment) -> bool:
+    def has_managed_inputs(self, deployment, *, services=None) -> bool:
         return True
 
     def _environment(self, deployment, role: str) -> dict[str, str]:
-        values = deployment.plan.normalized_spec.services[role].environment
-        return {
-            key: (
-                self._env_by_ref.get(value)
-                or self._env_by_slot.get(key)
-                or value
-            ) if value.startswith("secret://") else value
-            for key, value in values.items()
-        }
+        result = dict(deployment.plan.normalized_spec.services[role].environment)
+        secret_refs = deployment.plan.configuration.configuration.secret_refs
+        for env_key, slot_name in self._service_env_secret_slots(deployment, role).items():
+            ref = secret_refs.get(slot_name)
+            if slot_name in self._env_by_slot:
+                result[env_key] = self._env_by_slot[slot_name]
+            elif ref and ref in self._env_by_ref:
+                result[env_key] = self._env_by_ref[ref]
+            else:
+                raise RemoteError("remote_secret_reference_unavailable")
+        return result
 
     def _service_file_inputs(self, deployment, role: str) -> tuple[dict[str, bytes], dict[str, bytes]]:
         config_files = {

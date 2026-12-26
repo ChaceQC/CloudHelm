@@ -412,15 +412,24 @@ class Collector:
     def set_secrets(self, binding_id: str, values: Iterable[str]) -> None:
         self.secrets[binding_id] = _normalize_secret_values(values)
 
-    def collect(self, docker, observation, *, secret_values: Iterable[str] = ()):
-        binding = observation.binding_id
-        end = log_end(observation.observed_at)
-        if self._last.get(binding) == end:
+    def collect_snapshot(
+        self,
+        docker,
+        *,
+        binding_id: str,
+        observed_at: datetime,
+        service_states: dict[str, str],
+        containers_map: dict[str, str],
+        secret_values: Iterable[str] = (),
+    ) -> tuple[ServiceSample, ...]:
+        """基于不可变只读快照采集窗口日志与资源指标，供后台异步采证线程独立使用。"""
+        end = log_end(observed_at)
+        if self._last.get(binding_id) == end:
             return ()
-        self._last[binding] = end
-        combined_secrets = (*self.secrets.get(binding, ()), *secret_values)
-        samples = []
-        for name, container_id in self.containers.items():
+        self._last[binding_id] = end
+        combined_secrets = _normalize_secret_values((*self.secrets.get(binding_id, ()), *secret_values))
+        samples: list[ServiceSample] = []
+        for name, container_id in containers_map.items():
             if container_id not in self._tty_cache:
                 self._tty_cache[container_id] = _container_is_tty(docker, container_id)
             logs, truncated, gap = _collect_window_logs(
@@ -431,9 +440,9 @@ class Collector:
                 secret_values=combined_secrets,
             )
             cpu = memory = None
-            key = (binding, name)
+            key = (binding_id, name)
             previous = self._cpu.pop(key, None)
-            if name in observation.state.services and observation.state.services[name].state == "running":
+            if service_states.get(name) == "running":
                 try:
                     raw = _read(docker.endpoint, container_id, "stats?stream=false&one-shot=true", timeout=1.5)
                     stats = json.loads(raw)
@@ -441,7 +450,6 @@ class Collector:
                     memory = stats["memory_stats"]["usage"]
                     now = monotonic_ns()
                     self._cpu[key] = (container_id, now, total)
-                    # Docker 累计 CPU 时间与单调时钟均以纳秒计。新容器需要两次读数。
                     if previous and previous[0] == container_id and total >= previous[2] and now > previous[1]:
                         cpu = (total - previous[2]) * 1000 // (now - previous[1])
                 except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, AttributeError):
@@ -457,3 +465,14 @@ class Collector:
                 )
             )
         return tuple(samples)
+
+    def collect(self, docker, observation, *, secret_values: Iterable[str] = ()):
+        service_states = {name: svc.state for name, svc in observation.state.services.items()}
+        return self.collect_snapshot(
+            docker,
+            binding_id=observation.binding_id,
+            observed_at=observation.observed_at,
+            service_states=service_states,
+            containers_map=dict(self.containers),
+            secret_values=secret_values,
+        )

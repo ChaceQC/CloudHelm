@@ -29,7 +29,8 @@ def _investigation(db, project_id, incident_id, *, lock):
     link, item, env = incident_investigations.c, incidents.c, environment_bindings.c
     query = select(
         incident_investigations, item.status, item.value_json.label("incident_json"),
-        env.value_json.label("binding_json"), env.release_id.label("current_release_id"),
+        env.value_json.label("binding_json"),
+        env.confirmed_release_id.label("current_release_id"),
     ).select_from(incident_investigations.join(incidents).join(environment_bindings)).where(
         link.incident_id == incident_id, link.project_id == project_id,
         item.project_id == project_id, env.project_id == project_id,

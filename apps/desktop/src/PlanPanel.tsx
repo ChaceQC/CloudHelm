@@ -199,7 +199,7 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
           <div className="ch-detail-heading">
             <h2 className="ch-detail-title">
               <span>
-                {plan.recovery_of ? "恢复计划" : "部署计划"} · {plan.binding.environment_id} · {plan.binding.target_id}
+                {plan.recovery_of ? "恢复计划" : (plan.rollback_skip_migrations || plan.rollback_source_deployment_id) ? "回滚计划" : "部署计划"} · {plan.binding.environment_id} · {plan.binding.target_id}
               </span>
               <StatusBadge value={value.cancellation_status ?? value.status} domain="deployment" />
               {value.cancellation_status && value.status !== "awaiting_remote_agent" && value.status !== "execution_registered"

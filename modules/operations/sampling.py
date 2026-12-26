@@ -3,19 +3,28 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 from sqlalchemy import BigInteger, String, and_, column, func, select, true, update, values
 from sqlalchemy.dialects.postgresql import insert
 
 from modules.collaboration.errors import TaskBoundaryError
+from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.deployment_tables import delivery_targets, environment_bindings
-from modules.operations.drift import effective_plan_id
-from modules.operations.evidence_store import record_probe
+from modules.delivery.target_facts import latest_observation, read_target
+from modules.operations.evidence_store import record_probe, record_services
+from modules.operations.monitoring_activation import evaluate_monitoring_observation_on_sample
 from modules.operations.tables import probe_policies, probe_samples, probe_trials
 from modules.sync.events import append_event
 from packages.contracts.deployments.records import EnvironmentBinding, TargetObservation
+from packages.contracts.nodes.remote_channel import (
+    RemoteEvidenceReportAck,
+    RemoteEvidenceReportRequest,
+    RemoteProbeReportAck,
+    RemoteProbeReportRequest,
+)
 from packages.contracts.operations.probes import (
     ObservedState,
     ProbeEntry,
@@ -30,23 +39,19 @@ from packages.contracts.operations.probes import (
 INTERNAL_PROBE_SOURCES = ("internal_http", "internal_tcp")
 EXTERNAL_PROBE_SOURCES = ("external_http", "external_tcp")
 POLICY_EVENT_SCHEMA = "policy-event-r1"
+_MAX_PROBE_BATCH_LIMIT = 64
+_EARLIEST_UTC = datetime.min.replace(tzinfo=UTC)
 
 
 def _binding_plans(connection, binding_ids: Sequence[str]) -> dict[str, str | None]:
     if not binding_ids:
         return {}
     b = environment_bindings.c
-    query = select(
-        b.binding_id,
-        b.release_id,
-        b.config_revision_id,
-        effective_plan_id(b.binding_id, b.environment_revision).label("plan_id"),
-    ).where(b.binding_id.in_(tuple(binding_ids)))
-    plans: dict[str, str | None] = {}
-    for row in connection.execute(query):
-        if row.release_id is not None or row.config_revision_id is not None:
-            plans[row.binding_id] = row.plan_id
-    return plans
+    query = select(b.binding_id, b.confirmed_plan_id).where(
+        b.binding_id.in_(tuple(binding_ids)),
+        b.confirmed_plan_id.is_not(None),
+    )
+    return {row.binding_id: row.confirmed_plan_id for row in connection.execute(query)}
 
 
 def _binding_executors(connection, binding_ids: Sequence[str]) -> dict[str, tuple[str | None, int | None]]:
@@ -196,8 +201,14 @@ def _trial(row, now: datetime) -> ProbeTrial | None:
     )
 
 
-def _trial_job(row, plan_id=None, *, allowed_sources: tuple[str, ...] | None = None) -> ProbeJob | None:
-    trial = _trial(row, row.now)
+def _trial_job(
+    row,
+    plan_id=None,
+    *,
+    now: datetime | None = None,
+    allowed_sources: tuple[str, ...] | None = None,
+) -> ProbeJob | None:
+    trial = _trial(row, now or row.now)
     if trial is None or trial.result is not None or trial.expired:
         return None
     if allowed_sources is not None and trial.settings.source not in allowed_sources:
@@ -242,32 +253,31 @@ def _policy_job(
     )
 
 
-def next_remote_probes(
+def _due_internal_jobs_for_bindings(
     connection,
-    binding_ids: Sequence[str] | Sequence[EnvironmentBinding],
+    binding_ids: Sequence[str],
+    now: datetime,
+    *,
+    limit: int = _MAX_PROBE_BATCH_LIMIT,
     executor_instance: str | None = None,
     generation: int | None = None,
-) -> tuple[ProbeJob, ...]:
-    """为每个绑定返回全部已启用的机内 HTTP/TCP 探针作业及待执行试跑。"""
+) -> tuple[tuple[ProbeJob, ...], bool]:
     if not binding_ids:
-        return ()
-    ids = tuple(
-        item.binding_id if isinstance(item, EnvironmentBinding) else item
-        for item in binding_ids
-    )
+        return (), False
+    ids = tuple(dict.fromkeys(binding_ids))
     plans = _binding_plans(connection, ids)
     active_ids = [bid for bid in ids if bid in plans]
     if not active_ids:
-        return ()
+        return (), False
     pairs = _probe_key_pairs(connection, active_ids)
     if not pairs:
-        return ()
+        return (), False
     executors = (
         {}
         if executor_instance is not None and generation is not None
         else _binding_executors(connection, active_ids)
     )
-    jobs: list[ProbeJob] = []
+    candidates: list[tuple[tuple, ProbeJob]] = []
     for row in _rows_for_pairs(connection, pairs):
         plan_id = plans.get(row.binding_id)
         exec_inst, gen = (
@@ -275,17 +285,66 @@ def next_remote_probes(
             if executor_instance is not None and generation is not None
             else executors.get(row.binding_id, (None, None))
         )
-        job = _trial_job(row, plan_id, allowed_sources=INTERNAL_PROBE_SOURCES) or _policy_job(
+        trial_job = _trial_job(row, plan_id, now=now, allowed_sources=INTERNAL_PROBE_SOURCES)
+        if trial_job is not None:
+            sort_key = (0, 0, row.trial_at, row.binding_id, row.probe_key)
+            candidates.append((sort_key, trial_job))
+            continue
+        policy_job = _policy_job(
             row,
-            row.now,
+            now,
             exec_inst,
             gen,
             plan_id,
             allowed_sources=INTERNAL_PROBE_SOURCES,
         )
-        if job is not None:
-            jobs.append(job)
-    return tuple(jobs)
+        if policy_job is not None:
+            same_executor = bool(row.sequence and (row.executor_instance, row.generation) == (exec_inst, gen))
+            if same_executor and row.received_at is not None:
+                never_probed = 1
+                due_at = row.received_at + timedelta(seconds=row.settings_json["interval_seconds"])
+            else:
+                never_probed = 0
+                due_at = _EARLIEST_UTC
+            sort_key = (1, never_probed, due_at, row.binding_id, row.probe_key)
+            candidates.append((sort_key, policy_job))
+
+    candidates.sort(key=lambda item: item[0])
+    clamped = max(1, min(_MAX_PROBE_BATCH_LIMIT, int(limit)))
+    batch = tuple(item[1] for item in candidates[:clamped])
+    return batch, len(candidates) > clamped
+
+
+def next_remote_probes(
+    connection,
+    installation_id: str,
+    now: datetime,
+    *,
+    limit: int = _MAX_PROBE_BATCH_LIMIT,
+    project_id: str | None = None,
+    target_id: str | None = None,
+    executor_instance: str | None = None,
+    generation: int | None = None,
+) -> tuple[tuple[ProbeJob, ...], bool]:
+    """按到期时间分批返回指定安装下的机内 HTTP/TCP 探针作业（每批最多 64 条）与是否仍有剩余。"""
+    b = environment_bindings.c
+    query = select(b.binding_id).where(
+        b.value_json["installation_id"].astext == installation_id,
+        b.confirmed_plan_id.is_not(None),
+    )
+    if project_id is not None:
+        query = query.where(b.project_id == project_id)
+    if target_id is not None:
+        query = query.where(b.value_json["target_id"].astext == target_id)
+    binding_ids = tuple(connection.scalars(query.order_by(b.binding_id.asc())).all())
+    return _due_internal_jobs_for_bindings(
+        connection,
+        binding_ids,
+        now,
+        limit=limit,
+        executor_instance=executor_instance,
+        generation=generation,
+    )
 
 
 def internal_jobs(
@@ -294,8 +353,18 @@ def internal_jobs(
     executor_instance: str,
     generation: int,
 ) -> tuple[ProbeJob, ...]:
-    """兼容调用入口，返回当前批次全部机内探针作业。"""
-    return next_remote_probes(connection, bindings, executor_instance=executor_instance, generation=generation)
+    """兼容调用入口，按当前时间返回首批机内探针作业。"""
+    now = connection.scalar(select(func.clock_timestamp()))
+    ids = tuple(item.binding_id for item in bindings)
+    batch, _ = _due_internal_jobs_for_bindings(
+        connection,
+        ids,
+        now,
+        limit=_MAX_PROBE_BATCH_LIMIT,
+        executor_instance=executor_instance,
+        generation=generation,
+    )
+    return batch
 
 
 def external_jobs(connection, binding_id: str, now: datetime) -> tuple[ProbeJob, ...]:
@@ -364,6 +433,16 @@ def _record_sample(
     if not inserted:
         return False
     record_probe(connection, row, report)
+    evaluate_monitoring_observation_on_sample(
+        connection,
+        binding_id=row.binding_id,
+        probe_key=row.probe_key,
+        passed=report.result.passed,
+        observed_at=report.observed_at,
+        executor_instance=executor_instance,
+        generation=generation,
+        client=client,
+    )
     if evaluate_after:
         from modules.operations.incidents import evaluate
 
@@ -371,35 +450,32 @@ def _record_sample(
     return True
 
 
-def record_remote_probes(
+def _persist_internal_probe_reports(
     connection,
-    binding: EnvironmentBinding | str | None,
-    observation: TargetObservation,
-    reports: Sequence[ProbeReport],
     *,
+    binding_id: str,
+    plan_id: str | None,
+    executor_instance: str,
+    generation: int,
+    reports: Sequence[ProbeReport],
+    reference_observed_at: datetime | None = None,
+    enforce_observation_window: bool = True,
     client=None,
 ) -> int:
-    """批量保存机内探针上报结果（试跑或正式样本），聚合指标并统一驱动故障评估。"""
-    binding_id = (
-        binding.binding_id
-        if isinstance(binding, EnvironmentBinding)
-        else (binding or observation.binding_id)
-    )
-    if binding_id != observation.binding_id or not reports:
-        return 0
-    plans = _binding_plans(connection, [binding_id])
-    if binding_id not in plans:
-        return 0
-    plan_id = plans[binding_id]
-
     valid_reports: list[ProbeReport] = []
     for report in reports:
         job = report.job
         if job.binding_id != binding_id or job.settings.source not in INTERNAL_PROBE_SOURCES:
             continue
-        if abs((observation.observed_at - report.observed_at).total_seconds()) > 60:
+        if (
+            enforce_observation_window
+            and reference_observed_at is not None
+            and abs((reference_observed_at - report.observed_at).total_seconds()) > 60
+        ):
             continue
         if job.plan_id is not None and plan_id is not None and job.plan_id != plan_id:
+            continue
+        if not job.trial_id and plan_id is None:
             continue
         valid_reports.append(report)
     if not valid_reports:
@@ -436,10 +512,11 @@ def record_remote_probes(
             connection,
             row,
             normalized,
-            observation.executor_instance,
-            observation.generation,
+            executor_instance,
+            generation,
             allowed_sources=INTERNAL_PROBE_SOURCES,
             evaluate_after=False,
+            client=client,
         ):
             recorded += 1
             samples_inserted += 1
@@ -449,6 +526,128 @@ def record_remote_probes(
 
         evaluate(connection, binding_id, client=client)
     return recorded
+
+
+def record_remote_probes(
+    connection,
+    binding: EnvironmentBinding | str | None,
+    observation: TargetObservation,
+    reports: Sequence[ProbeReport],
+    *,
+    client=None,
+) -> int:
+    """批量保存随观测附带的机内探针上报结果，聚合指标并驱动监测观察与故障评估。"""
+    binding_id = (
+        binding.binding_id
+        if isinstance(binding, EnvironmentBinding)
+        else (binding or observation.binding_id)
+    )
+    if binding_id != observation.binding_id or not reports:
+        return 0
+    plans = _binding_plans(connection, [binding_id])
+    if binding_id not in plans:
+        return 0
+    return _persist_internal_probe_reports(
+        connection,
+        binding_id=binding_id,
+        plan_id=plans[binding_id],
+        executor_instance=observation.executor_instance,
+        generation=observation.generation,
+        reports=reports,
+        reference_observed_at=observation.observed_at,
+        enforce_observation_window=True,
+        client=client,
+    )
+
+
+def record_async_remote_probes(
+    uow,
+    credential,
+    request: RemoteProbeReportRequest,
+    *,
+    client=None,
+) -> RemoteProbeReportAck:
+    """异步独立探针上报入库：核对执行器与确认计划，不受 60 秒主循环观测窗口约束。"""
+    connection = uow.connection
+    project_id = credential["project_id"]
+    row, binding = lock_binding(connection, project_id, request.binding_id)
+    if (
+        binding.target_id != credential["target_id"]
+        or binding.installation_id != credential["installation_id"]
+    ):
+        raise TaskBoundaryError("remote_target_scope_mismatch", status_code=403)
+    target = read_target(connection, project_id, binding.target_id, binding.installation_id)
+    if request.executor_instance != target.executor_instance or request.generation != target.generation:
+        raise TaskBoundaryError("remote_executor_stale")
+    accepted = _persist_internal_probe_reports(
+        connection,
+        binding_id=binding.binding_id,
+        plan_id=row["confirmed_plan_id"],
+        executor_instance=request.executor_instance,
+        generation=request.generation,
+        reports=request.probes,
+        reference_observed_at=None,
+        enforce_observation_window=False,
+        client=client,
+    )
+    return RemoteProbeReportAck(binding_id=binding.binding_id, accepted=accepted)
+
+
+def record_async_remote_evidence(
+    uow,
+    credential,
+    request: RemoteEvidenceReportRequest,
+    *,
+    client=None,
+) -> RemoteEvidenceReportAck:
+    """异步独立服务日志与资源指标上报入库，核对执行器归属与已知服务清单。"""
+    del client
+    connection = uow.connection
+    project_id = credential["project_id"]
+    row, binding = lock_binding(connection, project_id, request.binding_id)
+    if (
+        binding.target_id != credential["target_id"]
+        or binding.installation_id != credential["installation_id"]
+    ):
+        raise TaskBoundaryError("remote_target_scope_mismatch", status_code=403)
+    target = read_target(connection, project_id, binding.target_id, binding.installation_id)
+    if request.executor_instance != target.executor_instance or request.generation != target.generation:
+        raise TaskBoundaryError("remote_executor_stale")
+
+    now = connection.scalar(select(func.clock_timestamp()))
+    obs = latest_observation(connection, binding, current_only=True)
+    known_services: dict[str, str] = {}
+    if obs is not None:
+        for role, svc in obs.state.services.items():
+            if svc.operation_id:
+                known_services[role] = svc.state
+    if row["confirmed_plan_id"]:
+        try:
+            plan = read_object(connection, project_id, "plan", row["confirmed_plan_id"]).value
+            for role in plan.normalized_spec.services:
+                known_services.setdefault(role, "running")
+        except TaskBoundaryError:
+            pass
+
+    valid_samples = tuple(
+        sample for sample in request.evidence.samples if sample.service in known_services
+    )
+    if not valid_samples:
+        return RemoteEvidenceReportAck(binding_id=binding.binding_id, accepted=0)
+
+    effective_at = min(request.observed_at, now)
+    synthetic_observation = SimpleNamespace(
+        binding_id=binding.binding_id,
+        observed_at=effective_at,
+        state=SimpleNamespace(
+            services={
+                role: SimpleNamespace(state=state)
+                for role, state in known_services.items()
+            }
+        ),
+    )
+    record_services(connection, synthetic_observation, valid_samples, now)
+    return RemoteEvidenceReportAck(binding_id=binding.binding_id, accepted=len(valid_samples))
 
 
 def record_internal(connection, observation: TargetObservation, report: ProbeReport, *, client=None) -> int:

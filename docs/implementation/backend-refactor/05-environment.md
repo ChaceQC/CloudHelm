@@ -15,7 +15,7 @@
 线上到底跑着哪一版，目前代码里有三处各自为政的算法，升级一旦中断就会互相打架：
 
 - [begin_deployment](../../../modules/delivery/deployment_control.py) 在签发第一个步骤许可、容器还没动的时候，就把目标版本和配置修订写进了 [environment_bindings](../../../modules/delivery/deployment_tables.py)。
-- [drift.py](../../../modules/operations/drift.py) 里的 `effective_plan_id` 自己另推了一套生效计划，被 `drift.py` 本身以及 [backups.py](../../../modules/operations/backups.py)、[incidents.py](../../../modules/operations/incidents.py)、[investigation_report.py](../../../modules/operations/investigation_report.py)、[repair_live.py](../../../modules/operations/repair_live.py) 和 [sampling.py](../../../modules/operations/sampling.py) 共 6 处代码共同依赖。
+- [drift.py](../../../modules/operations/drift.py) 里的 `effective_plan_id` 自己另推了一套生效计划，被 `drift.py` 本身以及原 `modules/operations/backups.py`（已迁入 [modules/maintenance/backups.py](../../../modules/maintenance/backups.py)）、[incidents.py](../../../modules/operations/incidents.py)、[investigation_report.py](../../../modules/operations/investigation_report.py)、[repair_live.py](../../../modules/operations/repair_live.py) 和 [sampling.py](../../../modules/operations/sampling.py) 共 6 处代码共同依赖。
 - [operations/queries.py](../../../modules/operations/queries.py) 的 `incident_detail` 又按时间戳去猜故障发生时的部署编号。
 
 前端页面也跟着失真：[EnvironmentSecretsPanel.tsx](../../../apps/desktop/src/components/EnvironmentSecretsPanel.tsx) 把每个名字下最新未撤销的密钥直接标成“当前生效”，[PlanReleaseComparison.tsx](../../../apps/desktop/src/components/PlanReleaseComparison.tsx) 则拿发布验证配置作为对比起点。
@@ -43,12 +43,12 @@
 
 回滚入口 [post_create_rollback](../../../services/hub-api/routes_backups.py) 目前挂在备份路由文件里，容易和应用回滚、数据还原混在一起。
 
-更隐蔽的问题藏在 [rollback.py](../../../modules/operations/rollback.py)：没有数据库迁移风险时它走的是标准 `create_plan`，但一旦遇到迁移风险且用户勾选确认，就会改走自建的 `_create_acknowledged_rollback_plan`——里面写死了 `registry_sources=()`，还绕过了 Release 有效性和镜像仓库凭据校验。此外，[DeployHubPanel.tsx](../../../apps/desktop/src/DeployHubPanel.tsx) 等前端入口还没有接通逐服务配置，重启范围也按整套环境修订号粗算，容易让没变配置的服务陪着重启。
+更隐蔽的问题藏在原 `modules/operations/rollback.py`（已迁入 [modules/delivery/rollback.py](../../../modules/delivery/rollback.py)）：没有数据库迁移风险时它走的是标准 `create_plan`，但一旦遇到迁移风险且用户勾选确认，就会改走自建的 `_create_acknowledged_rollback_plan`——里面写死了 `registry_sources=()`，还绕过了 Release 有效性和镜像仓库凭据校验。此外，[DeployHubPanel.tsx](../../../apps/desktop/src/DeployHubPanel.tsx) 等前端入口还没有接通逐服务配置，重启范围也按整套环境修订号粗算，容易让没变配置的服务陪着重启。
 
 **怎么改**
 
 1. 把 [post_create_rollback](../../../services/hub-api/routes_backups.py) 从备份路由移到部署入口。保留“按历史成功部署”和“按指定 Release”两种回滚方式，核对项目、环境和目标版本一致；历史配置只作为建议参数，由 [prepare_deployment](../../../modules/delivery/deployment_prepare.py) 按当前环境生成可用配置，缺参数或密钥引用时返回缺少的配置项。
-2. 删除 [rollback.py](../../../modules/operations/rollback.py) 里的 `_create_acknowledged_rollback_plan` 旁路，让正常部署、应用回滚和中断恢复全部走统一的 [create_plan 和 plan_steps](../../../modules/delivery/deployment_planning.py)。统一检查 Release 是否有效、各服务制品读取路径、镜像仓库凭据、目标平台、执行器、端口、宿主余量和现场状态，将解析后的配置、受影响服务、停机范围、迁移策略、风险提示和有效期锁进只读的 `DeploymentPlan`，一并写入审批摘要。
+2. 删除原 `modules/operations/rollback.py` 里的 `_create_acknowledged_rollback_plan` 旁路，让正常部署、应用回滚和中断恢复全部走统一的 [create_plan 和 plan_steps](../../../modules/delivery/deployment_planning.py)。统一检查 Release 是否有效、各服务制品读取路径、镜像仓库凭据、目标平台、执行器、端口、宿主余量和现场状态，将解析后的配置、受影响服务、停机范围、迁移策略、风险提示和有效期锁进只读的 `DeploymentPlan`，一并写入审批摘要。
 3. 明确应用回滚不动业务数据库：对照线上数据库版本和目标 Release 的迁移链，把兼容风险清楚列出来等用户确认；无法核实数据库版本或已知不兼容时直接阻止执行。需要还原业务数据走 ENV-04 的恢复入口。
 4. Desktop 展示差异，用户通过 [approve_plan](../../../modules/delivery/deployment_control.py) 审批；AUTO-04 同步接通环境预授权自动审批入口。两种来源都按具体计划记下审批或预授权记录，在同一个事务内保存决定、事件并向 [DBOS 部署工作流](../../../modules/delivery/deployment_workflows.py) 入队。真正执行前重新核对现场与权限，接口受理后按原操作 ID 查询步骤进度和阻塞原因。
 5. 打通 [DeployHubPanel.tsx](../../../apps/desktop/src/DeployHubPanel.tsx)、环境页和待办的[统一运行配置入口](08-deployment-config.md#resolve)，从预览、补齐配置到生成计划全程带着所选 Release 和环境。自动准备、手动部署、回滚和修复共用同一套配置解析，并按各服务的启动输入差异精确计算 `downtime_services`，配置和镜像都没变的服务不陪着重启。
@@ -92,14 +92,14 @@
 
 **现在的问题**
 
-重启服务现在被绑死在故障流程上：接口挂在 `/api/projects/{project_id}/incidents/{incident_id}/restarts`（见 [routes_restart.py](../../../services/hub-api/routes_restart.py)），[restart.py](../../../modules/operations/restart.py) 的 `current_plan` 强制要求存在一个处于 `investigating` 状态的故障，[RestartPlan](../../../packages/contracts/maintenance/restart.py) 也把 `incident_id` 和 `incident_revision` 设为必填。平时没出故障时，连重启单个服务都做不了。
+重启服务现在被绑死在故障流程上：接口挂在 `/api/projects/{project_id}/incidents/{incident_id}/restarts`（见 [routes_restart.py](../../../services/hub-api/routes_restart.py)），原 `modules/operations/restart.py`（已迁入 [modules/maintenance/restarts.py](../../../modules/maintenance/restarts.py)）的 `current_plan` 强制要求存在一个处于 `investigating` 状态的故障，[RestartPlan](../../../packages/contracts/maintenance/restart.py) 也把 `incident_id` 和 `incident_revision` 设为必填。平时没出故障时，连重启单个服务都做不了。
 
 同时，备份和恢复没有走在线许可：现在由 [remote_application.py](../../../modules/delivery/remote_application.py) 在节点轮询时直接下发，[runtime.py](../../../services/remote-agent/runtime.py) 执行前不拿许可，直接靠 `_current_binding_plan()` 翻本地台账里最新一条成功的部署计划去猜目标容器和卷。
 
 **怎么改**
 
 1. 把[重启路由](../../../services/hub-api/routes_restart.py)改到项目下的 `/environments/{binding_id}/restarts`，按环境和操作 ID 关联申请、审批与结果，删除重启表对故障的必填外键。Desktop 环境页可以直接选择当前已部署的常驻服务发起重启，[故障页](../../../apps/desktop/src/components/IncidentRestarts.tsx)复用同一入口，只把操作结果关联到故障记录。
-2. 从 [RestartPlan](../../../packages/contracts/maintenance/restart.py) 删除 `incident_id` 和 `incident_revision`，保留环境修订号并补上各服务的实际版本来源；重启复用原镜像和当前配置，排除初始化服务。把[备份和恢复](../../../modules/operations/backups.py)及其记录迁入维护模块：备份列明数据库和卷，恢复列明备份来源、摘要、覆盖范围和停机影响。
+2. 从 [RestartPlan](../../../packages/contracts/maintenance/restart.py) 删除 `incident_id` 和 `incident_revision`，保留环境修订号并补上各服务的实际版本来源；重启复用原镜像和当前配置，排除初始化服务。把[备份和恢复](../../../modules/maintenance/backups.py)及其记录迁入维护模块：备份列明数据库和卷，恢复列明备份来源、摘要、覆盖范围和停机影响。
 3. 把重启所需的 `incident.request`、`incident.approve` 改为独立的环境维护申请与审批权限，在 [PRE-01](README.md#pre-01) 逐角色明确授权范围。由环境预授权策略决定是否允许自动重启或按计划备份，需要人工审批时等待有权限的用户处理；**覆盖业务数据的恢复必须经过单独人工批准**。每次执行决定都绑定具体操作和有效期，执行前再次检查权限、目标和环境占用，与部署统一做冲突检查；审批过期后只阻止启动，已运行的操作仍要核对完结果。
 4. 把备份和恢复从轮询直接下发改为先在线取得许可。[节点执行](../../../services/remote-agent/backups.py)前落盘保存原操作 ID 和输入摘要，按获批的服务来源定位容器和卷，删除 `runtime.py` 里靠 `_current_binding_plan()` 猜目标的逻辑。备份后核对加密文件摘要，恢复前核实备份归属与完整性，恢复后重新核对数据、数据库版本和服务状态；断线后先查本机结果，如果已经部分覆盖就立刻暂停并报告范围，不自动二次覆盖。
 

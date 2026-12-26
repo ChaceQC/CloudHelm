@@ -369,6 +369,25 @@ fn validate_git_repository_url(value: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_secret_refs(slots: &Value) -> Result<(), String> {
+    let refs = slots.as_object().ok_or("secret_reference_invalid")?;
+    for value in refs.values() {
+        let (path, version) = value
+            .as_str()
+            .and_then(|s| s.strip_prefix("secret://"))
+            .and_then(|s| s.split_once("@v"))
+            .ok_or("secret_reference_invalid")?;
+        if path.is_empty()
+            || version.is_empty()
+            || !version.bytes().all(|b| b.is_ascii_digit())
+            || !path.bytes().all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+        {
+            return Err("secret_reference_invalid".into());
+        }
+    }
+    Ok(())
+}
+
 fn validate(request: &HubRequest) -> Result<ValidatedPost<'_>, String> {
     if !security::route_allowed(&request.method, &request.route) { return Err("route_not_allowed".into()); }
     if request.method == "GET" { return Ok(ValidatedPost::None); }
@@ -401,17 +420,13 @@ fn validate(request: &HubRequest) -> Result<ValidatedPost<'_>, String> {
         }
     }
     if matches!(parts.as_slice(), ["", "api", "projects", _, "environments", _, "configurations"]) {
-        if let Some(slots) = body.get("configuration").and_then(|value| value.get("secret_refs")) {
-            let refs = slots.as_object().ok_or("secret_reference_invalid")?;
-            for value in refs.values() {
-                let (path, version) = value.as_str().and_then(|s| s.strip_prefix("secret://"))
-                    .and_then(|s| s.split_once("@v")).ok_or("secret_reference_invalid")?;
-                if path.is_empty() || version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit())
-                    || !path.bytes().all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
-                {
-                    return Err("secret_reference_invalid".into());
-                }
-            }
+        if let Some(slots) = body.get("configuration").and_then(|value| value.get("secret_refs")).filter(|v| !v.is_null()) {
+            validate_secret_refs(slots)?;
+        }
+    }
+    if matches!(parts.as_slice(), ["", "api", "projects", _, "environments", _, "rollbacks" | "prepare-deployment"]) {
+        if let Some(slots) = body.get("secret_refs").filter(|v| !v.is_null()) {
+            validate_secret_refs(slots)?;
         }
     }
     if matches!(parts.as_slice(), ["", "api", "projects", _, "repositories"]) {
@@ -453,12 +468,14 @@ fn validate(request: &HubRequest) -> Result<ValidatedPost<'_>, String> {
 
 pub fn registered_command_id(reply: &Reply) -> Option<&str> {
     if !(200..500).contains(&reply.status) { return None; }
-    // 故障处置的审批响应同时含有原申请编号，审批要记到本次命令下。
-    if reply.status == 200 && reply.body["incident_id"].is_string() {
-        if reply.body["operation_id"].is_string() {
+    // 环境重启和故障预算的审批响应同时含有原申请编号，审批要记到本次命令下。
+    if reply.status == 200 {
+        if reply.body["operation_id"].as_str().is_some_and(|id| id.starts_with("restart-"))
+            || (reply.body["incident_id"].is_string() && reply.body["operation_id"].is_string())
+        {
             return reply.body["approval_command_id"].as_str().filter(|id| !id.is_empty());
         }
-        if reply.body["budget_id"].is_string() {
+        if reply.body["incident_id"].is_string() && reply.body["budget_id"].is_string() {
             return reply.body["decision_command_id"].as_str().filter(|id| !id.is_empty());
         }
     }
@@ -539,9 +556,15 @@ async fn send(app: &AppHandle, state: &HubState, session: &Session, request: &Hu
     } else if request.route.contains("/github-actions/") && request.route.ends_with("/refresh") {
         32
     } else if (request.route.contains("/notification-channels/") && request.route.ends_with("/test"))
-        || request.route.ends_with("/rollbacks") {
+        || request.route.ends_with("/rollbacks")
+        || request.route.ends_with("/prepare-deployment") {
         35
-    } else if request.route.ends_with("/backups") || request.route.ends_with("/restore") {
+    } else if request.route.ends_with("/backups")
+        || request.route.ends_with("/restore")
+        || request.route.contains("/backups/")
+        || request.route.contains("/restores/")
+        || request.route.ends_with("/restarts")
+        || request.route.contains("/restarts/") {
         30
     } else { 15 };
     let mut builder = session.client.request(method, format!("{}{}", session.base, request.route))
@@ -802,9 +825,12 @@ mod tests {
     #[test]
     fn incident_approvals_record_the_decision_command() {
         let restart = json!({"incident_id":"i", "operation_id":"r", "command_id":"request", "approval_command_id":"approve"});
+        let env_restart = json!({"incident_id": null, "operation_id":"restart-0123456789abcdef0123456789abcdef", "command_id":"request", "approval_command_id":"approve-env"});
         let budget = json!({"incident_id":"i", "budget_id":"b", "command_id":"request", "decision_command_id":"decide"});
         assert_eq!(registered_command_id(&Reply { status: 201, body: restart.clone() }), Some("request"));
         assert_eq!(registered_command_id(&Reply { status: 200, body: restart }), Some("approve"));
+        assert_eq!(registered_command_id(&Reply { status: 201, body: env_restart.clone() }), Some("request"));
+        assert_eq!(registered_command_id(&Reply { status: 200, body: env_restart }), Some("approve-env"));
         assert_eq!(registered_command_id(&Reply { status: 200, body: budget }), Some("decide"));
     }
 
@@ -891,6 +917,9 @@ mod tests {
             "/api/projects/p1/environments/b1/backups/bk-1/restore",
             "/api/projects/p1/environments/b1/restores/rs-1/approve",
             "/api/projects/p1/environments/b1/rollbacks",
+            "/api/projects/p1/environments/b1/restarts",
+            "/api/projects/p1/environments/b1/restarts/quick-approve",
+            "/api/projects/p1/environments/b1/restarts/restart-1/approve",
             "/api/projects/p1/environments/b1/probes/api-health/delete",
             "/api/projects/p1/environments/b1/notification-channels/ch-1/delete",
         ] {
@@ -902,6 +931,19 @@ mod tests {
             };
             assert!(matches!(validate(&cmd), Ok(ValidatedPost::Command("k-1", _))), "expected command: {route}");
         }
+
+        // 回滚请求可选携带 secret_refs 时，必须校验版本化密钥引用格式。
+        let mut rollback_req = HubRequest {
+            method: "POST".into(),
+            route: "/api/projects/p1/environments/b1/rollbacks".into(),
+            body: Some(json!({ "target_release_id": "rel-1", "secret_refs": { "DB_PASS": "plaintext" } })),
+            idempotency_key: Some("k-rb".into()),
+        };
+        assert_eq!(validate(&rollback_req).err().as_deref(), Some("secret_reference_invalid"));
+        rollback_req.body = Some(json!({ "target_release_id": "rel-1", "secret_refs": { "DB_PASS": "secret://env/db-pass@v2" } }));
+        assert!(matches!(validate(&rollback_req), Ok(ValidatedPost::Command("k-rb", _))));
+        rollback_req.body = Some(json!({ "target_release_id": "rel-1", "secret_refs": null }));
+        assert!(matches!(validate(&rollback_req), Ok(ValidatedPost::Command("k-rb", _))));
 
         assert_eq!(
             registered_command_id(&Reply {

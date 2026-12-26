@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, StrictBool, field_validator, model_validator
 
 from packages.contracts.common.primitives import Contract, Digest, Identifier, Revision, delivery_digest
 from packages.contracts.common.references import UtcTimestamp
@@ -18,7 +18,7 @@ from packages.contracts.deployments.records import (
 )
 from packages.contracts.maintenance.backups import RemoteBackupJob, RemoteRestoreJob
 from packages.contracts.maintenance.restart import RestartJob
-from packages.contracts.operations.evidence import LOG_INTERVAL, ServiceSample, log_end
+from packages.contracts.operations.evidence import EvidenceBatch, LOG_INTERVAL, ServiceSample, log_end
 from packages.contracts.operations.probes import ProbeJob, ProbeReport
 from packages.contracts.releases.compose import SecretSlotKind
 
@@ -74,6 +74,9 @@ RemoteStepReason = Literal[
     "remote_health_failed", "remote_maintenance_active", "remote_plan_expired", "remote_secret_reference_unavailable",
     "remote_service_update_failed", "remote_migration_rolled_back",
     "remote_actual_state_drift", "remote_artifact_store_unavailable", "remote_channel_unavailable",
+    "remote_secret_file_permissions_invalid", "remote_secret_mount_ownership_unverified",
+    "remote_bundle_scope_invalid", "database_prepare_failed", "database_credentials_unverified",
+    "database_migration_version_mismatch",
 ]
 
 
@@ -138,26 +141,131 @@ class RemoteObservationRequest(Contract):
         return self
 
 
+class RemoteProbeReportRequest(Contract):
+    binding_id: Identifier
+    executor_instance: Identifier
+    generation: Revision = Field(ge=1)
+    observed_at: UtcTimestamp
+    probes: tuple[ProbeReport, ...] = Field(min_length=1, max_length=64)
+
+    @model_validator(mode="after")
+    def check_probes(self) -> "RemoteProbeReportRequest":
+        seen: set[tuple[str, str]] = set()
+        for report in self.probes:
+            if report.job.binding_id != self.binding_id:
+                raise ValueError("remote_probe_binding_invalid")
+            key = (report.job.binding_id, report.job.probe_key)
+            if key in seen:
+                raise ValueError("remote_probe_duplicate")
+            seen.add(key)
+        return self
+
+
+class RemoteProbeReportAck(Contract):
+    binding_id: Identifier
+    accepted: int = Field(strict=True, ge=0, le=64)
+    status: Literal["recorded"] = "recorded"
+
+
+class RemoteEvidenceReportRequest(Contract):
+    binding_id: Identifier
+    executor_instance: Identifier
+    generation: Revision = Field(ge=1)
+    observed_at: UtcTimestamp
+    evidence: EvidenceBatch
+
+    @model_validator(mode="after")
+    def check_evidence_window(self) -> "RemoteEvidenceReportRequest":
+        end = log_end(self.observed_at)
+        for sample in self.evidence.samples:
+            if any(not end - LOG_INTERVAL <= line.at < end for line in sample.logs):
+                raise ValueError("remote_evidence_time_invalid")
+        return self
+
+
+class RemoteEvidenceReportAck(Contract):
+    binding_id: Identifier
+    accepted: int = Field(strict=True, ge=0, le=16)
+    status: Literal["recorded"] = "recorded"
+
+
 class RemotePoll(Contract):
     executor_instance: Identifier
     generation: Revision
 
 
+RemotePollKind = Literal["idle", "waiting_authorization", "deployment", "restart", "backup", "restore"]
+
+
 class RemotePollResult(Contract):
+    kind: RemotePollKind
     deployment: RemotePlan | None = None
     restart: RestartJob | None = None
     backup: RemoteBackupJob | None = None
     restore: RemoteRestoreJob | None = None
-    status: Literal["idle", "ready", "waiting_authorization"]
+    status: Literal["idle", "ready", "waiting_authorization"] | None = None
     code: Identifier
     control_revision: Revision | None = None
     issued_grant_ids: tuple[Identifier, ...] = Field(default=(), max_length=16 * 65)
+
+    @model_validator(mode="before")
+    @classmethod
+    def default_status_from_kind(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        updated = dict(data)
+        if updated.get("status") is None and "kind" in updated:
+            kind = updated["kind"]
+            if kind in {"idle", "waiting_authorization"}:
+                updated["status"] = kind
+            elif kind in {"deployment", "restart", "backup", "restore"}:
+                updated["status"] = "ready"
+        return updated
+
+    @model_validator(mode="after")
+    def check_payload_kind(self) -> "RemotePollResult":
+        payloads = {
+            "deployment": self.deployment,
+            "restart": self.restart,
+            "backup": self.backup,
+            "restore": self.restore,
+        }
+        present = [name for name, value in payloads.items() if value is not None]
+        if self.kind in {"idle", "waiting_authorization"}:
+            if present or self.status != self.kind:
+                raise ValueError("remote_poll_payload_kind_mismatch")
+        else:
+            if present != [self.kind] or self.status != "ready":
+                raise ValueError("remote_poll_payload_kind_mismatch")
+        return self
+
+
+class RemoteOperationStatusRequest(Contract):
+    executor_instance: Identifier
+    generation: Revision = Field(ge=1)
+    plan_digest: Digest | None = None
+
+
+class RemoteOperationStatus(Contract):
+    operation_id: Identifier
+    kind: Literal["deployment", "restart", "backup", "restore", "unknown"]
+    status: Literal[
+        "active", "cancel_requested", "stopped", "succeeded", "failed",
+        "closed", "expired", "invalidated", "unknown",
+    ]
+    plan_digest: Digest | None = None
+    control_revision: Revision | None = None
+    issued_grant_ids: tuple[Identifier, ...] = Field(default=(), max_length=16 * 65)
+    ever_issued_permit: StrictBool = False
+    can_discard_unissued: StrictBool = False
+    code: Identifier = "ok"
 
 
 class RemoteBindings(Contract):
     hub_time: UtcTimestamp
     bindings: tuple[EnvironmentBinding, ...] = Field(default=(), max_length=16)
     probes: tuple[ProbeJob, ...] = Field(default=(), max_length=64)
+    has_more_probes: StrictBool = False
 
     @model_validator(mode="after")
     def internal_probes(self):
@@ -180,6 +288,14 @@ class RemoteBundleInputsRequest(Contract):
     permit_id: Identifier
     executor_instance: Identifier
     generation: Revision = Field(ge=1)
+    services: tuple[Identifier, ...] | None = Field(default=None, max_length=16)
+
+    @field_validator("services")
+    @classmethod
+    def check_unique_services(cls, values: tuple[Identifier, ...] | None) -> tuple[Identifier, ...] | None:
+        if values is not None and len(set(values)) != len(values):
+            raise ValueError("remote_bundle_services_duplicate")
+        return values
 
 
 class RemoteSecretBundleItem(Contract):

@@ -165,7 +165,29 @@ def _require_environment(operation, binding, context):
             raise ValueError("resource_environment_operation_not_current")
         check_approval_current(context, plan, approval, now)
         return
-    from modules.operations.backup_tables import environment_backups, environment_restores
+    from modules.maintenance.tables import (
+        environment_backups,
+        environment_restarts,
+        environment_restores,
+    )
+
+    if kind == "restart":
+        row = db.execute(select(
+            environment_restarts.c.status,
+            environment_restarts.c.plan_digest,
+            environment_restarts.c.value_json,
+        ).where(
+            environment_restarts.c.operation_id == operation_id,
+            environment_restarts.c.binding_id == binding["binding_id"],
+            environment_restarts.c.status.in_(("approved", "issued")),
+        ).with_for_update()).mappings().one_or_none()
+        if row is None or binding["active_operation_id"] or row["plan_digest"] != operation["input_version"]:
+            raise ValueError("resource_environment_operation_not_current")
+        if row["status"] == "approved":
+            expiry = ((row["value_json"] or {}).get("plan") or {}).get("expires_at")
+            if not expiry or now >= datetime.fromisoformat(expiry):
+                raise ValueError("resource_environment_operation_not_current")
+        return
 
     if kind == "backup":
         job, inputs = environment_backups.c, environment_backups.c.manifest_json
@@ -173,9 +195,24 @@ def _require_environment(operation, binding, context):
         job, inputs = environment_restores.c, environment_restores.c.plan_json
     else:
         raise ValueError("resource_operation_kind_invalid")
-    expiry = db.scalar(select(inputs["expires_at"].astext).where(
-        job.operation_id == operation_id, job.binding_id == binding["binding_id"], job.status == "approved",
-    ).with_for_update())
-    if (binding["active_operation_id"] or str(binding["environment_revision"]) != operation["input_version"]
-            or not expiry or now >= datetime.fromisoformat(expiry)):
+
+    row = db.execute(select(job.status, job.plan_digest, inputs.label("payload")).where(
+        job.operation_id == operation_id,
+        job.binding_id == binding["binding_id"],
+        job.status.in_(("approved", "issued", "running")),
+    ).with_for_update()).mappings().one_or_none()
+    if row is None or binding["active_operation_id"]:
         raise ValueError("resource_environment_operation_not_current")
+    expected_version = row["plan_digest"] or str(binding["environment_revision"])
+    if operation["input_version"] != expected_version:
+        raise ValueError("resource_environment_operation_not_current")
+    if row["status"] == "approved":
+        payload = row["payload"] or {}
+        plan = payload.get("plan") if isinstance(payload.get("plan"), dict) else {}
+        deadlines = [
+            datetime.fromisoformat(raw)
+            for raw in (plan.get("start_before"), payload.get("start_before"), payload.get("expires_at"))
+            if isinstance(raw, str)
+        ]
+        if not deadlines or now >= min(deadlines):
+            raise ValueError("resource_environment_operation_not_current")

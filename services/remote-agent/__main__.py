@@ -30,7 +30,7 @@ def main():
     arguments = parser.parse_args()
     if arguments.initialize_ledger and (arguments.reconcile_operation or arguments.closeout_operation):
         parser.error("maintenance requires the existing ledger")
-    channel = ledger = None
+    channel = ledger = agent = None
     try:
         config = json.loads(read_private(arguments.config))
         registration = TargetRegistration.model_validate(config["registration"])
@@ -93,6 +93,8 @@ def main():
     except Exception:
         raise SystemExit("remote_agent_configuration_or_state_unavailable") from None
     finally:
+        if agent is not None:
+            agent.close()
         if channel is not None:
             channel.close()
         if ledger is not None:

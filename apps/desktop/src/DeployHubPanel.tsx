@@ -142,15 +142,27 @@ export function DeployHubPanel({
     if (attentionPlan) todos.push({ label: "需处理", tone: "danger" });
     if (approval) todos.push({ label: "待批准", tone: "warn" });
     if (config) todos.push({ label: "缺配置", tone: "danger" });
+    if (detail?.observation_status === "executor_takeover_pending") {
+      todos.push({ label: "待新执行器采集", tone: "warn" });
+    } else if (detail?.runtime?.version_status === "mixed") {
+      todos.push({ label: "混合版本", tone: "warn" });
+    }
     if (runningPlan) todos.push({ label: "部署中", tone: "info" });
     const needsAction = Boolean(approval || config || attentionPlan);
-    const liveReleaseId = detail?.observation?.state?.release_id ?? envObj.release_id ?? null;
+    const runtime = detail?.runtime;
+    const liveReleaseId = runtime
+      ? (runtime.version_status === "mixed" ? null : (runtime.confirmed_release_id ?? runtime.effective_release_id ?? null))
+      : (detail?.observation?.state?.release_id ?? envObj.release_id ?? null);
     const liveRelease = liveReleaseId ? releaseMap.get(liveReleaseId) : undefined;
-    const liveReleaseSummary = liveRelease
-      ? resolveReleaseTitle(liveRelease, taskTitleMap)
-      : liveReleaseId
-        ? shortenId(liveReleaseId, 12, 4)
-        : "尚未部署";
+    const liveReleaseSummary = runtime?.version_status === "mixed"
+      ? `混合版本（${Object.keys(runtime.services ?? {}).length} 个服务）`
+      : runtime?.version_status === "unknown"
+        ? "版本待核实"
+        : liveRelease
+          ? resolveReleaseTitle(liveRelease, taskTitleMap)
+          : liveReleaseId
+            ? shortenId(liveReleaseId, 12, 4)
+            : "尚未部署";
 
     return {
       envObj,

@@ -30,6 +30,8 @@ from modules.delivery.deployment_tables import (
 )
 from modules.delivery.environment_commands import create_config
 from modules.delivery.environment_secrets import active_binding_secrets, binding_config_files
+from modules.delivery.environment_state import resolve_environment_runtime
+from modules.maintenance.conflicts import environment_operation_conflict
 from modules.releases.validation_recipe import delivery_digest, parameter_contract_digest
 from modules.delivery.remote_capacity import remaining_target_capacity, target_capacity
 from modules.delivery.target_facts import fresh_target, read_target, target_reconciliation_pending
@@ -247,9 +249,16 @@ def record_plan_readiness(
 
 
 def adopted_binding_config(
-    connection, project_id: str, binding_id: str, adopted_revision: int,
+    connection,
+    project_id: str,
+    binding_id: str,
+    adopted_revision: int,
+    *,
+    config_revision_id: str | None = None,
 ) -> EnvironmentConfigRevision | None:
     """只读取环境当前已采用的配置修订号对应记录，不拾取未采用草稿。"""
+    if config_revision_id:
+        return read_object(connection, project_id, "configuration", config_revision_id).value
     if not adopted_revision or adopted_revision <= 0:
         return None
     cfg = environment_configs.c
@@ -782,15 +791,23 @@ def _preview_items(
     analysis: CompatibilityAnalysis,
     live_config: EnvironmentConfigRevision | None,
     live_manifest: ReleaseManifest | None,
+    *,
+    service_live_sources: Mapping[str, tuple[EnvironmentConfigRevision | None, ReleaseManifest | None]] | None = None,
 ) -> tuple[ServiceConfigPreviewItem, ...]:
-    """按逐服务配置清单展开只读预览条目，密钥和文件仅展示版本引用，不返回正文。"""
+    """按逐服务配置清单展开只读预览条目，混合态按各服务实际线上来源展示当前值，密钥和文件仅展示引用。"""
     runtime = manifest.runtime
     items: list[ServiceConfigPreviewItem] = []
 
+    def _live_for_service(svc: str) -> tuple[EnvironmentConfigRevision | None, ReleaseManifest | None]:
+        if service_live_sources and svc in service_live_sources:
+            return service_live_sources[svc]
+        return live_config, live_manifest
+
     for slot_name, slot in sorted(runtime.parameter_contract.items()):
         res = analysis.parameter_resolutions[slot_name]
-        live_val = live_config.configuration.parameters.get(slot_name) if live_config is not None else None
         for svc in slot.services:
+            svc_live_cfg, _ = _live_for_service(svc)
+            live_val = svc_live_cfg.configuration.parameters.get(slot_name) if svc_live_cfg is not None else None
             for env_name, _ in runtime._service_param_bindings(svc, slot_name, slot):
                 items.append(ServiceConfigPreviewItem(
                     service=svc,
@@ -810,14 +827,15 @@ def _preview_items(
 
     for slot_name, slot in sorted(runtime.secret_reference_contract.items()):
         res = analysis.secret_resolutions[slot_name]
-        live_ref = live_config.configuration.secret_refs.get(slot_name) if live_config is not None else None
-        live_authorized = (
-            _authorized_secret_services(live_config, live_manifest, live_ref)
-            if (live_config is not None and live_manifest is not None and live_ref is not None)
-            else set()
-        )
         scope = "runtime_secret_file" if slot.kind == "file" else "runtime_secret_env"
         for svc in slot.services:
+            svc_live_cfg, svc_live_manifest = _live_for_service(svc)
+            live_ref = svc_live_cfg.configuration.secret_refs.get(slot_name) if svc_live_cfg is not None else None
+            live_authorized = (
+                _authorized_secret_services(svc_live_cfg, svc_live_manifest, live_ref)
+                if (svc_live_cfg is not None and svc_live_manifest is not None and live_ref is not None)
+                else set()
+            )
             svc_current = live_ref if (live_ref is not None and (not live_authorized or svc in live_authorized)) else None
             svc_status = res.status
             svc_reason = res.reason
@@ -864,9 +882,10 @@ def _preview_items(
 
     for slot_name, slot in sorted(runtime.config_file_contract.items()):
         res = analysis.config_file_resolutions[slot_name]
-        live_file = live_config.configuration.config_files.get(slot_name) if live_config is not None else None
-        live_file_id = live_file.file_version_id if live_file is not None else None
         for svc in slot.services:
+            svc_live_cfg, _ = _live_for_service(svc)
+            live_file = svc_live_cfg.configuration.config_files.get(slot_name) if svc_live_cfg is not None else None
+            live_file_id = live_file.file_version_id if live_file is not None else None
             items.append(ServiceConfigPreviewItem(
                 service=svc,
                 scope="runtime_config_file",
@@ -893,6 +912,42 @@ def _preview_items(
     return tuple(items[:256])
 
 
+def _service_live_sources_from_runtime(
+    connection,
+    project_id: str,
+    runtime,
+) -> dict[str, tuple[EnvironmentConfigRevision | None, ReleaseManifest | None]]:
+    """从 ENV-01 逐服务运行态加载各服务实际生效的配置修订与发布清单（支持混合态）。"""
+    cfg_cache: dict[str, EnvironmentConfigRevision | None] = {}
+    rel_cache: dict[str, ReleaseManifest | None] = {}
+    result: dict[str, tuple[EnvironmentConfigRevision | None, ReleaseManifest | None]] = {}
+    for role, svc in runtime.services.items():
+        if svc.status == "unverified" or svc.state == "missing":
+            continue
+        cfg = None
+        if svc.origin_config_revision_id:
+            if svc.origin_config_revision_id not in cfg_cache:
+                try:
+                    cfg_cache[svc.origin_config_revision_id] = read_object(
+                        connection, project_id, "configuration", svc.origin_config_revision_id,
+                    ).value
+                except TaskBoundaryError:
+                    cfg_cache[svc.origin_config_revision_id] = None
+            cfg = cfg_cache[svc.origin_config_revision_id]
+        rel = None
+        if svc.origin_release_id:
+            if svc.origin_release_id not in rel_cache:
+                try:
+                    rel_cache[svc.origin_release_id] = read_object(
+                        connection, project_id, "release", svc.origin_release_id,
+                    ).value
+                except TaskBoundaryError:
+                    rel_cache[svc.origin_release_id] = None
+            rel = rel_cache[svc.origin_release_id]
+        result[role] = (cfg, rel)
+    return result
+
+
 def preview_environment_config(
     connection,
     project_id: str,
@@ -900,6 +955,7 @@ def preview_environment_config(
     release_id: str,
     *,
     delivery_id: str | None = None,
+    config_revision_id: str | None = None,
 ) -> EnvironmentConfigPreview:
     """只读配置预览：不写库、不建计划或配置修订，目标节点离线时也可提前核对配置。"""
     row = connection.execute(
@@ -912,20 +968,38 @@ def preview_environment_config(
         raise TaskBoundaryError("environment_binding_not_found", status_code=404)
     binding = EnvironmentBinding.model_validate(row["value_json"])
     manifest = read_object(connection, project_id, "release", release_id).value
-    adopted_cfg = adopted_binding_config(connection, project_id, binding_id, int(row["config_revision"]))
-    live_cfg = live_binding_config(connection, project_id, row["config_revision_id"])
+    now = connection.scalar(select(func.clock_timestamp()))
+    runtime = resolve_environment_runtime(connection, project_id, row, now)
+
+    if config_revision_id is not None:
+        adopted_cfg = read_object(connection, project_id, "configuration", config_revision_id).value
+        if adopted_cfg.binding_id != binding_id:
+            raise TaskBoundaryError("deployment_configuration_mismatch", status_code=422)
+    else:
+        adopted_cfg = adopted_binding_config(
+            connection,
+            project_id,
+            binding_id,
+            int(row["config_revision"]),
+            config_revision_id=row["adopted_config_revision_id"],
+        )
+
+    confirmed_release_id = runtime.effective_release_id or row["confirmed_release_id"]
+    confirmed_config_id = runtime.effective_config_revision_id or row["confirmed_config_revision_id"]
+    live_cfg = live_binding_config(connection, project_id, confirmed_config_id)
     live_manifest = (
-        read_object(connection, project_id, "release", row["release_id"]).value
-        if row["release_id"]
+        read_object(connection, project_id, "release", confirmed_release_id).value
+        if confirmed_release_id
         else None
     )
+    service_live_sources = _service_live_sources_from_runtime(connection, project_id, runtime)
     adopted_manifest = _resolve_manifest_for_config(
         connection,
         project_id,
         adopted_cfg,
         target_manifest=manifest,
-        live_release_id=row["release_id"],
-        live_config_id=row["config_revision_id"],
+        live_release_id=confirmed_release_id,
+        live_config_id=confirmed_config_id,
     )
     hub_secrets = active_binding_secrets(connection, project_id, binding_id)
     hub_config_files = binding_config_files(connection, project_id, binding_id)
@@ -962,13 +1036,19 @@ def preview_environment_config(
         environment_id=binding.environment_id,
         release_id=release_id,
         delivery_id=delivery_id,
-        live_release_id=row["release_id"],
-        live_config_revision_id=row["config_revision_id"],
+        live_release_id=runtime.effective_release_id,
+        live_config_revision_id=runtime.effective_config_revision_id,
         adopted_config_revision_id=adopted_cfg.configuration.config_revision_id if adopted_cfg is not None else None,
         expected_config_revision=int(row["config_revision"]),
         compatible=bool(analysis.compatible and resources is not None),
         missing_resources=resources is None,
-        items=_preview_items(manifest, analysis, live_cfg, live_manifest),
+        items=_preview_items(
+            manifest,
+            analysis,
+            live_cfg,
+            live_manifest,
+            service_live_sources=service_live_sources,
+        ),
         missing_parameters=analysis.missing_parameters,
         missing_secret_slots=analysis.missing_secret_slots,
         missing_config_files=analysis.missing_config_files,
@@ -1019,6 +1099,8 @@ def _find_reusable_plan(
             and plan.policy_revision == authorization.policy_revision
             and plan.authorization_revision == authorization.permission_revision
             and plan.recovery_of == recovery_of
+            and not plan.rollback_skip_migrations
+            and plan.rollback_source_deployment_id is None
             and plan.registry_sources == registry_sources
             and plan.allow_database_restart == allow_database_restart
             and plan.start_before > now + timedelta(minutes=15)
@@ -1204,6 +1286,14 @@ def prepare_deployment(
                 if request.recovery_of and target_reconciliation_pending(uow.connection, binding.installation_id):
                     raise TaskBoundaryError("target_executor_reconciliation_pending")
                 target, observed, now = fresh_target(uow.connection, binding)
+                if environment_operation_conflict(
+                    uow.connection,
+                    binding_id,
+                    active_deployment_operation_id=None if request.recovery_of else row["active_operation_id"],
+                    now=now,
+                ) is not None:
+                    raise TaskBoundaryError("environment_execution_pending")
+                runtime = resolve_environment_runtime(uow.connection, project_id, row, now)
                 if request.config_revision_id is not None:
                     adopted_cfg = read_object(
                         uow.connection, project_id, "configuration", request.config_revision_id,
@@ -1212,12 +1302,18 @@ def prepare_deployment(
                         raise TaskBoundaryError("deployment_configuration_mismatch", status_code=422)
                 else:
                     adopted_cfg = adopted_binding_config(
-                        uow.connection, project_id, binding_id, int(row["config_revision"]),
+                        uow.connection,
+                        project_id,
+                        binding_id,
+                        int(row["config_revision"]),
+                        config_revision_id=row["adopted_config_revision_id"],
                     )
-                live_cfg = live_binding_config(uow.connection, project_id, row["config_revision_id"])
+                confirmed_release_id = runtime.effective_release_id or row["confirmed_release_id"]
+                confirmed_config_id = runtime.effective_config_revision_id or row["confirmed_config_revision_id"]
+                live_cfg = live_binding_config(uow.connection, project_id, confirmed_config_id)
                 live_manifest = (
-                    read_object(uow.connection, project_id, "release", row["release_id"]).value
-                    if row["release_id"]
+                    read_object(uow.connection, project_id, "release", confirmed_release_id).value
+                    if confirmed_release_id
                     else None
                 )
                 adopted_manifest = _resolve_manifest_for_config(
@@ -1225,8 +1321,8 @@ def prepare_deployment(
                     project_id,
                     adopted_cfg,
                     target_manifest=manifest,
-                    live_release_id=row["release_id"],
-                    live_config_id=row["config_revision_id"],
+                    live_release_id=confirmed_release_id,
+                    live_config_id=confirmed_config_id,
                 )
                 hub_secrets = active_binding_secrets(uow.connection, project_id, binding_id)
                 hub_config_files = binding_config_files(uow.connection, project_id, binding_id)
@@ -1262,7 +1358,7 @@ def prepare_deployment(
                         config_revision_id=(
                             adopted_cfg.configuration.config_revision_id
                             if adopted_cfg is not None
-                            else row["config_revision_id"]
+                            else confirmed_config_id
                         ),
                         source_command_id=context.envelope.command_id,
                         missing_resources=resources is None,

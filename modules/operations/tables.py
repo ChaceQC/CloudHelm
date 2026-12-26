@@ -121,3 +121,35 @@ notification_outbox = Table("notification_outbox", metadata,
     Column("acknowledged_by", String(160)),
     UniqueConstraint("incident_id", "change", "channel_id", name="uq_notification_outbox_incident_change_channel"),
 )
+
+deployment_monitoring_observations = Table("deployment_monitoring_observations", metadata,
+    Column("operation_id", String(160), primary_key=True),
+    Column("project_id", String(160), ForeignKey("cloudhelm.projects.project_id"), nullable=False),
+    Column("binding_id", String(160), ForeignKey("cloudhelm.environment_bindings.binding_id"), nullable=False),
+    Column("delivery_id", String(160), ForeignKey("cloudhelm.project_deliveries.delivery_id")),
+    Column("plan_id", String(160), ForeignKey("cloudhelm.deployment_plans.plan_id"), nullable=False),
+    Column("release_id", String(160), ForeignKey("cloudhelm.releases.release_id"), nullable=False),
+    Column("executor_instance", String(160), nullable=False),
+    Column("generation", BigInteger, nullable=False),
+    Column("confirmed_at", DateTime(timezone=True), nullable=False),
+    Column("status", String(32), nullable=False),
+    Column("reason_code", String(160)),
+    Column("value_json", JSONB, nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("passed_at", DateTime(timezone=True)),
+    CheckConstraint("status IN ('pending_first_sample', 'passed', 'failed', 'gap')", name="status"),
+    CheckConstraint("generation BETWEEN 1 AND 9007199254740991", name="generation"),
+    CheckConstraint(
+        "jsonb_typeof(value_json) = 'object' AND octet_length(value_json::text) <= 65536",
+        name="bounded_payload",
+    ),
+)
+Index(
+    "ix_deployment_monitoring_observations_binding",
+    deployment_monitoring_observations.c.binding_id,
+    deployment_monitoring_observations.c.confirmed_at.desc(),
+)
+Index(
+    "ix_deployment_monitoring_observations_delivery",
+    deployment_monitoring_observations.c.delivery_id,
+)

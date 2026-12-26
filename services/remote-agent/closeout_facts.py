@@ -113,21 +113,134 @@ def _filesystem(ledger, resources, docker_root, disk_cap):
     return root, device, total
 
 
-def collect_upgrade(backend, docker_root, disk_cap, plan):
+def _verify_no_archive_worker(operation_id: str | None, ledger_dir: Path | None = None) -> None:
+    """确认本机没有仍在运行的 archive_worker 进程或占用该操作执行目录的文件句柄。"""
+    if not operation_id:
+        return
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return
+    self_pid = str(os.getpid())
+    markers = [f"execution/{operation_id}"]
+    if ledger_dir is not None:
+        markers.append(str((Path(ledger_dir) / "execution" / operation_id).resolve(strict=False)))
+    for entry in proc_root.iterdir():
+        if not entry.name.isdecimal() or entry.name == self_pid:
+            continue
+        try:
+            raw_cmd = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        args = [part.decode("utf-8", errors="ignore") for part in raw_cmd.split(b"\x00") if part]
+        if any("archive_worker" in arg for arg in args):
+            raise RemoteError("remote_closeout_processes_present")
+        fd_dir = entry / "fd"
+        try:
+            fds = list(fd_dir.iterdir())
+        except OSError:
+            continue
+        for fd_link in fds:
+            try:
+                target = os.readlink(fd_link)
+            except OSError:
+                continue
+            if any(marker in target for marker in markers):
+                raise RemoteError("remote_closeout_processes_present")
+
+
+def _is_temp_artifact_file(name: str) -> bool:
+    return (
+        name.endswith(".part")
+        or name.endswith(".docker.tar")
+        or name.endswith(".tmp")
+        or ".tmp-" in name
+    )
+
+
+def _fsync_dir(directory: Path) -> None:
+    try:
+        fd = os.open(directory, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _cleanup_and_inspect_temp_files(ledger_dir: Path, operation_id: str | None) -> dict:
+    """确认无活跃进程后清理 execution/<operation_id> 下的临时文件并统计残留情况。"""
+    stats = {
+        "cleaned_files": 0,
+        "cleaned_bytes": 0,
+        "remaining_files": 0,
+        "remaining_bytes": 0,
+    }
+    if not operation_id:
+        return stats
+    op_dir = Path(ledger_dir) / "execution" / operation_id
+    if not op_dir.exists():
+        return stats
+    if op_dir.is_symlink() or not op_dir.is_dir():
+        raise RemoteError("remote_closeout_filesystem_unverified")
+
+    touched_dirs: set[Path] = set()
+    for current, _, files in os.walk(op_dir, followlinks=False):
+        current_path = Path(current)
+        if current_path.is_symlink():
+            raise RemoteError("remote_closeout_filesystem_unverified")
+        for filename in files:
+            entry = current_path / filename
+            try:
+                info = entry.lstat()
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if _is_temp_artifact_file(filename):
+                try:
+                    entry.unlink()
+                    stats["cleaned_files"] += 1
+                    stats["cleaned_bytes"] += info.st_size
+                    touched_dirs.add(current_path)
+                except FileNotFoundError:
+                    continue
+            else:
+                stats["remaining_files"] += 1
+                stats["remaining_bytes"] += info.st_size
+    for directory in touched_dirs:
+        _fsync_dir(directory)
+    return stats
+
+
+def collect_upgrade(backend, docker_root, disk_cap, plan, *, operation_id: str | None = None):
     resources, docker = backend.resources, backend.docker
     root, device, total = _filesystem(backend.ledger, resources, docker_root, disk_cap)
+    _verify_no_archive_worker(operation_id, backend.ledger.directory)
+    temp_stats = _cleanup_and_inspect_temp_files(backend.ledger.directory, operation_id)
     pid = closeout_daemons.verify_running(docker.endpoint, resources.daemon_pid_file, root)
-    facts = {"docker_root": str(root), "device": device, "filesystem_bytes": total, "daemon_pid": pid}
+    facts = {
+        "docker_root": str(root),
+        "device": device,
+        "filesystem_bytes": total,
+        "daemon_pid": pid,
+        "temp_files": temp_stats,
+    }
     if role := containers.database_service(plan):
-        database = docker.inspect(plan.binding.namespace + "-" + role)
-        volume = containers.check_database_mount(docker, plan, database)
-        facts.update(database_container=database["Id"], database_volume=volume)
+        if role in plan.normalized_spec.services:
+            database = docker.inspect(plan.binding.namespace + "-" + role)
+            volume = containers.check_database_mount(docker, plan, database)
+            facts.update(database_container=database["Id"], database_volume=volume)
     return facts
 
 
-def collect(ledger, resources, docker_root, unit, disk_cap, unrelated_socket=None):
+def collect(ledger, resources, docker_root, unit, disk_cap, unrelated_socket=None, *, operation_id: str | None = None):
     try:
         root, device, total = _filesystem(ledger, resources, docker_root, disk_cap)
+        _verify_no_archive_worker(operation_id, ledger.directory)
+        temp_stats = _cleanup_and_inspect_temp_files(ledger.directory, operation_id)
         mount, group = resources.mount, resources.group
         for name in ("containers", "volumes"):
             directory = root / name
@@ -145,7 +258,8 @@ def collect(ledger, resources, docker_root, unit, disk_cap, unrelated_socket=Non
         count, scope = _processes(group, mount, root, unrelated_socket)
         evidence = {"mount": str(mount), "device": device, "filesystem_bytes": total, "docker_root": str(root),
             "containers_empty": True, "business_volumes_empty": True, "cgroup": str(group),
-            "cgroup_present": group.exists(), "processes_scanned": count, "daemon": daemon}
+            "cgroup_present": group.exists(), "processes_scanned": count, "daemon": daemon,
+            "temp_files": temp_stats}
         if scope is not None:
             evidence["unrelated_docker_scope"] = scope
         return evidence

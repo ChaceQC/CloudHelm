@@ -74,6 +74,8 @@ class EnvironmentSecretView(Contract):
     created_by: Identifier
     created_at: UtcTimestamp
     revoked_at: UtcTimestamp | None = None
+    adopted_services: tuple[str, ...] = Field(default=(), max_length=16)
+    live_services: tuple[str, ...] = Field(default=(), max_length=16)
 
 
 class EnvironmentSecretListView(Contract):
@@ -104,6 +106,8 @@ class EnvironmentConfigFileView(Contract):
     content_utf8: str = Field(max_length=MAX_CONFIG_FILE_BYTES)
     created_by: Identifier
     created_at: UtcTimestamp
+    adopted_services: tuple[str, ...] = Field(default=(), max_length=16)
+    live_services: tuple[str, ...] = Field(default=(), max_length=16)
 
 
 class EnvironmentConfigFileListView(Contract):

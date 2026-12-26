@@ -1,6 +1,6 @@
 import type { AppNavigation } from "../lib/navigation";
 import { explainCode } from "../lib/status";
-import type { DeliverySummaryItem, Deployment, ProjectDeliveryPolicy } from "../types";
+import type { DeliveryDeployment, DeliverySummaryItem, ProjectDeliveryPolicy } from "../types";
 import { IdChip, StatusBadge } from "./Primitives";
 
 const STEP_NAMES = {
@@ -14,8 +14,25 @@ const INPUT_NAMES = {
 };
 
 const STATE_LABELS: Record<string, string> = {
-  created: "已生成", planned: "已生成", approval_pending: "待审批", config_needed: "待补配置",
-  rejected: "计划未通过", waiting_external: "等待结果", waiting_user: "等待处理",
+  created: "已生成",
+  planned: "已生成",
+  approval_pending: "待审批",
+  config_needed: "待补配置",
+  rejected: "计划未通过",
+  waiting_external: "等待结果",
+  waiting_user: "等待处理",
+  pending_first_sample: "等待首轮样本",
+  passed: "观察通过",
+  failed: "观察未通过",
+  gap: "监测缺口",
+};
+
+const MONITORING_LABELS: Record<NonNullable<DeliveryDeployment["monitoring_status"]>, string> = {
+  disabled: "未启用监测",
+  pending_first_sample: "上线观察 · 等待首轮样本",
+  passed: "上线观察通过",
+  failed: "上线观察失败",
+  gap: "上线观察 · 监测缺口",
 };
 
 interface StepDetails {
@@ -26,12 +43,6 @@ interface StepDetails {
 interface DeliveryStep extends StepDetails {
   kind: keyof typeof STEP_NAMES;
   state: string;
-}
-
-interface DeploymentProgress extends StepDetails {
-  binding_id: string;
-  plan_id: string | null;
-  state: Deployment["status"] | Deployment["cancellation_status"] | "config_needed" | "rejected";
 }
 
 export interface DeliveryProgressView {
@@ -53,7 +64,7 @@ export interface DeliveryProgressView {
   } | null;
   release_id: string | null;
   binding_ids: string[];
-  deployments: DeploymentProgress[];
+  deployments: DeliveryDeployment[];
   last_completed: DeliveryStep | null;
   current: DeliveryStep | null;
   final_result: DeliveryStep | null;
@@ -128,17 +139,38 @@ export function DeliveryProgress({ delivery, objects, nav }: {
         const target = targets.get(id);
         const planId = target?.plan_id;
         const state = target?.state;
+        const monStatus = target?.monitoring_status ?? null;
+        const monReason = target?.monitoring_reason ? explainCode(target.monitoring_reason) : null;
+        const requiredProbes = target?.required_probes ?? 0;
+        const passedProbes = target?.passed_probes ?? 0;
         return (
-          <div className="ch-btn-group" key={id}>
-            <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openDeploy(id)}>
-              {index + 1}. {environments.get(id) || id}
-            </button>
-            {state
-              ? <StatusBadge value={state} domain="deployment" label={STATE_LABELS[state]} />
-              : <span className="ch-muted">{releaseId ? "尚未生成计划" : "尚未发布"}</span>}
-            {target && <StepDetails {...target} />}
-            {planId && (
-              <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openPlan(planId)}>查看计划</button>
+          <div key={id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <div className="ch-btn-group" style={{ flexWrap: "wrap" }}>
+              <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openDeploy(id)}>
+                {index + 1}. {environments.get(id) || id}
+              </button>
+              {state
+                ? <StatusBadge value={state} domain="deployment" label={STATE_LABELS[state]} />
+                : <span className="ch-muted">{releaseId ? "尚未生成计划" : "尚未发布"}</span>}
+              {monStatus && monStatus !== "disabled" && (
+                <StatusBadge
+                  value={monStatus}
+                  label={
+                    requiredProbes > 0
+                      ? `${MONITORING_LABELS[monStatus]}（${passedProbes}/${requiredProbes} 探针）`
+                      : MONITORING_LABELS[monStatus]
+                  }
+                />
+              )}
+              {target && <StepDetails {...target} />}
+              {planId && (
+                <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openPlan(planId)}>查看计划</button>
+              )}
+            </div>
+            {monStatus && monStatus !== "disabled" && monStatus !== "passed" && monReason && (
+              <div className="ch-muted" style={{ fontSize: 12, paddingLeft: 4 }} title={target?.monitoring_reason ?? undefined}>
+                监测说明：{monReason.title}{monReason.hint ? `（${monReason.hint}）` : ""}
+              </div>
             )}
           </div>
         );

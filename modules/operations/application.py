@@ -16,6 +16,7 @@ from modules.delivery.deployment_tables import environment_bindings
 from modules.operations.http_probe import run_probe, validate_probe_target
 from modules.operations.incident_store import persist_incident
 from modules.operations.incidents import recovery_progress
+from modules.operations.monitoring_activation import refresh_monitoring_gap_on_policy_change
 from modules.operations.sampling import EXTERNAL_PROBE_SOURCES, POLICY_EVENT_SCHEMA, delete_probe_policy
 from modules.operations.tables import (
     incidents,
@@ -177,6 +178,7 @@ def save_policy(engine, actor, project_id, binding_id, body, key, *, trial=False
                     settings=body,
                     created_at=now,
                 )
+                refresh_monitoring_gap_on_policy_change(db, project_id, binding_id)
             append_event(
                 db,
                 command_id=envelope.command_id,
@@ -228,6 +230,7 @@ def remove_probe_policy(
             command_id=envelope.command_id,
             now=now,
         )
+        refresh_monitoring_gap_on_policy_change(db, project_id, binding_id)
         save_result(db, envelope, value, status_code=200, authorization=auth)
         return value
 

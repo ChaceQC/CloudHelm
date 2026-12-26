@@ -486,10 +486,19 @@ CREATE TABLE cloudhelm.environment_bindings (
     digest character varying(71) NOT NULL,
     environment_revision bigint DEFAULT 0 NOT NULL,
     config_revision bigint DEFAULT 0 NOT NULL,
-    release_id character varying(160),
-    config_revision_id character varying(160),
+    adopted_config_revision_id character varying(160),
+    confirmed_plan_id character varying(160),
+    confirmed_operation_id character varying(160),
+    confirmed_release_id character varying(160),
+    confirmed_config_revision_id character varying(160),
+    confirmed_at timestamp with time zone,
+    confirmed_state_source character varying(32) DEFAULT 'none'::character varying NOT NULL,
+    target_plan_id character varying(160),
+    target_release_id character varying(160),
+    target_config_revision_id character varying(160),
     active_operation_id character varying(160),
-    CONSTRAINT ck_environment_bindings_revisions CHECK ((((environment_revision >= 0) AND (environment_revision <= '9007199254740991'::bigint)) AND ((config_revision >= 0) AND (config_revision <= '9007199254740991'::bigint))))
+    CONSTRAINT ck_environment_bindings_revisions CHECK ((((environment_revision >= 0) AND (environment_revision <= '9007199254740991'::bigint)) AND ((config_revision >= 0) AND (config_revision <= '9007199254740991'::bigint)))),
+    CONSTRAINT ck_environment_bindings_confirmed_state_source CHECK ((confirmed_state_source)::text = ANY ((ARRAY['none'::character varying, 'deployment'::character varying, 'emergency_handback'::character varying])::text[]))
 );
 
 CREATE TABLE cloudhelm.environment_configs (
@@ -1938,13 +1947,28 @@ ALTER TABLE ONLY cloudhelm.deployment_plans
     ADD CONSTRAINT deployment_plans_project_id_fkey FOREIGN KEY (project_id) REFERENCES cloudhelm.projects(project_id);
 
 ALTER TABLE ONLY cloudhelm.environment_bindings
-    ADD CONSTRAINT environment_bindings_config_revision_id_fkey FOREIGN KEY (config_revision_id) REFERENCES cloudhelm.environment_configs(config_revision_id);
+    ADD CONSTRAINT environment_bindings_adopted_config_revision_id_fkey FOREIGN KEY (adopted_config_revision_id) REFERENCES cloudhelm.environment_configs(config_revision_id);
+
+ALTER TABLE ONLY cloudhelm.environment_bindings
+    ADD CONSTRAINT environment_bindings_confirmed_plan_id_fkey FOREIGN KEY (confirmed_plan_id) REFERENCES cloudhelm.deployment_plans(plan_id);
+
+ALTER TABLE ONLY cloudhelm.environment_bindings
+    ADD CONSTRAINT environment_bindings_confirmed_release_id_fkey FOREIGN KEY (confirmed_release_id) REFERENCES cloudhelm.releases(release_id);
+
+ALTER TABLE ONLY cloudhelm.environment_bindings
+    ADD CONSTRAINT environment_bindings_confirmed_config_revision_id_fkey FOREIGN KEY (confirmed_config_revision_id) REFERENCES cloudhelm.environment_configs(config_revision_id);
 
 ALTER TABLE ONLY cloudhelm.environment_bindings
     ADD CONSTRAINT environment_bindings_project_id_fkey FOREIGN KEY (project_id) REFERENCES cloudhelm.projects(project_id);
 
 ALTER TABLE ONLY cloudhelm.environment_bindings
-    ADD CONSTRAINT environment_bindings_release_id_fkey FOREIGN KEY (release_id) REFERENCES cloudhelm.releases(release_id);
+    ADD CONSTRAINT environment_bindings_target_plan_id_fkey FOREIGN KEY (target_plan_id) REFERENCES cloudhelm.deployment_plans(plan_id);
+
+ALTER TABLE ONLY cloudhelm.environment_bindings
+    ADD CONSTRAINT environment_bindings_target_release_id_fkey FOREIGN KEY (target_release_id) REFERENCES cloudhelm.releases(release_id);
+
+ALTER TABLE ONLY cloudhelm.environment_bindings
+    ADD CONSTRAINT environment_bindings_target_config_revision_id_fkey FOREIGN KEY (target_config_revision_id) REFERENCES cloudhelm.environment_configs(config_revision_id);
 
 ALTER TABLE ONLY cloudhelm.environment_configs
     ADD CONSTRAINT environment_configs_authorization_decision_id_fkey FOREIGN KEY (authorization_decision_id) REFERENCES cloudhelm.audit_records(decision_id);
@@ -2687,18 +2711,32 @@ CREATE TABLE cloudhelm.incident_repairs (
     CONSTRAINT fk_incident_repairs_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
 );
 
-CREATE TABLE cloudhelm.incident_restarts (
+CREATE TABLE cloudhelm.environment_restarts (
     operation_id VARCHAR(160) NOT NULL,
-    incident_id VARCHAR(160) NOT NULL,
+    project_id VARCHAR(160) NOT NULL,
     binding_id VARCHAR(160) NOT NULL,
+    incident_id VARCHAR(160),
+    command_id VARCHAR(160) NOT NULL,
     status VARCHAR(24) NOT NULL,
-    created_at TIMESTAMP WITH TIME ZONE NOT NULL,
-    finished_at TIMESTAMP WITH TIME ZONE,
+    plan_digest VARCHAR(71) NOT NULL,
+    approval_revision BIGINT,
+    preauthorization_revision BIGINT,
+    grant_id VARCHAR(160),
     value_json JSONB NOT NULL,
-    CONSTRAINT pk_incident_restarts PRIMARY KEY (operation_id),
-    CONSTRAINT fk_incident_restarts_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id),
-    CONSTRAINT fk_incident_restarts_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id)
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    finished_at TIMESTAMP WITH TIME ZONE,
+    CONSTRAINT pk_environment_restarts PRIMARY KEY (operation_id),
+    CONSTRAINT ck_environment_restarts_status CHECK (status IN ('pending', 'approved', 'expired', 'invalidated', 'issued', 'unknown', 'succeeded', 'not_started')),
+    CONSTRAINT ck_environment_restarts_plan_digest CHECK (plan_digest ~ '^sha256:[0-9a-f]{64}$'),
+    CONSTRAINT ck_environment_restarts_bounded_payload CHECK (jsonb_typeof(value_json) = 'object' AND octet_length(value_json::text) <= 131072),
+    CONSTRAINT fk_environment_restarts_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
+    CONSTRAINT fk_environment_restarts_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id),
+    CONSTRAINT fk_environment_restarts_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id),
+    CONSTRAINT fk_environment_restarts_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
 );
+CREATE INDEX ix_environment_restarts_binding_created ON cloudhelm.environment_restarts (binding_id, created_at DESC);
+CREATE INDEX ix_environment_restarts_incident ON cloudhelm.environment_restarts (incident_id);
 
 CREATE TABLE cloudhelm.environment_backups (
     backup_id VARCHAR(160) NOT NULL,
@@ -2708,6 +2746,9 @@ CREATE TABLE cloudhelm.environment_backups (
     release_id VARCHAR(160),
     database_revision VARCHAR(128),
     status VARCHAR(24) NOT NULL,
+    plan_digest VARCHAR(71),
+    grant_id VARCHAR(160),
+    preauthorization_revision BIGINT,
     size_bytes BIGINT,
     sha256_digest VARCHAR(71),
     manifest_json JSONB NOT NULL,
@@ -2717,7 +2758,8 @@ CREATE TABLE cloudhelm.environment_backups (
     completed_at TIMESTAMP WITH TIME ZONE,
     CONSTRAINT pk_environment_backups PRIMARY KEY (backup_id),
     CONSTRAINT uq_environment_backups_operation_id UNIQUE (operation_id),
-    CONSTRAINT ck_environment_backups_status CHECK (status IN ('pending', 'approved', 'running', 'succeeded', 'failed', 'unknown', 'deleted')),
+    CONSTRAINT ck_environment_backups_status CHECK (status IN ('pending', 'approved', 'issued', 'running', 'succeeded', 'failed', 'unknown', 'not_started', 'expired', 'invalidated', 'deleted')),
+    CONSTRAINT ck_environment_backups_plan_digest CHECK (plan_digest IS NULL OR plan_digest ~ '^sha256:[0-9a-f]{64}$'),
     CONSTRAINT ck_environment_backups_sha256_digest CHECK (sha256_digest IS NULL OR sha256_digest ~ '^sha256:[0-9a-f]{64}$'),
     CONSTRAINT fk_environment_backups_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
     CONSTRAINT fk_environment_backups_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id),
@@ -2733,6 +2775,8 @@ CREATE TABLE cloudhelm.environment_restores (
     binding_id VARCHAR(160) NOT NULL,
     operation_id VARCHAR(160) NOT NULL,
     status VARCHAR(24) NOT NULL,
+    plan_digest VARCHAR(71),
+    grant_id VARCHAR(160),
     plan_json JSONB NOT NULL,
     result_json JSONB,
     command_id VARCHAR(160) NOT NULL,
@@ -2741,7 +2785,8 @@ CREATE TABLE cloudhelm.environment_restores (
     finished_at TIMESTAMP WITH TIME ZONE,
     CONSTRAINT pk_environment_restores PRIMARY KEY (restore_id),
     CONSTRAINT uq_environment_restores_operation_id UNIQUE (operation_id),
-    CONSTRAINT ck_environment_restores_status CHECK (status IN ('pending', 'approved', 'running', 'succeeded', 'failed', 'unknown')),
+    CONSTRAINT ck_environment_restores_status CHECK (status IN ('pending', 'approved', 'issued', 'running', 'succeeded', 'failed', 'unknown', 'not_started', 'expired', 'invalidated')),
+    CONSTRAINT ck_environment_restores_plan_digest CHECK (plan_digest IS NULL OR plan_digest ~ '^sha256:[0-9a-f]{64}$'),
     CONSTRAINT fk_environment_restores_backup_id_environment_backups FOREIGN KEY(backup_id) REFERENCES cloudhelm.environment_backups (backup_id),
     CONSTRAINT fk_environment_restores_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
     CONSTRAINT fk_environment_restores_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id),
@@ -3143,3 +3188,37 @@ CREATE TABLE cloudhelm.delivery_config_todos (
 
 CREATE INDEX ix_delivery_config_todos_open
     ON cloudhelm.delivery_config_todos (project_id, state, binding_id);
+
+CREATE TABLE cloudhelm.deployment_monitoring_observations (
+    operation_id character varying(160) NOT NULL,
+    project_id character varying(160) NOT NULL,
+    binding_id character varying(160) NOT NULL,
+    delivery_id character varying(160),
+    plan_id character varying(160) NOT NULL,
+    release_id character varying(160) NOT NULL,
+    executor_instance character varying(160) NOT NULL,
+    generation bigint NOT NULL,
+    confirmed_at timestamp with time zone NOT NULL,
+    status character varying(32) NOT NULL,
+    reason_code character varying(160),
+    value_json jsonb NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    passed_at timestamp with time zone,
+    CONSTRAINT pk_deployment_monitoring_observations PRIMARY KEY (operation_id),
+    CONSTRAINT ck_deployment_monitoring_observations_status CHECK (status IN ('pending_first_sample', 'passed', 'failed', 'gap')),
+    CONSTRAINT ck_deployment_monitoring_observations_generation CHECK (generation BETWEEN 1 AND 9007199254740991),
+    CONSTRAINT ck_deployment_monitoring_observations_bounded_payload CHECK (
+        jsonb_typeof(value_json) = 'object' AND octet_length(value_json::text) <= 65536
+    ),
+    CONSTRAINT fk_deployment_monitoring_observations_project_id_projects FOREIGN KEY (project_id) REFERENCES cloudhelm.projects(project_id),
+    CONSTRAINT fk_deployment_monitoring_observations_binding_id_env_bindings FOREIGN KEY (binding_id) REFERENCES cloudhelm.environment_bindings(binding_id),
+    CONSTRAINT fk_deployment_monitoring_observations_delivery_id_deliveries FOREIGN KEY (delivery_id) REFERENCES cloudhelm.project_deliveries(delivery_id),
+    CONSTRAINT fk_deployment_monitoring_observations_plan_id_deployment_plans FOREIGN KEY (plan_id) REFERENCES cloudhelm.deployment_plans(plan_id),
+    CONSTRAINT fk_deployment_monitoring_observations_release_id_releases FOREIGN KEY (release_id) REFERENCES cloudhelm.releases(release_id)
+);
+
+CREATE INDEX ix_deployment_monitoring_observations_binding
+    ON cloudhelm.deployment_monitoring_observations (binding_id, confirmed_at DESC);
+
+CREATE INDEX ix_deployment_monitoring_observations_delivery
+    ON cloudhelm.deployment_monitoring_observations (delivery_id);

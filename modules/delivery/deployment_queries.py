@@ -14,6 +14,7 @@ from modules.delivery.closeout_application import closeout_matches_results
 from modules.delivery.deployment_prepare import latest_plan_readiness
 from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.deployment_tables import deployment_approvals, deployment_closeouts, environment_revisions
+from modules.delivery.environment_state import resolve_environment_runtime
 from modules.releases.validation_recipe import delivery_digest
 from modules.delivery.remote_tables import remote_closeouts, remote_grants
 from modules.delivery.target_facts import latest_observation
@@ -302,18 +303,16 @@ def deployment_view(connection, project_id, plan_id, *, display_names: Mapping[s
                and row["active_operation_id"] == operation_id and row["environment_revision"] == receipt.environment_revision
                and closeout_matches_results(receipt, results))
 
+    now = connection.scalar(select(func.clock_timestamp()))
+    runtime = resolve_environment_runtime(connection, project_id, row, now)
     observation = latest_observation(connection, binding, current_only=True)
-    state = "missing"
-    if observation is not None:
-        now = connection.scalar(select(func.clock_timestamp()))
-        state = "current" if observation.observed_at <= now < observation.observed_at + timedelta(seconds=60) else "stale"
-        if not observation.reconciled:
-            state = "unknown"
+    state = runtime.observation_status
     cancellation = cancellation_status(connection, operation_id) if operation_id else None
     if cancellation and receipt:
         cancellation = "stopped"
     recoverable = []
-    if (cancellation == "stopped" and state == "current" and row["active_operation_id"] == operation_id
+    if (cancellation == "stopped" and state == "current" and observation is not None
+            and row["active_operation_id"] == operation_id
             and not receipt and not observation.state.unregistered_resources):
         from modules.delivery.deployment_planning import deployment_baseline
 

@@ -251,9 +251,9 @@ def _resolve_deployed_target(
         approval = read_object(connection, project_id, "approval", plan_id).value
         if (
             binding != plan.binding
-            or row["environment_revision"] != plan.expected_state.environment_revision + 1
-            or row["release_id"] != plan.release_id
-            or row["config_revision_id"] != plan.normalized_spec.config_revision_id
+            or row["confirmed_plan_id"] != plan_id
+            or row["confirmed_release_id"] != plan.release_id
+            or row["confirmed_config_revision_id"] != plan.normalized_spec.config_revision_id
             or project_deployment_status(connection, project_id, plan, row, approval) != "succeeded"
         ):
             raise TaskBoundaryError("deployed_app_not_current")
