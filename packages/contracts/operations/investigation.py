@@ -11,7 +11,7 @@ from packages.contracts.common.references import UtcTimestamp
 from packages.contracts.projects.descriptor import ServiceKey
 from packages.contracts.tasks.requests import TaskBudget
 
-RequestedAction = Literal["request_restart", "request_repair"]
+RequestedAction = Literal["request_restart", "request_rollback", "request_repair"]
 
 
 class InvestigationRequest(Contract):
@@ -24,6 +24,7 @@ class InvestigationRequest(Contract):
 class InvestigationStarted(Contract):
     incident_id: Identifier
     run_id: Identifier
+    response_id: Identifier | None = None
 
 
 class DiagnosisReport(Contract):
@@ -33,7 +34,7 @@ class DiagnosisReport(Contract):
     inferences: tuple[str, ...]
     unknowns: tuple[str, ...]
     suggestions: tuple[str, ...]
-    recommendation: Literal["inspect_entry", "request_restart", "request_repair", "inspect"]
+    recommendation: Literal["inspect_entry", "request_restart", "request_rollback", "request_repair", "inspect"]
 
 
 class InvestigationRead(Contract):
@@ -54,6 +55,26 @@ class OperatorHandoff(Contract):
     requested_action: RequestedAction | None = None
 
 
+class InvestigationRunItem(Contract):
+    """单次故障调查运行的记录与实时结果摘要。"""
+
+    response_id: Identifier
+    command_id: Identifier
+    origin: Literal["manual", "automatic"] = "manual"
+    run_id: Identifier
+    session_id: Identifier | None = None
+    release_id: Identifier | None = None
+    observation_id: Identifier | None = None
+    budget: TaskBudget
+    created_by: Identifier | None = None
+    created_at: UtcTimestamp
+    run: ReadonlyAgentRunDetail | None = None
+    run_state: Literal["queued", "running", "succeeded", "failed", "interrupted"] | None = None
+    reason_code: Identifier | None = None
+    agent_summary: str | None = None
+    agent_requested_action: RequestedAction | None = None
+
+
 class InvestigationView(Contract):
     incident_id: Identifier
     report: DiagnosisReport
@@ -65,3 +86,5 @@ class InvestigationView(Contract):
     reason_code: Identifier | None = None
     agent_summary: str | None = None
     agent_requested_action: RequestedAction | None = None
+    latest_response_id: Identifier | None = None
+    items: tuple[InvestigationRunItem, ...] = Field(default=(), max_length=64)

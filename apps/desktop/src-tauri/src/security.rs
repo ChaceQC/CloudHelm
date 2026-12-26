@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "hub-api-r34";
+pub const API_SCHEMA: &str = "hub-api-r35";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -336,6 +336,38 @@ fn restarts_query_allowed(query: &str) -> bool {
     seen_incident
 }
 
+fn repair_source_query_allowed(query: &str) -> bool {
+    if query.is_empty() || query.len() > 512 || query.contains(['?', '#', '\\']) { return false; }
+    let mut seen: Vec<String> = Vec::new();
+    for pair in query.split('&') {
+        let Some((key, raw_value)) = pair.split_once('=') else { return false; };
+        if key != "services" { return false; }
+        let Ok(value) = percent_encoding::percent_decode_str(raw_value).decode_utf8() else { return false; };
+        if !is_safe_service_key(&value) { return false; }
+        let owned = value.into_owned();
+        if seen.contains(&owned) || seen.len() >= 16 { return false; }
+        seen.push(owned);
+    }
+    !seen.is_empty()
+}
+
+fn incident_priority_query_allowed(query: &str) -> bool {
+    if query.is_empty() || query.len() > 256 || query.contains(['?', '#', '\\']) { return false; }
+    let mut seen_task = false;
+    for pair in query.split('&') {
+        let Some((key, raw_value)) = pair.split_once('=') else { return false; };
+        match key {
+            "task_id" if !seen_task => {
+                let Ok(value) = percent_encoding::percent_decode_str(raw_value).decode_utf8() else { return false; };
+                if !is_safe_segment(&value) { return false; }
+                seen_task = true;
+            }
+            _ => return false,
+        }
+    }
+    seen_task
+}
+
 fn paged_get_route_allowed(route: &str) -> bool {
     let Some((path, query)) = route.split_once('?') else { return false; };
     if route.len() > 768 { return false; }
@@ -362,6 +394,12 @@ fn paged_get_route_allowed(route: &str) -> bool {
         }
         ["", "api", "projects", _, "environments", _, "services", service, "logs"] => {
             is_safe_service_key(service) && service_logs_query_allowed(query)
+        }
+        ["", "api", "projects", _, "incidents", _, "repair-source"] => {
+            repair_source_query_allowed(query)
+        }
+        ["", "api", "projects", _, "incidents", _, "priority"] => {
+            incident_priority_query_allowed(query)
         }
         _ => false,
     }
@@ -537,7 +575,8 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             && matches!(minutes.parse::<u8>(), Ok(1..=120))
             && matches!(end.parse::<u64>(), Ok(0..=253_402_300_799)),
         ("GET", ["", "api", "projects", _, "incidents", _, kind]) => matches!(*kind,
-            "investigation" | "repair-source" | "repair" | "repair-progress" | "priority" | "budgets"),
+            "investigation" | "repair-source" | "repair" | "repairs" | "repair-progress"
+            | "responses" | "priority" | "budgets"),
         ("GET", ["", "api", "workspaces", _, "operations" | "handoffs" | "candidates", _]) => true,
         ("GET", ["", "api", "workspaces", _, "handoffs", _, "diff"]) => true,
         ("GET", ["", "api", "development-environments", _, "operations", _]) => true,
@@ -665,10 +704,33 @@ mod tests {
             assert!(route_allowed("POST", &route));
             assert!(!is_readonly_post("POST", &route));
         }
-        for suffix in ["repair-source", "repair-progress"] {
+        for suffix in ["repair-source", "repair-progress", "responses", "repairs"] {
             let route = format!("/api/projects/p1/incidents/i1/{suffix}");
             assert!(route_allowed("GET", &route));
             assert!(!route_allowed("POST", &route));
+        }
+        for allowed in [
+            "/api/projects/p1/incidents/i1/repair-source?services=api",
+            "/api/projects/p1/incidents/i1/repair-source?services=api&services=worker_1",
+            "/api/projects/p1/incidents/i1/priority?task_id=task-1",
+        ] {
+            assert!(route_allowed("GET", allowed), "故障查询路由应放行: GET {allowed}");
+            assert!(!route_allowed("POST", allowed));
+        }
+        for denied in [
+            "/api/projects/p1/incidents/i1/repair-source?",
+            "/api/projects/p1/incidents/i1/repair-source?services=",
+            "/api/projects/p1/incidents/i1/repair-source?services=Api",
+            "/api/projects/p1/incidents/i1/repair-source?services=-api",
+            "/api/projects/p1/incidents/i1/repair-source?services=..",
+            "/api/projects/p1/incidents/i1/repair-source?services=api&services=api",
+            "/api/projects/p1/incidents/i1/repair-source?foo=bar",
+            "/api/projects/p1/incidents/i1/priority?",
+            "/api/projects/p1/incidents/i1/priority?task_id=..",
+            "/api/projects/p1/incidents/i1/priority?task_id=t1&task_id=t2",
+            "/api/projects/p1/incidents/i1/priority?foo=bar",
+        ] {
+            assert!(!route_allowed("GET", denied), "非法故障查询路由应拒绝: GET {denied}");
         }
         for suffix in ["repair/quick-start", "budgets/b1/decision"] {
             let route = format!("/api/projects/p1/incidents/i1/{suffix}");

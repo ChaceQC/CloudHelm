@@ -29,17 +29,17 @@
 
 ## 1. 现在能跑通什么，还缺哪几步
 
-| 环节 | 改前代码（`830f893`）已有能力 | 重构要补齐的交接 |
+| 环节 | 改前代码（`830f893`）已有能力 | 重构补齐的交接与进度 |
 | --- | --- | --- |
 | 需求到集成 | [任务启动](../../../modules/collaboration/lifecycle_commands.py)、原 Agent 推进（`agent_runtime/autopilot_handlers.py`，已迁入[开发工作流](../../../modules/collaboration/development_workflow.py)）、[集成与返工](../../../modules/integration/autopilot_handlers.py) | 各种恢复入口统一走开发模块判断，失败能清楚给出原因和下一步（阶段 1 已完成） |
-| 集成到发布 | 原合入后完成（已迁入[协作自动完成](../../../modules/collaboration/autopilot_completion.py)）、[自动验证和创建 Release](../../../modules/delivery/autopilot_handlers.py) | 把开发完成和发布进展分开，支持独立重试发布 |
-| 发布到部署 | `handle_release_prepare_deployments` 会自动建计划和预检，但[审批](../../../modules/delivery/deployment_control.py)仍要人手逐次点击 | 支持环境级预授权，范围内的计划自动进入执行，范围外的等待人工审批 |
-| 上线到监测 | [节点执行与上报](../../../services/remote-agent/runtime.py)、[监测调度](../../../modules/operations/workflows.py) | 把上线核对、启用监测和首轮有效样本纳入交付结果 |
-| 故障到恢复 | [自动调查](../../../modules/operations/autopilot_handlers.py)（`handle_incident_auto_investigate`）、原重启（`modules/operations/restart.py`，阶段 5 已迁入[重启维护](../../../modules/maintenance/restarts.py)）、[快速修复](../../../modules/operations/repair.py) | 按事故和授权决定处置方式，修复后自动回到原环境部署并观察恢复 |
+| 集成到发布 | 原合入后完成（已迁入[协作自动完成](../../../modules/collaboration/autopilot_completion.py)）、[自动验证和创建 Release](../../../modules/delivery/autopilot_handlers.py) | 把开发完成和发布进展分开，支持独立重试发布（阶段 4 已完成） |
+| 发布到部署 | `handle_release_prepare_deployments` 会自动建计划和预检，但[审批](../../../modules/delivery/deployment_control.py)仍要人手逐次点击 | 支持环境级预授权，范围内的计划自动进入执行，范围外的等待人工审批（阶段 5 已完成） |
+| 上线到监测 | [节点执行与上报](../../../services/remote-agent/runtime.py)、[监测调度](../../../modules/operations/workflows.py) | 把上线核对、启用监测和首轮有效样本纳入交付结果，补齐秒级采样与缺口隔离（阶段 5、6 已完成） |
+| 故障到恢复 | [自动调查](../../../modules/operations/autopilot_handlers.py)（`handle_incident_auto_investigate`）、原重启（`modules/operations/restart.py`，阶段 5 已迁入[重启维护](../../../modules/maintenance/restarts.py)）、[快速修复](../../../modules/operations/repair.py) | 按事故和授权决定处置方式，修复后自动回到原环境部署并观察恢复（阶段 6 已完成，编排见 [remediation.py](../../../modules/operations/remediation.py)） |
 
-**审批机制需要同步调整。** 目前[审批入口](../../../modules/delivery/deployment_control.py)的 `approve_plan` 和 `check_approval_current` 强制要求有权限的用户逐次审批具体计划，并核对审批人的 `device_sessions`，Agent 没有任何审批权限。另外，`handle_release_prepare_deployments` 在未配置默认部署环境时会直接回退为项目下的全部环境。
+**审批机制调整（阶段 0、5 已落地）。** 改前[审批入口](../../../modules/delivery/deployment_control.py)的 `approve_plan` 和 `check_approval_current` 仅支持逐次人工审批具体计划，且 `handle_release_prepare_deployments` 在未配置默认部署环境时会直接回退为项目下的全部环境。
 
-重构保留逐次人工审批，新增**环境级预授权**：由有权管理该环境的用户提前约定允许自动执行的来源、分支、动作、资源和迁移范围，Hub 针对每份具体计划核对预授权；没选部署目标时不再自动推给全部环境。预授权的边界、撤销和审计规则在 [PRE-01](README.md#pre-01) 定案后再改代码。
+现行实现保留逐次人工审批，并已新增**环境级预授权**：由有权管理该环境的用户提前约定允许自动执行的来源、分支、动作、资源和迁移范围，Hub 针对每份具体计划核对预授权（Agent 无审批权限）；未选部署目标时不再自动推给全部环境。
 
 ## 2. 模块拆开后，怎么自动接下一步
 
@@ -109,19 +109,19 @@
 <a id="auto-05"></a>
 ### AUTO-05 自动处置线上故障，让修复重新上线
 
-前置 AUTO-04、[OPS-04](06-operations.md)，由故障工作流选定处置，维护、部署和开发模块各干各的。调查 Agent 只给诊断建议，Hub 按业务规则和当前有效授权决定能自动做什么。
+前置 AUTO-04、[OPS-04](06-operations.md) · 已完成（见[阶段 6 验证记录](../../acceptance/backend-refactor/phase-6.md)）。由故障自动处置编排（[remediation.py](../../../modules/operations/remediation.py)）选定处置，维护、部署和开发模块各干各的；调查 Agent 只给诊断建议，Hub 按项目策略（`delivery_policy.incident_actions`）与环境有效预授权的交集决定自动动作。
 
 | 确认的故障情况 | 自动采取的动作 | 什么时候继续 |
 | --- | --- | --- |
 | 监测通道断连，现场情况不明 | 发出告警，查询原操作和节点状态，保留资源占用 | 收到可核对的新现场观测后再判断 |
-| 已知服务异常且允许自动重启 | 按环境确认的服务来源申请重启 | 确认重启结束后，进入恢复观察窗口 |
+| 已知服务异常且允许自动重启 | 按环境确认的服务来源申请重启（自动排除数据库和初始化服务） | 确认重启结束后，进入恢复观察窗口 |
 | 新版本异常且策略允许自动回滚 | 选符合条件的历史 Release，走统一部署计划核对数据库和配置风险 | 预授权覆盖具体计划后执行；有未确认风险就等人工决定 |
 | 确认需要改代码 | 关联事故、观测和线上实际源码提交，建修复 Task 走 AUTO-02～04 | 新版本只发往获准的修复目标环境，持续观察恢复 |
 | 缺配置、配额、凭据或需人工拍板 | 生成指向具体对象和操作页面的待办 | 条件补齐后重查原步骤，不推倒重做开发 |
 
-1. 每次处置前复核事故是否仍活跃、最新观测、当前授权以及本轮剩余的处置次数和预算。如果环境上还有结果不明的冲突操作，先核对原操作，不同时发起重启、回滚和修复部署。
-2. 自动创建的修复交付关联原事故和原部署，继承本轮剩余预算和返工次数上限，不会因为新建 Task 或 Release 把限额清零。修复分支只带必要改动，回合并到主线单独操作。
-3. 业务连续通过恢复窗口后记为已恢复，按策略关闭事故。处置失败或达到次数/预算上限时立刻停止自动写入并通知值班人员，列出已尝试的动作和现场状态。通知送达、人工确认和业务恢复分开记录。
+1. 每次处置前复核事故是否仍活跃、最新观测、当前授权以及 `incident_remediation_states` 中的剩余限额。每起事故的自动重启、自动回滚、自动修复各自最多执行 1 次；如果环境上还有本机应急模式、结果不明的数据恢复或冲突操作，先暂停自动写入等待核对，不同时发起互斥处置。
+2. 自动创建的修复交付关联原事故和原部署，继承本起事故的剩余修复预算和返工次数上限（`max_auto_rework_attempts`），不重置限额，也不代填人工告警确认。修复分支只带必要改动，回合并到主线单独操作。
+3. 业务连续通过恢复窗口后记为 `resolved`，按项目策略（`auto_close_resolved_incidents`）决定自动关闭还是人工关闭。处置失败、预算耗尽、存在未结算模型费用或达到次数/返工上限时立刻停止自动写入并发送 `remediation_stopped` 告警，列出停止原因和已尝试动作。通知送达、人工确认和业务恢复分开记录。
 
 **怎么验证**：分别模拟重启恢复、改代码重新上线、多次修复仍失败三种情况。前两种全程不用人在模块间手动切换；第三种触及限额后停止自动操作并保留告警。本机应急接管和覆盖业务数据的恢复只走人工审批，不列入自动处置。
 

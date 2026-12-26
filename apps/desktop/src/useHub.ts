@@ -64,8 +64,8 @@ const DELIVERY_AGGREGATE_KINDS = new Set([
   "artifact_runtime", "maintenance", "environment_restart", "environment_backup", "environment_restore", "probe-policy",
 ]);
 const INCIDENT_AGGREGATE_KINDS = new Set([
-  "incident", "incident_investigation", "incident_repair", "incident_restart", "environment_restart",
-  "emergency_budget", "emergency_priority", "probe-policy",
+  "incident", "incident_investigation", "incident_repair", "incident_restart", "incident_response",
+  "environment_restart", "emergency_budget", "emergency_priority", "probe-policy", "notification_policy",
 ]);
 const PROJECT_AGGREGATE_KINDS = new Set([
   "project", "repository", "source_revision", "source_acceptance", "deployment_analysis",
@@ -188,7 +188,9 @@ function applyRouteDomainBumps(previous: DomainRevs, route: string): DomainRevs 
   let actions = previous.actions;
   let environments = previous.environments;
 
-  if (path.includes("/incidents/") || path.includes("/restarts")) incidents += 1;
+  if (path.includes("/incidents/") || path.includes("/restarts") || path.includes("/notification-policy")) {
+    incidents += 1;
+  }
   if (path.includes("/merge-queue") || path.includes("/pushes") || path.includes("/push-config")) mergeQueue += 1;
   if (path.includes("/github-actions")) actions += 1;
   if (
@@ -196,6 +198,7 @@ function applyRouteDomainBumps(previous: DomainRevs, route: string): DomainRevs 
     || path.includes("/preview-environments/") || path.includes("/human-tests")
     || path.includes("/agent-sessions") || path.includes("/agent-runs") || path.includes("/rework")
     || path.includes("/builds")
+    || (path.includes("/incidents/") && path.includes("/repair"))
   ) {
     tasks += 1;
   }
@@ -205,7 +208,8 @@ function applyRouteDomainBumps(previous: DomainRevs, route: string): DomainRevs 
     || path.includes("/deliveries") || path.includes("/config-preview")
     || path.includes("/prepare-deployment") || path.includes("/rollbacks") || path.includes("/restarts")
     || path.includes("/backups") || path.includes("/restores") || path.includes("/probes")
-    || path.includes("/notification-channels") || path.includes("/targets") || path.includes("/remote-targets")
+    || path.includes("/notification-channels") || path.includes("/notification-policy")
+    || path.includes("/targets") || path.includes("/remote-targets")
     || path.includes("/maintenance") || path.includes("/registry-credentials")
   ) {
     delivery += 1;

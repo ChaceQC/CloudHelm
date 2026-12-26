@@ -188,14 +188,15 @@ class Agent:
         return None
 
     def _observe_and_dispatch_probes(self) -> None:
-        """快速上报容器状态，并将到期探针与采证只读快照投递给后台线程，绝不阻塞控制通道。"""
+        """快速上报容器状态，并将未过期的到期探针与采证只读快照投递给后台线程，绝不阻塞控制通道。"""
         target = self.registration
-        seen_probe_keys: set[tuple[str, str, int]] = set()
+        seen_probe_keys: set[tuple[str, str, str | None, str | None, int]] = set()
         reported_bindings: set[str] = set()
 
         for batch_index in range(_MAX_PROBE_BATCHES):
             bindings = self.channel.bindings(target.executor_instance, target.generation)
             self.backend.sync_hub_time(bindings.hub_time)
+            current_hub_time = self.backend.utc_now()
 
             if batch_index == 0:
                 active_binding_ids = {binding.binding_id for binding in bindings.bindings}
@@ -204,7 +205,9 @@ class Agent:
 
             jobs_by_binding: dict[str, list[ProbeJob]] = {}
             for job in bindings.probes:
-                dedup_key = (job.binding_id, job.probe_key, job.sequence)
+                if probes.is_probe_job_expired(job, current_hub_time):
+                    continue
+                dedup_key = (job.binding_id, job.probe_key, job.policy_id, job.trial_id, job.sequence)
                 if dedup_key in seen_probe_keys:
                     continue
                 seen_probe_keys.add(dedup_key)

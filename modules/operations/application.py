@@ -170,6 +170,17 @@ def save_policy(engine, actor, project_id, binding_id, body, key, *, trial=False
                     created_at=now,
                 )
             else:
+                from modules.operations.sampling import sync_probe_schedule
+
+                sync_probe_schedule(
+                    db,
+                    policy_id=policy_id,
+                    binding_id=binding_id,
+                    probe_key=body.probe_key,
+                    source=body.source,
+                    settings=fields["settings_json"],
+                    now=now,
+                )
                 value = ProbePolicyRevision(
                     command_id=envelope.command_id,
                     policy_id=policy_id,
@@ -533,36 +544,51 @@ def read_incident(connection, project_id, incident_id):
 
 
 def ensure_claimed_and_acknowledged_in_uow(db, item: Incident, *, user_id: str, command_id: str, now) -> Incident:
-    """在已锁住环境的同一事务里补齐认领和未确认通知，返回更新后的故障对象。"""
+    """在已锁住环境的同一事务里补齐认领和人工确认，只由人工接口操作触发，不改变业务健康状态。"""
     current = item
     if current.owner_id is None:
         current = current.model_copy(
             update={"revision": current.revision + 1, "updated_at": now, "owner_id": user_id}
         )
-        persist_incident(db, current, "claimed", command_id=command_id)
+        persist_incident(db, current, "claimed", command_id=command_id, now=now)
+
     queue = notification_outbox.c
-    notices = db.scalars(
-        select(queue.notification_id)
-        .where(
-            queue.incident_id == current.incident_id,
-            queue.change.in_(("opened", "escalated")),
-            queue.status == "delivered",
-            queue.acknowledged_at.is_(None),
+    has_unacked = bool(
+        db.scalar(
+            select(queue.notification_id)
+            .where(
+                queue.incident_id == current.incident_id,
+                queue.change.in_(("opened", "escalated")),
+                queue.acknowledged_at.is_(None),
+            )
+            .limit(1)
         )
-        .with_for_update()
-    ).all()
-    if notices:
-        db.execute(
-            update(notification_outbox)
-            .where(queue.notification_id.in_(notices))
-            .values(acknowledged_at=now, acknowledged_by=user_id)
+    )
+    if has_unacked:
+        from modules.operations.notifications import acknowledge_incident_notifications
+
+        acknowledge_incident_notifications(
+            db,
+            incident_id=current.incident_id,
+            actor_id=user_id,
+            now=now,
+            notification_id=None,
         )
-        current = current.model_copy(update={"revision": current.revision + 1, "updated_at": now})
-        persist_incident(db, current, "acknowledged", command_id=command_id)
+    if has_unacked or current.acknowledged_at is None:
+        current = current.model_copy(
+            update={
+                "revision": current.revision + 1,
+                "updated_at": now,
+                "acknowledged_at": current.acknowledged_at or now,
+                "acknowledged_by": current.acknowledged_by or user_id,
+            }
+        )
+        persist_incident(db, current, "acknowledged", command_id=command_id, now=now)
     return current
 
 
-def respond(engine, actor, project_id, incident_id, body, key):
+def respond(engine, actor, project_id, incident_id, body: IncidentAction, key) -> IncidentActionResult:
+    """执行故障人工操作：认领、人工确认通知、人工核对结果不明通知、关闭已恢复故障。"""
     with UnitOfWork(engine) as uow:
         db = uow.connection
         auth, envelope, replay = _begin(uow, actor, project_id, incident_id, body, key, "incident-action")
@@ -571,8 +597,10 @@ def respond(engine, actor, project_id, incident_id, body, key):
         item = read_incident(db, project_id, incident_id)
         lock_binding(db, project_id, item.binding_id)
         item = read_incident(db, project_id, incident_id)
-        now, user = db.scalar(select(func.clock_timestamp())), actor.principal.subject_id
+        now = db.scalar(select(func.clock_timestamp()))
+        user = actor.principal.subject_id
         fields = dict(revision=item.revision + 1, updated_at=now)
+
         if body.action == "claim":
             if item.status == "closed" or item.owner_id not in (None, user):
                 raise TaskBoundaryError("incident_claim_conflict")
@@ -582,42 +610,63 @@ def respond(engine, actor, project_id, incident_id, body, key):
                     item.model_copy(update={**fields, "owner_id": user}),
                     "claimed",
                     command_id=envelope.command_id,
+                    now=now,
                 )
+        elif body.action == "acknowledge":
+            from modules.operations.notifications import acknowledge_incident_notifications
+
+            acknowledge_incident_notifications(
+                db,
+                incident_id=incident_id,
+                actor_id=user,
+                now=now,
+                notification_id=body.notification_id,
+            )
+            # 人工确认只停止后续通知升级，不修改故障的 status 与业务健康状态。
+            persist_incident(
+                db,
+                item.model_copy(
+                    update={
+                        **fields,
+                        "acknowledged_at": item.acknowledged_at or now,
+                        "acknowledged_by": item.acknowledged_by or user,
+                    }
+                ),
+                "acknowledged",
+                command_id=envelope.command_id,
+                now=now,
+            )
+        elif body.action == "reconcile_notification":
+            if body.notification_id is None or body.resolution is None:
+                raise TaskBoundaryError("notification_reconciliation_fields_required", status_code=422)
+            from modules.operations.notifications import reconcile_notification_action
+
+            reconcile_notification_action(
+                db,
+                project_id=project_id,
+                incident_id=incident_id,
+                notification_id=body.notification_id,
+                resolution=body.resolution,
+                note=body.note,
+                actor_id=user,
+                now=now,
+            )
         elif body.action == "close":
-            if item.status != "resolved" or recovery_progress(db, item.binding_id):
+            if item.status != "resolved" or recovery_progress(db, item.binding_id, incident=item, now=now):
                 raise TaskBoundaryError("incident_recovery_incomplete")
             persist_incident(
                 db,
                 item.model_copy(update={**fields, "status": "closed", "closed_at": now}),
                 "closed",
                 command_id=envelope.command_id,
+                now=now,
             )
         else:
-            queue = notification_outbox.c
-            notice = db.execute(
-                select(notification_outbox)
-                .where(
-                    queue.incident_id == incident_id,
-                    queue.notification_id == body.notification_id,
-                    queue.change.in_(("opened", "escalated")),
-                    queue.status == "delivered",
-                )
-                .with_for_update()
-            ).mappings().one_or_none()
-            if not notice:
-                raise TaskBoundaryError("notification_not_delivered")
-            if not notice["acknowledged_at"]:
-                db.execute(
-                    update(notification_outbox)
-                    .where(queue.notification_id == body.notification_id)
-                    .values(acknowledged_at=now, acknowledged_by=user)
-                )
-                persist_incident(
-                    db,
-                    item.model_copy(update=fields),
-                    "acknowledged",
-                    command_id=envelope.command_id,
-                )
+            raise TaskBoundaryError("incident_action_invalid", status_code=422)
+
         result = IncidentActionResult(command_id=envelope.command_id, incident_id=incident_id, action=body.action)
         save_result(db, envelope, result, status_code=200, authorization=auth)
         return result
+
+
+incident_action = respond

@@ -251,10 +251,32 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
                 <span className="ch-row-sub">{item.environment_id}</span>
                 <span title={item.owner_id ?? undefined}>处理人：{ownerLabel(item)}</span>
               </div>
+              {(item.previous_id || item.acknowledged_at || (item.affected_services && item.affected_services.length > 0)) && (
+                <div className="ch-row-meta" style={{ flexWrap: "wrap", gap: 4 }}>
+                  {item.previous_id && (
+                    <span className="ch-code-tag" title={`复发自 ${item.previous_id}`}>复发</span>
+                  )}
+                  {item.acknowledged_at && (
+                    <span
+                      className="ch-code-tag"
+                      title={`由 ${item.acknowledged_by_display_name ?? item.acknowledged_by ?? "成员"} 于 ${formatLocalTime(item.acknowledged_at)} 确认已收到告警`}
+                    >
+                      已确认告警
+                    </span>
+                  )}
+                  {item.affected_services && item.affected_services.length > 0 && (
+                    <span className="ch-mono">{item.affected_services.slice(0, 2).join("、")}</span>
+                  )}
+                </div>
+              )}
               <div className="ch-row-meta">
-                <span>{formatLocalTime(item.first_failed_at)}</span>
-                {item.affected_services && item.affected_services.length > 0 && (
-                  <span className="ch-mono">{item.affected_services.slice(0, 2).join("、")}</span>
+                <span title={`首次异常：${formatLocalTime(item.first_failed_at)}`}>
+                  首次 {formatLocalTime(item.first_failed_at)}
+                </span>
+                {item.last_observed_at && (
+                  <span title={`最后观测：${formatLocalTime(item.last_observed_at)}`}>
+                    最近观测 {formatLocalTime(item.last_observed_at)}
+                  </span>
                 )}
               </div>
             </button>

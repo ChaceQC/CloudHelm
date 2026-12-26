@@ -1,15 +1,16 @@
-"""独立后台异步探测与日志采证工作器：使用独立通道，不阻塞主控制通道也不触碰主线程账本。"""
+"""独立后台异步探测与日志采证工作器：有界并发、环境隔离、过期跳过，不阻塞主控制通道。"""
 
 from __future__ import annotations
 
-import http.client
-import json
-import queue
-import socket
-import threading
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
+import http.client
+import json
+import socket
+import threading
 from time import monotonic
 
 from packages.contracts.nodes.remote_channel import (
@@ -23,6 +24,17 @@ from .ledger import RemoteError
 from .loopback import container_ip, entry_endpoints
 
 _MAX_PROBE_BYTES = 64 * 1024
+_DEFAULT_MAX_WORKERS = 4
+_MAX_INTRA_BINDING_WORKERS = 2
+
+
+def is_probe_job_expired(job: ProbeJob, now: datetime) -> bool:
+    """检查探针作业是否已超过 Hub 指定的有效期（基于同步后的 Hub UTC 时间）。"""
+    if job.expires_at is None:
+        return False
+    current = now if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    expires = job.expires_at if job.expires_at.tzinfo is not None else job.expires_at.replace(tzinfo=UTC)
+    return current >= expires
 
 
 def _resolve_json_path(data: object, dotted_path: str) -> tuple[bool, object]:
@@ -204,26 +216,59 @@ def run_probe_job(docker, snapshot: ProbeEvidenceSnapshot, job: ProbeJob) -> Pro
 
 
 class AsyncProbeWorker:
-    """后台守护线程：串行消费探测与采证快照，经独立 Channel 异步上报，不阻塞主循环。"""
+    """后台有界并发探测与采证工作器：按环境轮转隔离并发执行，不阻塞主控制循环。"""
 
-    def __init__(self, *, docker, registration, utc_now, channel_factory, max_queue: int = 32):
+    def __init__(
+        self,
+        *,
+        docker,
+        registration,
+        utc_now,
+        channel_factory,
+        max_queue: int = 32,
+        max_workers: int = _DEFAULT_MAX_WORKERS,
+    ):
         self._docker = docker
         self._registration = registration
         self._utc_now = utc_now
         self._channel_factory = channel_factory
         self._collector = Collector()
-        self._queue: queue.Queue[ProbeEvidenceSnapshot | None] = queue.Queue(maxsize=max_queue)
+        self._max_queue = max(4, int(max_queue))
+        self._max_workers = max(1, min(8, int(max_workers)))
+        self._per_binding_limit = max(2, min(8, self._max_queue // 4 or 2))
+
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._pending_by_binding: dict[str, deque[ProbeEvidenceSnapshot]] = {}
+        self._binding_order: deque[str] = deque()
+        self._running_bindings: set[str] = set()
+        self._active_tasks = 0
+        self._total_queued = 0
+
         self._stop = threading.Event()
+        self._channel_lock = threading.Lock()
+        self._collector_lock = threading.Lock()
         self._channel = None
         self._owns_channel = False
         self._thread: threading.Thread | None = None
+        self._executor: ThreadPoolExecutor | None = None
 
     def start(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="cloudhelm-probe-worker", daemon=True)
-        self._thread.start()
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop.clear()
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(
+                    max_workers=self._max_workers,
+                    thread_name_prefix="cloudhelm-probe-exec",
+                )
+            self._thread = threading.Thread(
+                target=self._run,
+                name="cloudhelm-probe-worker",
+                daemon=True,
+            )
+            self._thread.start()
 
     def submit(self, snapshot: ProbeEvidenceSnapshot) -> bool:
         if self._stop.is_set():
@@ -232,28 +277,78 @@ class AsyncProbeWorker:
             return False
         if self._thread is None or not self._thread.is_alive():
             self.start()
-        try:
-            self._queue.put_nowait(snapshot)
-            return True
-        except queue.Full:
-            # 队列满时丢弃最旧的一项以优先保留最新探测与证据，绝不阻塞主循环。
-            try:
-                self._queue.get_nowait()
-                self._queue.task_done()
-            except queue.Empty:
-                pass
-            try:
-                self._queue.put_nowait(snapshot)
-                return True
-            except queue.Full:
+
+        binding_id = snapshot.binding.binding_id
+        with self._cond:
+            if self._stop.is_set():
                 return False
+            bucket = self._pending_by_binding.setdefault(binding_id, deque())
+            if len(bucket) >= self._per_binding_limit:
+                bucket.popleft()
+                self._total_queued = max(0, self._total_queued - 1)
+            elif self._total_queued >= self._max_queue:
+                # 全局队列满时丢弃最旧的一项，优先保留最新快照，绝不阻塞主循环。
+                for victim_id in list(self._binding_order):
+                    victim_bucket = self._pending_by_binding.get(victim_id)
+                    if victim_bucket:
+                        victim_bucket.popleft()
+                        self._total_queued = max(0, self._total_queued - 1)
+                        if not victim_bucket:
+                            self._pending_by_binding.pop(victim_id, None)
+                            try:
+                                self._binding_order.remove(victim_id)
+                            except ValueError:
+                                pass
+                        break
+            bucket.append(snapshot)
+            self._total_queued += 1
+            if binding_id not in self._binding_order:
+                self._binding_order.append(binding_id)
+            self._cond.notify_all()
+            return True
 
     def _ensure_channel(self):
-        if self._channel is None and self._channel_factory is not None:
-            channel, owns = self._channel_factory()
-            self._channel = channel
-            self._owns_channel = owns
-        return self._channel
+        with self._channel_lock:
+            if self._channel is None and self._channel_factory is not None:
+                channel, owns = self._channel_factory()
+                self._channel = channel
+                self._owns_channel = owns
+            return self._channel
+
+    def _execute_one_job(self, snapshot: ProbeEvidenceSnapshot, job: ProbeJob) -> ProbeReport | None:
+        if self._stop.is_set():
+            return None
+        if is_probe_job_expired(job, self._utc_now()):
+            return None
+        outcome = run_probe_job(self._docker, snapshot, job)
+        observed_at = self._utc_now()
+        if self._stop.is_set():
+            return None
+        return ProbeReport(job=job, observed_at=observed_at, result=outcome)
+
+    def _run_jobs(self, snapshot: ProbeEvidenceSnapshot) -> list[ProbeReport]:
+        now = self._utc_now()
+        active_jobs = tuple(job for job in snapshot.jobs if not is_probe_job_expired(job, now))
+        if not active_jobs:
+            return []
+        if len(active_jobs) == 1:
+            report = self._execute_one_job(snapshot, active_jobs[0])
+            return [report] if report is not None else []
+
+        reports: list[ProbeReport] = []
+        intra_workers = min(_MAX_INTRA_BINDING_WORKERS, len(active_jobs))
+        with ThreadPoolExecutor(max_workers=intra_workers, thread_name_prefix="cloudhelm-probe-job") as pool:
+            futures = [pool.submit(self._execute_one_job, snapshot, job) for job in active_jobs]
+            for future in as_completed(futures):
+                if self._stop.is_set():
+                    break
+                try:
+                    report = future.result()
+                except Exception:
+                    continue
+                if report is not None:
+                    reports.append(report)
+        return reports
 
     def _process(self, snapshot: ProbeEvidenceSnapshot) -> None:
         channel = self._ensure_channel()
@@ -263,37 +358,35 @@ class AsyncProbeWorker:
         target = self._registration
 
         if snapshot.jobs and hasattr(channel, "report_probes"):
-            reports: list[ProbeReport] = []
-            for job in snapshot.jobs:
-                if self._stop.is_set():
-                    return
-                outcome = run_probe_job(self._docker, snapshot, job)
-                reports.append(ProbeReport(job=job, observed_at=self._utc_now(), result=outcome))
-            if reports:
+            reports = self._run_jobs(snapshot)
+            if reports and not self._stop.is_set():
+                latest_observed = max(item.observed_at for item in reports)
                 request = RemoteProbeReportRequest(
                     binding_id=binding_id,
                     executor_instance=target.executor_instance,
                     generation=target.generation,
-                    observed_at=reports[-1].observed_at,
+                    observed_at=latest_observed,
                     probes=tuple(reports),
                 )
                 try:
-                    channel.report_probes(request)
+                    with self._channel_lock:
+                        channel.report_probes(request)
                 except Exception:
                     pass
 
         if snapshot.collect_evidence and snapshot.containers_map and hasattr(channel, "report_evidence"):
             if self._stop.is_set():
                 return
-            samples = self._collector.collect_snapshot(
-                self._docker,
-                binding_id=binding_id,
-                observed_at=snapshot.observed_at,
-                service_states=snapshot.service_states,
-                containers_map=snapshot.containers_map,
-                secret_values=snapshot.secret_values,
-            )
-            if samples:
+            with self._collector_lock:
+                samples = self._collector.collect_snapshot(
+                    self._docker,
+                    binding_id=binding_id,
+                    observed_at=snapshot.observed_at,
+                    service_states=snapshot.service_states,
+                    containers_map=snapshot.containers_map,
+                    secret_values=snapshot.secret_values,
+                )
+            if samples and not self._stop.is_set():
                 request = RemoteEvidenceReportRequest(
                     binding_id=binding_id,
                     executor_instance=target.executor_instance,
@@ -302,37 +395,92 @@ class AsyncProbeWorker:
                     evidence=EvidenceBatch(samples=samples),
                 )
                 try:
-                    channel.report_evidence(request)
+                    with self._channel_lock:
+                        channel.report_evidence(request)
                 except Exception:
                     pass
 
+    def _execute_binding_task(self, binding_id: str, snapshot: ProbeEvidenceSnapshot) -> None:
+        try:
+            self._process(snapshot)
+        except Exception:
+            pass
+        finally:
+            with self._cond:
+                self._running_bindings.discard(binding_id)
+                self._active_tasks = max(0, self._active_tasks - 1)
+                self._cond.notify_all()
+
+    def _pop_ready_snapshot_locked(self) -> tuple[str, ProbeEvidenceSnapshot] | None:
+        if self._active_tasks >= self._max_workers or not self._binding_order:
+            return None
+        checked = len(self._binding_order)
+        for _ in range(checked):
+            binding_id = self._binding_order.popleft()
+            bucket = self._pending_by_binding.get(binding_id)
+            if not bucket:
+                self._pending_by_binding.pop(binding_id, None)
+                continue
+            if binding_id in self._running_bindings:
+                self._binding_order.append(binding_id)
+                continue
+            snapshot = bucket.popleft()
+            self._total_queued = max(0, self._total_queued - 1)
+            if bucket:
+                self._binding_order.append(binding_id)
+            else:
+                self._pending_by_binding.pop(binding_id, None)
+            self._running_bindings.add(binding_id)
+            self._active_tasks += 1
+            return binding_id, snapshot
+        return None
+
     def _run(self) -> None:
         while not self._stop.is_set():
-            try:
-                item = self._queue.get(timeout=0.5)
-            except queue.Empty:
+            ready: tuple[str, ProbeEvidenceSnapshot] | None = None
+            with self._cond:
+                ready = self._pop_ready_snapshot_locked()
+                if ready is None and not self._stop.is_set():
+                    self._cond.wait(timeout=0.5)
+                    continue
+            if ready is None:
                 continue
+            binding_id, snapshot = ready
+            executor = self._executor
+            if executor is None or self._stop.is_set():
+                with self._cond:
+                    self._running_bindings.discard(binding_id)
+                    self._active_tasks = max(0, self._active_tasks - 1)
+                    self._cond.notify_all()
+                break
             try:
-                if item is None:
-                    return
-                self._process(item)
-            except Exception:
-                pass
-            finally:
-                self._queue.task_done()
+                executor.submit(self._execute_binding_task, binding_id, snapshot)
+            except RuntimeError:
+                with self._cond:
+                    self._running_bindings.discard(binding_id)
+                    self._active_tasks = max(0, self._active_tasks - 1)
+                    self._cond.notify_all()
+                break
 
     def close(self, *, timeout: float = 2.0) -> None:
         self._stop.set()
-        if self._thread is not None and self._thread.is_alive():
-            try:
-                self._queue.put_nowait(None)
-            except queue.Full:
-                pass
-            self._thread.join(timeout=timeout)
-        if self._channel is not None and self._owns_channel and hasattr(self._channel, "close"):
-            try:
-                self._channel.close()
-            except Exception:
-                pass
-        self._channel = None
-        self._owns_channel = False
+        with self._cond:
+            self._pending_by_binding.clear()
+            self._binding_order.clear()
+            self._total_queued = 0
+            self._cond.notify_all()
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=timeout)
+        executor = self._executor
+        self._executor = None
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
+        with self._channel_lock:
+            if self._channel is not None and self._owns_channel and hasattr(self._channel, "close"):
+                try:
+                    self._channel.close()
+                except Exception:
+                    pass
+            self._channel = None
+            self._owns_channel = False

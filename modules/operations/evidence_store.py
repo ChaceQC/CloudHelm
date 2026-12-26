@@ -124,13 +124,11 @@ def record_services(connection, observation, evidence, now):
     expire_evidence(connection, now, binding_id)
 
 
-def record_probe(connection, row, report):
-    interval = timedelta(seconds=report.job.settings.interval_seconds)
-    missed = row.observed_at is not None and report.observed_at - row.observed_at >= 2 * interval
+def record_probe(connection, row, report, gap_before: bool = False):
     source = probe_metric_source(report.job.probe_key)
     _aggregate(connection, row.binding_id, report.observed_at, [dict(
         source=source,
         duration_ms=report.result.duration_ms,
         failures=int(not report.result.passed),
-        gap=missed,
+        gap=bool(gap_before),
     )])

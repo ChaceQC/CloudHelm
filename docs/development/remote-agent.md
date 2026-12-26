@@ -1,18 +1,18 @@
 # Remote Agent 部署执行器说明
 
-Remote Agent 运行在目标 Linux 主机上，主动连接 Hub 拉取获批的部署计划、重启与备份任务，在本地完成容器编排、迁移、探针采样与日志采集。Hub 初始化见[Hub 开发与维护](hub.md#2-数据库初始化与-8-个-dbos-队列)，各部署模式验证状态见[支持矩阵](../acceptance/support-matrix.md)。
+Remote Agent 运行在目标 Linux 主机上，主动连接 Hub 拉取获批的部署计划、重启与备份任务，在本地完成容器编排、迁移、探针采样与日志采集。Hub 初始化见[Hub 开发与维护](hub.md#2-数据库初始化与-10-个-dbos-队列)，各部署模式验证状态见[支持矩阵](../acceptance/support-matrix.md)。
 
 ## 1. 通道职责与接口清单
 
 Hub 侧通道由 `modules.delivery.remote_http:create_app` 提供，复用 Worker 的 `control` 连接池，不额外启动 DBOS Worker。Remote Agent 使用独立的 `chra1_` 不透明令牌认证（与用户登录会话隔离），明文仅保存在目标机私有文件中；通道强制 HTTPS 与证书校验（仅本机回环允许 HTTP 调试），单条请求体上限 512 KiB。
 
-完整 OpenAPI 定义见 [remote.json](../../packages/contracts/openapi/remote.json)（协议版本 `0.15.0`，共 23 条路径，路由前缀 `/remote/v1`）：
+完整 OpenAPI 定义见 [remote.json](../../packages/contracts/openapi/remote.json)（协议版本 `0.16.0`，共 23 条路径，路由前缀 `/remote/v1`）：
 
 | 入口 | 用途 |
 | --- | --- |
-| `POST /remote/v1/bindings` | 返回当前节点下全部环境绑定、Hub 数据库 UTC 时间 `hub_time` 及按到期时间排序的本批机内探针列表 `probes`（每批最多 64 条，并返回 `has_more_probes`） |
+| `POST /remote/v1/bindings` | 返回当前节点下全部环境绑定、Hub 数据库 UTC 时间 `hub_time` 及按到期时间排序的本批机内探针列表 `probes`（每批最多 64 条，并返回 `has_more_probes`）；每条 `ProbeJob` 携带计划采样时间 `scheduled_at` 与有效期 `expires_at` |
 | `POST /remote/v1/observations` | 上报各环境容器状态（含真实挂载源、只读权限位与内容 SHA-256 核对结果）与运行现场 |
-| `POST /remote/v1/probes/reports`、`/evidence` | 由 `services/remote-agent/probes.py` 独立后台线程异步上报机内探针批量结果与脱敏日志/指标采证，不阻塞停止命令和控制轮询 |
+| `POST /remote/v1/probes/reports`、`/evidence` | 由 `services/remote-agent/probes.py` 后台并发工作器按环境隔离执行机内探针并自动跳过过期作业，通过独立通道异步上报探针结果与脱敏日志/指标采证，不阻塞停止命令和控制轮询 |
 | `POST /remote/v1/poll` | 按 `kind` 判别字段分派获批的部署计划、服务重启、在线备份或数据还原作业（本机应急交还未确认前暂停派发） |
 | `POST /remote/v1/sample` | 获取绑定 `nonce` 与计时纪元的在线时间样本（同 `nonce` 重发不刷新） |
 | `POST /remote/v1/permits` | 复验批准、权限、时间样本、前序结果与节点状态后签发单步启动许可 |
@@ -121,7 +121,7 @@ Remote Agent 按 `cloudhelm.compose-r3` 规范编排任意多服务项目（支�
 
 - **禁用隐式拉取与构建**：镜像只来自校验后的 OCI 归档，严格禁止 `docker pull` 与在线 `build`。
 - **零端口与多端口健康核验**：有 HTTP/TCP 端口的服务在健康检查阶段校验接口可达性；无端口后台 Worker 与初始化容器通过容器状态与进程存活探针核验（`health_verify` 区分常驻必需服务与允许正常退出 `completed` 的初始化服务），详见[持续运维手册](operations.md)。
-- **脱敏容器日志与异步探测**：`services/remote-agent/probes.py` 在独立后台线程中执行机内 HTTP/TCP 探测与日志指标采集，通过 `/probes/reports` 与 `/evidence` 异步上报，不阻塞控制通道和停止请求；启动新步骤前仍同步核对现场。`services/remote-agent/evidence.py` 自动识别多路复用流与 `Tty=true` 容器，按 30 秒批次抓取真实日志并脱敏敏感凭据，保留完整排障堆栈。
+- **脱敏容器日志与后台并发探测**：`services/remote-agent/probes.py`（`AsyncProbeWorker`）按环境轮转隔离并发执行机内 HTTP/TCP 探测与日志指标采集（默认最多 4 个环境并发，单环境内最多 2 条探针并发），在领取和执行前按同步后的 Hub UTC 时间自动跳过超过 `expires_at` 的过期 `ProbeJob`，避免单个超时探针拖慢其他环境或阻塞停止请求；启动新步骤前仍同步核对现场。`services/remote-agent/evidence.py` 自动识别多路复用流与 `Tty=true` 容器，按 30 秒批次抓取真实日志并脱敏敏感凭据，保留完整排障堆栈。
 
 ### 数据库准备、线性 Alembic 与自定义迁移
 

@@ -572,7 +572,9 @@ class AgentRuntimeApplication:
                 agent_runs.c.run_id == run_id)).mappings().one()
             request = RuntimeStartRequest.model_validate(stored["start_json"])
             if isinstance(request.runtime_input, ReadonlyRuntimeInput):
-                return finish_readonly(uow, stored, request, history, failure, handoff, checked, epoch_id)
+                return finish_readonly(
+                    uow, stored, request, history, failure, handoff, checked, epoch_id, client=self.client,
+                )
             try:
                 actor = actor_for_command(uow, stored["source_command_id"])
                 task, authorization = lock_task_access(uow, actor, request.runtime_input.task_id, "task.command")

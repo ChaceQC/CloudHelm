@@ -29,6 +29,7 @@ TABLE_MODULES = (
     "modules.sandboxes.preview_access_tables",
     "modules.sandboxes.preview_environment_tables",
     "modules.operations.tables",
+    "modules.operations.response_tables",
     "modules.operations.evidence_tables",
     "modules.operations.investigation_tables",
     "modules.operations.repair_tables",

@@ -15,6 +15,15 @@ from packages.contracts.projects.descriptor import ServiceKey
 ProbeSource = Literal["internal_http", "external_http", "internal_tcp", "external_tcp"]
 ProbeKind = Literal["http", "tcp"]
 ProbeHttpMethod = Literal["GET", "HEAD"]
+ProbeGapReason = Literal[
+    "missed_window",
+    "node_unreachable",
+    "sampler_error",
+    "worker_restart",
+    "executor_changed",
+    "policy_disabled",
+    "expired",
+]
 
 _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _JSON_PATH_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
@@ -169,6 +178,8 @@ class ProbeJob(Contract):
     trial_id: Identifier | None = None
     sequence: Revision = Field(ge=1)
     settings: ProbeSettings
+    scheduled_at: UtcTimestamp | None = None
+    expires_at: UtcTimestamp | None = None
 
     @model_validator(mode="after")
     def one_source(self):
@@ -193,6 +204,10 @@ class ObservedState(Contract):
     observed_at: UtcTimestamp
     received_at: UtcTimestamp
     result: ProbeResult
+    scheduled_at: UtcTimestamp | None = None
+    gap_before: StrictBool = False
+    gap_reason: ProbeGapReason | None = None
+    sampler_error: str | None = Field(default=None, max_length=256)
 
 
 class ProbeEntry(Contract):
@@ -204,6 +219,11 @@ class ProbeEntry(Contract):
     latest: ObservedState | None
     last_success_at: UtcTimestamp | None
     coverage: Literal["current", "stale", "missing"]
+    next_scheduled_at: UtcTimestamp | None = None
+    gap_reason: ProbeGapReason | None = None
+    last_gap_at: UtcTimestamp | None = None
+    consecutive_gaps: int = Field(default=0, strict=True, ge=0)
+    last_sampler_error: str | None = Field(default=None, max_length=256)
 
 
 class ProbeOverview(Contract):

@@ -15,16 +15,32 @@ from database.readiness import assert_runtime_ready
 from database.settings import load_database_settings
 from database.uow import UnitOfWork
 from modules.workflow.preflight import (
-    EXTERNAL_PROBE_WORKFLOW, MAINTENANCE_SCHEDULES, MODEL_PROBE_QUEUE, NOTIFICATIONS_WORKFLOW, workflow_inventory,
+    EXTERNAL_PROBE_QUEUE,
+    EXTERNAL_PROBE_WORKFLOW,
+    MAINTENANCE_SCHEDULES,
+    MODEL_PROBE_QUEUE,
+    NOTIFICATIONS_QUEUE,
+    NOTIFICATIONS_WORKFLOW,
+    workflow_inventory,
 )
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, DBOS_SCHEMA, WORKFLOW_QUEUES
 
 from .process_lock import acquire_worker_process_lock
 
-WORKER_QUEUES = tuple(sorted({*WORKFLOW_QUEUES.values(), "models", "maintenance", MODEL_PROBE_QUEUE}))
+WORKER_QUEUES = tuple(sorted({
+    *WORKFLOW_QUEUES.values(),
+    "models",
+    "maintenance",
+    MODEL_PROBE_QUEUE,
+    EXTERNAL_PROBE_QUEUE,
+    NOTIFICATIONS_QUEUE,
+}))
 ENGINEERING_CONCURRENCY_ENV = "CLOUDHELM_WORKER_ENGINEERING_CONCURRENCY"
 DEFAULT_ENGINEERING_CONCURRENCY = 2
 MAX_ENGINEERING_CONCURRENCY = 16
+PROBE_CONCURRENCY_ENV = "CLOUDHELM_WORKER_PROBE_CONCURRENCY"
+DEFAULT_PROBE_CONCURRENCY = 4
+MAX_PROBE_CONCURRENCY = 16
 MAX_EXECUTOR_THREADS = 4
 
 
@@ -39,8 +55,27 @@ def _engineering_concurrency() -> int:
     return max(1, min(MAX_ENGINEERING_CONCURRENCY, value))
 
 
-def _executor_threads(engineering_concurrency: int, *, experimental_parallel_models: bool) -> int:
-    return max(MAX_EXECUTOR_THREADS, 4 + engineering_concurrency * 2 + (1 if experimental_parallel_models else 0))
+def _probe_concurrency() -> int:
+    raw = os.environ.get(PROBE_CONCURRENCY_ENV)
+    if raw is None or not raw.strip():
+        return DEFAULT_PROBE_CONCURRENCY
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return DEFAULT_PROBE_CONCURRENCY
+    return max(1, min(MAX_PROBE_CONCURRENCY, value))
+
+
+def _executor_threads(
+    engineering_concurrency: int,
+    probe_concurrency: int = DEFAULT_PROBE_CONCURRENCY,
+    *,
+    experimental_parallel_models: bool,
+) -> int:
+    return max(
+        MAX_EXECUTOR_THREADS,
+        4 + engineering_concurrency * 2 + probe_concurrency + 2 + (1 if experimental_parallel_models else 0),
+    )
 
 
 class WorkerRuntimeError(RuntimeError):
@@ -86,8 +121,10 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     from modules.sandboxes.preview_workflows import preview_maintenance, register_preview_workflows
 
     engineering_concurrency = _engineering_concurrency()
+    probe_concurrency = _probe_concurrency()
     executor_threads = _executor_threads(
         engineering_concurrency,
+        probe_concurrency,
         experimental_parallel_models=experimental_parallel_models,
     )
     DBOS(config=DBOSConfig(
@@ -147,6 +184,14 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
             DBOS.register_queue(queue, worker_concurrency=4, global_concurrency=4,
                                 polling_interval_sec=0.2)
             continue
+        if queue == EXTERNAL_PROBE_QUEUE:
+            DBOS.register_queue(queue, worker_concurrency=probe_concurrency, global_concurrency=probe_concurrency,
+                                polling_interval_sec=0.5)
+            continue
+        if queue == NOTIFICATIONS_QUEUE:
+            DBOS.register_queue(queue, worker_concurrency=2, global_concurrency=2,
+                                polling_interval_sec=0.5)
+            continue
         if queue in {"engineering", "validation"}:
             limit = engineering_concurrency
         elif queue == "models" and experimental_parallel_models:
@@ -162,10 +207,10 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
         NOTIFICATIONS_WORKFLOW: notifications,
         PUSH_RECONCILIATION_WORKFLOW: reconcile_push,
     }
-    for name, (workflow_name, queue_name) in MAINTENANCE_SCHEDULES.items():
+    for name, (workflow_name, queue_name, cron_expr) in MAINTENANCE_SCHEDULES.items():
         if DBOS.get_schedule(name) is None:
             DBOS.create_schedule(schedule_name=name, workflow_fn=maintenance[workflow_name],
-                                 schedule="* * * * *", queue_name=queue_name)
+                                 schedule=cron_expr, queue_name=queue_name)
 
 
 def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10,

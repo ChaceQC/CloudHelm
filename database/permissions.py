@@ -66,13 +66,34 @@ def apply_runtime_permissions(connection: Connection) -> None:
         connection.exec_driver_sql(f"GRANT USAGE ON SCHEMA cloudhelm TO {name}")
         connection.exec_driver_sql(f"REVOKE ALL ON ALL TABLES IN SCHEMA cloudhelm FROM {name}")
         connection.exec_driver_sql(f"GRANT SELECT ON ALL TABLES IN SCHEMA cloudhelm TO {name}")
-        connection.exec_driver_sql(f"GRANT INSERT, UPDATE (status, updated_at, value_json) ON cloudhelm.incidents TO {name}")
+        connection.exec_driver_sql(
+            f"GRANT INSERT, UPDATE (status, updated_at, last_observed_at, value_json) ON cloudhelm.incidents TO {name}"
+        )
+        connection.exec_driver_sql(
+            "GRANT INSERT, UPDATE (enabled, interval_seconds, executor_instance, generation, last_sequence, "
+            "next_scheduled_at, inflight_sequence, inflight_scheduled_at, inflight_expires_at, "
+            "last_scheduled_at, last_observed_at, last_received_at, last_gap_at, last_gap_reason, "
+            "last_sampler_error, consecutive_gaps, updated_at) "
+            f"ON cloudhelm.probe_schedules TO {name}"
+        )
         connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.notification_outbox TO {name}")
         connection.exec_driver_sql(f"GRANT UPDATE (result_json) ON cloudhelm.probe_trials TO {name}")
         connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.priority_decisions TO {name}")
         connection.exec_driver_sql(
-            "GRANT UPDATE (command_id, release_id, budget_amount, budget_currency) "
+            "GRANT UPDATE (command_id, latest_response_id, release_id, budget_amount, budget_currency) "
             f"ON cloudhelm.incident_investigations TO {name}"
+        )
+        connection.exec_driver_sql(f"GRANT INSERT, UPDATE (metadata_json) ON cloudhelm.incident_responses TO {name}")
+        connection.exec_driver_sql(
+            f"GRANT INSERT, UPDATE (session_id) ON cloudhelm.incident_investigation_runs TO {name}"
+        )
+        connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.incident_repairs TO {name}")
+        connection.exec_driver_sql(
+            "GRANT INSERT, UPDATE (status, investigate_count, restart_count, rollback_count, repair_count, "
+            "rework_attempts_used, rework_attempts_limit, repair_budget_amount, repair_budget_currency, "
+            "repair_budget_spent, stop_reason, pending_todo_kind, pending_target_id, last_action_kind, "
+            "last_response_id, summary_json, updated_at) "
+            f"ON cloudhelm.incident_remediation_states TO {name}"
         )
         connection.exec_driver_sql(
             "GRANT INSERT, UPDATE (status, approval_revision, preauthorization_revision, grant_id, value_json, "
@@ -103,7 +124,8 @@ def apply_runtime_permissions(connection: Connection) -> None:
             f"GRANT UPDATE (revoked_at, revoked_reason, revoked_by_command_id) ON cloudhelm.releases TO {name}"
         )
         connection.exec_driver_sql(
-            f"GRANT UPDATE (release_id) ON cloudhelm.project_deliveries TO {name}"
+            "GRANT UPDATE (release_id, incident_id, parent_delivery_id, source_deployment_id, "
+            f"rework_limit, budget_limit_amount, budget_limit_currency) ON cloudhelm.project_deliveries TO {name}"
         )
         connection.exec_driver_sql(
             "GRANT INSERT, UPDATE (state, config_revision_id, resolved_config_revision_id, missing_json, "
@@ -133,11 +155,15 @@ def apply_runtime_permissions(connection: Connection) -> None:
                 f"approval_command_id, finished_at) ON cloudhelm.environment_restores TO {name}"
             )
             connection.exec_driver_sql(
-                f"GRANT UPDATE (acknowledged_at, acknowledged_by) ON cloudhelm.notification_outbox TO {name}"
+                f"GRANT UPDATE (acknowledged_at, acknowledged_by) ON cloudhelm.incidents TO {name}"
             )
             connection.exec_driver_sql(
-                f"GRANT INSERT ON cloudhelm.incident_repairs, cloudhelm.priority_grants TO {name}"
+                "GRANT UPDATE (acknowledged_at, acknowledged_by, status, next_attempt_at, delivered_at, "
+                "suppression_reason, last_detail, reconciliation_status, manual_resolved_by, manual_resolved_at, "
+                f"manual_resolution_note) ON cloudhelm.notification_outbox TO {name}"
             )
+            connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.notification_attempts TO {name}")
+            connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.priority_grants TO {name}")
             connection.exec_driver_sql(
                 "GRANT INSERT, UPDATE (status, decision_command_id, decided_by, decided_at) "
                 f"ON cloudhelm.emergency_budgets TO {name}"
@@ -156,7 +182,13 @@ def apply_runtime_permissions(connection: Connection) -> None:
                 f"GRANT INSERT, UPDATE (report_json) ON cloudhelm.incident_investigations TO {name}"
             )
             connection.exec_driver_sql(
-                f"GRANT UPDATE (status, attempts, next_attempt_at, delivered_at) ON cloudhelm.notification_outbox TO {name}"
+                "GRANT UPDATE (status, attempts, next_attempt_at, delivered_at, suppression_reason, "
+                "last_attempt_at, last_status_code, last_detail, channel_message_ref, reconciliation_status) "
+                f"ON cloudhelm.notification_outbox TO {name}"
+            )
+            connection.exec_driver_sql(
+                "GRANT INSERT, UPDATE (finished_at, outcome, status_code, detail, external_ref) "
+                f"ON cloudhelm.notification_attempts TO {name}"
             )
             connection.exec_driver_sql(
                 f"GRANT UPDATE (status, grant_id, plan_json, result_json, finished_at) ON cloudhelm.environment_restores TO {name}"

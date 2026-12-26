@@ -856,6 +856,12 @@ def create_restore(
             return RestoreOperationView.model_validate(replay.result)
 
         row, binding = lock_binding(db, project_id, binding_id)
+        if request.incident_id is not None:
+            from modules.operations.application import read_incident
+
+            incident = read_incident(db, project_id, request.incident_id)
+            if incident.binding_id != binding_id:
+                raise TaskBoundaryError("restore_incident_mismatch", status_code=409)
         if target_reconciliation_pending(db, binding.installation_id):
             raise TaskBoundaryError("restore_environment_busy", status_code=409)
         target, observation, now = fresh_target(db, binding)
@@ -945,6 +951,7 @@ def create_restore(
         plan_data = {
             "plan": plan.model_dump(mode="json"),
             "environment_id": binding.environment_id,
+            "incident_id": request.incident_id,
             "expected_sha256": request.expected_sha256,
             "expected_environment_revision": request.expected_environment_revision,
             "acknowledge_downtime": request.acknowledge_downtime,
@@ -998,6 +1005,32 @@ def create_restore(
             environment_restores.c.restore_id == restore_id,
         )).mappings().one()
         view = restore_view(saved, now=now)
+        if request.incident_id is not None:
+            from modules.operations.responses import record_incident_response
+
+            record_incident_response(
+                db,
+                incident_id=request.incident_id,
+                project_id=project_id,
+                binding_id=binding_id,
+                kind="restore",
+                origin="manual",
+                target_kind="restore_operation",
+                target_id=restore_id,
+                observation_id=observation.observation_id,
+                observed_at=observation.observed_at,
+                environment_revision=int(row["environment_revision"]),
+                release_id=backup["release_id"],
+                created_by=auth.caller.subject_id,
+                command_id=envelope.command_id,
+                metadata={
+                    "backup_id": backup_id,
+                    "operation_id": operation_id,
+                    "overwrite_volumes": list(overwrite_volumes),
+                    "overwrite_database_service": overwrite_db_service,
+                },
+                created_at=now,
+            )
         append_event(
             db,
             command_id=envelope.command_id,

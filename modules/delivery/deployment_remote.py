@@ -178,6 +178,65 @@ def poll_deployment_work(
     return None
 
 
+def _linked_incident_ids_for_deployment(db, project_id: str, plan_val, approval) -> tuple[str, ...]:
+    """查询本次部署（回滚或修复发布）关联的故障编号列表。"""
+    from modules.operations.repair_tables import incident_repairs
+    from modules.operations.response_tables import incident_responses
+
+    found: list[str] = []
+
+    def _add(incident_id: str | None) -> None:
+        if incident_id and incident_id not in found:
+            found.append(incident_id)
+
+    ir = incident_responses.c
+    for inc_id in db.scalars(
+        select(ir.incident_id).where(
+            ir.project_id == project_id,
+            ir.kind == "rollback",
+            ir.target_kind == "deployment_plan",
+            ir.target_id == plan_val.plan_id,
+        )
+    ).all():
+        _add(inc_id)
+
+    d = project_deliveries.c
+    delivery_filters = [d.release_id == plan_val.release_id]
+    if approval.delivery_id:
+        delivery_filters.append(d.delivery_id == approval.delivery_id)
+    rel_row = db.execute(
+        select(releases.c.delivery_id, releases.c.task_id).where(
+            releases.c.project_id == project_id,
+            releases.c.release_id == plan_val.release_id,
+        )
+    ).one_or_none()
+    if rel_row is not None:
+        if rel_row.delivery_id:
+            delivery_filters.append(d.delivery_id == rel_row.delivery_id)
+        if rel_row.task_id:
+            delivery_filters.append(d.task_id == rel_row.task_id)
+
+    for inc_id in db.scalars(
+        select(d.incident_id).where(
+            d.project_id == project_id,
+            d.incident_id.is_not(None),
+            or_(*delivery_filters),
+        )
+    ).all():
+        _add(inc_id)
+
+    if rel_row is not None and rel_row.task_id:
+        for inc_id in db.scalars(
+            select(incident_repairs.c.incident_id).where(
+                incident_repairs.c.project_id == project_id,
+                incident_repairs.c.task_id == rel_row.task_id,
+            )
+        ).all():
+            _add(inc_id)
+
+    return tuple(found)
+
+
 def _enqueue_next_target_environments_in_uow(
     uow,
     *,
@@ -342,6 +401,7 @@ def record_deployment_step_result(
         )
 
     results = step_results(db, result.operation_id)
+    linked_incidents = _linked_incident_ids_for_deployment(db, project_id, plan.value, approval)
     if not cancellation and all(
         step.step_id in results and results[step.step_id].status == "succeeded" for step in plan.value.steps
     ):
@@ -365,6 +425,20 @@ def record_deployment_step_result(
             command_id=command_id,
             client=client,
         )
+        if linked_incidents:
+            from modules.operations.incidents import evaluate
+            from modules.operations.remediation import on_deployment_succeeded_in_uow
+
+            evaluate(db, binding.binding_id, client=client, now=result.observed_at)
+            on_deployment_succeeded_in_uow(
+                db,
+                project_id=project_id,
+                binding_id=binding.binding_id,
+                incident_ids=linked_incidents,
+                operation_id=result.operation_id,
+                monitoring_observation=observation,
+                now=result.observed_at,
+            )
         if observation is None and client is not None:
             _enqueue_next_target_environments_in_uow(
                 uow,
@@ -374,6 +448,19 @@ def record_deployment_step_result(
                 completed_binding_id=binding.binding_id,
                 fallback_command_id=command_id,
             )
+    elif linked_incidents and (result.status == "failed_known" or cancellation in {"cancel_requested", "stopped"}):
+        from modules.operations.remediation import on_deployment_failed_in_uow
+
+        on_deployment_failed_in_uow(
+            db,
+            client=client,
+            project_id=project_id,
+            incident_ids=linked_incidents,
+            operation_id=result.operation_id,
+            reason_code=result.reason_code or cancellation,
+            command_id=command_id,
+            now=result.observed_at,
+        )
     elif not cancellation and result.status == "failed_known" and client is not None:
         from modules.delivery.autopilot import enqueue_autopilot
         from modules.delivery.deployment_rework import should_enqueue_deployment_triage

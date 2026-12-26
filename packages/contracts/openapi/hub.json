@@ -3,7 +3,7 @@
   "info": {
     "title": "CloudHelm Hub API",
     "description": "Identity, Task control, bounded engineering and shared resource intents and queries.",
-    "version": "0.20.0"
+    "version": "0.21.0"
   },
   "paths": {
     "/api/auth/me": {
@@ -27885,6 +27885,156 @@
         }
       }
     },
+    "/api/projects/{project_id}/incidents/{incident_id}/responses": {
+      "get": {
+        "tags": [
+          "operations"
+        ],
+        "summary": "Operations.Incident Responses",
+        "operationId": "operations_incident_responses_api_projects__project_id__incidents__incident_id__responses_get",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "incident_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Incident Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IncidentResponseList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/api/projects/{project_id}/incidents/{incident_id}/actions": {
       "post": {
         "tags": [
@@ -30006,6 +30156,25 @@
               "maxLength": 160,
               "title": "Incident Id"
             }
+          },
+          {
+            "name": "services",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Services"
+            }
           }
         ],
         "responses": {
@@ -30342,6 +30511,156 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/IncidentRepair"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/incidents/{incident_id}/repairs": {
+      "get": {
+        "tags": [
+          "operations"
+        ],
+        "summary": "Operations.List Repairs",
+        "operationId": "operations_list_repairs_api_projects__project_id__incidents__incident_id__repairs_get",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "incident_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Incident Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IncidentRepairList"
                 }
               }
             }
@@ -31850,6 +32169,24 @@
               "minLength": 1,
               "maxLength": 160,
               "title": "Incident Id"
+            }
+          },
+          {
+            "name": "task_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Task Id"
             }
           }
         ],
@@ -46915,6 +47252,19 @@
               }
             ],
             "title": "Note"
+          },
+          "incident_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Incident Id"
           }
         },
         "additionalProperties": false,
@@ -47071,6 +47421,19 @@
               }
             ],
             "title": "Start Before"
+          },
+          "incident_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Incident Id"
           }
         },
         "additionalProperties": false,
@@ -47890,6 +48253,11 @@
             "default": [
               "investigate"
             ]
+          },
+          "auto_close_resolved_incidents": {
+            "type": "boolean",
+            "title": "Auto Close Resolved Incidents",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -50482,6 +50850,7 @@
             "enum": [
               "inspect_entry",
               "request_restart",
+              "request_rollback",
               "request_repair",
               "inspect"
             ],
@@ -55823,6 +56192,38 @@
             "format": "date-time",
             "title": "First Failed At"
           },
+          "last_observed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Observed At"
+          },
+          "trigger_sample": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TriggerSampleRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "live_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentLiveSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "owner_id": {
             "anyOf": [
               {
@@ -55847,6 +56248,59 @@
               }
             ],
             "title": "Owner Display Name"
+          },
+          "acknowledged_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acknowledged At"
+          },
+          "acknowledged_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acknowledged By"
+          },
+          "acknowledged_by_display_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acknowledged By Display Name"
+          },
+          "has_business_probes": {
+            "type": "boolean",
+            "title": "Has Business Probes",
+            "default": true
+          },
+          "required_probe_keys": {
+            "items": {
+              "type": "string",
+              "maxLength": 160,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Required Probe Keys",
+            "default": []
           },
           "previous_id": {
             "anyOf": [
@@ -55981,7 +56435,8 @@
             "enum": [
               "claim",
               "close",
-              "acknowledge"
+              "acknowledge",
+              "reconcile_notification"
             ],
             "title": "Action"
           },
@@ -55997,6 +56452,34 @@
               }
             ],
             "title": "Notification Id"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "confirmed_delivered",
+                  "mark_failed",
+                  "retry_query"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
           }
         },
         "additionalProperties": false,
@@ -56025,7 +56508,8 @@
             "enum": [
               "claim",
               "close",
-              "acknowledge"
+              "acknowledge",
+              "reconcile_notification"
             ],
             "title": "Action"
           }
@@ -56174,6 +56658,62 @@
             "maxItems": 16,
             "title": "Confirmed Services",
             "default": []
+          },
+          "incident_live_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentLiveSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "current_runtime": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentLiveSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "has_business_probes": {
+            "type": "boolean",
+            "title": "Has Business Probes",
+            "default": true
+          },
+          "recovery_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery Note"
+          },
+          "responses": {
+            "items": {
+              "$ref": "#/components/schemas/IncidentResponseItem"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Responses",
+            "default": []
+          },
+          "remediation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IncidentRemediationStateView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -56233,6 +56773,323 @@
         ],
         "title": "IncidentList"
       },
+      "IncidentLiveSource": {
+        "properties": {
+          "version_status": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "mixed",
+              "unverified",
+              "not_deployed"
+            ],
+            "title": "Version Status"
+          },
+          "observation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observation Id"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          },
+          "environment_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Environment Revision"
+          },
+          "confirmed_plan_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed Plan Id"
+          },
+          "confirmed_operation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed Operation Id"
+          },
+          "confirmed_release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed Release Id"
+          },
+          "confirmed_config_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed Config Revision Id"
+          },
+          "active_operation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Operation Id"
+          },
+          "services": {
+            "items": {
+              "$ref": "#/components/schemas/IncidentServiceOrigin"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Services",
+            "default": []
+          },
+          "unverified_services": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Unverified Services",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version_status"
+        ],
+        "title": "IncidentLiveSource",
+        "description": "环境线上运行来源快照，用于区分建单现场和当前实际运行状态。"
+      },
+      "IncidentRemediationStateView": {
+        "properties": {
+          "incident_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Incident Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "waiting_action",
+              "waiting_observation",
+              "waiting_human",
+              "stopped",
+              "recovered"
+            ],
+            "title": "Status"
+          },
+          "investigate_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Investigate Count",
+            "default": 0
+          },
+          "restart_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Restart Count",
+            "default": 0
+          },
+          "rollback_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Rollback Count",
+            "default": 0
+          },
+          "repair_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Repair Count",
+            "default": 0
+          },
+          "rework_attempts_used": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Rework Attempts Used",
+            "default": 0
+          },
+          "rework_attempts_limit": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Rework Attempts Limit",
+            "default": 0
+          },
+          "repair_budget_amount": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 25
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repair Budget Amount"
+          },
+          "repair_budget_currency": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "USD",
+                  "CNY"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repair Budget Currency"
+          },
+          "repair_budget_spent": {
+            "type": "string",
+            "maxLength": 25,
+            "title": "Repair Budget Spent",
+            "default": "0"
+          },
+          "stop_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Reason"
+          },
+          "pending_todo_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Todo Kind"
+          },
+          "pending_target_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Target Id"
+          },
+          "last_action_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "investigation",
+                  "restart",
+                  "rollback",
+                  "restore",
+                  "repair",
+                  "backmerge"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Action Kind"
+          },
+          "last_response_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Response Id"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "incident_id",
+          "status",
+          "updated_at"
+        ],
+        "title": "IncidentRemediationStateView",
+        "description": "故障自动处置当前的推进计数、预算消耗与等待状态。"
+      },
       "IncidentRepair": {
         "properties": {
           "command_id": {
@@ -56274,6 +57131,54 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "response_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Id"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "automatic"
+            ],
+            "title": "Origin",
+            "default": "manual"
+          },
+          "delivery_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Id"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
           }
         },
         "additionalProperties": false,
@@ -56289,6 +57194,32 @@
           "created_at"
         ],
         "title": "IncidentRepair"
+      },
+      "IncidentRepairList": {
+        "properties": {
+          "incident_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Incident Id"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/IncidentRepair"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Items",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "incident_id"
+        ],
+        "title": "IncidentRepairList",
+        "description": "故障关联的修复任务列表。"
       },
       "IncidentRepairProgress": {
         "properties": {
@@ -56466,6 +57397,15 @@
               }
             ],
             "title": "Backmerge Queue State"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RepairProgressItem"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Items",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -56476,6 +57416,362 @@
           "resolved_at"
         ],
         "title": "IncidentRepairProgress"
+      },
+      "IncidentResponseItem": {
+        "properties": {
+          "response_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Response Id"
+          },
+          "incident_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Incident Id"
+          },
+          "project_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Project Id"
+          },
+          "binding_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Binding Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "investigation",
+              "restart",
+              "rollback",
+              "restore",
+              "repair",
+              "backmerge"
+            ],
+            "title": "Kind"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "automatic"
+            ],
+            "title": "Origin",
+            "default": "manual"
+          },
+          "target_kind": {
+            "type": "string",
+            "enum": [
+              "agent_run",
+              "restart_operation",
+              "deployment_plan",
+              "restore_operation",
+              "task"
+            ],
+            "title": "Target Kind"
+          },
+          "target_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Target Id"
+          },
+          "observation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observation Id"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          },
+          "environment_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Environment Revision"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "target_services": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Target Services",
+            "default": []
+          },
+          "delivery_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Id"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "created_by_display_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By Display Name"
+          },
+          "command_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Command Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "live_status": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Live Status",
+            "default": "unknown"
+          },
+          "live_detail": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live Detail"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "response_id",
+          "incident_id",
+          "project_id",
+          "binding_id",
+          "kind",
+          "target_kind",
+          "target_id",
+          "created_at"
+        ],
+        "title": "IncidentResponseItem",
+        "description": "单条故障处置记录，实时状态由负责模块查询填充。"
+      },
+      "IncidentResponseList": {
+        "properties": {
+          "incident_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Incident Id"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/IncidentResponseItem"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Items",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "incident_id"
+        ],
+        "title": "IncidentResponseList",
+        "description": "故障关联的处置动作列表。"
+      },
+      "IncidentServiceOrigin": {
+        "properties": {
+          "service": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+            "title": "Service"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "drifted",
+              "unverified",
+              "missing"
+            ],
+            "title": "Status"
+          },
+          "origin_release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Release Id"
+          },
+          "origin_config_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Config Revision Id"
+          },
+          "origin_plan_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Plan Id"
+          },
+          "origin_operation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Operation Id"
+          },
+          "running_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Running State"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "service",
+          "status"
+        ],
+        "title": "IncidentServiceOrigin",
+        "description": "单个服务在建单或当前运行时的版本与部署来源。"
       },
       "InputSet": {
         "properties": {
@@ -56778,6 +58074,176 @@
         ],
         "title": "InvestigationRequest"
       },
+      "InvestigationRunItem": {
+        "properties": {
+          "response_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Response Id"
+          },
+          "command_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Command Id"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "automatic"
+            ],
+            "title": "Origin",
+            "default": "manual"
+          },
+          "run_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "observation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observation Id"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/TaskBudget"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReadonlyAgentRunDetail"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "queued",
+                  "running",
+                  "succeeded",
+                  "failed",
+                  "interrupted"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run State"
+          },
+          "reason_code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Code"
+          },
+          "agent_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Summary"
+          },
+          "agent_requested_action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "request_restart",
+                  "request_rollback",
+                  "request_repair"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Requested Action"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "response_id",
+          "command_id",
+          "run_id",
+          "budget",
+          "created_at"
+        ],
+        "title": "InvestigationRunItem",
+        "description": "单次故障调查运行的记录与实时结果摘要。"
+      },
       "InvestigationStarted": {
         "properties": {
           "incident_id": {
@@ -56791,6 +58257,19 @@
             "maxLength": 160,
             "minLength": 1,
             "title": "Run Id"
+          },
+          "response_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Id"
           }
         },
         "additionalProperties": false,
@@ -56897,6 +58376,7 @@
                 "type": "string",
                 "enum": [
                   "request_restart",
+                  "request_rollback",
                   "request_repair"
                 ]
               },
@@ -56905,6 +58385,28 @@
               }
             ],
             "title": "Agent Requested Action"
+          },
+          "latest_response_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Response Id"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/InvestigationRunItem"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Items",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -58628,6 +60130,121 @@
         "title": "MutateWorkspaceFileRequest",
         "description": "Only content identity is durable; trusted ingress stages the actual bytes."
       },
+      "NotificationAttemptView": {
+        "properties": {
+          "attempt_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Attempt Id"
+          },
+          "attempt_no": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Attempt No"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "send",
+              "query",
+              "manual_resolve"
+            ],
+            "title": "Kind"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "in_progress",
+              "delivered",
+              "retryable_failed",
+              "failed",
+              "unknown",
+              "suppressed",
+              "manual_confirmed",
+              "manual_failed"
+            ],
+            "title": "Outcome"
+          },
+          "status_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Code"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "external_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "External Ref"
+          },
+          "actor_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "attempt_id",
+          "attempt_no",
+          "kind",
+          "started_at",
+          "outcome"
+        ],
+        "title": "NotificationAttemptView",
+        "description": "单次通知发送、状态查询或人工核对的尝试记录。"
+      },
       "NotificationChannelListView": {
         "properties": {
           "items": {
@@ -59056,6 +60673,38 @@
             "title": "Channel Id",
             "default": "default"
           },
+          "policy_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Id"
+          },
+          "policy_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Policy Revision",
+            "default": 1
+          },
+          "channel_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel Name"
+          },
           "recipient_id": {
             "type": "string",
             "maxLength": 160,
@@ -59080,7 +60729,8 @@
               "opened",
               "escalated",
               "resolved",
-              "closed"
+              "closed",
+              "remediation_stopped"
             ],
             "title": "Change"
           },
@@ -59094,6 +60744,36 @@
               "suppressed"
             ],
             "title": "Status"
+          },
+          "suppression_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "silenced",
+                  "cooldown",
+                  "incident_recovered",
+                  "incident_acknowledged",
+                  "channel_disabled"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suppression Reason"
+          },
+          "silence_until": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Silence Until"
           },
           "created_at": {
             "type": "string",
@@ -59153,7 +60833,142 @@
             "type": "integer",
             "maximum": 9007199254740991.0,
             "minimum": 0.0,
-            "title": "Attempts"
+            "title": "Attempts",
+            "default": 0
+          },
+          "next_attempt_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Attempt At"
+          },
+          "last_attempt_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Attempt At"
+          },
+          "last_status_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Status Code"
+          },
+          "last_detail": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Detail"
+          },
+          "escalated_from_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Escalated From Id"
+          },
+          "escalation_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "delivery_failed",
+                  "ack_timeout",
+                  "manual_failed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Escalation Reason"
+          },
+          "reconciliation_status": {
+            "type": "string",
+            "enum": [
+              "none",
+              "query_pending",
+              "manual_required",
+              "manual_confirmed",
+              "manual_failed"
+            ],
+            "title": "Reconciliation Status",
+            "default": "none"
+          },
+          "manual_resolved_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Resolved By"
+          },
+          "manual_resolved_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Resolved At"
+          },
+          "manual_resolution_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Resolution Note"
+          },
+          "attempts_log": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationAttemptView"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Attempts Log",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -59166,8 +60981,7 @@
           "created_at",
           "delivered_at",
           "acknowledged_at",
-          "acknowledged_by",
-          "attempts"
+          "acknowledged_by"
         ],
         "title": "NotificationView"
       },
@@ -59334,6 +61148,55 @@
           },
           "result": {
             "$ref": "#/components/schemas/ProbeResult"
+          },
+          "scheduled_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduled At"
+          },
+          "gap_before": {
+            "type": "boolean",
+            "title": "Gap Before",
+            "default": false
+          },
+          "gap_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "missed_window",
+                  "node_unreachable",
+                  "sampler_error",
+                  "worker_restart",
+                  "executor_changed",
+                  "policy_disabled",
+                  "expired"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Reason"
+          },
+          "sampler_error": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sampler Error"
           }
         },
         "additionalProperties": false,
@@ -61244,6 +63107,68 @@
               "missing"
             ],
             "title": "Coverage"
+          },
+          "next_scheduled_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Scheduled At"
+          },
+          "gap_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "missed_window",
+                  "node_unreachable",
+                  "sampler_error",
+                  "worker_restart",
+                  "executor_changed",
+                  "policy_disabled",
+                  "expired"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Reason"
+          },
+          "last_gap_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Gap At"
+          },
+          "consecutive_gaps": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Consecutive Gaps",
+            "default": 0
+          },
+          "last_sampler_error": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sampler Error"
           }
         },
         "additionalProperties": false,
@@ -61898,7 +63823,8 @@
               "monitoring": "disabled",
               "incident_actions": [
                 "investigate"
-              ]
+              ],
+              "auto_close_resolved_incidents": false
             }
           },
           "web_access_enabled": {
@@ -63507,6 +65433,16 @@
               }
             ],
             "title": "Acceptance Criteria"
+          },
+          "target_services": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Target Services",
+            "default": []
           },
           "budget": {
             "anyOf": [
@@ -65802,6 +67738,198 @@
         ],
         "title": "RenameProjectRequest"
       },
+      "RepairProgressItem": {
+        "properties": {
+          "response_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Response Id"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "automatic"
+            ],
+            "title": "Origin",
+            "default": "manual"
+          },
+          "repair_task_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Repair Task Id"
+          },
+          "repair_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "draft",
+                  "active",
+                  "paused",
+                  "waiting_input",
+                  "completed",
+                  "failed",
+                  "cancelled"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repair State"
+          },
+          "maintenance_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Maintenance Branch"
+          },
+          "delivery_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery Id"
+          },
+          "integrated_commit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Integrated Commit"
+          },
+          "deployed_release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deployed Release Id"
+          },
+          "deployment_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deployment Id"
+          },
+          "deployed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deployed At"
+          },
+          "backmerge_task_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backmerge Task Id"
+          },
+          "backmerge_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "draft",
+                  "active",
+                  "paused",
+                  "waiting_input",
+                  "completed",
+                  "failed",
+                  "cancelled"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backmerge State"
+          },
+          "backmerge_queue_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "queued",
+                  "preparing",
+                  "awaiting_evidence",
+                  "applying",
+                  "merged",
+                  "conflict",
+                  "withdrawn"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backmerge Queue State"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "response_id",
+          "repair_task_id"
+        ],
+        "title": "RepairProgressItem",
+        "description": "单条修复任务及其部署与回合并进展。"
+      },
       "RepairSource": {
         "properties": {
           "binding_id": {
@@ -65864,18 +67992,15 @@
             "type": "object",
             "title": "Services"
           },
-          "original_task_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 160,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Original Task Id"
+          "target_services": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Target Services",
+            "default": []
           },
           "source_revision_id": {
             "anyOf": [
@@ -66199,6 +68324,16 @@
             "minLength": 1,
             "pattern": "\\S",
             "title": "Acceptance Criteria"
+          },
+          "target_services": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Target Services",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -74911,6 +77046,109 @@
         ],
         "title": "TransferPathRequest"
       },
+      "TriggerSampleRef": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "probe",
+              "container",
+              "drift"
+            ],
+            "title": "Kind"
+          },
+          "policy_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Id"
+          },
+          "probe_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Probe Key"
+          },
+          "sequence": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sequence"
+          },
+          "scheduled_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduled At"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Observed At"
+          },
+          "observation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observation Id"
+          },
+          "drift_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drift Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "observed_at"
+        ],
+        "title": "TriggerSampleRef",
+        "description": "触发建单的具体探测、容器或漂移样本引用。"
+      },
       "UpdateGitPushConfigRequest": {
         "properties": {
           "expected_project_revision": {
@@ -78166,5 +80404,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "hub-api-r34"
+  "x-cloudhelm-schema-revision": "hub-api-r35"
 }

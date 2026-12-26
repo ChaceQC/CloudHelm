@@ -1,12 +1,12 @@
-"""在同一事务内保存故障、同步事件、诊断报告以及按通知渠道拆分的独立通知队列。"""
+"""在同一事务内保存故障、同步事件、初诊报告、通知入队和自动调查任务。"""
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime
+import inspect
 from types import SimpleNamespace
-from uuid import uuid4
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from database.commands import commands, get_by_id
@@ -19,7 +19,6 @@ from modules.operations.investigation_report import record_diagnosis
 from modules.operations.tables import (
     incidents,
     notification_channels,
-    notification_outbox,
     notification_policies,
 )
 from modules.releases.tables import releases
@@ -123,103 +122,93 @@ def _can_enqueue_autopilot(connection, project_id: str, command_id: str | None) 
     )
 
 
-def persist_incident(connection, incident: Incident, change: str, *, command_id=None, client=None):
-    now = incident.updated_at
-    values = dict(status=incident.status, updated_at=now, value_json=incident.model_dump(mode="json"))
+def _record_initial_diagnosis(connection, incident: Incident, ts: datetime) -> None:
+    params = inspect.signature(record_diagnosis).parameters
+    if len(params) >= 3:
+        record_diagnosis(connection, incident, ts)
+    else:
+        record_diagnosis(connection, incident)
+
+
+def persist_incident(
+    connection,
+    incident: Incident,
+    change: str,
+    *,
+    command_id: str | None = None,
+    client=None,
+    now: datetime | None = None,
+) -> None:
+    """在同一事务中保存故障状态变化、同步事件、初诊、通知入队及新单自动调查。"""
+    ts = now or incident.updated_at
+    last_observed = incident.last_observed_at or incident.first_failed_at or incident.opened_at
+    stored = (
+        incident.model_copy(update={"updated_at": ts, "last_observed_at": last_observed})
+        if incident.updated_at != ts or incident.last_observed_at != last_observed
+        else incident
+    )
     if change == "opened":
         connection.execute(
             insert(incidents).values(
-                incident_id=incident.incident_id,
-                binding_id=incident.binding_id,
-                project_id=incident.project_id,
-                group_key=incident.group_key,
-                opened_at=incident.opened_at,
-                **values,
+                incident_id=stored.incident_id,
+                binding_id=stored.binding_id,
+                project_id=stored.project_id,
+                group_key=stored.group_key,
+                opened_at=stored.opened_at,
+                status=stored.status,
+                updated_at=ts,
+                last_observed_at=last_observed,
+                previous_id=stored.previous_id,
+                acknowledged_at=stored.acknowledged_at,
+                acknowledged_by=stored.acknowledged_by,
+                value_json=stored.model_dump(mode="json"),
             )
         )
     else:
-        connection.execute(update(incidents).where(incidents.c.incident_id == incident.incident_id).values(**values))
+        update_values: dict[str, object] = dict(
+            status=stored.status,
+            updated_at=ts,
+            last_observed_at=last_observed,
+            value_json=stored.model_dump(mode="json"),
+        )
+        if change == "acknowledged":
+            update_values["acknowledged_at"] = stored.acknowledged_at
+            update_values["acknowledged_by"] = stored.acknowledged_by
+        connection.execute(
+            update(incidents)
+            .where(incidents.c.incident_id == stored.incident_id)
+            .values(**update_values)
+        )
 
-    event_command_id = _resolve_event_command_id(connection, incident, command_id)
+    event_command_id = _resolve_event_command_id(connection, stored, command_id)
     if event_command_id:
         append_event(
             connection,
             command_id=event_command_id,
-            project_id=incident.project_id,
+            project_id=stored.project_id,
             aggregate_kind="incident",
-            aggregate_id=incident.incident_id,
-            aggregate_version=incident.revision,
+            aggregate_id=stored.incident_id,
+            aggregate_version=stored.revision,
             event_type="incident." + change,
             schema_version="incident-event-r1",
-            payload=incident,
+            payload=stored,
         )
 
-    if change in {"opened", "reopened"}:
-        record_diagnosis(connection, incident)
+    if change == "opened":
+        _record_initial_diagnosis(connection, stored, ts)
+        if client is not None and _can_enqueue_autopilot(connection, stored.project_id, event_command_id):
+            from modules.operations.autopilot import enqueue_autopilot
 
-    if change == "opened" and client is not None and _can_enqueue_autopilot(
-        connection, incident.project_id, event_command_id
-    ):
-        from modules.operations.autopilot import enqueue_autopilot
-
-        enqueue_autopilot(
-            SimpleNamespace(connection=connection),
-            client,
-            "incident.auto_investigate",
-            incident.incident_id,
-            event_command_id,
-            f"auto-investigate-{incident.incident_id}",
-        )
-
-    if change not in {"opened", "resolved", "closed"}:
-        return
-    policy = current_policy(connection, incident.binding_id)
-    if not policy:
-        return
-    settings = policy.settings
-    target_channels = resolve_target_channel_ids(
-        connection,
-        incident.project_id,
-        incident.binding_id,
-        settings.channel_ids,
-    )
-    if not target_channels:
-        return
-
-    silent = bool(settings.silence_until and now < settings.silence_until)
-    if change == "opened" and settings.cooldown_seconds:
-        queue = notification_outbox.c
-        last = connection.scalar(
-            select(func.max(queue.created_at))
-            .select_from(notification_outbox.join(incidents))
-            .where(
-                incidents.c.binding_id == incident.binding_id,
-                incidents.c.group_key == incident.group_key,
-                queue.change == "opened",
-                queue.status != "suppressed",
+            enqueue_autopilot(
+                SimpleNamespace(connection=connection),
+                client,
+                "incident.auto_investigate",
+                stored.incident_id,
+                event_command_id,
+                f"auto-investigate-{stored.incident_id}",
             )
-        )
-        silent = silent or bool(last and now < last + timedelta(seconds=settings.cooldown_seconds))
 
-    for channel_id in target_channels:
-        connection.execute(
-            insert(notification_outbox)
-            .values(
-                notification_id="notify-" + uuid4().hex,
-                incident_id=incident.incident_id,
-                policy_id=policy.policy_id,
-                channel_id=channel_id,
-                change=change,
-                recipient_id=settings.recipient_id,
-                status="suppressed" if silent else "pending",
-                created_at=now,
-                next_attempt_at=None if silent else now,
-            )
-            .on_conflict_do_nothing(
-                index_elements=[
-                    notification_outbox.c.incident_id,
-                    notification_outbox.c.change,
-                    notification_outbox.c.channel_id,
-                ]
-            )
-        )
+    if change in {"opened", "resolved", "closed"}:
+        from modules.operations.notifications import enqueue_incident_notifications
+
+        enqueue_incident_notifications(connection, stored, change, ts)

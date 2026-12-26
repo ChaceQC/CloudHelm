@@ -32,6 +32,8 @@ from modules.identity.tables import device_sessions, role_bindings
 from modules.maintenance.conflicts import environment_operation_conflict
 from modules.maintenance.tables import environment_restarts
 from modules.operations.application import ensure_claimed_and_acknowledged_in_uow, read_incident
+from modules.operations.response_tables import incident_responses
+from modules.operations.responses import record_incident_response
 from modules.operations.tables import notification_outbox
 from modules.sync.events import append_event
 from packages.contracts.common.primitives import delivery_digest
@@ -547,8 +549,180 @@ def create_restart(
                 creation_command=envelope,
                 event_command_id=envelope.command_id,
             )
+        if body.incident_id is not None:
+            record_incident_response(
+                db,
+                incident_id=body.incident_id,
+                project_id=project_id,
+                binding_id=binding_id,
+                kind="restart",
+                origin="manual",
+                target_kind="restart_operation",
+                target_id=value.operation_id,
+                observation_id=value.plan.observation_id,
+                observed_at=runtime.observed_at,
+                environment_revision=value.plan.environment_revision,
+                release_id=value.plan.release_id,
+                created_by=auth.caller.subject_id,
+                command_id=envelope.command_id,
+                metadata={
+                    "target_services": list(value.plan.services),
+                    **({"reason": body.reason} if body.reason else {}),
+                },
+                created_at=now,
+            )
         save_result(db, envelope, value, status_code=201, authorization=auth)
         return value
+
+
+def create_preauthorized_restart_in_uow(
+    uow: UnitOfWork,
+    project_id: str,
+    binding_id: str,
+    *,
+    incident_id: str,
+    services: tuple[str, ...],
+    idempotency_key: str,
+    reason: str = "故障自动处置预授权重启",
+) -> tuple[RestartOperation, str]:
+    """供 Worker 自动处置（AUTO-05）发起预授权服务重启：排除数据库/初始化服务，绝不代填人工确认。"""
+    db = uow.connection
+    row, _ = lock_binding(db, project_id, binding_id)
+    now_check = db.scalar(select(func.clock_timestamp()))
+    incident = read_incident(db, project_id, incident_id)
+    if incident.binding_id != binding_id:
+        raise TaskBoundaryError("restart_incident_mismatch", status_code=409)
+    if incident.status not in {"investigating", "observing"}:
+        raise TaskBoundaryError("incident_not_active", status_code=409)
+
+    grant = current_authorization(db, project_id, binding_id)
+    if (
+        grant.scope is None
+        or grant.command_id is None
+        or grant.updated_by is None
+        or now_check >= grant.scope.expires_at
+        or "restart" not in grant.scope.actions
+    ):
+        raise TaskBoundaryError("restart_preauthorization_unavailable", status_code=409)
+
+    grantor = actor_for_command(uow, grant.command_id)
+    resource = AuthoritativeResource(project_id, "project", project_id)
+    authorize_current(uow, grantor, resource, "project.manage")
+    authorize_current(uow, grantor, resource, "deployment.approve")
+    maint_auth = authorize_current(uow, grantor, resource, "maintenance.approve").envelope
+
+    intent = CommandIntent(
+        request_schema_revision="restart-auto-preauth-r1",
+        caller=grantor.principal,
+        scope=maint_auth.scope,
+        target=maint_auth.target,
+        action=maint_auth.action,
+        expected_resource_revision=0,
+    )
+    payload = DeliveryCommandBody(
+        target_id=binding_id,
+        request={"incident_id": incident_id, "services": list(services), "reason": reason},
+    )
+    envelope = CommandEnvelope(
+        **intent.model_dump(),
+        command_id=uuid4().hex,
+        idempotency_key=idempotency_key,
+        request_digest=request_digest(intent, payload),
+    )
+    if previous := lock_and_get(db, envelope):
+        replayed = RestartOperation.model_validate(previous.result)
+        existing_resp = db.scalar(
+            select(incident_responses.c.response_id).where(
+                incident_responses.c.incident_id == incident_id,
+                incident_responses.c.kind == "restart",
+                incident_responses.c.target_kind == "restart_operation",
+                incident_responses.c.target_id == replayed.operation_id,
+            )
+        )
+        if existing_resp is None:
+            existing_resp = record_incident_response(
+                db,
+                incident_id=incident_id,
+                project_id=project_id,
+                binding_id=binding_id,
+                kind="restart",
+                origin="automatic",
+                target_kind="restart_operation",
+                target_id=replayed.operation_id,
+                observation_id=replayed.plan.observation_id,
+                environment_revision=replayed.plan.environment_revision,
+                release_id=replayed.plan.release_id,
+                created_by=grant.updated_by,
+                command_id=replayed.command_id,
+                metadata={"target_services": list(replayed.plan.services), "reason": reason},
+                created_at=replayed.created_at,
+            )
+        return replayed, str(existing_resp)
+
+    plan, now, runtime, confirmed_plan = build_restart_plan(
+        db,
+        project_id,
+        binding_id,
+        maint_auth,
+        expected_environment_revision=int(row["environment_revision"]),
+        services=tuple(services),
+    )
+    db_services = collect_database_services(db, project_id, runtime, confirmed_plan)
+    if any(role in db_services for role in plan.services):
+        raise TaskBoundaryError("database_or_init_service_restart_forbidden", status_code=409)
+    preauth = _resolve_restart_preauthorization(
+        uow, project_id, binding_id, plan, runtime, confirmed_plan, now,
+    )
+    if preauth is None:
+        raise TaskBoundaryError("restart_preauthorization_unavailable", status_code=409)
+
+    grant_rec, grant_auth = preauth
+    if grant_rec.scope.expires_at < plan.expires_at:
+        plan = plan.model_copy(update={"expires_at": grant_rec.scope.expires_at})
+    operation_id = "restart-" + uuid4().hex
+    record = RestartOperation(
+        operation_id=operation_id,
+        incident_id=incident_id,
+        command_id=envelope.command_id,
+        requested_by=grant_rec.updated_by,
+        created_at=now,
+        approval_command_id=grant_rec.command_id,
+        approved_by=grant_rec.updated_by,
+        approved_at=now,
+        preauthorization_revision=grant_rec.revision,
+        status="approved",
+        plan=plan,
+        plan_digest=delivery_digest(plan),
+        reason=reason,
+    )
+    value = save_restart(
+        db,
+        record,
+        now=now,
+        approval_revision=grant_auth.permission_revision,
+        creation_command=envelope,
+        event_command_id=envelope.command_id,
+    )
+    response_id = record_incident_response(
+        db,
+        incident_id=incident_id,
+        project_id=project_id,
+        binding_id=binding_id,
+        kind="restart",
+        origin="automatic",
+        target_kind="restart_operation",
+        target_id=value.operation_id,
+        observation_id=value.plan.observation_id,
+        observed_at=runtime.observed_at,
+        environment_revision=value.plan.environment_revision,
+        release_id=value.plan.release_id,
+        created_by=grant_rec.updated_by,
+        command_id=envelope.command_id,
+        metadata={"target_services": list(value.plan.services), "reason": reason},
+        created_at=now,
+    )
+    save_result(db, envelope, value, status_code=201, authorization=maint_auth)
+    return value, response_id
 
 
 def approve_restart(
@@ -657,7 +831,7 @@ def quick_approve_restart(
                     db, incident, user_id=auth.caller.subject_id, command_id=envelope.command_id, now=now_lock,
                 )
 
-        plan, now = current_plan(
+        plan, now, runtime, _ = build_restart_plan(
             db,
             project_id,
             binding_id,
@@ -697,6 +871,28 @@ def quick_approve_restart(
             creation_command=envelope,
             event_command_id=envelope.command_id,
         )
+        if body.incident_id is not None:
+            record_incident_response(
+                db,
+                incident_id=body.incident_id,
+                project_id=project_id,
+                binding_id=binding_id,
+                kind="restart",
+                origin="manual",
+                target_kind="restart_operation",
+                target_id=value.operation_id,
+                observation_id=value.plan.observation_id,
+                observed_at=runtime.observed_at,
+                environment_revision=value.plan.environment_revision,
+                release_id=value.plan.release_id,
+                created_by=auth.caller.subject_id,
+                command_id=envelope.command_id,
+                metadata={
+                    "target_services": list(value.plan.services),
+                    **({"reason": body.reason} if body.reason else {}),
+                },
+                created_at=now,
+            )
         save_result(db, envelope, value, status_code=201, authorization=auth)
         return value
 

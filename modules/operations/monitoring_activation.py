@@ -317,6 +317,17 @@ def _upsert_auto_probe_policy(
             command_id=command_id,
         )
     )
+    from modules.operations.sampling import sync_probe_schedule
+
+    sync_probe_schedule(
+        connection,
+        policy_id=policy_id,
+        binding_id=binding_id,
+        probe_key=settings.probe_key,
+        source=settings.source,
+        settings=dumped,
+        now=now,
+    )
     payload = ProbePolicyRevision(
         command_id=command_id,
         policy_id=policy_id,

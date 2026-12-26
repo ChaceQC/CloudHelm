@@ -26,7 +26,11 @@ def detail_deployment(db, operation) -> ProjectOperationDetailView:
         (step.reason_code for step in view.step_progress if step.status in {"failed_known", "unknown"} and step.reason_code),
         None,
     )
-    rollback = bool((plan.step_inputs.get("service_update") or {}).get("rollback_skip_migrations", False))
+    rollback = bool(
+        plan.rollback_source_deployment_id is not None
+        or plan.rollback_skip_migrations
+        or (plan.step_inputs.get("service_update") or {}).get("rollback_skip_migrations", False)
+    )
     action = "recovery" if plan.recovery_of else ("rollback" if rollback else "deploy")
     label = {"recovery": "恢复部署", "rollback": "回滚部署", "deploy": "部署发布"}[action]
     updated = latest_utc(

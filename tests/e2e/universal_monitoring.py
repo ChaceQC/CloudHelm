@@ -2345,13 +2345,20 @@ def _run_monitoring_e2e(
         )
         assert r_p3.status_code == 201, r_p3.text
 
-        # 验证 RemoteBindings.probes > 1 条同时下发（api-http + cache-tcp）
-        bindings_resp = channel_main.bindings(reg_main.executor_instance, reg_main.generation)
-        dispatched_keys = sorted(job.probe_key for job in bindings_resp.probes)
-        assert len(bindings_resp.probes) == 2 and dispatched_keys == ["api-http", "cache-tcp"], dispatched_keys
+        # 验证 RemoteBindings.probes > 1 条同时下发（api-http + cache-tcp）并由真实 Remote Agent 批量执行上报
+        captured_bindings = []
+        orig_bindings = channel_main.bindings
 
-        # 真实 Remote Agent 批量执行并经 RemoteObservationRequest.probes 上报，Worker 执行外部探针
-        agent_main.run_once()
+        def _capture_bindings(*args, **kwargs):
+            resp = orig_bindings(*args, **kwargs)
+            captured_bindings.append(resp)
+            return resp
+
+        with patch.object(channel_main, "bindings", side_effect=_capture_bindings):
+            agent_main.run_once()
+        assert captured_bindings, "agent_main.run_once did not fetch bindings"
+        dispatched_keys = sorted(job.probe_key for job in captured_bindings[0].probes)
+        assert len(captured_bindings[0].probes) == 2 and dispatched_keys == ["api-http", "cache-tcp"], dispatched_keys
         run_external_probe(hub.worker.normal)
         assert ext_probe_srv.hits >= 1, "external_http probe did not hit local server"
 
@@ -2608,18 +2615,17 @@ def _run_monitoring_e2e(
         if wait_remaining > 0:
             time.sleep(wait_remaining)
         poll_deadline = time.monotonic() + 10.0
+        api_inc = None
         while time.monotonic() < poll_deadline:
-            pending_b = channel_main.bindings(reg_main.executor_instance, reg_main.generation)
-            if any(job.probe_key == "api-http" and job.policy_id == api_http_policy_id for job in pending_b.probes):
+            agent_main.run_once()
+            inc_list_multi = http.get(f"/api/projects/{PROJECT}/incidents", headers=hdr).json()["items"]
+            api_inc = next(
+                (item for item in inc_list_multi if item["policy_id"] == api_http_policy_id),
+                None,
+            )
+            if api_inc is not None:
                 break
             time.sleep(0.25)
-        agent_main.run_once()
-
-        inc_list_multi = http.get(f"/api/projects/{PROJECT}/incidents", headers=hdr).json()["items"]
-        api_inc = next(
-            (item for item in inc_list_multi if item["policy_id"] == api_http_policy_id),
-            None,
-        )
         assert api_inc is not None, inc_list_multi
         assert api_inc["source"] == "internal_http" and api_inc["reason"] == "http_status"
         assert "api" in api_inc["affected_services"]
@@ -2921,7 +2927,6 @@ def _run_monitoring_e2e(
             headers={**hdr, "Idempotency-Key": "mon-rollback-confirmed"},
             json={
                 "target_release_id": manifest_v1.release_id,
-                "backup_id": backup_id,
                 "acknowledge_migration_risk": True,
             },
         )

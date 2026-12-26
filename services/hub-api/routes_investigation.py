@@ -1,4 +1,4 @@
-"""从故障页读取预设诊断或启动单独计费的运维 Agent。"""
+"""从故障页读取初诊与多轮调查记录，或发起新一轮单独计费的只读运维调查。"""
 
 from fastapi import APIRouter, Depends, Request
 
@@ -21,8 +21,18 @@ def investigation(request: Request, project_id: Identifier, incident_id: Identif
     return investigation_view(get_runtime(request).pools.control, actor, project_id, incident_id)
 
 
-@router.post("/investigation", response_model=InvestigationStarted, name="operations.start_investigation",
-             status_code=202)
-def start(request: Request, project_id: Identifier, incident_id: Identifier, actor: NormalActor,
-          idempotency_key: IdempotencyKey, body: InvestigationRequest = Depends(strict_body(InvestigationRequest))):
+@router.post(
+    "/investigation",
+    response_model=InvestigationStarted,
+    name="operations.start_investigation",
+    status_code=202,
+)
+def start(
+    request: Request,
+    project_id: Identifier,
+    incident_id: Identifier,
+    actor: NormalActor,
+    idempotency_key: IdempotencyKey,
+    body: InvestigationRequest = Depends(strict_body(InvestigationRequest)),
+):
     return start_investigation(get_runtime(request).agents, actor, project_id, incident_id, body, idempotency_key)

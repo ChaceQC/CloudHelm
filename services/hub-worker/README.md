@@ -1,6 +1,6 @@
 # Hub 单 worker 入口
 
-本入口用于在本地 WSL/Linux 环境下启动单进程 Hub worker，供开发和验证使用。它加载 Task 初始与控制流程、源码/工作区/构建/开发环境/部署等工程工作流，以及 `agent_runtime.advance.v1` 单轮模型执行（Agent 的内部启动方式、模型配置和限制见 [Agent 运行时说明](../../docs/development/agent-runtime.md)）。实际外部执行前会检查对应执行器是否已注册、业务前置条件是否满足以及存储是否就绪，缺少注册时不会开放对应执行能力。本进程不提供原始 DBOS 管理 API、数据库升级或备份恢复入口。
+本入口用于在本地 WSL/Linux 环境下启动单进程 Hub worker（当前工作流应用版本 `cloudhelm-hub/0.21.0`，DBOS Python `3.2.0`），供开发和验证使用。它加载 Task 初始与控制流程、源码/工作区/构建/开发环境/部署等工程工作流、运维机外探针与通知工作流，以及 `agent_runtime.advance.v1` 单轮模型执行（Agent 的内部启动方式、模型配置和限制见 [Agent 运行时说明](../../docs/development/agent-runtime.md)）。实际外部执行前会检查对应执行器是否已注册、业务前置条件是否满足以及存储是否就绪，缺少注册时不会开放对应执行能力。本进程不提供原始 DBOS 管理 API、数据库升级或备份恢复入口。
 
 在已完成数据库初始化的仓库根目录中启动：
 
@@ -10,13 +10,23 @@ uv run --locked --offline --no-sync python -B -m services.hub-worker
 
 数据库连接通过 `CLOUDHELM_WORKER_DATABASE_URL_FILE`（指向权限隔离的 UTF-8 凭据文件）或 `CLOUDHELM_WORKER_DATABASE_URL` 环境变量提供，二者只能配置一个。不要把凭据或连接串写入命令行参数、日志或诊断附件。如果运行环境继承了 `DBOS_*` 变量，进程会在读取其值前直接拒绝启动。
 
-启动时先校验数据库版本与 Worker 角色，获取当前安装的进程锁，然后通过 DBOS 客户端核对当前应用版本、定时任务和 `ENQUEUED`、`DELAYED`、`PENDING` 工作流。业务工作流必须与 `WorkflowBinding`、应用名、版本和队列相符。核对失败时在 `DBOS.launch()` 前退出，保留原工作流和检查点。
+启动时先校验数据库版本（`0001_hub_baseline`，121 张业务表）与 Worker 角色，获取当前安装的进程锁，然后通过 DBOS 客户端核对当前应用版本（`0.21.0`）、5 项定时任务和 `ENQUEUED`、`DELAYED`、`PENDING` 工作流。除定时任务工作流和两类无绑定临时工作流（`agent_runtime.model_probe.v1`、`operations.external_probe_batch.v1`）外，其余业务工作流均须与 `WorkflowBinding`、应用名、版本和队列相符。核对失败时在 `DBOS.launch()` 前退出，保留原工作流和检查点。
 
-核对通过后，Worker 注册领域工作流、配置监听队列、调用 `DBOS.launch()` 并设置并发限制。启动使用 `run_migrations=False` 和 `DBOSPortableJSONSerializer`。Task 工作流传 `command_id`，工程工作流传 `operation_id`，Agent 工作流传 `run_id`。工作区文件、源码字节、密钥与制品归档均不进入 DBOS 参数。
+核对通过后，Worker 注册领域工作流、监听 **10 个 DBOS 队列**（`autopilot`、`control`、`engineering`、`external_probes`、`maintenance`、`model_probe`、`models`、`notifications`、`orchestration`、`validation`）、调用 `DBOS.launch()` 并设置并发限制。启动使用 `run_migrations=False` 和 `DBOSPortableJSONSerializer`。Task 工作流传 `command_id`，工程工作流传 `operation_id`，Agent 工作流传 `run_id`。工作区文件、源码字节、密钥与制品归档均不进入 DBOS 参数。
 
-普通业务池有 2 个连接，控制池 1 个，DBOS 池 4 个，另有 1 个池外 LISTEN 连接。各池不启用 overflow。`engineering` 和 `validation` 各默认并行处理 2 项工作，`CLOUDHELM_WORKER_ENGINEERING_CONCURRENCY` 可设为 1～16。`models` 默认逐项执行，仅隔离实验库使用 `--experimental-parallel-models` 时调到 2。
+普通业务池有 2 个连接，控制池 1 个，DBOS 池 4 个，另有 1 个池外 LISTEN 连接，各池不启用 overflow。并发上限设置如下：
 
-`maintenance` 每分钟检查预览撤销、验收清理、回复超时、外部探针和通知。一次最多标记 32 个到期的回复等待。Git 推送结果不明时，`engineering` 队列每分钟轮流核对一个原操作。远端查询最多等 30 秒，不重新推送。
+- `engineering` 和 `validation` 默认并发 2，`CLOUDHELM_WORKER_ENGINEERING_CONCURRENCY` 可设为 1～16。
+- `external_probes` 默认并发 4，`CLOUDHELM_WORKER_PROBE_CONCURRENCY` 可设为 1～16。
+- `model_probe` 并发 4，`notifications` 并发 2。
+- `models` 默认逐项执行，仅隔离实验库使用 `--experimental-parallel-models` 时调到 2；其余队列（`autopilot`、`control`、`maintenance`、`orchestration`）并发 1。
+
+定时调度按职责拆分到各自队列，避免慢探针阻塞通知与维护任务：
+
+- `external_probes` 队列每 5 秒（`*/5 * * * * *`）触发 `cloudhelm-external-probe-v1`（`operations.external_probe.v1`），按环境领取到期机外探针并入队无绑定临时工作流 `operations.external_probe_batch.v1` 并发执行。
+- `notifications` 队列每 15 秒（`*/15 * * * * *`）触发 `cloudhelm-notifications-v1`（`operations.notifications.v1`），在数据库事务外处理告警投递、渠道状态回查与超时升级。
+- `maintenance` 队列每分钟（`* * * * *`）触发 `cloudhelm-preview-maintenance-v1`（预览撤销与验收清理）与 `cloudhelm-reply-timeouts-v1`（回复超时，一次最多标记 32 个到期等待）。
+- `engineering` 队列每分钟（`* * * * *`）触发 `cloudhelm-push-reconciliation-v1`（`repositories.reconcile_push.v1`），在 Git 推送结果不明时轮流核对一个原操作，远端查询最多等 30 秒，不重新推送。
 
 工程执行器通过 `CLOUDHELM_ENGINEERING_REGISTRY_FILE` 注册，配置格式、示例便签项目与种子仓库要求、同一挂载命名空间及开发存储约定见 [工程开发说明](../../docs/development/engineering.md)。每次发起新的外部副作用前，worker 都会重新校验当前权限、Task 控制状态与输入以及原操作 ID；崩溃恢复时先按原操作 ID 查询实际结果，结果未知则保持阻塞。
 

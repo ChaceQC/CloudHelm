@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent } from "react";
 import { formatDuration } from "../lib/format";
-import { PROBE_SOURCE_LABELS } from "../lib/status";
+import { PROBE_GAP_REASON_LABELS, PROBE_SOURCE_LABELS } from "../lib/status";
 import { useCommandAction } from "../lib/useCommandAction";
 import { useScopedQuery } from "../lib/useScopedQuery";
 import "../styles/deploy.css";
@@ -21,7 +21,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { DriftSummary } from "./DriftSummary";
 import { IconChevronDown, IconPlus, IconTrash } from "./Icons";
 import { NotificationPolicy } from "./NotificationPolicy";
-import { ActionButton, ErrorNotice, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
+import { ActionButton, Callout, ErrorNotice, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 
 function extractBindingId(route: string): string {
   const match = /\/environments\/([^/]+)/.exec(route);
@@ -690,6 +690,29 @@ function ProbeCard({
 }) {
   const { probe_key, source, policy, trial, latest, coverage, available } = entry;
   const settings = policy?.settings ?? trial?.settings;
+  const gapReason = entry.gap_reason ?? latest?.gap_reason ?? null;
+  const samplerError = entry.last_sampler_error ?? latest?.sampler_error ?? null;
+  const consecutiveGaps = entry.consecutive_gaps ?? 0;
+  const hasGapOrSamplerIssue = Boolean(
+    gapReason || entry.last_gap_at || consecutiveGaps > 0 || samplerError || latest?.gap_before,
+  );
+  const gapBadge = gapReason === "node_unreachable"
+    ? { value: "warn", label: "节点失联" }
+    : gapReason === "sampler_error" || Boolean(samplerError)
+      ? { value: "failed", label: "采样器异常" }
+      : gapReason
+        ? { value: "stale", label: PROBE_GAP_REASON_LABELS[gapReason] ?? "存在漏采" }
+        : consecutiveGaps > 0 || latest?.gap_before
+          ? { value: "stale", label: "存在漏采" }
+          : null;
+  const gapTitle = gapReason === "node_unreachable"
+    ? "目标节点失联导致漏采"
+    : gapReason === "sampler_error" || Boolean(samplerError)
+      ? "采样器执行异常"
+      : gapReason
+        ? `采样缺口 · ${PROBE_GAP_REASON_LABELS[gapReason] ?? gapReason}`
+        : "检测到采样缺口";
+  const gapTone = gapReason === "sampler_error" || Boolean(samplerError) ? "danger" : "warn";
   const [confirmDelete, setConfirmDelete] = useState(false);
   const cardAction = useCommandAction(hub);
   const deleteAction = useCommandAction(hub);
@@ -752,10 +775,11 @@ function ProbeCard({
           ) : coverage === "stale" ? (
             <StatusBadge value="stale" label="结果已过期" />
           ) : latest ? (
-            <StatusBadge value={latest.result.passed ? "passed" : "failed"} />
+            <StatusBadge value={latest.result.passed ? "passed" : "failed"} label={latest.result.passed ? "探测通过" : "探测失败"} />
           ) : (
             <StatusBadge value="missing" label={policy ? "等待首次探测" : "未保存策略"} />
           )}
+          {gapBadge && <StatusBadge value={gapBadge.value} label={gapBadge.label} />}
         </div>
 
         {canManage && (
@@ -807,13 +831,40 @@ function ProbeCard({
         </div>
       )}
 
-      {latest && (
+      {(latest || entry.next_scheduled_at || entry.last_success_at) && (
         <KeyValueGrid items={[
-          { label: `最近探测 #${latest.sequence}`, value: resultText(latest.result) },
-          { label: "探测时间", value: <TimeText value={latest.observed_at} /> },
-          { label: "Hub 收到时间", value: <TimeText value={latest.received_at} /> },
+          ...(latest ? [{ label: `最近探测 #${latest.sequence}`, value: resultText(latest.result) }] : []),
+          { label: "最后观测时间", value: <TimeText value={latest?.observed_at} fallback="暂无样本" /> },
+          {
+            label: "下次计划采样时间",
+            value: <TimeText value={entry.next_scheduled_at} fallback={policy?.settings.enabled ? "等待调度" : "未调度"} />,
+          },
+          ...(latest?.scheduled_at ? [{ label: "最近计划采样时间", value: <TimeText value={latest.scheduled_at} /> }] : []),
+          ...(latest ? [{ label: "Hub 收到时间", value: <TimeText value={latest.received_at} /> }] : []),
           { label: "最后成功时间", value: <TimeText value={entry.last_success_at} fallback="暂无数据" /> },
         ]} />
+      )}
+
+      {hasGapOrSamplerIssue && (
+        <Callout tone={gapTone} title={gapTitle}>
+          {gapReason === "node_unreachable" && (
+            <div>目标节点未在计划窗口内响应，请检查节点连接状态；这与业务接口探测失败不同。</div>
+          )}
+          {(gapReason === "sampler_error" || Boolean(samplerError)) && (
+            <div>采样器未能完成本次探测，请核对探针地址、网络或执行器日志；这不代表业务接口本身返回错误。</div>
+          )}
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap", fontSize: 12 }}>
+            {gapReason && <span>漏采原因：{PROBE_GAP_REASON_LABELS[gapReason] ?? gapReason}</span>}
+            {consecutiveGaps > 0 && <span>连续漏采：{consecutiveGaps} 次</span>}
+            {entry.last_gap_at && <span>最近漏采：<TimeText value={entry.last_gap_at} /></span>}
+            {latest?.gap_before && <span>最近样本前存在采样间隔</span>}
+          </div>
+          {samplerError && (
+            <div className="ch-mono" style={{ fontSize: 12, marginTop: 4 }}>
+              采样器报错：{samplerError}
+            </div>
+          )}
+        </Callout>
       )}
 
       {trial && (

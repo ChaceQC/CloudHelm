@@ -84,8 +84,8 @@ from modules.operations.application import remove_probe_policy, save_policy
 from modules.operations.drift import latest_drift
 from modules.operations.evidence_tables import evidence_logs, evidence_metrics
 from modules.operations.incidents import evaluate as evaluate_incidents
-from modules.operations.repair_live import live_source
-from modules.operations.tables import incidents, probe_policies, probe_samples
+from modules.operations.repair_live import resolve_live_source
+from modules.operations.tables import incidents, probe_policies, probe_samples, probe_schedules
 from modules.projects.commands import ProjectApplication
 from modules.projects.tables import project_deliveries
 from modules.releases.tables import release_validations
@@ -1568,7 +1568,7 @@ def run_group1_env01(hub, fixture) -> dict:
             from packages.contracts.deployments.records import EnvironmentBinding
             binding_obj = EnvironmentBinding.model_validate(row["value_json"])
             try:
-                live_source(db, row, binding_obj)
+                resolve_live_source(db, row, binding_obj)
             except TaskBoundaryError as err:
                 assert err.code == "executor_takeover_observation_pending", err.code
             else:
@@ -4053,6 +4053,14 @@ def run_group6_auto04(hub, fixture) -> dict:
                 update(probe_samples).values(
                     observed_at=func.clock_timestamp() - timedelta(seconds=120),
                     received_at=func.clock_timestamp() - timedelta(seconds=120),
+                )
+            )
+            uow.connection.execute(
+                update(probe_schedules).values(
+                    next_scheduled_at=func.clock_timestamp() - timedelta(seconds=120),
+                    inflight_sequence=None,
+                    inflight_scheduled_at=None,
+                    inflight_expires_at=None,
                 )
             )
         _send_observation(remote, token2, target2, env2, EnvironmentState(environment_revision=0))

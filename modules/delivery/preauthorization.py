@@ -19,6 +19,8 @@ from modules.delivery.deployment_tables import (
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.maintenance.tables import environment_backups, environment_restarts
+from modules.operations.repair_tables import incident_repairs
+from modules.operations.tables import incidents
 from modules.projects.tables import project_deliveries, projects
 from modules.repositories.tables import repositories, source_revisions
 from modules.sync.events import append_event
@@ -196,11 +198,15 @@ def _resolve_plan_delivery(connection, project_id: str, manifest, *, delivery_id
     delivery = project_deliveries.c
     columns = (
         delivery.delivery_id,
+        delivery.task_id,
         delivery.source_id,
+        delivery.source_revision_id,
         delivery.target_branch,
         delivery.binding_ids,
         delivery.policy_json,
         delivery.origin,
+        delivery.incident_id,
+        delivery.parent_delivery_id,
     )
     effective_delivery_id = delivery_id or manifest.delivery_id
     if effective_delivery_id is not None:
@@ -221,6 +227,99 @@ def _resolve_plan_delivery(connection, project_id: str, manifest, *, delivery_id
         delivery.project_id == project_id,
         delivery.release_id == manifest.release_id,
     ).order_by(delivery.created_at.desc(), delivery.delivery_id.desc()).limit(1)).one_or_none()
+
+
+_REPAIR_BRANCH_PREFIX = "refs/heads/cloudhelm/repair-"
+
+
+def _incident_repair_matches_scope(connection, grant, row, scope, *, require_binding_match: bool) -> bool:
+    """核对故障修复维护分支交付的原仓库、原分支及故障归属环境是否符合预授权范围。"""
+    if row.source_id != scope.source_id or not str(row.target_branch or "").startswith(_REPAIR_BRANCH_PREFIX):
+        return False
+
+    incident_id = row.incident_id
+    repair_row = None
+    if row.task_id is not None:
+        repair_row = connection.execute(
+            select(incident_repairs.c.incident_id, incident_repairs.c.repository_id, incident_repairs.c.value_json).where(
+                incident_repairs.c.project_id == grant.project_id,
+                incident_repairs.c.task_id == row.task_id,
+            )
+        ).mappings().one_or_none()
+    if repair_row is None:
+        repair_row = connection.execute(
+            select(incident_repairs.c.incident_id, incident_repairs.c.repository_id, incident_repairs.c.value_json).where(
+                incident_repairs.c.project_id == grant.project_id,
+                incident_repairs.c.delivery_id == row.delivery_id,
+            )
+        ).mappings().one_or_none()
+    if incident_id is None and repair_row is not None:
+        incident_id = repair_row["incident_id"]
+    if not incident_id:
+        return False
+    if repair_row is not None and repair_row["repository_id"] != scope.source_id:
+        return False
+
+    if require_binding_match:
+        incident_binding_id = connection.scalar(
+            select(incidents.c.binding_id).where(
+                incidents.c.project_id == grant.project_id,
+                incidents.c.incident_id == incident_id,
+            )
+        )
+        if incident_binding_id is None or grant.binding_id != incident_binding_id:
+            return False
+        binding_ids = list(row.binding_ids or ())
+        if grant.binding_id not in binding_ids or set(binding_ids) != {incident_binding_id}:
+            return False
+
+    # 1. 优先沿 parent_delivery_id 向上核对原线上交付的仓库和分支。
+    seen: set[str] = {row.delivery_id}
+    parent_id = row.parent_delivery_id
+    for _ in range(8):
+        if not parent_id or parent_id in seen:
+            break
+        seen.add(parent_id)
+        parent = connection.execute(
+            select(
+                project_deliveries.c.source_id,
+                project_deliveries.c.target_branch,
+                project_deliveries.c.origin,
+                project_deliveries.c.parent_delivery_id,
+            ).where(
+                project_deliveries.c.project_id == grant.project_id,
+                project_deliveries.c.delivery_id == parent_id,
+            )
+        ).one_or_none()
+        if parent is None:
+            break
+        if parent.origin != "incident_repair":
+            return parent.source_id == scope.source_id and parent.target_branch == scope.target_branch
+        parent_id = parent.parent_delivery_id
+
+    # 2. 回退核对源码修订记录上的原分支；若原修订本身也在维护分支上则核对仓库受管主分支。
+    source_rev_id = row.source_revision_id
+    if not source_rev_id and repair_row is not None:
+        source_json = (repair_row["value_json"] or {}).get("source") or {}
+        source_rev_id = source_json.get("source_revision_id")
+    if source_rev_id:
+        rev = connection.execute(
+            select(source_revisions.c.repository_id, source_revisions.c.branch).where(
+                source_revisions.c.project_id == grant.project_id,
+                source_revisions.c.source_revision_id == source_rev_id,
+            )
+        ).one_or_none()
+        if rev is not None and rev.repository_id == scope.source_id:
+            if not str(rev.branch or "").startswith(_REPAIR_BRANCH_PREFIX):
+                return rev.branch == scope.target_branch
+
+    repo_branch = connection.scalar(
+        select(repositories.c.target_branch).where(
+            repositories.c.project_id == grant.project_id,
+            repositories.c.repository_id == scope.source_id,
+        )
+    )
+    return repo_branch == scope.target_branch
 
 
 def _parameters_covered_by_defaults(runtime, config) -> bool:
@@ -347,11 +446,17 @@ def covers_plan(connection, grant, plan, manifest, now, *, for_repair=False, del
     if scope is None or now >= scope.expires_at:
         return False
     is_rollback = bool(plan.rollback_source_deployment_id or plan.rollback_skip_migrations)
+    row = _resolve_plan_delivery(connection, grant.project_id, manifest, delivery_id=delivery_id)
+    is_incident_repair = bool(not is_rollback and row is not None and row.origin == "incident_repair")
+
     if is_rollback:
         if "rollback" not in scope.actions:
             return False
         # 存在跳过迁移或未确认迁移风险的回滚必须人工审批，绝不由预授权自动放行。
         if plan.rollback_skip_migrations or plan.rollback_risk_summary:
+            return False
+    elif is_incident_repair:
+        if "repair" not in scope.actions:
             return False
     elif "deploy" not in scope.actions:
         return False
@@ -395,29 +500,51 @@ def covers_plan(connection, grant, plan, manifest, now, *, for_repair=False, del
     project_auto_deploy = bool(project_policy.get("auto_deploy", False))
     project_incident_actions = set(project_policy.get("incident_actions") or ())
 
+    if is_incident_repair:
+        delivery_policy = row.policy_json or {}
+        delivery_incident_actions = set(delivery_policy.get("incident_actions") or ())
+        if "repair" not in delivery_incident_actions or "repair" not in project_incident_actions:
+            return False
+        return _incident_repair_matches_scope(connection, grant, row, scope, require_binding_match=True)
+
     if not is_rollback and not project_auto_deploy:
         return False
     if is_rollback and not (project_auto_deploy or "rollback" in project_incident_actions):
         return False
 
-    row = _resolve_plan_delivery(connection, grant.project_id, manifest, delivery_id=delivery_id)
+    rollback_history_verified = False
+    if is_rollback and plan.rollback_source_deployment_id:
+        rollback_history_verified = bool(
+            connection.scalar(
+                select(environment_revisions.c.operation_id).where(
+                    environment_revisions.c.binding_id == grant.binding_id,
+                    environment_revisions.c.operation_id == plan.rollback_source_deployment_id,
+                )
+            )
+            is not None
+        )
+
     if row is not None:
-        if row.source_id != scope.source_id or row.target_branch != scope.target_branch:
+        if is_rollback and row.origin == "incident_repair":
+            if not _incident_repair_matches_scope(connection, grant, row, scope, require_binding_match=False):
+                return False
+        elif row.source_id != scope.source_id or row.target_branch != scope.target_branch:
             return False
         delivery_policy = row.policy_json or {}
         delivery_incident_actions = set(delivery_policy.get("incident_actions") or ())
-        if (for_repair or row.origin in {"incident_repair", "deployment_rework"}) and (
+        if (for_repair or row.origin == "deployment_rework") and (
             "repair" not in scope.actions
             or "repair" not in delivery_incident_actions
             or "repair" not in project_incident_actions
         ):
             return False
         if is_rollback:
+            binding_allowed = grant.binding_id in row.binding_ids or rollback_history_verified
             return bool(
-                grant.binding_id in row.binding_ids
+                binding_allowed
                 and (
                     (delivery_policy.get("auto_deploy", False) and project_auto_deploy)
-                    or ("rollback" in delivery_incident_actions and "rollback" in project_incident_actions)
+                    or "rollback" in project_incident_actions
                 )
             )
         if row.origin in {"source_revision", "release"}:
@@ -465,7 +592,7 @@ def covers_plan(connection, grant, plan, manifest, now, *, for_repair=False, del
         return False
     if is_rollback:
         return bool(
-            grant.binding_id in project_row.default_deployment_binding_ids
+            (grant.binding_id in project_row.default_deployment_binding_ids or rollback_history_verified)
             and (project_auto_deploy or "rollback" in project_incident_actions)
         )
     return bool(

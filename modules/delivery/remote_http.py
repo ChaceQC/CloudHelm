@@ -94,7 +94,7 @@ def create_app(application=None):
             if engine is not None:
                 engine.dispose()
 
-    app = FastAPI(title="CloudHelm Remote Agent channel", version="0.15.0", lifespan=lifespan,
+    app = FastAPI(title="CloudHelm Remote Agent channel", version="0.16.0", lifespan=lifespan,
         docs_url=None, redoc_url=None, debug=False)
     app.state.remote = application
 

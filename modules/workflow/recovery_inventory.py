@@ -20,7 +20,11 @@ from modules.maintenance.tables import (
 )
 from modules.operations.tables import notification_outbox
 from modules.sync.tables import outbox
-from modules.workflow.preflight import workflow_inventory
+from modules.workflow.preflight import (
+    EXTERNAL_PROBE_QUEUE,
+    NOTIFICATIONS_QUEUE,
+    workflow_inventory,
+)
 from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.sandboxes.preview_access_tables import preview_authorizations, preview_environments
 from packages.contracts.workspaces.handoffs import WORKSPACE_HANDOFF_SCHEMA
@@ -102,7 +106,7 @@ def inspect_execution(connection, client, installation_id):
         "unmatched_agent_workflows": [item["workflow_id"] for item in workflows
             if item["queue"] == "models" and item["workflow_id"] not in run_workflows],
         "in_flight": [item["workflow_id"] for item in workflows if item["state"] == "PENDING"
-                      and item["queue"] != "maintenance"],
+                      and item["queue"] not in {"maintenance", EXTERNAL_PROBE_QUEUE, NOTIFICATIONS_QUEUE}],
         "deployments": sorted(connection.scalars(select(binding.active_operation_id).where(
             binding.active_operation_id.is_not(None)))),
         "unconfirmed_restarts": sorted(connection.scalars(select(environment_restarts.c.operation_id).where(

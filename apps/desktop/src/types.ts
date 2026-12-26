@@ -1,4 +1,7 @@
-import type { ProjectInbox as GeneratedProjectInbox } from "./agent-contract.generated";
+import type {
+  ProjectInbox as GeneratedProjectInbox,
+  ReadonlyAgentRunDetail,
+} from "./agent-contract.generated";
 
 export type Json = Record<string, unknown>;
 
@@ -101,10 +104,12 @@ export type InboxConfigNeeded = Omit<
 type GeneratedInboxIncidentAction = NonNullable<GeneratedProjectInbox["incident_actions"]>[number];
 export type InboxIncidentAction = Omit<
   GeneratedInboxIncidentAction,
-  "services" | "affected_services"
+  "services" | "affected_services" | "diagnosis_recommendation" | "suggested_action"
 > & {
   services?: string[];
   affected_services?: string[];
+  diagnosis_recommendation?: "inspect_entry" | "request_restart" | "request_rollback" | "request_repair" | "inspect" | null;
+  suggested_action: "request_restart" | "request_rollback" | "request_repair" | "close" | "inspect";
 };
 export type ProjectInbox = Omit<
   GeneratedProjectInbox,
@@ -342,6 +347,7 @@ export interface ProjectDeliveryPolicy {
   auto_deploy: boolean;
   monitoring: "disabled" | "environment";
   incident_actions: ("investigate" | "restart" | "rollback" | "repair")[];
+  auto_close_resolved_incidents?: boolean;
 }
 export interface ProjectAutomationSettings {
   default_budget_amount: string;
@@ -1925,6 +1931,14 @@ export interface RemoteReconcileExecutorResult {
 export type ProbeSource = "internal_http" | "external_http" | "internal_tcp" | "external_tcp";
 export type ProbeKind = "http" | "tcp";
 export type ProbeHttpMethod = "GET" | "HEAD";
+export type ProbeGapReason =
+  | "missed_window"
+  | "node_unreachable"
+  | "sampler_error"
+  | "worker_restart"
+  | "executor_changed"
+  | "policy_disabled"
+  | "expired";
 export type ProbeReason =
   | "ok" | "http_status" | "assertion_failed" | "timeout"
   | "unreachable" | "too_large" | "invalid_response" | "tcp_refused";
@@ -1983,6 +1997,10 @@ export interface ObservedState {
   observed_at: string;
   received_at: string;
   result: ProbeResult;
+  scheduled_at?: string | null;
+  gap_before?: boolean;
+  gap_reason?: ProbeGapReason | null;
+  sampler_error?: string | null;
 }
 
 export interface DriftDifference {
@@ -2007,6 +2025,11 @@ export interface ProbeEntryView {
   latest: ObservedState | null;
   last_success_at: string | null;
   coverage: ProbeCoverage;
+  next_scheduled_at?: string | null;
+  gap_reason?: ProbeGapReason | null;
+  last_gap_at?: string | null;
+  consecutive_gaps?: number;
+  last_sampler_error?: string | null;
 }
 
 export interface ProbeOverviewView {
@@ -2075,19 +2098,60 @@ export interface NotificationPolicyRevision {
   created_at: string;
 }
 
+export type NotificationChange = "opened" | "escalated" | "resolved" | "closed" | "remediation_stopped";
+export type NotificationSuppressionReason =
+  | "silenced" | "cooldown" | "incident_recovered" | "incident_acknowledged" | "channel_disabled";
+export type NotificationEscalationReason = "delivery_failed" | "ack_timeout" | "manual_failed";
+export type NotificationReconciliationStatus =
+  | "none" | "query_pending" | "manual_required" | "manual_confirmed" | "manual_failed";
+export type NotificationAttemptKind = "send" | "query" | "manual_resolve";
+export type NotificationAttemptOutcome =
+  | "in_progress" | "delivered" | "retryable_failed" | "failed"
+  | "unknown" | "suppressed" | "manual_confirmed" | "manual_failed";
+export type NotificationManualResolution = "confirmed_delivered" | "mark_failed" | "retry_query";
+
+export interface NotificationAttemptView {
+  attempt_id: string;
+  attempt_no: number;
+  kind: NotificationAttemptKind;
+  started_at: string;
+  finished_at?: string | null;
+  outcome: NotificationAttemptOutcome;
+  status_code?: number | null;
+  detail?: string | null;
+  external_ref?: string | null;
+  actor_id?: string | null;
+}
+
 export interface NotificationDeliveryView {
   notification_id: string;
   channel_id?: string;
+  policy_id?: string | null;
+  policy_revision?: number;
+  channel_name?: string | null;
   recipient_id: string;
   recipient_display_name?: string | null;
-  change: "opened" | "escalated" | "resolved" | "closed";
+  change: NotificationChange;
   status: "pending" | "unknown" | "delivered" | "failed" | "suppressed";
+  suppression_reason?: NotificationSuppressionReason | null;
+  silence_until?: string | null;
   created_at: string;
   delivered_at: string | null;
   acknowledged_at: string | null;
   acknowledged_by: string | null;
   acknowledged_by_display_name?: string | null;
   attempts: number;
+  next_attempt_at?: string | null;
+  last_attempt_at?: string | null;
+  last_status_code?: number | null;
+  last_detail?: string | null;
+  escalated_from_id?: string | null;
+  escalation_reason?: NotificationEscalationReason | null;
+  reconciliation_status?: NotificationReconciliationStatus;
+  manual_resolved_by?: string | null;
+  manual_resolved_at?: string | null;
+  manual_resolution_note?: string | null;
+  attempts_log?: NotificationAttemptView[];
 }
 
 export interface NotificationOverviewView {
@@ -2100,6 +2164,98 @@ export interface NotificationOverviewView {
 
 export type IncidentSource = "internal_http" | "external_http" | "internal_tcp" | "external_tcp" | "drift" | "container";
 export type IncidentStatus = "investigating" | "observing" | "resolved" | "closed";
+
+export interface TriggerSampleRefView {
+  kind: "probe" | "container" | "drift";
+  policy_id?: string | null;
+  probe_key?: string | null;
+  sequence?: number | null;
+  scheduled_at?: string | null;
+  observed_at: string;
+  observation_id?: string | null;
+  drift_id?: string | null;
+}
+
+export interface IncidentServiceOriginView {
+  service: string;
+  status: "confirmed" | "drifted" | "unverified" | "missing";
+  origin_release_id?: string | null;
+  origin_config_revision_id?: string | null;
+  origin_plan_id?: string | null;
+  origin_operation_id?: string | null;
+  running_state?: string | null;
+}
+
+export interface IncidentLiveSourceView {
+  version_status: "confirmed" | "mixed" | "unverified" | "not_deployed";
+  observation_id?: string | null;
+  observed_at?: string | null;
+  environment_revision?: number | null;
+  confirmed_plan_id?: string | null;
+  confirmed_operation_id?: string | null;
+  confirmed_release_id?: string | null;
+  confirmed_config_revision_id?: string | null;
+  active_operation_id?: string | null;
+  services: IncidentServiceOriginView[];
+  unverified_services: string[];
+}
+
+export type IncidentResponseKind = "investigation" | "restart" | "rollback" | "restore" | "repair" | "backmerge";
+export type IncidentResponseOrigin = "manual" | "automatic";
+export type IncidentResponseTargetKind =
+  | "agent_run" | "restart_operation" | "deployment_plan" | "restore_operation" | "task";
+export type IncidentRemediationStatus =
+  | "active" | "waiting_action" | "waiting_observation" | "waiting_human" | "stopped" | "recovered";
+
+export interface IncidentResponseItemView {
+  response_id: string;
+  incident_id: string;
+  project_id: string;
+  binding_id: string;
+  kind: IncidentResponseKind;
+  origin: IncidentResponseOrigin;
+  target_kind: IncidentResponseTargetKind;
+  target_id: string;
+  observation_id?: string | null;
+  observed_at?: string | null;
+  environment_revision?: number | null;
+  release_id?: string | null;
+  target_services?: string[];
+  delivery_id?: string | null;
+  created_by?: string | null;
+  created_by_display_name?: string | null;
+  command_id?: string | null;
+  created_at: string;
+  live_status: string;
+  live_detail?: string | null;
+  summary?: string | null;
+  finished_at?: string | null;
+}
+
+export interface IncidentResponseListView {
+  incident_id: string;
+  items: IncidentResponseItemView[];
+}
+
+export interface IncidentRemediationStateView {
+  incident_id: string;
+  status: IncidentRemediationStatus;
+  investigate_count: number;
+  restart_count: number;
+  rollback_count: number;
+  repair_count: number;
+  rework_attempts_used: number;
+  rework_attempts_limit: number;
+  repair_budget_amount?: string | null;
+  repair_budget_currency?: BudgetCurrency | null;
+  repair_budget_spent: string;
+  stop_reason?: string | null;
+  pending_todo_kind?: string | null;
+  pending_target_id?: string | null;
+  last_action_kind?: IncidentResponseKind | null;
+  last_response_id?: string | null;
+  updated_at: string;
+}
 
 export interface IncidentView {
   incident_id: string;
@@ -2118,8 +2274,16 @@ export interface IncidentView {
   opened_at: string;
   updated_at?: string;
   first_failed_at: string;
+  last_observed_at?: string | null;
+  trigger_sample?: TriggerSampleRefView | null;
+  live_source?: IncidentLiveSourceView | null;
   owner_id: string | null;
   owner_display_name?: string | null;
+  acknowledged_at?: string | null;
+  acknowledged_by?: string | null;
+  acknowledged_by_display_name?: string | null;
+  has_business_probes?: boolean;
+  required_probe_keys?: string[];
   previous_id: string | null;
   revision: number;
   resolved_at: string | null;
@@ -2146,8 +2310,60 @@ export interface IncidentDetailView {
   confirmed_operation_id?: string | null;
   confirmed_release_id?: string | null;
   confirmed_services?: string[];
+  incident_live_source?: IncidentLiveSourceView | null;
+  current_runtime?: IncidentLiveSourceView | null;
+  has_business_probes?: boolean;
+  recovery_note?: string | null;
+  responses?: IncidentResponseItemView[];
+  remediation?: IncidentRemediationStateView | null;
 }
 export type IncidentDetail = IncidentDetailView;
+
+export type InvestigationRequestedAction = "request_restart" | "request_rollback" | "request_repair";
+export type DiagnosisRecommendation = InvestigationRequestedAction | "inspect" | "inspect_entry";
+
+export interface DiagnosisReportView {
+  generated_at: string;
+  release_id: string | null;
+  evidence: string[];
+  inferences: string[];
+  unknowns: string[];
+  suggestions: string[];
+  recommendation: DiagnosisRecommendation;
+}
+
+export interface InvestigationRunItemView {
+  response_id: string;
+  command_id: string;
+  origin: IncidentResponseOrigin;
+  run_id: string;
+  session_id?: string | null;
+  release_id?: string | null;
+  observation_id?: string | null;
+  budget: { amount: string; currency: BudgetCurrency };
+  created_by?: string | null;
+  created_at: string;
+  run?: ReadonlyAgentRunDetail | null;
+  run_state?: ReadonlyAgentRunDetail["state"] | null;
+  reason_code?: string | null;
+  agent_summary?: string | null;
+  agent_requested_action?: InvestigationRequestedAction | null;
+}
+
+export interface InvestigationView {
+  incident_id: string;
+  report: DiagnosisReportView;
+  can_start: boolean;
+  budget: { amount: string; currency: BudgetCurrency } | null;
+  run: ReadonlyAgentRunDetail | null;
+  run_id: string | null;
+  run_state: ReadonlyAgentRunDetail["state"] | null;
+  reason_code: string | null;
+  agent_summary: string | null;
+  agent_requested_action: InvestigationRequestedAction | null;
+  latest_response_id?: string | null;
+  items?: InvestigationRunItemView[];
+}
 
 export type LogLevel = "DEBUG" | "INFO" | "WARN" | "ERROR" | "FATAL" | "OTHER";
 export type LogStream = "stdout" | "stderr" | "tty";
@@ -2289,7 +2505,7 @@ export interface RepairSourceView {
   release_id: string;
   config_revision_id: string;
   database_revision: string | null;
-  original_task_id?: string | null;
+  target_services?: string[];
   source_revision_id?: string | null;
   build_operation_id: string;
   repository_id: string;
@@ -2312,6 +2528,49 @@ export interface IncidentRepairView {
   maintenance_branch: string;
   acceptance_criteria: string;
   created_at: string;
+  response_id?: string | null;
+  origin?: IncidentResponseOrigin;
+  delivery_id?: string | null;
+  created_by?: string | null;
+}
+
+export interface IncidentRepairListView {
+  incident_id: string;
+  items: IncidentRepairView[];
+}
+
+export interface RepairProgressItemView {
+  response_id: string;
+  origin: IncidentResponseOrigin;
+  repair_task_id: string;
+  repair_state?: string | null;
+  maintenance_branch?: string | null;
+  delivery_id?: string | null;
+  integrated_commit?: string | null;
+  deployed_release_id?: string | null;
+  deployment_id?: string | null;
+  deployed_at?: string | null;
+  backmerge_task_id?: string | null;
+  backmerge_state?: string | null;
+  backmerge_queue_state?: string | null;
+  created_at?: string | null;
+}
+
+export interface IncidentRepairProgressView {
+  incident_id?: string;
+  status: IncidentStatus;
+  resolved_at: string | null;
+  repair_task_id: string | null;
+  repair_state: string | null;
+  maintenance_branch?: string | null;
+  integrated_commit: string | null;
+  deployed_release_id: string | null;
+  deployment_id: string | null;
+  deployed_at: string | null;
+  backmerge_task_id: string | null;
+  backmerge_state: string | null;
+  backmerge_queue_state: string | null;
+  items?: RepairProgressItemView[];
 }
 
 export type BackupStatus =

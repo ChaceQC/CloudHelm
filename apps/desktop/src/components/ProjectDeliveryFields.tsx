@@ -28,7 +28,7 @@ export function DeliveryDestination({ hub, settings }: { hub: Hub; settings: Pro
     return env?.environment_id || id;
   });
   const investigate = policy.incident_actions.includes("investigate") && settings.incident_investigation_budget_amount !== "0";
-  const manualActions = INCIDENT_ACTIONS
+  const autoActions = INCIDENT_ACTIONS
     .filter(([key]) => key !== "investigate" && policy.incident_actions.includes(key))
     .map(([, label]) => label);
   return (
@@ -39,7 +39,8 @@ export function DeliveryDestination({ hub, settings }: { hub: Hub; settings: Pro
       <span>监测设置 · {policy.monitoring === "environment" ? "部署生效后自动启用环境监测并等待首轮样本" : "不随部署启用监测"}</span>
       <span>自动调查故障 · {investigate
         ? `每起故障总预算 ${settings.incident_investigation_budget_amount} ${settings.default_budget_currency}` : "关闭"}</span>
-      {!!manualActions.length && <span>项目允许但仍需手动发起 · {manualActions.join("、")}</span>}
+      {!!autoActions.length && <span>允许自动处置 · {autoActions.join("、")}</span>}
+      <span>故障关闭 · {policy.auto_close_resolved_incidents ? "业务持续恢复后自动关闭" : "恢复后等待人工关闭"}</span>
     </>
   );
 }
@@ -185,8 +186,22 @@ export function ProjectDeliveryFields({ hub, settings, disabled, onChange }: {
             </label>
           ))}
         </div>
-        <span className="ch-field-hint">自动调查需要可用模型和大于 0 的预算。同一故障的后续手动调查沿用原预算。重启、回滚和修复仍需手动发起。</span>
+        <span className="ch-field-hint">
+          自动调查需要可用模型和大于 0 的预算，同一故障的后续手动调查沿用原预算。勾选的重启、回滚和修复动作会在满足安全条件和次数上限时自动推进，否则停止并通知处理人。
+        </span>
       </div>
+      <label className="ch-check">
+        <input
+          type="checkbox"
+          disabled={disabled}
+          checked={Boolean(policy.auto_close_resolved_incidents)}
+          onChange={e => updatePolicy({ auto_close_resolved_incidents: e.target.checked })}
+        />
+        业务持续恢复后自动关闭事故
+      </label>
+      <span className="ch-field-hint">
+        开启后，所有必需探针通过恢复观察窗口且无阻塞项时，系统会自动关闭该事故；不勾选则保持「已恢复」，由有权限的成员手动关闭。
+      </span>
     </section>
   );
 }

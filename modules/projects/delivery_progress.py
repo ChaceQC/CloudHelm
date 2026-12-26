@@ -28,6 +28,7 @@ from modules.identity.authorization import authorize_current
 from modules.integration.merge_tables import merge_queue
 from modules.operations.investigation_tables import incident_investigations
 from modules.operations.repair_tables import incident_repairs
+from modules.operations.response_tables import incident_responses
 from modules.operations.tables import deployment_monitoring_observations, incidents
 from modules.projects.tables import project_deliveries
 from modules.releases.tables import release_validations, releases
@@ -473,15 +474,25 @@ def _related(connection, row):
     release_id = row.resolved_release_id
     if not release_id and row.origin not in ("incident_repair", "deployment_rework"):
         return ()
-    i, r, e, p, d = incidents.c, incident_repairs.c, event_log.c, deployment_plans.c, project_deliveries.c
+    i, r, ir, e, p, d = (
+        incidents.c,
+        incident_repairs.c,
+        incident_responses.c,
+        event_log.c,
+        deployment_plans.c,
+        project_deliveries.c,
+    )
     report = incident_investigations.c.report_json
-    source = r.value_json["source"]
-    release = func.coalesce(
-        source["release_id"].astext,
+    release_expr = func.coalesce(
+        r.value_json["source"]["release_id"].astext,
+        i.value_json["live_source"]["confirmed_release_id"].astext,
         i.value_json["confirmed_release_id"].astext,
         report["release_id"].astext,
     )
-    incident_plan_id = i.value_json["confirmed_plan_id"].astext
+    incident_plan_id = func.coalesce(
+        i.value_json["live_source"]["confirmed_plan_id"].astext,
+        i.value_json["confirmed_plan_id"].astext,
+    )
 
     rel_conds = [releases.c.delivery_id == row.delivery_id]
     if release_id is not None:
@@ -492,32 +503,173 @@ def _related(connection, row):
         releases.c.project_id == row.project_id, or_(*rel_conds),
     )
 
-    fault_filter = release.in_(original)
+    relations: list[dict] = []
+
+    if row.origin == "incident_repair":
+        # 1. 本修复交付自身对应的故障来源（精确限定到当前修复任务/交付，不串入同故障其他修复）。
+        self_conds = [r.delivery_id == row.delivery_id]
+        if row.task_id is not None:
+            self_conds.append(r.task_id == row.task_id)
+        self_rows = connection.execute(
+            select(
+                i.binding_id,
+                release_expr.label("release_id"),
+                p.plan_id,
+                i.incident_id,
+                r.task_id.label("repair_task_id"),
+                func.coalesce(r.delivery_id, d.delivery_id).label("repair_delivery_id"),
+            )
+            .select_from(incident_repairs)
+            .join(incidents, and_(i.project_id == r.project_id, i.incident_id == r.incident_id))
+            .outerjoin(incident_investigations, incident_investigations.c.incident_id == i.incident_id)
+            .outerjoin(deployment_plans, and_(p.project_id == row.project_id, p.plan_id == incident_plan_id))
+            .outerjoin(
+                project_deliveries,
+                and_(
+                    d.project_id == row.project_id,
+                    or_(
+                        and_(r.delivery_id.is_not(None), d.delivery_id == r.delivery_id),
+                        and_(r.delivery_id.is_(None), d.task_id == r.task_id),
+                    ),
+                ),
+            )
+            .where(r.project_id == row.project_id, or_(*self_conds))
+        ).mappings().all()
+        relations.extend(self_rows)
+
+        # 2. 若本修复已产出新 Release 且引发了后续新故障，一并展示后续关联。
+        if release_id is not None:
+            downstream_filter = [release_expr.in_(original)]
+            if row.incident_id is not None:
+                downstream_filter.append(i.incident_id != row.incident_id)
+            downstream_rows = connection.execute(
+                select(
+                    i.binding_id,
+                    release_expr.label("release_id"),
+                    p.plan_id,
+                    i.incident_id,
+                    r.task_id.label("repair_task_id"),
+                    func.coalesce(r.delivery_id, d.delivery_id).label("repair_delivery_id"),
+                )
+                .select_from(incidents)
+                .outerjoin(incident_investigations, incident_investigations.c.incident_id == i.incident_id)
+                .outerjoin(incident_repairs, and_(r.project_id == row.project_id, r.incident_id == i.incident_id))
+                .outerjoin(deployment_plans, and_(p.project_id == row.project_id, p.plan_id == incident_plan_id))
+                .outerjoin(
+                    project_deliveries,
+                    and_(
+                        d.project_id == row.project_id,
+                        or_(
+                            and_(r.delivery_id.is_not(None), d.delivery_id == r.delivery_id),
+                            and_(r.delivery_id.is_(None), d.task_id == r.task_id),
+                        ),
+                    ),
+                )
+                .where(i.project_id == row.project_id, *downstream_filter)
+            ).mappings().all()
+            relations.extend(downstream_rows)
+    else:
+        fault_filter = release_expr.in_(original)
+        if row.task_id is not None:
+            fault_filter = or_(fault_filter, r.task_id == row.task_id)
+        if row.incident_id is not None:
+            fault_filter = or_(fault_filter, i.incident_id == row.incident_id)
+        fault_rows = connection.execute(
+            select(
+                i.binding_id,
+                release_expr.label("release_id"),
+                p.plan_id,
+                i.incident_id,
+                r.task_id.label("repair_task_id"),
+                func.coalesce(r.delivery_id, d.delivery_id).label("repair_delivery_id"),
+            )
+            .select_from(incidents)
+            .outerjoin(incident_investigations, incident_investigations.c.incident_id == i.incident_id)
+            .outerjoin(incident_repairs, and_(r.project_id == row.project_id, r.incident_id == i.incident_id))
+            .outerjoin(deployment_plans, and_(p.project_id == row.project_id, p.plan_id == incident_plan_id))
+            .outerjoin(
+                project_deliveries,
+                and_(
+                    d.project_id == row.project_id,
+                    or_(
+                        and_(r.delivery_id.is_not(None), d.delivery_id == r.delivery_id),
+                        and_(r.delivery_id.is_(None), d.task_id == r.task_id),
+                    ),
+                ),
+            )
+            .where(i.project_id == row.project_id, fault_filter)
+        ).mappings().all()
+        relations.extend(fault_rows)
+
+    # 补充回滚处置记录（当事故通过 incident_responses 关联到本交付的 Release 回滚计划时）。
+    resp_rows = connection.execute(
+        select(
+            ir.binding_id,
+            ir.release_id,
+            ir.target_id.label("plan_id"),
+            ir.incident_id,
+            null().label("repair_task_id"),
+            null().label("repair_delivery_id"),
+        ).where(
+            ir.project_id == row.project_id,
+            ir.kind == "rollback",
+            ir.target_kind == "deployment_plan",
+            ir.release_id.is_not(None),
+            ir.release_id.in_(original),
+        )
+    ).mappings().all()
+    relations.extend(resp_rows)
+
     rework_filter = e.payload["release_id"].astext.in_(original)
     if row.task_id is not None:
-        fault_filter = or_(fault_filter, r.task_id == row.task_id)
         rework_filter = or_(rework_filter, d.task_id == row.task_id)
+    rework_rows = connection.execute(
+        select(
+            e.payload["binding_id"].astext.label("binding_id"),
+            e.payload["release_id"].astext.label("release_id"),
+            e.aggregate_id.label("plan_id"),
+            null().label("incident_id"),
+            d.task_id.label("repair_task_id"),
+            d.delivery_id.label("repair_delivery_id"),
+        )
+        .select_from(event_log.join(project_deliveries, d.command_id == e.command_id))
+        .where(
+            d.project_id == row.project_id,
+            e.project_id == row.project_id,
+            e.aggregate_kind == "deployment",
+            e.event_type == "deployment.rework_created",
+            rework_filter,
+        )
+    ).mappings().all()
+    relations.extend(rework_rows)
 
-    faults = select(
-        i.binding_id, release.label("release_id"), p.plan_id, i.incident_id,
-        r.task_id.label("repair_task_id"), d.delivery_id.label("repair_delivery_id"),
-    ).select_from(incidents).join(incident_investigations, incident_investigations.c.incident_id == i.incident_id
-    ).outerjoin(incident_repairs, and_(r.project_id == row.project_id, r.incident_id == i.incident_id)
-    ).outerjoin(deployment_plans, and_(
-        p.project_id == row.project_id,
-        p.plan_id == incident_plan_id,
-    )).outerjoin(project_deliveries, and_(d.project_id == row.project_id, d.task_id == r.task_id)
-    ).where(i.project_id == row.project_id, fault_filter)
-    rework = select(
-        e.payload["binding_id"].astext, e.payload["release_id"].astext, e.aggregate_id, null(),
-        d.task_id, d.delivery_id,
-    ).select_from(event_log.join(project_deliveries, d.command_id == e.command_id)).where(
-        d.project_id == row.project_id, e.project_id == row.project_id, e.aggregate_kind == "deployment",
-        e.event_type == "deployment.rework_created",
-        rework_filter,
+    deduped: list[DeliveryRelation] = []
+    seen_keys: set[tuple] = set()
+    for record in relations:
+        if not record.get("release_id"):
+            continue
+        key = (
+            record["binding_id"],
+            record["release_id"],
+            record["plan_id"],
+            record["incident_id"],
+            record["repair_task_id"],
+            record["repair_delivery_id"],
+        )
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        deduped.append(DeliveryRelation(**record))
+    deduped.sort(
+        key=lambda item: (
+            item.binding_id,
+            item.incident_id or "",
+            item.plan_id or "",
+            item.repair_task_id or "",
+            item.repair_delivery_id or "",
+        )
     )
-    records = connection.execute(faults.union_all(rework).order_by("binding_id", "incident_id", "plan_id")).mappings()
-    return tuple(DeliveryRelation(**record) for record in records)
+    return tuple(deduped)
 
 
 def _development(row, check, job):

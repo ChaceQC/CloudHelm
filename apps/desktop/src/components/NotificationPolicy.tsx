@@ -728,7 +728,9 @@ function NotificationEditor({
         )}
       </div>
 
-      <p className="ch-field-hint">发送超时或送达后无人按时确认，系统会通知备用接收人。</p>
+      <p className="ch-field-hint">
+        新故障会按当前策略独立计算静默与冷却时间；发送失败或无人按时确认时会升级通知备用接收人。投递结果不明的通知会保持「送达情况未知」，不会默认标为已送达。
+      </p>
       {displayError && <ErrorNotice code={displayError} prefix="保存通知策略失败" />}
       <div className="ch-btn-group">
         <ActionButton
@@ -1070,9 +1072,11 @@ export function NotificationPolicy({
             label={policy ? `策略 r${policy.revision}` : "未保存策略"}
           />
         </div>
-        {!channelsConfigured && (
-          <p className="ch-muted">添加并启用告警渠道后，故障状态变化会自动发送外部通知。</p>
-        )}
+        <p className="ch-muted" style={{ margin: 0 }}>
+          {channelsConfigured
+            ? "新故障会按当前策略独立计算静默与冷却时间；投递结果不明的通知需回查或人工核对，不会默认标为已送达。"
+            : "添加并启用告警渠道后，故障变化会按当前策略发送通知；新故障独立计算静默与冷却，结果不明的通知不会默认标为已送达。"}
+        </p>
         {settings && (
           <KeyValueGrid items={[
             { label: "主接收人", value: displayRecipient(settings.recipient_id) },

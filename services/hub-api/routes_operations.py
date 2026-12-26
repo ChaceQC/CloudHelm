@@ -17,7 +17,12 @@ from modules.operations.application import (
     test_notification_channel,
 )
 from modules.operations.project_operations import get_project_operation, list_project_operations
-from modules.operations.queries import environment_view, incident_detail, list_incidents
+from modules.operations.queries import (
+    environment_view,
+    incident_detail,
+    incident_responses,
+    list_incidents,
+)
 from packages.contracts.common.primitives import Identifier
 from packages.contracts.operations.incidents import (
     CreateNotificationChannelRequest,
@@ -33,6 +38,7 @@ from packages.contracts.operations.incidents import (
     NotificationTestResult,
 )
 from packages.contracts.operations.probes import ProbeOverview, ProbePolicyRevision, ProbeSettings, ProbeTrial
+from packages.contracts.operations.responses import IncidentResponseList
 from packages.contracts.queries.project_operations import (
     ProjectOperationDetailView,
     ProjectOperationKind,
@@ -225,6 +231,15 @@ def incidents(request: Request, project_id: Identifier, actor: ControlActor):
 @router.get("/incidents/{incident_id}", response_model=IncidentDetail, name="operations.incident")
 def detail(request: Request, project_id: Identifier, incident_id: Identifier, actor: ControlActor):
     return incident_detail(get_runtime(request).pools.control, actor, project_id, incident_id)
+
+
+@router.get(
+    "/incidents/{incident_id}/responses",
+    response_model=IncidentResponseList,
+    name="operations.incident_responses",
+)
+def list_responses(request: Request, project_id: Identifier, incident_id: Identifier, actor: ControlActor):
+    return incident_responses(get_runtime(request).pools.control, actor, project_id, incident_id)
 
 
 @router.post("/incidents/{incident_id}/actions", response_model=IncidentActionResult, name="operations.respond")

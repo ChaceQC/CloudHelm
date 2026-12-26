@@ -23,7 +23,8 @@ from modules.delivery.target_facts import latest_observation
 from modules.identity.policy import OWNER_ACTIONS, validate_role_actions
 from modules.identity.tables import role_bindings
 from modules.integration.human_test_tables import human_test_sessions
-from modules.operations.investigation_tables import incident_investigations
+from modules.operations.investigation_tables import incident_investigation_runs, incident_investigations
+from modules.operations.response_tables import incident_remediation_states
 from modules.operations.tables import incidents
 from modules.releases.tables import releases
 from modules.repositories.tables import source_revisions
@@ -451,6 +452,76 @@ def _collect_delivery_sections(
     return pending_approvals, config_needed
 
 
+_INBOX_REMEDIATION_REASONS: dict[str, str] = {
+    "remediation_budget_exhausted": "自动修复预算已用尽，已停止自动处置",
+    "remediation_cost_unknown": "存在未结算模型费用，自动处置已暂停等待费用核对",
+    "remediation_limit_reached": "已达自动处置次数或返工上限，请人工接手",
+    "remediation_not_authorized": "策略或环境预授权未开启对应自动动作，需人工决定",
+    "manual_inspection_required": "诊断建议人工排查现场",
+    "manual_intervention_required": "需要人工介入处理",
+    "emergency_maintenance_active": "目标机处于本机应急模式，自动处置已暂停",
+    "restore_result_unknown": "数据恢复结果不明，自动处置已暂停",
+    "monitoring_disconnected": "监测通道暂未连接，自动处置等待新观测",
+    "rollback_migration_risk_confirmation_required": "回滚涉及未确认的数据库迁移风险，需人工拍板",
+    "rollback_approval_required": "回滚计划等待人工审批",
+    "rollback_target_unavailable": "无可用历史稳定版本可回滚，需人工处置",
+    "no_safe_rollback_target": "无可用历史稳定版本可回滚，需人工处置",
+    "deployment_configuration_required": "回滚目标版本缺少环境配置，需补齐后继续",
+    "source_unverified": "线上版本来源未核实或处于混合多版本，需人工指定范围",
+    "database_or_init_service_restart_forbidden": "故障涉及数据库或初始化服务，禁止自动重启",
+    "monitoring_gap": "部署后监测探针存在缺口，需人工核对",
+    "monitoring_failed": "部署后首轮监测未通过，需人工核对",
+}
+
+
+def _resolve_incident_release_id(item: Incident, report: DiagnosisReport | None, binding_row) -> str | None:
+    """优先使用建单固化的 incident.live_source，不盲目回退到当前环境的最新运行版本。"""
+    live = item.live_source
+    if live is not None:
+        if live.confirmed_release_id:
+            return live.confirmed_release_id
+        if live.version_status == "mixed" and live.services:
+            by_name = {svc.service: svc for svc in live.services}
+            selected = item.affected_services or tuple(svc.service for svc in live.services)
+            matched: set[str] = set()
+            valid = bool(selected)
+            for name in selected:
+                origin = by_name.get(name)
+                if origin is None or origin.status != "confirmed" or not origin.origin_release_id:
+                    valid = False
+                    break
+                matched.add(origin.origin_release_id)
+            if valid and len(matched) == 1:
+                return next(iter(matched))
+        if item.confirmed_release_id:
+            return item.confirmed_release_id
+        return report.release_id if (report is not None and report.release_id is not None) else None
+
+    return (
+        item.confirmed_release_id
+        or (report.release_id if (report is not None and report.release_id is not None) else None)
+        or (binding_row["confirmed_release_id"] if binding_row is not None else None)
+    )
+
+
+def _remediation_note(remediation_row: Mapping[str, Any] | None) -> str | None:
+    if remediation_row is None:
+        return None
+    status = remediation_row.get("status")
+    stop_reason = remediation_row.get("stop_reason")
+    todo_kind = remediation_row.get("pending_todo_kind")
+    if status == "stopped":
+        label = _INBOX_REMEDIATION_REASONS.get(stop_reason or todo_kind or "", f"自动处置已停止（{stop_reason or '请人工接手'}）")
+        return f"【自动处置已停止】{label}"
+    if status == "waiting_human":
+        label = _INBOX_REMEDIATION_REASONS.get(todo_kind or stop_reason or "", f"等待人工处理（{todo_kind or stop_reason or '请核对现场'}）")
+        return f"【待人工处理】{label}"
+    if status == "waiting_observation" and todo_kind:
+        label = _INBOX_REMEDIATION_REASONS.get(todo_kind, f"自动处置等待观察（{todo_kind}）")
+        return f"【暂停等待观测】{label}"
+    return None
+
+
 def _incident_services(
     connection,
     project_id: str,
@@ -471,8 +542,16 @@ def _incident_services(
             if role not in init_services and role not in ordered_services:
                 ordered_services.append(role)
 
+    if item.live_source is not None:
+        for origin in item.live_source.services:
+            if origin.service not in init_services and origin.service not in ordered_services:
+                ordered_services.append(origin.service)
+    for role in item.confirmed_services:
+        if role not in init_services and role not in ordered_services:
+            ordered_services.append(role)
+
     observation = None
-    if binding_row is not None:
+    if binding_row is not None and (not ordered_services or not item.affected_services):
         binding = EnvironmentBinding.model_validate(binding_row["value_json"])
         observation = latest_observation(connection, binding, current_only=True)
         if observation is not None:
@@ -481,6 +560,10 @@ def _incident_services(
                     ordered_services.append(role)
 
     affected: list[str] = [svc for svc in item.affected_services if svc not in init_services]
+    if not affected and item.live_source is not None:
+        for origin in item.live_source.services:
+            if origin.service not in init_services and origin.running_state and origin.running_state != "running":
+                affected.append(origin.service)
     if not affected and observation is not None:
         for role, live in sorted(observation.state.services.items()):
             if role in init_services:
@@ -493,18 +576,18 @@ def _incident_services(
 
 def _collect_incident_actions(connection, project_id: str, actions: set[str]) -> list[InboxIncidentAction]:
     investigation = incident_investigations.c
-    query = select(incidents.c.value_json, investigation.report_json).outerjoin(
-        incident_investigations, investigation.incident_id == incidents.c.incident_id,
-    )
-    if "incident.respond" in actions:
-        runs = agent_runs.c
-        query = query.add_columns(runs.state, runs.result_json).outerjoin(
-            agent_sessions, (agent_sessions.c.incident_id == investigation.incident_id)
-                            & (agent_sessions.c.source_command_id == investigation.command_id),
-        ).outerjoin(agent_runs, (runs.session_id == agent_sessions.c.session_id)
-                    & (runs.source_command_id == investigation.command_id))
     rows = connection.execute(
-        query
+        select(
+            incidents.c.incident_id,
+            incidents.c.value_json,
+            investigation.report_json,
+            investigation.command_id.label("legacy_inv_command_id"),
+        )
+        .select_from(
+            incidents.outerjoin(
+                incident_investigations, investigation.incident_id == incidents.c.incident_id,
+            )
+        )
         .where(
             incidents.c.project_id == project_id,
             incidents.c.status.in_(("investigating", "observing", "resolved")),
@@ -512,6 +595,48 @@ def _collect_incident_actions(connection, project_id: str, actions: set[str]) ->
         .order_by(incidents.c.opened_at.desc())
         .limit(64)
     ).mappings().all()
+    if not rows:
+        return []
+
+    incident_ids = [row["incident_id"] for row in rows]
+    latest_run_by_incident: dict[str, Mapping[str, Any]] = {}
+    if "incident.respond" in actions:
+        rt, runs = incident_investigation_runs.c, agent_runs.c
+        run_rows = connection.execute(
+            select(rt.incident_id, runs.state, runs.result_json)
+            .select_from(incident_investigation_runs.join(agent_runs, runs.run_id == rt.run_id))
+            .where(rt.project_id == project_id, rt.incident_id.in_(incident_ids))
+            .order_by(rt.incident_id.asc(), rt.created_at.desc(), rt.response_id.desc())
+        ).mappings().all()
+        for rrow in run_rows:
+            latest_run_by_incident.setdefault(rrow["incident_id"], rrow)
+
+        # 兼容仅写入 incident_investigations.command_id 的历史记录。
+        legacy_cmds = {
+            row["incident_id"]: row["legacy_inv_command_id"]
+            for row in rows
+            if row["incident_id"] not in latest_run_by_incident and row["legacy_inv_command_id"]
+        }
+        if legacy_cmds:
+            legacy_rows = connection.execute(
+                select(agent_sessions.c.incident_id, runs.state, runs.result_json)
+                .select_from(agent_sessions.join(agent_runs, runs.session_id == agent_sessions.c.session_id))
+                .where(
+                    agent_sessions.c.incident_id.in_(tuple(legacy_cmds.keys())),
+                    runs.source_command_id.in_(tuple(legacy_cmds.values())),
+                )
+                .order_by(runs.created_at.desc(), runs.run_id.desc())
+            ).mappings().all()
+            for lrow in legacy_rows:
+                latest_run_by_incident.setdefault(lrow["incident_id"], lrow)
+
+    rem_rows = connection.execute(
+        select(incident_remediation_states).where(
+            incident_remediation_states.c.project_id == project_id,
+            incident_remediation_states.c.incident_id.in_(incident_ids),
+        )
+    ).mappings().all()
+    remediation_by_incident = {row["incident_id"]: row for row in rem_rows}
 
     env_rows = connection.execute(select(environment_bindings).where(
         environment_bindings.c.project_id == project_id,
@@ -529,25 +654,32 @@ def _collect_incident_actions(connection, project_id: str, actions: set[str]) ->
         item = Incident.model_validate(row["value_json"])
         report = DiagnosisReport.model_validate(row["report_json"]) if row["report_json"] else None
         binding_row = bindings_by_id.get(item.binding_id)
-        release_id = (
-            item.confirmed_release_id
-            or (report.release_id if (report is not None and report.release_id is not None) else None)
-            or (binding_row["confirmed_release_id"] if binding_row is not None else None)
-        )
+        release_id = _resolve_incident_release_id(item, report, binding_row)
         services, affected_services = _incident_services(
             connection, project_id, binding_row, release_id, item, release_cache,
         )
+        base_summary = (
+            report.inferences[0] if report and report.inferences
+            else report.suggestions[0] if report and report.suggestions
+            else item.impact
+        )
+        remediation_note = _remediation_note(remediation_by_incident.get(item.incident_id))
         diag_summary = _trim(
-            (report.inferences[0] if report and report.inferences
-             else report.suggestions[0] if report and report.suggestions
-             else item.impact),
+            f"{remediation_note}；{base_summary}" if remediation_note else base_summary,
             512,
         )
-        inv_state = row.get("state")
+
+        run_row = latest_run_by_incident.get(item.incident_id)
+        inv_state = run_row["state"] if run_row is not None else None
+        result_json = run_row["result_json"] if run_row is not None else None
         agent_summary = None
         agent_req = None
-        if inv_state == "succeeded" and row["result_json"]["turn"]["reason_code"] == "agent_diagnosis_ready":
-            handoff = row["result_json"]["handoff"]
+        if (
+            inv_state == "succeeded"
+            and isinstance(result_json, Mapping)
+            and (result_json.get("turn") or {}).get("reason_code") == "agent_diagnosis_ready"
+        ):
+            handoff = result_json.get("handoff") or {}
             agent_summary = _trim(f"{handoff['summary']}\n建议　{handoff['next_action']}", 1200)
             agent_req = handoff.get("requested_action")
 
@@ -557,10 +689,20 @@ def _collect_incident_actions(connection, project_id: str, actions: set[str]) ->
             suggested = "inspect"
         elif agent_req in {"request_restart", "request_repair"}:
             suggested = agent_req
+        elif agent_req == "request_rollback":
+            suggested = "inspect"
         elif report is not None and report.recommendation in {"request_restart", "request_repair"}:
             suggested = report.recommendation
         else:
             suggested = "inspect"
+
+        diag_rec = None
+        if report is not None:
+            diag_rec = (
+                report.recommendation
+                if report.recommendation in {"inspect_entry", "request_restart", "request_repair", "inspect"}
+                else "inspect"
+            )
 
         is_open = item.status in {"investigating", "observing"}
         items.append(InboxIncidentAction(
@@ -575,7 +717,7 @@ def _collect_incident_actions(connection, project_id: str, actions: set[str]) ->
             release_id=release_id,
             services=services,
             affected_services=affected_services,
-            diagnosis_recommendation=report.recommendation if report else None,
+            diagnosis_recommendation=diag_rec,
             diagnosis_summary=diag_summary,
             investigation_state=inv_state,
             agent_summary=agent_summary,

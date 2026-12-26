@@ -1,6 +1,6 @@
 # Hub 基础开发与维护
 
-Hub API 与单个 Worker 共用同一个 PostgreSQL 16 数据库：业务表位于 `cloudhelm` schema，DBOS 系统表位于 `dbos` schema。当前软件版本 `0.35.0`，工作流应用 `cloudhelm-hub/0.20.0`，DBOS SDK `3.2.0`，对外接口协议 `hub-api-r34`。客户端说明见[Desktop 客户端说明](desktop.md)，工程与构建说明见[Git、工作区与通用构建](engineering.md)，运行形态与验证覆盖见[支持矩阵](../acceptance/support-matrix.md)。
+Hub API 与单个 Worker 共用同一个 PostgreSQL 16 数据库：业务表位于 `cloudhelm` schema，DBOS 系统表位于 `dbos` schema。当前软件版本 `0.35.0`，工作流应用 `cloudhelm-hub/0.21.0`，DBOS SDK `3.2.0`，对外接口协议 `hub-api-r35`（207 条路径、251 个操作、503 个 Schema）。客户端说明见[Desktop 客户端说明](desktop.md)，工程与构建说明见[Git、工作区与通用构建](engineering.md)，运行形态与验证覆盖见[支持矩阵](../acceptance/support-matrix.md)。
 
 从旧备份还原控制库时，先按[备份与恢复](backup.md)准备新库，再按[Worker 说明](../../services/hub-worker/README.md)核对并恢复派发。排查任务资源占用时，可调用 `GET /api/tasks/{task_id}/resource-reservations`（需 `resource.read`，最多返回 128 条，未释放记录优先），核对资源池、执行器、来源操作、计入额度和磁盘回收状态；执行器失联时按[Runner 资源账本手册](runner-ledger.md)核查。
 
@@ -31,9 +31,10 @@ L3 档位在同一 HTTPS 端口提供 `/runner/v1` 与 `/remote/v1`，两个通�
 
 API 与 Worker 均无建库、建角色或 DDL 权限；Runner 与 Remote Agent 不持有任何 Hub 数据库凭据。
 
-## 2. 数据库初始化与 8 个 DBOS 队列
+<a id="2-数据库初始化与-8-个-dbos-队列"></a>
+## 2. 数据库初始化与 10 个 DBOS 队列
 
-开发阶段各组件同版配对，从空库安装当前版（初装脚本位于 [`database/migrations/versions/`](../../database/migrations/versions/) 的 `0001_hub_baseline`）：
+开发阶段各组件同版配对，从空库安装当前版。初装脚本位于 [`database/migrations/versions/`](../../database/migrations/versions/) 的 `0001_hub_baseline`（对应 `database/migrations/hub_baseline.sql`），共包含 **121 张业务表**（含阶段 6 新增的 `probe_schedules`、`notification_attempts`、`incident_responses`、`incident_investigation_runs`、`incident_remediation_states`）：
 
 ```bash
 uv sync --locked
@@ -44,18 +45,30 @@ uv run --locked python -m database.manage initialize
 - 已就绪的同版库重复运行 `initialize` 会直接返回当前安装信息；中途失败时先用 `status` 查原操作 ID，再用 `initialize --operation-id` 续跑。结构不匹配或处于恢复锁定时进程会拒绝启动（退出码 `2` 并输出脱敏错误码 JSON）。
 - 若需加密托管模型 API Key、环境密钥或通知渠道密钥，请让 Hub API 与 Worker 共用 `0600` 权限的主密钥文件（`CLOUDHELM_MODEL_SECRET_KEY_FILE`，以及可选的 `CLOUDHELM_DELIVERY_SECRET_KEY_FILE`、`CLOUDHELM_NOTIFICATION_SECRET_KEY_FILE`）。API 数据库角色无法读取密文表，仅 Worker 在真正外发前即时解密。
 
-单个 Worker 注册并消费以下 **8 个 DBOS 队列**（定义见 [version.py](../../modules/workflow/version.py)、[preflight.py](../../modules/workflow/preflight.py) 与 [runtime.py](../../services/hub-worker/runtime.py)）：
+单个 Worker 注册并消费以下 **10 个 DBOS 队列**（定义见 [version.py](../../modules/workflow/version.py)、[preflight.py](../../modules/workflow/preflight.py) 与 [runtime.py](../../services/hub-worker/runtime.py)）：
 
-| 队列名 | 主要工作流与用途 |
-| --- | --- |
-| `autopilot` | `workflow.autopilot.v1`：自动推进研发、集成、发布与故障调查链路 |
-| `control` | `collaboration.task_control.v1`、`delivery.deployment_stage.v1`：任务取消/暂停核对、部署阶段推进 |
-| `engineering` | `repositories.sync.v1`、`workspaces.operation.v1`、`workspaces.development_environment.v1`、`workspaces.preview.v1`、`builds.build.v1`、`integration.merge_queue.v1`、`integration.compose.v1`（默认并发 2，可用 `CLOUDHELM_WORKER_ENGINEERING_CONCURRENCY` 设为 1～16） |
-| `maintenance` | 定时巡检：`cloudhelm-preview-maintenance-v1`、`cloudhelm-reply-timeouts-v1`、`cloudhelm-external-probe-v1`、`cloudhelm-notifications-v1` |
-| `model_probe` | `agent_runtime.model_probe.v1`：模型配置在线连通性只读探测 |
-| `models` | `agent_runtime.advance.v1`：开发、审查、验收、协调、部署分析与故障调查 Agent 执行（默认串行，加 `--experimental-parallel-models` 并发为 2） |
-| `orchestration` | `collaboration.task_initial.v1`：任务首次启动与编排初始化 |
-| `validation` | `integration.final_check.v1`、`releases.validate.v1`：合入最终验收与发布前验证 |
+| 队列名 | 并发上限 | 主要工作流与用途 |
+| --- | --- | --- |
+| `autopilot` | 1 | `workflow.autopilot.v1`：自动推进研发、集成、发布、故障调查与故障自动处置（`incident.auto_remediate`） |
+| `control` | 1 | `collaboration.task_control.v1`、`delivery.deployment_stage.v1`：任务取消/暂停核对、部署阶段推进 |
+| `engineering` | 默认 2（1～16） | `repositories.sync.v1`、`workspaces.operation.v1`、`workspaces.development_environment.v1`、`workspaces.preview.v1`、`builds.build.v1`、`integration.merge_queue.v1`、`integration.compose.v1`，以及每分钟推送核对任务 `repositories.reconcile_push.v1`（可用 `CLOUDHELM_WORKER_ENGINEERING_CONCURRENCY` 调整） |
+| `external_probes` | 默认 4（1～16） | `operations.external_probe.v1`（定时调度）与无绑定临时工作流 `operations.external_probe_batch.v1`（按环境并发执行机外探针，可用 `CLOUDHELM_WORKER_PROBE_CONCURRENCY` 调整，与通知和维护队列隔离） |
+| `maintenance` | 1 | 每分钟定时巡检：`workspaces.preview.maintenance.v1`（预览撤销与验收清理）、`agent_runtime.reply_timeouts.v1`（回复超时） |
+| `model_probe` | 4 | 无绑定临时工作流 `agent_runtime.model_probe.v1`：模型配置在线连通性只读探测 |
+| `models` | 默认 1（实验 2） | `agent_runtime.advance.v1`：开发、审查、验收、协调、部署分析与故障调查 Agent 执行（加 `--experimental-parallel-models` 并发为 2） |
+| `notifications` | 2 | `operations.notifications.v1`：独立处理告警投递、渠道状态回查与超时升级 |
+| `orchestration` | 1 | `collaboration.task_initial.v1`：任务首次启动与编排初始化 |
+| `validation` | 默认 2（1～16） | `integration.final_check.v1`、`releases.validate.v1`：合入最终验收与发布前验证（并发与 `engineering` 一致） |
+
+Worker 启动后注册以下 5 项 DBOS 定时调度：
+
+| 调度名称 | 工作流 | 所属队列 | 触发周期 |
+| --- | --- | --- | --- |
+| `cloudhelm-preview-maintenance-v1` | `workspaces.preview.maintenance.v1` | `maintenance` | `* * * * *`（每分钟） |
+| `cloudhelm-reply-timeouts-v1` | `agent_runtime.reply_timeouts.v1` | `maintenance` | `* * * * *`（每分钟） |
+| `cloudhelm-external-probe-v1` | `operations.external_probe.v1` | `external_probes` | `*/5 * * * * *`（每 5 秒） |
+| `cloudhelm-notifications-v1` | `operations.notifications.v1` | `notifications` | `*/15 * * * * *`（每 15 秒） |
+| `cloudhelm-push-reconciliation-v1` | `repositories.reconcile_push.v1` | `engineering` | `* * * * *`（每分钟） |
 
 ## 3. 用户、项目与会话管理
 
@@ -92,8 +105,8 @@ API 启动校验 socket 父目录 `0700`、文件 `0600` 且位于 Linux 原生�
 
 HTTP 接口调用规则：
 
-- **认证与协议头**：`Authorization: Bearer <token>`；JSON 写请求带 `Content-Type: application/json`、`Idempotency-Key` 与 `X-CloudHelm-Api-Schema: hub-api-r34`。旧协议版本报 `api_schema_not_supported`，重复 JSON 键、未知字段与超长正文均拒收。
-- **完整接口快照**：见 [hub.json](../../packages/contracts/openapi/hub.json) 与[契约目录总览](contracts-overview.md)。所有核心写接口校验预期版本号与 `control_revision`；HTTP `202` 仅表示请求已受理，业务完成状态以对应查询接口或完成报告为准。
+- **认证与协议头**：`Authorization: Bearer <token>`；JSON 写请求带 `Content-Type: application/json`、`Idempotency-Key` 与 `X-CloudHelm-Api-Schema: hub-api-r35`。旧协议版本报 `api_schema_not_supported`，重复 JSON 键、未知字段与超长正文均拒收。
+- **完整接口定义**：见 [hub.json](../../packages/contracts/openapi/hub.json) 与[契约目录总览](contracts-overview.md)。所有核心写接口校验预期版本号与 `control_revision`；HTTP `202` 仅表示请求已受理，业务完成状态以对应查询接口或完成报告为准。
 
 | 功能域 | 常用接口入口 |
 | --- | --- |

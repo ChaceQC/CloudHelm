@@ -1,6 +1,6 @@
 # CloudHelm 后端模块重构总计划
 
-改前提交：`dev / 830f893`（已完成阶段 0～5，阶段 5 记录见[阶段 5 验证](../../acceptance/backend-refactor/phase-5.md)）
+改前提交：`dev / 830f893`（已完成阶段 0～6，阶段 6 记录见[阶段 6 验证](../../acceptance/backend-refactor/phase-6.md)）
 
 **核心目标是[一次提交需求，自动完成开发、上线和持续运维](00-automation.md)。** 用户选好交付目标和自动执行范围，提交需求后就能关闭 Desktop。系统在授权范围内自动完成开发、验收、合入、发布、部署、上线观察和持续监测；线上出现故障后自动调查，按授权重启、回滚，或者从实际运行的提交拉分支修复并重新上线，直到业务确认恢复。
 
@@ -93,7 +93,7 @@ CloudHelm Backend
 | 3（已完成） | [LAY-01～04 按功能域重整代码、测试与文档](03-layout.md) | RUN-05 | 拆分运维脚本与测试并清理僵尸脚本，契约包按业务域重组，清除源码/协议/基础设施/桌面端的阶段标识，清理并按代码修准全仓文档（见[阶段 3 记录](../../acceptance/backend-refactor/phase-3.md)） |
 | 4（已完成） | [REL-01～05 源码、构建与发布](04-release.md) → [AUTO-03](00-automation.md#auto-03) | LAY-04 | 从最终提交得出配置清单，隔离验证后生成独立 Release，按顺序准备环境部署（见[阶段 4 记录](../../acceptance/backend-refactor/phase-4.md)） |
 | 5（已完成） | [ENV-01～05 环境、部署与维护](05-environment.md) → [AUTO-04](00-automation.md#auto-04) | AUTO-03 | 按服务绑定环境配置，在授权范围内自动部署、核对现场并启用监测，支持独立维护（见[阶段 5 记录](../../acceptance/backend-refactor/phase-5.md)） |
-| 6 | [OPS-01～04 监测、故障与修复](06-operations.md) → [AUTO-05](00-automation.md#auto-05) | AUTO-04 | 准确采样、告警复发不漏报，故障自动调查、处置、修复重上并确认恢复 |
+| 6（已完成） | [OPS-01～04 监测、故障与修复](06-operations.md) → [AUTO-05](00-automation.md#auto-05) | AUTO-04 | 准确采样、告警复发不漏报，故障自动调查、处置、修复重上并确认恢复（见[阶段 6 记录](../../acceptance/backend-refactor/phase-6.md)） |
 | 7 | [QRY-01～03 查询与同步](07-integration.md#qry-01) → [AUTO-06](00-automation.md#auto-06) | AUTO-05 | 首页与待办按分页批量加载，压低日志与摘要开销，跑通无人值守主流程 |
 | 8 | [CUT-01～02 同版安装与整体验收](07-integration.md#cut-01) | AUTO-06 | 从空库安装同版组件，端到端实测一次提交到上线及故障自动修复 |
 

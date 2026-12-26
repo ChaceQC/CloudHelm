@@ -33,7 +33,23 @@ def archive_history(db, incoming, history):
     return reference, ids[::-1]
 
 
-def finish_readonly(uow, stored, request, history, failure, handoff, checked, epoch_id):
+def _resolve_autopilot_client(explicit_client):
+    if explicit_client is not None:
+        return explicit_client
+    from modules.agent_runtime import workflows as agent_workflows
+
+    app = getattr(agent_workflows, "_application", None)
+    if app is not None and getattr(app, "client", None) is not None:
+        return app.client
+    from modules.workflow import autopilot as wf_autopilot
+
+    runtime = getattr(wf_autopilot, "_runtime", None)
+    if runtime is not None and getattr(runtime, "client", None) is not None:
+        return runtime.client
+    return None
+
+
+def finish_readonly(uow, stored, request, history, failure, handoff, checked, epoch_id, *, client=None):
     """结束原 Run。权限、委托或输入已变化时仅归档历史，不发布分析或诊断。"""
     if stored["result_json"] is not None:
         return stored["result_json"]
@@ -83,4 +99,17 @@ def finish_readonly(uow, stored, request, history, failure, handoff, checked, ep
         schema_version=AGENT_RUN_EVENT_SCHEMA, payload=AgentRunEventPayload(
             run_id=incoming.run_id, session_id=incoming.session_id, **request.owner_ids,
             state=state, outcome=turn.outcome, reason_code=turn.reason_code))
+    if incoming.incident_id:
+        effective_client = _resolve_autopilot_client(client)
+        if effective_client is not None:
+            from modules.operations.remediation import enqueue_auto_remediation
+
+            enqueue_auto_remediation(
+                db,
+                client=effective_client,
+                project_id=request.context.project_id,
+                incident_id=incoming.incident_id,
+                trigger_key=f"after-inv-{incoming.run_id}",
+                command_id=run["source_command_id"],
+            )
     return result

@@ -11,17 +11,74 @@ from packages.contracts.common.primitives import Contract, Digest, Identifier, R
 from packages.contracts.common.references import UtcTimestamp
 from packages.contracts.operations.drift import DriftRecord
 from packages.contracts.operations.probes import ObservedState, ProbeEntry, ProbePolicyRevision
+from packages.contracts.operations.responses import IncidentRemediationStateView, IncidentResponseItem
 from packages.contracts.projects.descriptor import ServiceKey
 
 NotificationChannelType = Literal["webhook", "slack", "feishu", "dingtalk", "wecom", "email_smtp"]
 NotificationSigningMode = Literal["none", "hmac_sha256", "feishu_v2", "dingtalk_v2"]
 IncidentSource = Literal["internal_http", "external_http", "internal_tcp", "external_tcp", "drift", "container"]
+NotificationChange = Literal["opened", "escalated", "resolved", "closed", "remediation_stopped"]
+NotificationSuppressionReason = Literal[
+    "silenced", "cooldown", "incident_recovered", "incident_acknowledged", "channel_disabled",
+]
+NotificationEscalationReason = Literal["delivery_failed", "ack_timeout", "manual_failed"]
+NotificationReconciliationStatus = Literal[
+    "none", "query_pending", "manual_required", "manual_confirmed", "manual_failed",
+]
+NotificationAttemptKind = Literal["send", "query", "manual_resolve"]
+NotificationAttemptOutcome = Literal[
+    "in_progress", "delivered", "retryable_failed", "failed",
+    "unknown", "suppressed", "manual_confirmed", "manual_failed",
+]
+NotificationManualResolution = Literal["confirmed_delivered", "mark_failed", "retry_query"]
+IncidentActionKind = Literal["claim", "close", "acknowledge", "reconcile_notification"]
 
 MAX_NOTIFICATION_SECRET_BYTES = 16_384
 _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _EMAIL_RE = re.compile(r"^[^@\s\x00]+@[^@\s\x00]+\.[^@\s\x00]+$")
 _HTTP_URL_RE = re.compile(r"^https?://[^\s\x00]{1,1000}$")
 _HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$")
+
+
+class TriggerSampleRef(Contract):
+    """触发建单的具体探测、容器或漂移样本引用。"""
+
+    kind: Literal["probe", "container", "drift"]
+    policy_id: Identifier | None = None
+    probe_key: Identifier | None = None
+    sequence: Revision | None = None
+    scheduled_at: UtcTimestamp | None = None
+    observed_at: UtcTimestamp
+    observation_id: Identifier | None = None
+    drift_id: Identifier | None = None
+
+
+class IncidentServiceOrigin(Contract):
+    """单个服务在建单或当前运行时的版本与部署来源。"""
+
+    service: ServiceKey
+    status: Literal["confirmed", "drifted", "unverified", "missing"]
+    origin_release_id: Identifier | None = None
+    origin_config_revision_id: Identifier | None = None
+    origin_plan_id: Identifier | None = None
+    origin_operation_id: Identifier | None = None
+    running_state: str | None = Field(default=None, max_length=64)
+
+
+class IncidentLiveSource(Contract):
+    """环境线上运行来源快照，用于区分建单现场和当前实际运行状态。"""
+
+    version_status: Literal["confirmed", "mixed", "unverified", "not_deployed"]
+    observation_id: Identifier | None = None
+    observed_at: UtcTimestamp | None = None
+    environment_revision: Revision | None = None
+    confirmed_plan_id: Identifier | None = None
+    confirmed_operation_id: Identifier | None = None
+    confirmed_release_id: Identifier | None = None
+    confirmed_config_revision_id: Identifier | None = None
+    active_operation_id: Identifier | None = None
+    services: tuple[IncidentServiceOrigin, ...] = Field(default=(), max_length=32)
+    unverified_services: tuple[ServiceKey, ...] = Field(default=(), max_length=32)
 
 
 class Incident(Contract):
@@ -41,8 +98,16 @@ class Incident(Contract):
     opened_at: UtcTimestamp
     updated_at: UtcTimestamp
     first_failed_at: UtcTimestamp
+    last_observed_at: UtcTimestamp | None = None
+    trigger_sample: TriggerSampleRef | None = None
+    live_source: IncidentLiveSource | None = None
     owner_id: Identifier | None = None
     owner_display_name: Annotated[str, Field(max_length=160)] | None = None
+    acknowledged_at: UtcTimestamp | None = None
+    acknowledged_by: Identifier | None = None
+    acknowledged_by_display_name: Annotated[str, Field(max_length=160)] | None = None
+    has_business_probes: StrictBool = True
+    required_probe_keys: tuple[Identifier, ...] = Field(default=(), max_length=64)
     previous_id: Identifier | None = None
     revision: Revision = 1
     resolved_at: UtcTimestamp | None = None
@@ -196,19 +261,50 @@ class NotificationPolicyRevision(Contract):
     created_at: UtcTimestamp
 
 
+class NotificationAttemptView(Contract):
+    """单次通知发送、状态查询或人工核对的尝试记录。"""
+
+    attempt_id: Identifier
+    attempt_no: Revision
+    kind: NotificationAttemptKind
+    started_at: UtcTimestamp
+    finished_at: UtcTimestamp | None = None
+    outcome: NotificationAttemptOutcome
+    status_code: int | None = None
+    detail: str | None = Field(default=None, max_length=512)
+    external_ref: str | None = Field(default=None, max_length=256)
+    actor_id: Identifier | None = None
+
+
 class NotificationView(Contract):
     notification_id: Identifier
     channel_id: Identifier = "default"
+    policy_id: Identifier | None = None
+    policy_revision: Revision = 1
+    channel_name: str | None = Field(default=None, max_length=80)
     recipient_id: Identifier
     recipient_display_name: Annotated[str, Field(max_length=160)] | None = None
-    change: Literal["opened", "escalated", "resolved", "closed"]
+    change: NotificationChange
     status: Literal["pending", "unknown", "delivered", "failed", "suppressed"]
+    suppression_reason: NotificationSuppressionReason | None = None
+    silence_until: UtcTimestamp | None = None
     created_at: UtcTimestamp
     delivered_at: UtcTimestamp | None
     acknowledged_at: UtcTimestamp | None
     acknowledged_by: Identifier | None
     acknowledged_by_display_name: Annotated[str, Field(max_length=160)] | None = None
-    attempts: Revision
+    attempts: Revision = 0
+    next_attempt_at: UtcTimestamp | None = None
+    last_attempt_at: UtcTimestamp | None = None
+    last_status_code: int | None = None
+    last_detail: str | None = Field(default=None, max_length=512)
+    escalated_from_id: Identifier | None = None
+    escalation_reason: NotificationEscalationReason | None = None
+    reconciliation_status: NotificationReconciliationStatus = "none"
+    manual_resolved_by: Identifier | None = None
+    manual_resolved_at: UtcTimestamp | None = None
+    manual_resolution_note: str | None = Field(default=None, max_length=512)
+    attempts_log: tuple[NotificationAttemptView, ...] = Field(default=(), max_length=64)
 
 
 class NotificationOverview(Contract):
@@ -242,20 +338,37 @@ class IncidentDetail(Contract):
     confirmed_operation_id: Identifier | None = None
     confirmed_release_id: Identifier | None = None
     confirmed_services: tuple[ServiceKey, ...] = Field(default=(), max_length=16)
+    incident_live_source: IncidentLiveSource | None = None
+    current_runtime: IncidentLiveSource | None = None
+    has_business_probes: StrictBool = True
+    recovery_note: str | None = Field(default=None, max_length=512)
+    responses: tuple[IncidentResponseItem, ...] = Field(default=(), max_length=256)
+    remediation: IncidentRemediationStateView | None = None
 
 
 class IncidentAction(Contract):
-    action: Literal["claim", "close", "acknowledge"]
+    action: IncidentActionKind
     notification_id: Identifier | None = None
+    resolution: NotificationManualResolution | None = None
+    note: str | None = Field(default=None, max_length=512)
 
     @model_validator(mode="after")
-    def require_notification(self):
-        if (self.action == "acknowledge") != (self.notification_id is not None):
-            raise ValueError("notification_id_mismatch")
+    def validate_action_fields(self) -> "IncidentAction":
+        if self.action == "acknowledge":
+            if self.resolution is not None:
+                raise ValueError("notification_resolution_unsupported")
+        elif self.action == "reconcile_notification":
+            if self.notification_id is None or self.resolution is None:
+                raise ValueError("notification_reconciliation_fields_required")
+        else:
+            if self.notification_id is not None:
+                raise ValueError("notification_id_mismatch")
+            if self.resolution is not None:
+                raise ValueError("notification_resolution_unsupported")
         return self
 
 
 class IncidentActionResult(Contract):
     command_id: Identifier
     incident_id: Identifier
-    action: Literal["claim", "close", "acknowledge"]
+    action: IncidentActionKind

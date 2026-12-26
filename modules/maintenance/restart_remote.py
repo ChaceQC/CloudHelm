@@ -104,7 +104,7 @@ def _lock_original(db, credential, message) -> RestartOperation:
     return RestartOperation.model_validate(locked["value_json"])
 
 
-def issue_restart(uow, credential, request: RestartPermitRequest, clock) -> RestartPermit:
+def issue_restart(uow, credential, request: RestartPermitRequest, clock, *, client=None) -> RestartPermit:
     """在线复核权限、预授权、环境冲突、现场漂移与时钟后签发单次重启许可。"""
     db = uow.connection
     verify_mapping(db, credential, request, clock)
@@ -195,6 +195,20 @@ def issue_restart(uow, credential, request: RestartPermitRequest, clock) -> Rest
             now=now_inv,
             event_command_id=record.approval_command_id or record.command_id,
         )
+        if record.incident_id is not None:
+            from modules.operations.remediation import on_restart_result_in_uow
+
+            on_restart_result_in_uow(
+                db,
+                client=client,
+                project_id=record.plan.binding.project_id,
+                binding_id=record.plan.binding.binding_id,
+                incident_id=record.incident_id,
+                operation_id=record.operation_id,
+                result_status=next_status,
+                command_id=record.approval_command_id or record.command_id,
+                now=now_inv,
+            )
         return RestartPermit(grant=None)
 
     remaining = int((min(plan.expires_at, expiry, credential["expires_at"]) - now).total_seconds() * 1_000_000)
@@ -233,8 +247,7 @@ def issue_restart(uow, credential, request: RestartPermitRequest, clock) -> Rest
 
 
 def report_restart(uow, credential, result: RestartResult, *, client=None) -> dict[str, str]:
-    """核对重启执行回报并写入记录与事件；重启成功不自动关闭任何关联故障。"""
-    del client
+    """核对重启执行回报并写入记录与事件；关联故障时触发恢复评估并在失败或未启动时唤醒自动处置。"""
     db = uow.connection if hasattr(uow, "connection") else uow
     record = _lock_original(db, credential, result)
     response = {"digest": delivery_digest(result), "status": result.status}
@@ -284,4 +297,20 @@ def report_restart(uow, credential, result: RestartResult, *, client=None) -> di
         finished_at=finished,
         event_command_id=record.approval_command_id or record.command_id,
     )
+    if record.incident_id is not None:
+        from modules.operations.incidents import evaluate
+        from modules.operations.remediation import on_restart_result_in_uow
+
+        evaluate(db, record.plan.binding.binding_id, client=client, now=now)
+        on_restart_result_in_uow(
+            db,
+            client=client,
+            project_id=record.plan.binding.project_id,
+            binding_id=record.plan.binding.binding_id,
+            incident_id=record.incident_id,
+            operation_id=record.operation_id,
+            result_status=result.status,
+            command_id=record.approval_command_id or record.command_id,
+            now=now,
+        )
     return response

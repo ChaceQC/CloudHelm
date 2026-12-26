@@ -31,6 +31,15 @@ _FORBIDDEN_TCP_HOSTS = frozenset({
 })
 
 
+class ProbeSamplerError(RuntimeError):
+    """探针采样器自身错误（参数非法、SSRF 拦截或本地执行异常），不应记为目标服务探测失败。"""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.message = message
+
+
 def _compose_external_http_url(external_url: str, path: str | None) -> str:
     parts = urlsplit(external_url)
     target_path = path or "/"
@@ -177,7 +186,9 @@ def run_probe(
     """执行一次只读 HTTP 或 TCP 探针并返回状态、耗时和检查结果。"""
     if settings.kind == "tcp":
         return _run_tcp(settings, host=host, port=port, allow_private=allow_private)
-    return asyncio.run(_run_http(settings, host=host, port=port, allow_private=allow_private))
+    if settings.kind == "http":
+        return asyncio.run(_run_http(settings, host=host, port=port, allow_private=allow_private))
+    raise ProbeSamplerError("probe_kind_unsupported", f"不支持的探针类型：{settings.kind}")
 
 
 def _run_tcp(
@@ -199,7 +210,7 @@ def _run_tcp(
 
     if settings.source == "external_tcp":
         if not settings.external_url:
-            return _result("invalid_response")
+            raise ProbeSamplerError("url_invalid", "缺少外部 TCP 探针目标地址。")
         try:
             target_host, target_port, resolved_ips = _validate_tcp_target(
                 settings.external_url,
@@ -207,8 +218,10 @@ def _run_tcp(
                 allow_private=allow_private,
                 resolve_dns=True,
             )
-        except UrlSafetyError:
-            return _result("unreachable")
+        except UrlSafetyError as error:
+            if error.code == "url_dns_resolution_failed":
+                return _result("unreachable")
+            raise ProbeSamplerError(error.code, error.message) from None
         connect_host = resolved_ips[0] if resolved_ips else target_host
         connect_port = target_port
     else:
@@ -288,7 +301,7 @@ async def _run_http(
     except UrlSafetyError as error:
         if error.code == "url_dns_resolution_failed":
             return _result("unreachable")
-        return _result("invalid_response")
+        raise ProbeSamplerError(error.code, error.message) from None
 
     body = bytearray()
     try:
@@ -306,17 +319,25 @@ async def _run_http(
             if settings.method != "HEAD":
                 raw_length = response.headers.get("content-length")
                 if raw_length is not None:
-                    if int(raw_length) > _MAX_BYTES:
+                    try:
+                        content_length = int(raw_length.strip())
+                    except ValueError:
+                        return _result("invalid_response")
+                    if content_length < 0:
+                        return _result("invalid_response")
+                    if content_length > _MAX_BYTES:
                         return _result("too_large")
                 async for block in response.aiter_raw():
                     if len(body) + len(block) > _MAX_BYTES:
                         return _result("too_large")
                     body.extend(block)
+    except httpx.InvalidURL as error:
+        raise ProbeSamplerError("url_invalid", f"外部 HTTP 探针地址格式无效：{error}") from None
     except (TimeoutError, httpx.TimeoutException):
         return _result("timeout")
     except (OSError, httpx.NetworkError):
         return _result("unreachable")
-    except (httpx.HTTPError, httpx.InvalidURL, ValueError, RecursionError):
+    except (httpx.HTTPError, RecursionError):
         return _result("invalid_response")
 
     if settings.body_contains is not None:

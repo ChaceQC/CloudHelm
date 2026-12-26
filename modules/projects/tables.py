@@ -1,7 +1,7 @@
 """Project identity, ownership and default automation settings; role grants belong to identity."""
 
 from sqlalchemy import (
-    BigInteger, Boolean, CheckConstraint, Column, DateTime, ForeignKey, Integer, String, Table, func, text,
+    BigInteger, Boolean, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, String, Table, func, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -79,5 +79,12 @@ project_deliveries = Table(
     Column("project_revision", BigInteger, nullable=False),
     Column("policy_json", JSONB, nullable=False),
     Column("binding_ids", JSONB, nullable=False),
+    Column("incident_id", String(160), nullable=True),
+    Column("parent_delivery_id", String(160), nullable=True),
+    Column("source_deployment_id", String(160), nullable=True),
+    Column("rework_limit", BigInteger, nullable=True),
+    Column("budget_limit_amount", String(25), nullable=True),
+    Column("budget_limit_currency", String(3), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
 )
+Index("ix_project_deliveries_incident", project_deliveries.c.incident_id)

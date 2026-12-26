@@ -47,6 +47,7 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | 交付与部署 | `tests.integration.delivery.secrets_and_mounts` / `dual_env_static_site` / `node_artifact_handoff` / `archive_closeout` | 托管密钥与只读挂载、单机多环境共存、同机只读归档交接与迁移前清理 |
 | 应用预览 | `tests.integration.previews.preview_modes_and_review` / `preview_containers` | `web_http`/`api_http`/`none` 预览、产物核验与真实容器预览（容器测试需 WSL root 临时 systemd） |
 | 联网工具 | `tests.integration.tool_gateway.web_tools` | URL/SSRF 拦截、302 跳转校验、SearXNG 适配、HTML 提取、配额与防死循环 |
+| 运维与备份 | `tests.integration.operations.phase6_operations` | 秒级探针调度与漏采隔离、事故按服务分组与复发新建、通知尝试留痕与不明状态回查/核对、多轮调查与多次修复及故障自动处置（`AUTO-05`） |
 | 运维与备份 | `tests.integration.operations.incident_investigation` | 独立故障只读调查、自动启动、人工重试与费用对账 |
 | 运维与备份 | `tests.integration.operations.backup_restore` / `oci_backup` / `oci_selection_backup` | 控制库备份演练、OCI 归档选择性备份与恢复校验 |
 

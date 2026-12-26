@@ -31,6 +31,7 @@ class CreateRollbackPlanRequest(Contract):
     acknowledge_migration_risk: StrictBool = False
     reason: str | None = Field(default=None, max_length=512)
     start_before: UtcTimestamp | None = None
+    incident_id: Identifier | None = None
 
     @model_validator(mode="after")
     def check_target(self) -> "CreateRollbackPlanRequest":

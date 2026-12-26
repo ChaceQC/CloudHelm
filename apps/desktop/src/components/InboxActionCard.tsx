@@ -17,6 +17,7 @@ export { MissingConfigForm } from "./MissingConfigForm";
 
 const SUGGESTED_LABELS: Record<InboxIncidentAction["suggested_action"], string> = {
   request_restart: "建议重启服务",
+  request_rollback: "建议回滚版本",
   request_repair: "建议发起修复",
   close: "已恢复，待关闭",
   inspect: "建议排查详情",
@@ -146,9 +147,10 @@ export function IncidentInboxCard({
       ? "需要故障响应、任务控制与项目管理权限"
       : hub.whyCannot(undefined, repairLock);
 
-  const primaryActionKind: "restart" | "repair" | null = (() => {
+  const primaryActionKind: "restart" | "rollback" | "repair" | null = (() => {
     if (item.status === "resolved") return null;
     if (item.suggested_action === "request_restart") return "restart";
+    if (item.suggested_action === "request_rollback") return "rollback";
     if (item.suggested_action === "request_repair") return "repair";
     if (item.suggested_action === "close") return null;
     if (item.release_id && item.can_quick_repair) return "repair";
@@ -158,7 +160,7 @@ export function IncidentInboxCard({
 
   const secondaryActionKind: "restart" | "repair" | null = item.status === "resolved"
     ? null
-    : primaryActionKind === "restart"
+    : primaryActionKind === "restart" || primaryActionKind === "rollback"
       ? "repair"
       : primaryActionKind === "repair" && item.status !== "observing"
         ? "restart"
@@ -203,6 +205,15 @@ export function IncidentInboxCard({
                 }}
               >
                 {restarting ? "处理中…" : "批准重启服务"}
+              </ActionButton>
+            )}
+            {primaryActionKind === "rollback" && (
+              <ActionButton
+                size="sm"
+                variant="primary"
+                onClick={() => nav.openDeploy(item.binding_id, "environments")}
+              >
+                前往环境回滚
               </ActionButton>
             )}
             {primaryActionKind === "repair" && (

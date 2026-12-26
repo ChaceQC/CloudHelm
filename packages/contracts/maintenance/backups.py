@@ -159,6 +159,7 @@ class CreateRestoreRequest(Contract):
     expected_environment_revision: Revision
     acknowledge_downtime: StrictBool = True
     note: str | None = Field(default=None, max_length=256)
+    incident_id: Identifier | None = None
 
 
 class ApproveRestoreRequest(Contract):

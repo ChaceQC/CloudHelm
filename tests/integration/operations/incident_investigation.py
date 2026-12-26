@@ -42,7 +42,7 @@ def exercise_investigation(hub, agent, http, post, command_id):
         uow.connection.execute(insert(environment_bindings).values(
             binding_id=binding.binding_id, project_id="handbook", environment_id="live",
             value_json=binding.model_dump(mode="json"), digest=delivery_digest(binding),
-            release_id=manifest.release_id, environment_revision=1))
+            confirmed_release_id=manifest.release_id, environment_revision=1))
     with UnitOfWork(hub.worker.normal) as uow:
         persist_incident(uow.connection, incident, "opened", command_id=command_id, client=hub.client)
         workflow_id = uow.connection.scalar(select(autopilot_jobs.c.workflow_id).where(
@@ -92,11 +92,11 @@ def exercise_investigation(hub, agent, http, post, command_id):
     stale = post(url, body, "stale-investigation", 202)
     change = update(environment_bindings).where(environment_bindings.c.binding_id == binding.binding_id)
     with hub.api.normal.begin() as db:
-        db.execute(change.values(release_id=None))
+        db.execute(change.values(confirmed_release_id=None))
     assert agent.advance_session(stale["run_id"])["state"] == "interrupted"
     assert post(url, body, "missing-release", 409)["code"] == "investigation_release_changed"
     with hub.api.normal.begin() as db:
-        db.execute(change.values(release_id=manifest.release_id))
+        db.execute(change.values(confirmed_release_id=manifest.release_id))
     manual = post(url, body, "manual", 202)
     assert post(url, body, "manual", 202) == manual
     item, = sync.inbox(hub.actor, "handbook").incident_actions

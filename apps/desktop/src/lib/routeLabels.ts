@@ -107,14 +107,17 @@ const ROUTE_RULES: RouteRule[] = [
   { test: r => r.includes("/maintenance") || r.includes("/emergency"), action: "处理本机应急状态" },
 
   // 故障与运维
-  { test: r => r.includes("/incidents/") && r.endsWith("/acknowledge"), action: "认领故障" },
   { test: r => r.includes("/restarts/quick-approve"), action: "批准重启服务" },
   { test: r => r.includes("/restarts/") && r.endsWith("/approve"), action: "批准重启服务" },
   { test: r => (r.includes("/environments/") || r.includes("/incidents/")) && r.endsWith("/restarts"), action: "申请重启服务" },
+  { test: r => r.includes("/incidents/") && r.endsWith("/actions"), action: "提交故障处置动作" },
+  { test: r => r.includes("/incidents/") && r.endsWith("/responses"), action: "查询故障处置记录" },
+  { test: r => r.includes("/incidents/") && r.endsWith("/repairs"), action: "查询故障修复列表" },
   { test: r => r.includes("/incidents/") && r.endsWith("/repair"), action: "创建故障修复任务" },
   { test: r => r.includes("/incidents/") && r.endsWith("/repair/quick-start"), action: "创建并启动故障修复任务" },
   { test: r => r.includes("/incidents/") && r.endsWith("/investigation"), action: "故障调查" },
-  { test: r => r.includes("/incidents/") && r.endsWith("/close"), action: "关闭故障单" },
+  { test: r => r.includes("/incidents/") && r.endsWith("/priority"), action: "批准修复任务优先排队" },
+  { test: r => r.includes("/incidents/") && r.includes("/budgets"), action: "处理故障应急预算" },
   { test: r => r.includes("/incidents/"), action: "处理故障" },
 
   // 模型配置

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import insert, select
 
 from modules.delivery.cancel_application import stop_receipt
@@ -139,6 +141,44 @@ def _deployment(connection, operation, plan, actual, changes, database):
     return ("partial" if known else "planned"), changes
 
 
+def _read_handback_state(connection, row) -> EnvironmentState | None:
+    """与 environment_state 保持一致，优先按 confirmed_operation_id 查找应急交还快照。"""
+    events = event_log.c
+    confirmed_op = row.get("confirmed_operation_id")
+    raw = None
+    if confirmed_op:
+        raw = connection.scalar(
+            select(events.payload["report"]["state"])
+            .where(
+                events.project_id == row["project_id"],
+                events.event_type == "maintenance.reported",
+                events.payload["report"]["gate"]["recovery_operation_id"].astext == confirmed_op,
+            )
+            .order_by(events.created_at.desc())
+            .limit(1)
+        )
+    if raw is None:
+        revisions = environment_revisions.c
+        raw = connection.scalar(
+            select(events.payload["report"]["state"])
+            .select_from(environment_revisions)
+            .join(event_log, events.payload["report"]["gate"]["recovery_operation_id"].astext == revisions.operation_id)
+            .where(
+                revisions.binding_id == row["binding_id"],
+                revisions.environment_revision == row["environment_revision"],
+                events.event_type == "maintenance.reported",
+                events.project_id == row["project_id"],
+            )
+            .order_by(events.created_at.desc())
+            .limit(1)
+        )
+    if raw is None:
+        return None
+    return EnvironmentState.model_validate(raw).model_copy(
+        update={"environment_revision": int(row["environment_revision"])}
+    )
+
+
 def _classify(connection, row, observation, identity):
     actual = observation.state
     runtime = resolve_environment_runtime(connection, row["project_id"], row, observation.observed_at)
@@ -183,6 +223,14 @@ def _classify(connection, row, observation, identity):
         )
         return _deployment(connection, active_op, plan, actual, changes, database)
 
+    if confirmed_plan_id is None:
+        confirmed = _read_handback_state(connection, row) if confirmed_source == "emergency_handback" else None
+        if confirmed is not None:
+            extra = _differences(confirmed, actual)
+            return ("unexpected" if extra else "partial"), extra
+        changes = _differences(EnvironmentState(environment_revision=row["environment_revision"]), actual)
+        return ("unexpected" if changes else "matched"), changes
+
     plan = read_object(connection, row["project_id"], "plan", confirmed_plan_id).value
     database = (plan.step_inputs.get("health_verify") or {}).get("database_service")
     changes = _differences(
@@ -191,21 +239,9 @@ def _classify(connection, row, observation, identity):
         database,
     )
     if confirmed_source == "emergency_handback" and confirmed_release_id is None:
-        revisions, events = environment_revisions.c, event_log.c
-        state = connection.execute(
-            select(events.payload["report"]["state"])
-            .select_from(environment_revisions)
-            .join(event_log, events.payload["report"]["gate"]["recovery_operation_id"].astext == revisions.operation_id)
-            .where(
-                revisions.binding_id == row["binding_id"],
-                revisions.environment_revision == row["environment_revision"],
-                events.event_type == "maintenance.reported",
-                events.project_id == row["project_id"],
-            )
-        ).scalar_one()
-        confirmed = EnvironmentState.model_validate(state).model_copy(
-            update={"environment_revision": row["environment_revision"]}
-        )
+        confirmed = _read_handback_state(connection, row)
+        if confirmed is None:
+            return "unexpected", changes
         if extra := _differences(confirmed, actual, database):
             return "unexpected", extra
         return "partial", changes
@@ -220,30 +256,30 @@ def _classify(connection, row, observation, identity):
     return ("unexpected" if changes else "matched"), changes
 
 
-def record_drift(connection, row, observation, target, *, client=None):
+def record_drift(connection, row, observation, target, *, client=None, now: datetime | None = None):
     from modules.operations.incidents import evaluate
 
     kind, differences = _classify(connection, row, observation, target.docker_identity_kind)
     if not observation.reconciled and not differences:
         return
     previous = latest_drift(connection, observation.binding_id)
-    if previous and previous.kind == kind and previous.differences == differences:
-        return
-    record = DriftRecord(
-        drift_id="drift-" + delivery_digest(observation.observation_id)[7:],
-        binding_id=observation.binding_id,
-        observation_id=observation.observation_id,
-        observed_at=observation.observed_at,
-        kind=kind,
-        differences=differences,
-    )
-    connection.execute(
-        insert(drift_records).values(
-            drift_id=record.drift_id,
-            binding_id=record.binding_id,
-            observation_id=record.observation_id,
-            observed_at=record.observed_at,
-            value_json=record.model_dump(mode="json"),
+    if previous is None or previous.kind != kind or previous.differences != differences:
+        record = DriftRecord(
+            drift_id="drift-" + delivery_digest(observation.observation_id)[7:],
+            binding_id=observation.binding_id,
+            observation_id=observation.observation_id,
+            observed_at=observation.observed_at,
+            kind=kind,
+            differences=differences,
         )
-    )
-    evaluate(connection, record.binding_id, client=client)
+        connection.execute(
+            insert(drift_records).values(
+                drift_id=record.drift_id,
+                binding_id=record.binding_id,
+                observation_id=record.observation_id,
+                observed_at=record.observed_at,
+                value_json=record.model_dump(mode="json"),
+            )
+        )
+    # 即使漂移分类未变化，容器状态或观测时间可能已更新，继续驱动故障与恢复评估。
+    evaluate(connection, observation.binding_id, client=client, now=now)

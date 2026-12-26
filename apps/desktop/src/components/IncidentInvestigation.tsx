@@ -1,33 +1,32 @@
 import { useEffect, useState } from "react";
-import type { ReadonlyAgentRunDetail } from "../agent-contract.generated";
 import { objectPath } from "../api";
 import { amountPattern, type IncidentQueryResult, useIncidentQuery } from "../lib/incidents";
 import type { AppNavigation } from "../lib/navigation";
+import {
+  INCIDENT_RESPONSE_ORIGIN_LABELS,
+  INVESTIGATION_ACTION_LABELS,
+} from "../lib/status";
 import { useCommandAction } from "../lib/useCommandAction";
 import "../styles/ops-settings.css";
-import type { BudgetCurrency, IncidentView, ModelConfigCatalogView, PendingCommand, RestartListView } from "../types";
+import type {
+  BudgetCurrency,
+  IncidentRepairProgressView,
+  IncidentView,
+  InvestigationRequestedAction,
+  InvestigationRunItemView,
+  InvestigationView,
+  ModelConfigCatalogView,
+  PendingCommand,
+  RestartListView,
+} from "../types";
 import type { Hub } from "../useHub";
-import type { Progress } from "./IncidentRepair";
 import { MarkdownView } from "./MarkdownView";
 import { ActionButton, Callout, ErrorNotice, IdChip, StatusBadge, TimeText } from "./Primitives";
 import { ReadonlyRunCosts } from "./ReadonlyRunCosts";
 
-type RequestedAction = "request_restart" | "request_repair";
+export type Investigation = InvestigationView;
 
 const INVESTIGATION_BUDGET_PRESETS = ["0.5", "1", "2", "5"] as const;
-
-export interface Investigation {
-  incident_id: string;
-  report: {
-    release_id: string | null; generated_at: string;
-    evidence: string[]; inferences: string[]; unknowns: string[]; suggestions: string[];
-    recommendation: RequestedAction | "inspect" | "inspect_entry";
-  };
-  budget: { amount: string; currency: BudgetCurrency } | null;
-  run: ReadonlyAgentRunDetail | null;
-  run_id: string | null; run_state: ReadonlyAgentRunDetail["state"] | null; reason_code: string | null;
-  agent_summary: string | null; agent_requested_action: RequestedAction | null; can_start: boolean;
-}
 
 interface BaseIncidentScope {
   hub: Hub;
@@ -39,8 +38,8 @@ interface BaseIncidentScope {
 
 interface InvestigationProps extends BaseIncidentScope {
   canRequest: boolean;
-  progress: Progress | undefined;
-  onReview: (target: "restarts" | "repair" | "evidence" | "probes") => void;
+  progress: IncidentRepairProgressView | undefined;
+  onReview: (target: "restarts" | "rollback" | "repair" | "evidence" | "probes") => void;
   /** 父组件已拉取时直接透传，避免重复请求 /investigation；未传时自动回退拉取。 */
   investigation?: IncidentQueryResult<Investigation>;
   /** 父组件已拉取时直接透传，避免重复请求 /restarts。 */
@@ -71,6 +70,7 @@ export function IncidentInvestigation(props: InvestigationProps) {
 
   const { report, run, reason_code, agent_summary, agent_requested_action, budget } = data;
   const { release_id, recommendation } = report;
+  const historyItems = data.items ?? [];
 
   const diagSections: ReadonlyArray<{ label: string; lines: string[] }> = [
     { label: "证据", lines: report.evidence },
@@ -80,7 +80,7 @@ export function IncidentInvestigation(props: InvestigationProps) {
   ];
 
   const presetJumpCards: ReadonlyArray<{
-    key: "evidence" | "probes" | "restarts" | "repair";
+    key: "evidence" | "probes" | "restarts" | "rollback" | "repair";
     title: string;
     desc: string;
     recommended?: boolean;
@@ -99,8 +99,14 @@ export function IncidentInvestigation(props: InvestigationProps) {
     {
       key: "restarts",
       title: "核对并重启受影响服务",
-      desc: "按原镜像安全重启异常服务并追踪节点上报",
+      desc: "按原镜像重启异常服务并追踪节点上报",
       recommended: recommendation === "request_restart" || agent_requested_action === "request_restart",
+    },
+    {
+      key: "rollback",
+      title: "核对并回滚历史版本",
+      desc: "前往环境部署页核对可回滚版本与数据库兼容性",
+      recommended: recommendation === "request_rollback" || agent_requested_action === "request_rollback",
     },
     {
       key: "repair",
@@ -109,6 +115,11 @@ export function IncidentInvestigation(props: InvestigationProps) {
       recommended: recommendation === "request_repair" || agent_requested_action === "request_repair",
     },
   ];
+
+  const recommendationIsAction =
+    recommendation === "request_restart"
+    || recommendation === "request_rollback"
+    || recommendation === "request_repair";
 
   return (
     <>
@@ -171,33 +182,59 @@ export function IncidentInvestigation(props: InvestigationProps) {
           ))}
         </div>
 
-        {recommendation !== agent_requested_action && (recommendation === "request_restart" || recommendation === "request_repair") && (
+        {recommendation !== agent_requested_action && recommendationIsAction && (
           <ActionReview {...props} action={recommendation} fromAgent={false} />
         )}
       </section>
 
-      <section className="ch-card">
+      <section className="ch-card" id="incident-investigation">
         <div className="ch-events-toolbar" aria-live="polite">
-          <h3 className="ch-section-title">运维 Agent 调查</h3>
+          <h3 className="ch-section-title">
+            运维 Agent 调查{historyItems.length > 0 ? `（共 ${historyItems.length} 轮）` : ""}
+          </h3>
           {run && <StatusBadge value={run.state} domain="run" />}
+          {data.latest_response_id && <IdChip label="最新轮次" value={data.latest_response_id} />}
         </div>
         <p className="ch-muted" style={{ margin: 0 }}>
-          运维 Agent 只读取故障资料并提出建议。同一故障的手动和自动调查共用首次调查设置的总预算。
+          运维 Agent 只读取故障资料并提出建议，可随时发起新一轮调查。同一故障的手动与自动调查共用首次设置的总预算。
         </p>
-        {run && <ReadonlyRunCosts run={run} />}
-        {agent_summary && (
-          <Callout title="调查结论">
-            <MarkdownView content={agent_summary} />
-          </Callout>
+
+        {historyItems.length > 0 ? (
+          <div className="ch-form-stack">
+            {historyItems.map((item, idx) => (
+              <InvestigationRoundCard
+                key={item.response_id}
+                item={item}
+                roundNumber={historyItems.length - idx}
+                isLatest={idx === 0 || item.response_id === data.latest_response_id}
+                nav={nav}
+              />
+            ))}
+          </div>
+        ) : (
+          <>
+            {run && <ReadonlyRunCosts run={run} />}
+            {agent_summary && (
+              <Callout title="调查结论">
+                <MarkdownView content={agent_summary} />
+              </Callout>
+            )}
+            {!agent_summary && reason_code && <ErrorNotice tone="warn" prefix="调查结果" code={reason_code} />}
+          </>
         )}
+
         {agent_requested_action && <ActionReview {...props} action={agent_requested_action} fromAgent />}
-        {agent_summary && !agent_requested_action && <p className="ch-muted" style={{ margin: 0 }}>本轮调查未提出重启或修复申请。</p>}
-        {!agent_summary && reason_code && <ErrorNotice tone="warn" prefix="调查结果" code={reason_code} />}
-        {!report.release_id && <p className="ch-muted" style={{ margin: 0 }}>故障发生时没有关联上线版本，可通过日志与指标人工排查。</p>}
+        {agent_summary && !agent_requested_action && (
+          <p className="ch-muted" style={{ margin: 0 }}>最新一轮调查未提出重启、回滚或修复建议。</p>
+        )}
+        {!report.release_id && (
+          <p className="ch-muted" style={{ margin: 0 }}>故障发生时未关联上线版本，可通过日志与指标排查。</p>
+        )}
         {data.can_start && (
           <InvestigationForm
             {...props}
             budget={budget}
+            hasHistory={historyItems.length > 0 || Boolean(budget)}
             onStarted={() => {
               reloadInvestigation();
               props.onInvestigationStarted?.();
@@ -209,7 +246,76 @@ export function IncidentInvestigation(props: InvestigationProps) {
   );
 }
 
-function ActionReview(props: InvestigationProps & { action: RequestedAction; fromAgent: boolean }) {
+function InvestigationRoundCard({
+  item,
+  roundNumber,
+  isLatest,
+  nav,
+}: {
+  item: InvestigationRunItemView;
+  roundNumber: number;
+  isLatest: boolean;
+  nav: AppNavigation;
+}) {
+  const state = item.run_state ?? item.run?.state ?? null;
+  const body = (
+    <div className="ch-form-stack" style={{ marginTop: 8 }}>
+      <div className="ch-incident-meta">
+        <IdChip label="处置" value={item.response_id} />
+        <IdChip label="Run" value={item.run_id} />
+        {item.release_id && (
+          <IdChip label="版本" value={item.release_id} onClick={() => nav.openRelease(item.release_id!)} />
+        )}
+        <span>预算上限 {item.budget.amount} {item.budget.currency}</span>
+        {item.created_by && <span>发起人 {item.created_by}</span>}
+      </div>
+      {item.run && <ReadonlyRunCosts run={item.run} />}
+      {item.agent_summary && (
+        <Callout title="本轮调查结论">
+          <MarkdownView content={item.agent_summary} />
+        </Callout>
+      )}
+      {!item.agent_summary && item.reason_code && (
+        <ErrorNotice tone="warn" prefix="本轮调查结果" code={item.reason_code} />
+      )}
+    </div>
+  );
+
+  const header = (
+    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", width: "100%" }}>
+      <strong>第 {roundNumber} 轮调查</strong>
+      <span className="ch-code-tag">{INCIDENT_RESPONSE_ORIGIN_LABELS[item.origin] ?? item.origin}</span>
+      {state && <StatusBadge value={state} domain="run" />}
+      {item.agent_requested_action && (
+        <StatusBadge
+          value="info"
+          label={INVESTIGATION_ACTION_LABELS[item.agent_requested_action] ?? item.agent_requested_action}
+        />
+      )}
+      <span className="ch-muted" style={{ marginLeft: "auto", fontSize: 12 }}>
+        <TimeText value={item.created_at} />
+      </span>
+    </div>
+  );
+
+  if (isLatest) {
+    return (
+      <div className="ch-card-subtle">
+        {header}
+        {body}
+      </div>
+    );
+  }
+
+  return (
+    <details className="ch-disclosure">
+      <summary>{header}</summary>
+      <div className="ch-disclosure-body">{body}</div>
+    </details>
+  );
+}
+
+function ActionReview(props: InvestigationProps & { action: InvestigationRequestedAction; fromAgent: boolean }) {
   const { action, fromAgent, canRequest, incident, progress, hub, onReview } = props;
   if (action === "request_restart") {
     const canMaintRestart = hub.can("maintenance.request") || hub.can("maintenance.approve");
@@ -219,27 +325,45 @@ function ActionReview(props: InvestigationProps & { action: RequestedAction; fro
     return (
       <RestartReview
         {...props}
-        title={fromAgent ? "运维 Agent 申请重启服务" : "预设诊断建议核对重启条件"}
+        title={fromAgent ? "运维 Agent 建议重启服务" : "预设诊断建议核对重启条件"}
         reason={restartReason}
       />
     );
   }
+  if (action === "request_rollback") {
+    return (
+      <Callout
+        title={fromAgent ? "运维 Agent 建议回滚版本" : "预设诊断建议核对回滚条件"}
+        action={(
+          <ActionButton type="button" size="sm" onClick={() => onReview("rollback")}>
+            前往环境核对回滚
+          </ActionButton>
+        )}
+      >
+        请前往环境部署页核对可回滚的历史版本与数据库迁移兼容性，再确认是否执行回滚。
+      </Callout>
+    );
+  }
   const reason = canRequest ? hub.whyCannot() : "当前账号没有申请权限。";
-  const title = fromAgent ? "运维 Agent 申请代码修复" : "预设诊断建议核对修复条件";
+  const title = fromAgent ? "运维 Agent 建议代码修复" : "预设诊断建议核对修复条件";
   const active = incident.status === "investigating" || incident.status === "observing";
   const blocked = active ? reason : "只有排查中或观察中的故障可以创建修复任务。";
-  const view = !progress || !!progress.repair_task_id;
+  const repairCount = progress?.items?.length ?? (progress?.repair_task_id ? 1 : 0);
+  const view = !progress || repairCount > 0;
   return (
     <Callout
       title={title}
       action={(view || !blocked) && (
         <ActionButton type="button" size="sm" onClick={() => onReview("repair")}>
-          {view ? "定位修复记录" : "定位修复处置"}
+          {view ? "查看修复与补充发起" : "定位修复处置"}
         </ActionButton>
       )}
     >
-      {!progress ? "请在下方修复区块核对任务记录。" : progress.repair_task_id ? (
-        <>本次故障已有修复任务。{progress.repair_state && <StatusBadge value={progress.repair_state} domain="task" />}</>
+      {!progress ? "请在下方修复区块核对任务记录。" : repairCount > 0 ? (
+        <>
+          本次故障已创建 {repairCount} 条修复任务，可在下方查看进度或继续发起补充修复。
+          {progress.repair_state && <StatusBadge value={progress.repair_state} domain="task" />}
+        </>
       ) : blocked ?? "尚未创建修复任务，可直接在下方核对线上版本并发起修复。"}
     </Callout>
   );
@@ -303,8 +427,9 @@ function InvestigationForm({
   route,
   reload,
   budget,
+  hasHistory,
   onStarted,
-}: BaseIncidentScope & { budget: Investigation["budget"]; onStarted?: () => void }) {
+}: BaseIncidentScope & { budget: Investigation["budget"]; hasHistory: boolean; onStarted?: () => void }) {
   const {
     data,
     error,
@@ -450,7 +575,7 @@ function InvestigationForm({
               disabled={starting}
               value={amount}
               onChange={e => setAmount(e.target.value)}
-              placeholder={`输入上限金额，例如 2`}
+              placeholder="输入上限金额，例如 2"
               inputMode="decimal"
               maxLength={25}
               pattern={amountPattern}
@@ -477,7 +602,7 @@ function InvestigationForm({
       )}
       <div className="ch-btn-group">
         <ActionButton variant="primary" disabled={!!reason || starting} disabledReason={reason} type="submit">
-          {starting ? "启动中…" : budget ? "在原预算内再调查一轮" : "启动只读调查"}
+          {starting ? "启动中…" : hasHistory ? "在原预算内发起新一轮调查" : "启动只读调查"}
         </ActionButton>
         {reason && <span className="ch-muted">{reason}</span>}
       </div>

@@ -117,6 +117,7 @@ export const STATUS_META: Record<string, StatusInfo> = {
   observing: { label: "观察中", tone: "info" },
   configured: { label: "已配置", tone: "success" },
   uninitialized: { label: "尚未部署", tone: "neutral" },
+  not_deployed: { label: "尚未部署", tone: "neutral" },
   confirmed: { label: "已确认生效", tone: "success" },
   mixed: { label: "混合版本", tone: "warn" },
   matched: { label: "与确认版本一致", tone: "success" },
@@ -130,6 +131,18 @@ export const STATUS_META: Record<string, StatusInfo> = {
   issued: { label: "已发许可", tone: "info" },
   invalidated: { label: "计划已失效", tone: "neutral" },
   not_started: { label: "未开始", tone: "neutral" },
+  waiting_action: { label: "等待处置执行", tone: "info" },
+  waiting_observation: { label: "等待恢复观察", tone: "info" },
+  waiting_human: { label: "等待人工处理", tone: "warn" },
+  recovered: { label: "已恢复", tone: "success" },
+  delivered: { label: "已送达", tone: "success" },
+  suppressed: { label: "已停发", tone: "neutral" },
+  in_progress: { label: "执行中", tone: "info" },
+  retryable_failed: { label: "失败待重试", tone: "warn" },
+  query_pending: { label: "回查中", tone: "info" },
+  manual_required: { label: "待人工核对", tone: "warn" },
+  manual_confirmed: { label: "人工确认送达", tone: "success" },
+  manual_failed: { label: "人工标记失败", tone: "danger" },
 
   // 发布验证、配置预览与自动交付
   cleanup: { label: "清理资源中", tone: "info" },
@@ -178,6 +191,94 @@ export const NOTIFICATION_SIGNING_MODE_LABELS: Record<string, string> = {
   hmac_sha256: "HMAC-SHA256",
   feishu_v2: "飞书 v2 签名",
   dingtalk_v2: "钉钉 v2 签名",
+};
+
+export const PROBE_GAP_REASON_LABELS: Record<string, string> = {
+  missed_window: "错过采样窗口",
+  node_unreachable: "目标节点失联",
+  sampler_error: "采样器执行异常",
+  worker_restart: "后台 Worker 重启",
+  executor_changed: "执行器实例已切换",
+  policy_disabled: "探针策略已停用",
+  expired: "探测任务已过期",
+};
+
+export const NOTIFICATION_CHANGE_LABELS: Record<string, string> = {
+  opened: "新故障",
+  escalated: "升级通知",
+  resolved: "业务已恢复",
+  closed: "故障已关闭",
+  remediation_stopped: "自动处置已停止",
+};
+
+export const NOTIFICATION_SUPPRESSION_LABELS: Record<string, string> = {
+  silenced: "处于静默期",
+  cooldown: "同类故障冷却中",
+  incident_recovered: "业务已恢复，停止继续发送",
+  incident_acknowledged: "已人工确认，停止继续发送",
+  channel_disabled: "告警渠道已停用或不可用",
+};
+
+export const NOTIFICATION_ESCALATION_LABELS: Record<string, string> = {
+  delivery_failed: "原通知发送失败，升级至备用接收人",
+  ack_timeout: "超时无人确认，升级至备用接收人",
+  manual_failed: "人工标记发送失败，升级至备用接收人",
+};
+
+export const NOTIFICATION_RECONCILIATION_LABELS: Record<string, string> = {
+  none: "无需核对",
+  query_pending: "正在向渠道回查",
+  manual_required: "待人工核对送达结果",
+  manual_confirmed: "人工已确认送达",
+  manual_failed: "人工已标记失败",
+};
+
+export const NOTIFICATION_ATTEMPT_KIND_LABELS: Record<string, string> = {
+  send: "发送通知",
+  query: "渠道回查",
+  manual_resolve: "人工核对",
+};
+
+export const NOTIFICATION_ATTEMPT_OUTCOME_LABELS: Record<string, string> = {
+  in_progress: "执行中",
+  delivered: "已送达",
+  retryable_failed: "失败（待重试）",
+  failed: "发送失败",
+  unknown: "送达情况未知",
+  suppressed: "已停发",
+  manual_confirmed: "人工确认已送达",
+  manual_failed: "人工标记发送失败",
+};
+
+export const INCIDENT_RESPONSE_KIND_LABELS: Record<string, string> = {
+  investigation: "只读调查",
+  restart: "服务重启",
+  rollback: "应用回滚",
+  restore: "数据恢复",
+  repair: "代码修复",
+  backmerge: "回合并主分支",
+};
+
+export const INCIDENT_RESPONSE_ORIGIN_LABELS: Record<string, string> = {
+  manual: "人工发起",
+  automatic: "自动触发",
+};
+
+export const INCIDENT_REMEDIATION_STATUS_LABELS: Record<string, string> = {
+  active: "自动处置进行中",
+  waiting_action: "等待处置动作结束",
+  waiting_observation: "等待恢复观察",
+  waiting_human: "等待人工处理",
+  stopped: "自动处置已停止",
+  recovered: "业务已恢复",
+};
+
+export const INVESTIGATION_ACTION_LABELS: Record<string, string> = {
+  request_restart: "建议重启服务",
+  request_rollback: "建议回滚版本",
+  request_repair: "建议发起修复",
+  inspect: "建议排查详情",
+  inspect_entry: "建议检查入口配置",
 };
 
 export const TASK_STAGE_LABELS: Record<string, string> = {
@@ -1536,6 +1637,56 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
     title: "还原写入部分数据后中断，已暂停后续覆盖",
     hint: "请先核对已受影响的数据卷和数据库状态，切勿直接重复覆盖。",
   },
+  incident_claim_conflict: { title: "故障已被认领或已关闭，请刷新后查看" },
+  incident_recovery_incomplete: { title: "尚未满足持续恢复条件，暂不能关闭故障" },
+  incident_action_invalid: { title: "不支持的故障操作类型" },
+  incident_not_found: { title: "找不到该故障记录，请刷新列表" },
+  incident_repair_not_found: { title: "找不到该故障关联的修复任务，请刷新后重新选择" },
+  incident_response_conflict: { title: "该处置记录编号已被其他操作占用，请刷新核对" },
+  notification_not_found: { title: "找不到对应的通知记录，请刷新故障详情" },
+  notification_not_delivered: { title: "该通知尚未确认送达，请先确认结果或发起故障级确认" },
+  notification_not_unknown: { title: "该通知状态已确定，无需再次核对" },
+  notification_reconciliation_fields_required: { title: "核对结果不明的通知时必须选择核对结论" },
+  notification_resolution_unsupported: { title: "当前故障操作不支持填写核对结论" },
+  notification_resolution_invalid: { title: "无效的通知核对结论" },
+  notification_channel_secret_missing: {
+    title: "告警渠道缺少关联的加密密钥",
+    hint: "请前往环境「通知与渠道」重新保存该渠道的签名或鉴权密钥。",
+  },
+  notification_secret_key_unconfigured: { title: "Hub 未配置告警渠道密钥加密文件" },
+  notification_secret_key_invalid: { title: "Hub 告警渠道密钥加密文件无效或权限不合规" },
+  probe_policy_not_found: { title: "找不到对应的探针策略，请刷新后查看" },
+  repair_source_not_deployed: {
+    title: "目标环境当前没有已部署的服务，无法定位修复源码",
+    hint: "请先确认环境是否完成部署并收到节点上报。",
+  },
+  repair_source_unverified: {
+    title: "部分服务的运行版本来源尚未核清",
+    hint: "请先查看目标环境的当前运行态，确认镜像与配置归属后再核对修复来源。",
+  },
+  repair_source_changed: {
+    title: "目标环境的线上版本或观测记录已变化",
+    hint: "请重新点击「核对线上版本」获取最新现场信息后再提交。",
+  },
+  repair_target_services_required: {
+    title: "当前环境处于混合版本状态，请先勾选要修复的服务",
+    hint: "勾选同一发布版本下受影响的服务后，再重新核对线上版本。",
+  },
+  repair_services_multiple_releases: {
+    title: "所选服务分属不同的发布版本",
+    hint: "请只勾选属于同一发布版本的服务；如需修复多个版本，请分别创建修复任务。",
+  },
+  repair_original_inputs_missing: {
+    title: "缺少原构建或源码版本信息，无法自动准备维护分支",
+  },
+  remediation_budget_exhausted: { title: "自动修复预算已用尽，已转交人工处理" },
+  remediation_action_limit_reached: { title: "自动处置已达到次数上限，已转交人工处理" },
+  remediation_rework_limit_reached: { title: "自动修复返工次数已达上限，已转交人工处理" },
+  remediation_manual_approval_required: { title: "后续处置步骤需要人工审批" },
+  remediation_policy_disabled: { title: "项目策略未允许继续自动执行该动作" },
+  remediation_no_business_probes: { title: "环境未配置业务探针，无法自动确认业务恢复" },
+  remediation_rollback_blocked: { title: "自动回滚因数据库兼容或来源未核清被阻止" },
+  remediation_incident_closed: { title: "故障已关闭，停止自动处置" },
 };
 
 export function explainCode(raw: string): CodeExplanation {

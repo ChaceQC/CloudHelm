@@ -100,6 +100,8 @@ def collect_deployment_operations(db, ctx: CollectorContext, records: OperationR
             dp.value_json["binding"]["binding_id"].astext.label("binding_id"),
             dp.value_json["binding"]["environment_id"].astext.label("plan_env_id"),
             dp.value_json["recovery_of"].astext.label("recovery_of"),
+            dp.value_json["rollback_source_deployment_id"].astext.label("rollback_source_deployment_id"),
+            dp.value_json["rollback_skip_migrations"].astext.label("plan_rollback_skip_migrations"),
             dp.value_json["steps"].label("steps_json"),
             dp.value_json["step_inputs"]["service_update"]["rollback_skip_migrations"].astext.label("rollback_flag"),
             approval_op.label("approval_operation_id"),
@@ -135,7 +137,12 @@ def collect_deployment_operations(db, ctx: CollectorContext, records: OperationR
             (v["reason_code"] for v in step_res.values() if v["status"] in {"failed_known", "unknown"} and v["reason_code"]),
             None,
         )
-        action = "recovery" if row["recovery_of"] else ("rollback" if row["rollback_flag"] == "true" else "deploy")
+        is_rollback = bool(
+            row["rollback_source_deployment_id"] is not None
+            or row["rollback_flag"] == "true"
+            or row["plan_rollback_skip_migrations"] == "true"
+        )
+        action = "recovery" if row["recovery_of"] else ("rollback" if is_rollback else "deploy")
         label = {"recovery": "恢复部署", "rollback": "回滚部署", "deploy": "部署发布"}[action]
         updated = latest_utc(
             row["approved_at"], row["registered_at"], row["closed_at"], row["remote_closeout_at"], cancel_ts,

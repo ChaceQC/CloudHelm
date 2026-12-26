@@ -27,6 +27,7 @@ class DeliveryPolicy(Contract):
     incident_actions: tuple[Literal["investigate", "restart", "rollback", "repair"], ...] = Field(
         default=("investigate",), max_length=4,
     )
+    auto_close_resolved_incidents: StrictBool = False
 
     @field_validator("default_resources")
     @classmethod

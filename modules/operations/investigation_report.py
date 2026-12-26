@@ -1,16 +1,21 @@
-"""正式策略或容器异常触发告警时，综合全部服务状态、重启记录与多探针结果生成初诊报告。"""
+"""故障建单时综合建单固化来源、多探针结果、容器状态、重启记录与可回滚版本生成初诊报告。"""
+
+from __future__ import annotations
 
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 
-from modules.delivery.deployment_store import lock_binding
+from modules.delivery.deployment_store import lock_binding, read_object
+from modules.delivery.deployment_tables import environment_revisions
 from modules.delivery.environment_state import confirmed_plan_record, resolve_environment_runtime
+from modules.delivery.remote_store import step_results
 from modules.delivery.target_facts import latest_observation
 from modules.maintenance.tables import environment_restarts
 from modules.operations.investigation_tables import incident_investigations
 from modules.operations.sampling import probe_entries
+from modules.releases.tables import releases
 from packages.contracts.operations.investigation import DiagnosisReport
 
 _PROBE_LABELS = {
@@ -21,6 +26,7 @@ _PROBE_LABELS = {
 }
 _CONTENT_FAILURE_REASONS = frozenset({"assertion_failed", "http_status", "invalid_response", "too_large"})
 _CONNECTIVITY_FAILURE_REASONS = frozenset({"timeout", "unreachable", "tcp_refused"})
+_RECENT_RELEASE_ROLLBACK_WINDOW = timedelta(minutes=30)
 
 
 def _collect_probes(probes, evidence: list[str], unknowns: list[str]):
@@ -55,8 +61,11 @@ def _collect_probes(probes, evidence: list[str], unknowns: list[str]):
 
 def _collect_services(observation, now, init_services: set[str], evidence: list[str], unknowns: list[str]):
     services = {}
-    if (observation and observation.reconciled
-            and observation.observed_at <= now < observation.observed_at + timedelta(seconds=60)):
+    if (
+        observation
+        and observation.reconciled
+        and observation.observed_at <= now < observation.observed_at + timedelta(seconds=60)
+    ):
         services = observation.state.services
         evidence.append(f"目标机在 {observation.observed_at.isoformat()} 上报了现场状态。")
     stopped_services: list[str] = []
@@ -98,11 +107,105 @@ def _collect_recent_restarts(recent_restarts, evidence: list[str]) -> set[str]:
     return restarted_services
 
 
-def diagnose(incident, release_id, observation, probes, *, init_services=(), recent_restarts=()):
-    now = incident.updated_at
+def _resolve_live_source_release(incident, runtime) -> tuple[str | None, tuple[str, ...]]:
+    """优先从建单固化的 incident.live_source 解析版本与未核验服务，缺失时回退环境运行态。"""
+    live = incident.live_source
+    if live is not None:
+        unverified = tuple(live.unverified_services)
+        if live.confirmed_release_id:
+            return live.confirmed_release_id, unverified
+        if live.version_status == "mixed" and live.services:
+            by_name = {svc.service: svc for svc in live.services}
+            selected = incident.affected_services or tuple(svc.service for svc in live.services)
+            matched_releases: set[str] = set()
+            valid = bool(selected)
+            for name in selected:
+                origin = by_name.get(name)
+                if origin is None or origin.status != "confirmed" or not origin.origin_release_id:
+                    valid = False
+                    break
+                matched_releases.add(origin.origin_release_id)
+            if valid and len(matched_releases) == 1:
+                return next(iter(matched_releases)), unverified
+        if incident.confirmed_release_id:
+            return incident.confirmed_release_id, unverified
+        return None, unverified
+
+    unverified = tuple(
+        sorted(name for name, svc in runtime.services.items() if svc.status == "unverified")
+    )
+    release_id = incident.confirmed_release_id or runtime.effective_release_id or runtime.confirmed_release_id
+    return release_id, unverified
+
+
+def _rollback_candidate_release(connection, project_id: str, binding_row, current_release_id: str | None, now) -> str | None:
+    """新版本刚上线且存在历史成功部署的不同有效 Release 时，返回可回滚的历史 Release ID。"""
+    if not current_release_id:
+        return None
+    confirmed_at = binding_row.get("confirmed_at")
+    if confirmed_at is None:
+        return None
+    elapsed = now - confirmed_at
+    if elapsed < timedelta(0) or elapsed > _RECENT_RELEASE_ROLLBACK_WINDOW:
+        return None
+    revs = environment_revisions.c
+    rows = connection.execute(
+        select(revs.operation_id, revs.plan_id)
+        .where(revs.binding_id == binding_row["binding_id"])
+        .order_by(revs.environment_revision.desc())
+        .limit(20)
+    ).all()
+    for rev in rows:
+        try:
+            plan = read_object(connection, project_id, "plan", rev.plan_id).value
+        except Exception:
+            continue
+        if plan.release_id == current_release_id:
+            continue
+        revoked = connection.scalar(
+            select(releases.c.revoked_at).where(
+                releases.c.project_id == project_id,
+                releases.c.release_id == plan.release_id,
+            )
+        )
+        if revoked is not None:
+            continue
+        results = step_results(connection, rev.operation_id)
+        if plan.steps and all(
+            step.step_id in results and results[step.step_id].status == "succeeded"
+            for step in plan.steps
+        ):
+            return plan.release_id
+    return None
+
+
+def diagnose(
+    incident,
+    release_id,
+    observation,
+    probes,
+    *,
+    now=None,
+    init_services=(),
+    recent_restarts=(),
+    unverified_services=(),
+    rollback_release_id: str | None = None,
+):
+    effective_now = now or incident.updated_at
     evidence, unknowns = [incident.impact], []
+    live = incident.live_source
+    if live is not None:
+        if live.version_status == "mixed":
+            evidence.append("建单时环境处于混合版本状态，已按服务记录各自来源。")
+        elif live.version_status in {"unverified", "not_deployed"}:
+            unknowns.append("建单时线上版本来源尚未核实，需先核对部署记录与节点上报。")
+    if unverified_services:
+        unknowns.append(f"存在来源未核验的服务：{'、'.join(unverified_services)}。")
+    if rollback_release_id:
+        evidence.append(f"当前版本 {release_id} 为近期刚上线版本，环境存在历史成功版本 {rollback_release_id} 可供回滚。")
+
     internal_entries, external_entries, failed_probes = _collect_probes(probes, evidence, unknowns)
-    _, stopped_services = _collect_services(observation, now, set(init_services), evidence, unknowns)
+    _, stopped_services = _collect_services(observation, effective_now, set(init_services), evidence, unknowns)
     restarted_services = _collect_recent_restarts(recent_restarts, evidence)
 
     failed_probe_services = [svc for _, svc in failed_probes if svc]
@@ -120,7 +223,15 @@ def diagnose(incident, release_id, observation, probes, *, init_services=(), rec
         suggestion = "先核对各服务镜像、配置和最近的部署操作，再决定是否重新部署或回滚。"
     elif stopped_services:
         svc_text = "、".join(stopped_services)
-        if set(stopped_services) & restarted_services:
+        if rollback_release_id:
+            recommendation = "request_rollback"
+            inference = f"新版本上线后服务 {svc_text} 异常停止，可能由本次发布变更引起。"
+            unknowns.append("尚未确认具体崩溃根因，回滚前需核对是否存在不可逆数据库迁移。")
+            suggestion = (
+                f"优先评估回滚至历史稳定版本 {rollback_release_id} 恢复业务，"
+                f"同时保留服务 {svc_text} 的退出日志用于后续修复。"
+            )
+        elif set(stopped_services) & restarted_services:
             recommendation = "request_repair"
             inference = f"服务 {svc_text} 仍未运行，且近期重启后未能稳定恢复，可能存在代码缺陷或配置错误。"
             unknowns.append("尚未确认具体退出原因，需结合实时日志和错误堆栈排查。")
@@ -140,12 +251,26 @@ def diagnose(incident, release_id, observation, probes, *, init_services=(), rec
         svc_text = "、".join(target_svcs) if target_svcs else "目标服务"
         reasons = {entry.latest.result.reason for entry, _ in failed_probes}
         if reasons & _CONTENT_FAILURE_REASONS:
-            recommendation = "request_repair"
-            inference = f"服务 {svc_text} 正在运行，但探测返回的状态码或响应内容不符合预期。"
-            unknowns.append("尚未区分业务代码缺陷、线上数据状态、环境配置与探测断言设置本身的问题。")
-            suggestion = f"查看服务 {svc_text} 的实时日志并核对响应与预期值；若在当前版本上可复现问题，可申请创建修复任务。"
+            if rollback_release_id:
+                recommendation = "request_rollback"
+                inference = f"新版本上线后服务 {svc_text} 响应状态码或内容不符合预期，疑似新版本引入回归缺陷。"
+                unknowns.append("尚未区分业务代码回归与新版本配置差异，回滚前需核对数据库迁移兼容性。")
+                suggestion = (
+                    f"建议优先申请回滚至历史稳定版本 {rollback_release_id} 止损，"
+                    f"随后结合服务 {svc_text} 日志创建修复任务定位问题。"
+                )
+            else:
+                recommendation = "request_repair"
+                inference = f"服务 {svc_text} 正在运行，但探测返回的状态码或响应内容不符合预期。"
+                unknowns.append("尚未区分业务代码缺陷、线上数据状态、环境配置与探测断言设置本身的问题。")
+                suggestion = f"查看服务 {svc_text} 的实时日志并核对响应与预期值；若在当前版本上可复现问题，可申请创建修复任务。"
         elif reasons & _CONNECTIVITY_FAILURE_REASONS:
-            if set(target_svcs) & restarted_services:
+            if rollback_release_id and (set(target_svcs) & restarted_services):
+                recommendation = "request_rollback"
+                inference = f"新版本上线后服务 {svc_text} 重启仍持续超时或拒绝连接，建议优先回滚恢复。"
+                unknowns.append("尚未定位具体阻塞点，回滚前需核对数据库迁移版本。")
+                suggestion = f"建议先回滚至历史稳定版本 {rollback_release_id}，再排查新版本的启动和连接异常。"
+            elif set(target_svcs) & restarted_services:
                 recommendation = "request_repair"
                 inference = f"服务 {svc_text} 近期重启后仍持续超时或拒绝连接，可能存在启动缺陷、死锁或资源瓶颈。"
                 unknowns.append("尚未定位具体阻塞点，需结合实时日志和资源使用情况排查。")
@@ -165,7 +290,7 @@ def diagnose(incident, release_id, observation, probes, *, init_services=(), rec
         unknowns.append("仍需核对服务依赖、日志和故障前后的变化。")
         suggestion = "对照服务日志、指标和最近的部署记录，补齐缺失的探测样本。"
     return DiagnosisReport(
-        generated_at=now,
+        generated_at=effective_now,
         release_id=release_id,
         evidence=tuple(evidence),
         inferences=(inference,),
@@ -182,22 +307,59 @@ def _deployed_init_services(connection, binding_row) -> tuple[str, ...]:
     return tuple((plan_obj.value.step_inputs.get("health_verify") or {}).get("init_services") or ())
 
 
-def record_diagnosis(connection, incident):
+def record_diagnosis(connection, incident, now=None):
+    effective_now = now or incident.updated_at
     row, binding = lock_binding(connection, incident.project_id, incident.binding_id)
-    runtime = resolve_environment_runtime(connection, incident.project_id, row, incident.updated_at)
+    runtime = resolve_environment_runtime(connection, incident.project_id, row, effective_now)
     observation = latest_observation(connection, binding, current_only=True)
-    probes = probe_entries(connection, binding, incident.updated_at)
+    probes = probe_entries(connection, binding, effective_now)
     init_services = _deployed_init_services(connection, row)
-    since = incident.updated_at - timedelta(minutes=30)
-    restarts = tuple(connection.scalars(select(environment_restarts.c.value_json).where(
-        environment_restarts.c.binding_id == incident.binding_id,
-        environment_restarts.c.created_at >= since,
-    ).order_by(environment_restarts.c.created_at.desc()).limit(8)))
-    release_id = incident.confirmed_release_id or runtime.effective_release_id or runtime.confirmed_release_id
+    since = effective_now - timedelta(minutes=30)
+    restarts = tuple(
+        connection.scalars(
+            select(environment_restarts.c.value_json)
+            .where(
+                environment_restarts.c.binding_id == incident.binding_id,
+                environment_restarts.c.created_at >= since,
+            )
+            .order_by(environment_restarts.c.created_at.desc())
+            .limit(8)
+        )
+    )
+    release_id, unverified_services = _resolve_live_source_release(incident, runtime)
+    rollback_release_id = _rollback_candidate_release(
+        connection, incident.project_id, row, release_id, effective_now,
+    )
     report = diagnose(
-        incident, release_id, observation, probes,
-        init_services=init_services, recent_restarts=restarts,
+        incident,
+        release_id,
+        observation,
+        probes,
+        now=effective_now,
+        init_services=init_services,
+        recent_restarts=restarts,
+        unverified_services=unverified_services,
+        rollback_release_id=rollback_release_id,
     ).model_dump(mode="json")
-    connection.execute(insert(incident_investigations).values(
-        incident_id=incident.incident_id, project_id=incident.project_id, report_json=report).on_conflict_do_update(
-            index_elements=[incident_investigations.c.incident_id], set_={"report_json": report}))
+
+    # 建单时写入初诊报告；若已有已登记的调查轮次或预算，绝不覆盖历史字段。
+    inserted = connection.execute(
+        insert(incident_investigations)
+        .values(
+            incident_id=incident.incident_id,
+            project_id=incident.project_id,
+            report_json=report,
+        )
+        .on_conflict_do_nothing(index_elements=[incident_investigations.c.incident_id])
+    )
+    if inserted.rowcount == 0:
+        inv = incident_investigations.c
+        connection.execute(
+            update(incident_investigations)
+            .where(
+                inv.incident_id == incident.incident_id,
+                inv.command_id.is_(None),
+                inv.latest_response_id.is_(None),
+            )
+            .values(report_json=report)
+        )

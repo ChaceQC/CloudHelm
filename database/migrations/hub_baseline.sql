@@ -2525,6 +2525,35 @@ CREATE TABLE cloudhelm.probe_policies (
     CONSTRAINT fk_probe_policies_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
 );
 
+CREATE TABLE cloudhelm.probe_schedules (
+    policy_id VARCHAR(160) NOT NULL,
+    binding_id VARCHAR(160) NOT NULL,
+    probe_key VARCHAR(160) NOT NULL,
+    source VARCHAR(24) NOT NULL,
+    enabled BOOLEAN DEFAULT true NOT NULL,
+    interval_seconds BIGINT NOT NULL,
+    executor_instance VARCHAR(160),
+    generation BIGINT,
+    last_sequence BIGINT DEFAULT '0' NOT NULL,
+    next_scheduled_at TIMESTAMP WITH TIME ZONE,
+    inflight_sequence BIGINT,
+    inflight_scheduled_at TIMESTAMP WITH TIME ZONE,
+    inflight_expires_at TIMESTAMP WITH TIME ZONE,
+    last_scheduled_at TIMESTAMP WITH TIME ZONE,
+    last_observed_at TIMESTAMP WITH TIME ZONE,
+    last_received_at TIMESTAMP WITH TIME ZONE,
+    last_gap_at TIMESTAMP WITH TIME ZONE,
+    last_gap_reason VARCHAR(64),
+    last_sampler_error VARCHAR(256),
+    consecutive_gaps BIGINT DEFAULT '0' NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    CONSTRAINT pk_probe_schedules PRIMARY KEY (policy_id),
+    CONSTRAINT fk_probe_schedules_policy_id_probe_policies FOREIGN KEY(policy_id) REFERENCES cloudhelm.probe_policies (policy_id),
+    CONSTRAINT fk_probe_schedules_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id)
+);
+CREATE INDEX ix_probe_schedules_due ON cloudhelm.probe_schedules (source, enabled, next_scheduled_at);
+CREATE INDEX ix_probe_schedules_binding_key ON cloudhelm.probe_schedules (binding_id, probe_key);
+
 CREATE TABLE cloudhelm.probe_trials (
     trial_id VARCHAR(160) NOT NULL,
     binding_id VARCHAR(160) NOT NULL,
@@ -2548,6 +2577,11 @@ CREATE TABLE cloudhelm.probe_samples (
     received_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
     result_json JSONB NOT NULL,
     passed BOOLEAN NOT NULL,
+    scheduled_at TIMESTAMP WITH TIME ZONE,
+    expires_at TIMESTAMP WITH TIME ZONE,
+    gap_before BOOLEAN DEFAULT false NOT NULL,
+    gap_reason VARCHAR(64),
+    sampler_error VARCHAR(256),
     CONSTRAINT pk_probe_samples PRIMARY KEY (policy_id, sequence),
     CONSTRAINT fk_probe_samples_policy_id_probe_policies FOREIGN KEY(policy_id) REFERENCES cloudhelm.probe_policies (policy_id)
 );
@@ -2571,10 +2605,73 @@ CREATE TABLE cloudhelm.incidents (
     status VARCHAR(24) NOT NULL,
     opened_at TIMESTAMP WITH TIME ZONE NOT NULL,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    last_observed_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    previous_id VARCHAR(160),
+    acknowledged_at TIMESTAMP WITH TIME ZONE,
+    acknowledged_by VARCHAR(160),
     value_json JSONB NOT NULL,
     CONSTRAINT pk_incidents PRIMARY KEY (incident_id),
     CONSTRAINT fk_incidents_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id),
-    CONSTRAINT fk_incidents_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id)
+    CONSTRAINT fk_incidents_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
+    CONSTRAINT fk_incidents_previous_id_incidents FOREIGN KEY(previous_id) REFERENCES cloudhelm.incidents (incident_id)
+);
+
+CREATE TABLE cloudhelm.incident_responses (
+    response_id VARCHAR(160) NOT NULL,
+    incident_id VARCHAR(160) NOT NULL,
+    project_id VARCHAR(160) NOT NULL,
+    binding_id VARCHAR(160) NOT NULL,
+    kind VARCHAR(32) NOT NULL,
+    origin VARCHAR(16) DEFAULT 'manual' NOT NULL,
+    target_kind VARCHAR(32) NOT NULL,
+    target_id VARCHAR(160) NOT NULL,
+    observation_id VARCHAR(160),
+    observed_at TIMESTAMP WITH TIME ZONE,
+    environment_revision BIGINT,
+    release_id VARCHAR(160),
+    created_by VARCHAR(160),
+    command_id VARCHAR(160),
+    metadata_json JSONB DEFAULT '{}'::jsonb NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    CONSTRAINT pk_incident_responses PRIMARY KEY (response_id),
+    CONSTRAINT ck_incident_responses_kind CHECK (kind IN ('investigation', 'restart', 'rollback', 'restore', 'repair', 'backmerge')),
+    CONSTRAINT ck_incident_responses_origin CHECK (origin IN ('manual', 'automatic')),
+    CONSTRAINT uq_incident_responses_target UNIQUE (incident_id, kind, target_kind, target_id),
+    CONSTRAINT fk_incident_responses_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id),
+    CONSTRAINT fk_incident_responses_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
+    CONSTRAINT fk_incident_responses_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id),
+    CONSTRAINT fk_incident_responses_release_id_releases FOREIGN KEY(release_id) REFERENCES cloudhelm.releases (release_id),
+    CONSTRAINT fk_incident_responses_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX ix_incident_responses_incident ON cloudhelm.incident_responses (incident_id, created_at);
+CREATE INDEX ix_incident_responses_target ON cloudhelm.incident_responses (target_kind, target_id);
+
+CREATE TABLE cloudhelm.incident_remediation_states (
+    incident_id VARCHAR(160) NOT NULL,
+    project_id VARCHAR(160) NOT NULL,
+    binding_id VARCHAR(160) NOT NULL,
+    status VARCHAR(32) DEFAULT 'active' NOT NULL,
+    investigate_count BIGINT DEFAULT '0' NOT NULL,
+    restart_count BIGINT DEFAULT '0' NOT NULL,
+    rollback_count BIGINT DEFAULT '0' NOT NULL,
+    repair_count BIGINT DEFAULT '0' NOT NULL,
+    rework_attempts_used BIGINT DEFAULT '0' NOT NULL,
+    rework_attempts_limit BIGINT DEFAULT '0' NOT NULL,
+    repair_budget_amount VARCHAR(25),
+    repair_budget_currency VARCHAR(3),
+    repair_budget_spent VARCHAR(25) DEFAULT '0' NOT NULL,
+    stop_reason VARCHAR(160),
+    pending_todo_kind VARCHAR(64),
+    pending_target_id VARCHAR(160),
+    last_action_kind VARCHAR(32),
+    last_response_id VARCHAR(160),
+    summary_json JSONB DEFAULT '{}'::jsonb NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    CONSTRAINT pk_incident_remediation_states PRIMARY KEY (incident_id),
+    CONSTRAINT ck_incident_remediation_states_status CHECK (status IN ('active', 'waiting_action', 'waiting_observation', 'waiting_human', 'stopped', 'recovered')),
+    CONSTRAINT fk_incident_remediation_states_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id),
+    CONSTRAINT fk_incident_remediation_states_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
+    CONSTRAINT fk_incident_remediation_states_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id)
 );
 
 CREATE TABLE cloudhelm.notification_channels (
@@ -2623,6 +2720,7 @@ CREATE TABLE cloudhelm.notification_outbox (
     notification_id VARCHAR(160) NOT NULL,
     incident_id VARCHAR(160) NOT NULL,
     policy_id VARCHAR(160) NOT NULL,
+    policy_revision BIGINT DEFAULT '1' NOT NULL,
     channel_id VARCHAR(160) DEFAULT 'default' NOT NULL,
     change VARCHAR(24) NOT NULL,
     recipient_id VARCHAR(160) NOT NULL,
@@ -2633,17 +2731,49 @@ CREATE TABLE cloudhelm.notification_outbox (
     delivered_at TIMESTAMP WITH TIME ZONE,
     acknowledged_at TIMESTAMP WITH TIME ZONE,
     acknowledged_by VARCHAR(160),
+    suppression_reason VARCHAR(64),
+    silence_until TIMESTAMP WITH TIME ZONE,
+    escalation_reason VARCHAR(64),
+    escalated_from_id VARCHAR(160),
+    last_attempt_at TIMESTAMP WITH TIME ZONE,
+    last_status_code BIGINT,
+    last_detail VARCHAR(512),
+    channel_message_ref VARCHAR(256),
+    reconciliation_status VARCHAR(32) DEFAULT 'none' NOT NULL,
+    manual_resolved_by VARCHAR(160),
+    manual_resolved_at TIMESTAMP WITH TIME ZONE,
+    manual_resolution_note VARCHAR(512),
     CONSTRAINT pk_notification_outbox PRIMARY KEY (notification_id),
     CONSTRAINT uq_notification_outbox_incident_change_channel UNIQUE (incident_id, change, channel_id),
     CONSTRAINT fk_notification_outbox_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id),
-    CONSTRAINT fk_notification_outbox_policy_id_notification_policies FOREIGN KEY(policy_id) REFERENCES cloudhelm.notification_policies (policy_id)
+    CONSTRAINT fk_notification_outbox_policy_id_notification_policies FOREIGN KEY(policy_id) REFERENCES cloudhelm.notification_policies (policy_id),
+    CONSTRAINT fk_notification_outbox_escalated_from_id_notification_outbox FOREIGN KEY(escalated_from_id) REFERENCES cloudhelm.notification_outbox (notification_id)
 );
+
+CREATE TABLE cloudhelm.notification_attempts (
+    attempt_id VARCHAR(160) NOT NULL,
+    notification_id VARCHAR(160) NOT NULL,
+    attempt_no BIGINT NOT NULL,
+    kind VARCHAR(24) NOT NULL,
+    started_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    finished_at TIMESTAMP WITH TIME ZONE,
+    outcome VARCHAR(32) NOT NULL,
+    status_code BIGINT,
+    detail VARCHAR(512),
+    external_ref VARCHAR(256),
+    actor_id VARCHAR(160),
+    CONSTRAINT pk_notification_attempts PRIMARY KEY (attempt_id),
+    CONSTRAINT uq_notification_attempts_no UNIQUE (notification_id, attempt_no),
+    CONSTRAINT fk_notification_attempts_notification_id_notification_outbox FOREIGN KEY(notification_id) REFERENCES cloudhelm.notification_outbox (notification_id) ON DELETE CASCADE
+);
+CREATE INDEX ix_notification_attempts_notification ON cloudhelm.notification_attempts (notification_id, attempt_no);
 
 
 CREATE INDEX ix_probe_trials_binding ON cloudhelm.probe_trials (binding_id, source, created_at);
 CREATE INDEX ix_drift_records_binding ON cloudhelm.drift_records (binding_id, observed_at);
 CREATE INDEX ix_incidents_project ON cloudhelm.incidents (project_id, updated_at);
-CREATE INDEX ix_incidents_binding ON cloudhelm.incidents (binding_id, group_key, opened_at);
+CREATE INDEX ix_incidents_binding_group ON cloudhelm.incidents (binding_id, group_key, opened_at);
+CREATE INDEX ix_incidents_previous ON cloudhelm.incidents (previous_id);
 CREATE INDEX ix_notification_due ON cloudhelm.notification_outbox (next_attempt_at);
 CREATE INDEX ix_environment_observations ON cloudhelm.delivery_target_observations
     (binding_id, observed_at DESC, observation_id DESC);
@@ -2681,6 +2811,7 @@ CREATE TABLE cloudhelm.incident_investigations (
     project_id VARCHAR(160) NOT NULL,
     release_id VARCHAR(160),
     command_id VARCHAR(160),
+    latest_response_id VARCHAR(160),
     budget_amount VARCHAR(25),
     budget_currency VARCHAR(3),
     report_json JSONB NOT NULL,
@@ -2692,7 +2823,57 @@ CREATE TABLE cloudhelm.incident_investigations (
     CONSTRAINT fk_incident_investigations_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id)
 );
 
+CREATE TABLE cloudhelm.incident_investigation_runs (
+    response_id VARCHAR(160) NOT NULL,
+    incident_id VARCHAR(160) NOT NULL,
+    project_id VARCHAR(160) NOT NULL,
+    release_id VARCHAR(160),
+    observation_id VARCHAR(160),
+    command_id VARCHAR(160) NOT NULL,
+    session_id VARCHAR(160),
+    run_id VARCHAR(160) NOT NULL,
+    origin VARCHAR(16) DEFAULT 'manual' NOT NULL,
+    budget_amount VARCHAR(25) NOT NULL,
+    budget_currency VARCHAR(3) NOT NULL,
+    created_by VARCHAR(160),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    CONSTRAINT pk_incident_investigation_runs PRIMARY KEY (response_id),
+    CONSTRAINT uq_incident_investigation_runs_command_id UNIQUE (command_id),
+    CONSTRAINT uq_incident_investigation_runs_run_id UNIQUE (run_id),
+    CONSTRAINT fk_incident_investigation_runs_response_id_incident_responses FOREIGN KEY(response_id) REFERENCES cloudhelm.incident_responses (response_id),
+    CONSTRAINT fk_incident_investigation_runs_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id),
+    CONSTRAINT fk_incident_investigation_runs_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
+    CONSTRAINT fk_incident_investigation_runs_release_id_releases FOREIGN KEY(release_id) REFERENCES cloudhelm.releases (release_id),
+    CONSTRAINT fk_incident_investigation_runs_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX ix_incident_investigation_runs_incident ON cloudhelm.incident_investigation_runs (incident_id, created_at);
+
+CREATE TABLE cloudhelm.project_deliveries (
+    delivery_id varchar(160) PRIMARY KEY,
+    project_id varchar(160) NOT NULL REFERENCES cloudhelm.projects(project_id),
+    task_id varchar(160) UNIQUE REFERENCES cloudhelm.tasks(task_id),
+    command_id varchar(160) NOT NULL UNIQUE REFERENCES cloudhelm.commands(command_id) DEFERRABLE INITIALLY DEFERRED,
+    origin varchar(32) NOT NULL,
+    source_id varchar(160) NOT NULL,
+    source_revision_id varchar(160),
+    source_commit varchar(64) NOT NULL,
+    target_branch varchar(200) NOT NULL,
+    release_id varchar(160),
+    project_revision bigint NOT NULL,
+    policy_json jsonb NOT NULL,
+    binding_ids jsonb NOT NULL,
+    incident_id varchar(160),
+    parent_delivery_id varchar(160),
+    source_deployment_id varchar(160),
+    rework_limit bigint,
+    budget_limit_amount varchar(25),
+    budget_limit_currency varchar(3),
+    created_at timestamptz DEFAULT now() NOT NULL
+);
+CREATE INDEX ix_project_deliveries_incident ON cloudhelm.project_deliveries (incident_id);
+
 CREATE TABLE cloudhelm.incident_repairs (
+    response_id VARCHAR(160) NOT NULL,
     incident_id VARCHAR(160) NOT NULL,
     task_id VARCHAR(160) NOT NULL,
     project_id VARCHAR(160) NOT NULL,
@@ -2701,15 +2882,23 @@ CREATE TABLE cloudhelm.incident_repairs (
     maintenance_branch VARCHAR(200) NOT NULL,
     value_json JSONB NOT NULL,
     command_id VARCHAR(160) NOT NULL,
-    CONSTRAINT pk_incident_repairs PRIMARY KEY (incident_id),
-    CONSTRAINT fk_incident_repairs_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id),
+    delivery_id VARCHAR(160),
+    origin VARCHAR(16) DEFAULT 'manual' NOT NULL,
+    created_by VARCHAR(160),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    CONSTRAINT pk_incident_repairs PRIMARY KEY (response_id),
     CONSTRAINT uq_incident_repairs_task_id UNIQUE (task_id),
+    CONSTRAINT uq_incident_repairs_maintenance_branch UNIQUE (maintenance_branch),
+    CONSTRAINT uq_incident_repairs_incident_task UNIQUE (incident_id, task_id),
+    CONSTRAINT fk_incident_repairs_response_id_incident_responses FOREIGN KEY(response_id) REFERENCES cloudhelm.incident_responses (response_id),
+    CONSTRAINT fk_incident_repairs_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id),
     CONSTRAINT fk_incident_repairs_task_id_tasks FOREIGN KEY(task_id) REFERENCES cloudhelm.tasks (task_id),
     CONSTRAINT fk_incident_repairs_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
     CONSTRAINT fk_incident_repairs_repository_id_repositories FOREIGN KEY(repository_id) REFERENCES cloudhelm.repositories (repository_id),
-    CONSTRAINT uq_incident_repairs_maintenance_branch UNIQUE (maintenance_branch),
-    CONSTRAINT fk_incident_repairs_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
+    CONSTRAINT fk_incident_repairs_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED,
+    CONSTRAINT fk_incident_repairs_delivery_id_project_deliveries FOREIGN KEY(delivery_id) REFERENCES cloudhelm.project_deliveries (delivery_id)
 );
+CREATE INDEX ix_incident_repairs_incident ON cloudhelm.incident_repairs (incident_id, created_at);
 
 CREATE TABLE cloudhelm.environment_restarts (
     operation_id VARCHAR(160) NOT NULL,
@@ -2828,8 +3017,9 @@ CREATE TABLE cloudhelm.emergency_budgets (
     CONSTRAINT pk_emergency_budgets PRIMARY KEY (budget_id),
     CONSTRAINT ck_emergency_budgets_amount CHECK (amount > 0 AND currency IN ('USD', 'CNY')),
     CONSTRAINT ck_emergency_budgets_status CHECK (status IN ('pending', 'approved', 'rejected')),
-    CONSTRAINT fk_emergency_budgets_incident_id_incident_repairs FOREIGN KEY(incident_id) REFERENCES cloudhelm.incident_repairs (incident_id),
+    CONSTRAINT fk_emergency_budgets_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id),
     CONSTRAINT fk_emergency_budgets_task_id_incident_repairs FOREIGN KEY(task_id) REFERENCES cloudhelm.incident_repairs (task_id),
+    CONSTRAINT fk_emergency_budgets_repair FOREIGN KEY(incident_id, task_id) REFERENCES cloudhelm.incident_repairs (incident_id, task_id),
     CONSTRAINT fk_emergency_budgets_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED,
     CONSTRAINT fk_emergency_budgets_decision_command_id_commands FOREIGN KEY(decision_command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
 );
@@ -2950,23 +3140,6 @@ CREATE TABLE cloudhelm.deployment_adoptions (
     CONSTRAINT fk_deployment_adoptions_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
     CONSTRAINT fk_deployment_adoptions_task_id_tasks FOREIGN KEY(task_id) REFERENCES cloudhelm.tasks (task_id),
     CONSTRAINT fk_deployment_adoptions_work_item_id_work_items FOREIGN KEY(work_item_id) REFERENCES cloudhelm.work_items (work_item_id)
-);
-
-CREATE TABLE cloudhelm.project_deliveries (
-    delivery_id varchar(160) PRIMARY KEY,
-    project_id varchar(160) NOT NULL REFERENCES cloudhelm.projects(project_id),
-    task_id varchar(160) UNIQUE REFERENCES cloudhelm.tasks(task_id),
-    command_id varchar(160) NOT NULL UNIQUE REFERENCES cloudhelm.commands(command_id) DEFERRABLE INITIALLY DEFERRED,
-    origin varchar(32) NOT NULL,
-    source_id varchar(160) NOT NULL,
-    source_revision_id varchar(160),
-    source_commit varchar(64) NOT NULL,
-    target_branch varchar(200) NOT NULL,
-    release_id varchar(160),
-    project_revision bigint NOT NULL,
-    policy_json jsonb NOT NULL,
-    binding_ids jsonb NOT NULL,
-    created_at timestamptz DEFAULT now() NOT NULL
 );
 
 CREATE TABLE cloudhelm.environment_authorizations (

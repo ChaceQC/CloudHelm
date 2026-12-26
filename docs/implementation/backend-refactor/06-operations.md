@@ -1,6 +1,6 @@
 # 监测、故障与修复
 
-[返回总计划](README.md) · 前置 [AUTO-04](00-automation.md#auto-04) · 下一项 [AUTO-05](00-automation.md#auto-05)
+[返回总计划](README.md) · 前置 [AUTO-04](00-automation.md#auto-04) · 下一项 [AUTO-05](00-automation.md#auto-05) · 已完成（见[阶段 6 验证记录](../../acceptance/backend-refactor/phase-6.md)）
 
 这一章的目标是让值班人员能够独立完成日常监测、日常维护和故障处置：探针不需要挂在开发任务下就能持续跑，很多线上问题通过改配置、重启或回滚就能恢复，只有确认必须改代码时才进入开发流程。
 
@@ -27,18 +27,18 @@
 
 前置 [AUTO-04](00-automation.md#auto-04)。监测模块先接收环境生效的版本与探针策略，再接管全部采样调度。
 
-**现在的问题**
+**改前问题**
 
-- [ProbeSettings](../../../packages/contracts/operations/probes.py) 允许把采样间隔设在 15～3600 秒之间，但 [Worker](../../../services/hub-worker/runtime.py) 用 `* * * * *` 按整分钟跑维护任务，[采样派发](../../../modules/operations/sampling.py) 计算机外探针下次到期时，又把上次观测时间截断到整分钟。结果 90 秒周期的探针实际上每 120 秒才采一次。
+- [ProbeSettings](../../../packages/contracts/operations/probes.py) 允许把采样间隔设在 15～3600 秒之间，但改前 [Worker](../../../services/hub-worker/runtime.py) 用 `* * * * *` 按整分钟跑维护任务，[采样派发](../../../modules/operations/sampling.py) 计算机外探针下次到期时又把上次观测时间截断到整分钟，导致 90 秒周期的探针实际上每 120 秒才采一次。
 - [故障计算](../../../modules/operations/incidents.py) 里的 `_streak` 拿分钟级间隔直接和 90 秒比：120 秒大于 90 秒，每次都会被判成漏采，把连续失败次数重置回 1，永远达不到触发故障的阈值，恢复窗口也同样算不满。15～59 秒以及所有非整分钟间隔的探针都会踩中这个问题。
-- Worker 的 `maintenance` 队列目前并发只有 1。如果有 20 个探针各自超时 5 秒，整条队列就会被卡住 100 秒，把排在后面的告警通知和其他环境的采样一起堵死。
+- 改前 Worker 的 `maintenance` 队列并发只有 1。如果有 20 个探针各自超时 5 秒，整条队列就会被卡住 100 秒，把排在后面的告警通知和其他环境的采样一起堵死。
 
-**怎么改**
+**已落地改动**
 
-1. 由监测模块统一维护每条启用策略的下次到期时间、样本序号和有效期，按策略修订与探针编号分序列管理。保留 [ProbeSettings](../../../packages/contracts/operations/probes.py) 15～3600 秒的配置范围，机外采样按秒计算到期并提高调度精度以覆盖最短 15 秒间隔，删掉截断到整分钟的换算代码。
-2. 采样派发和连续性判断共用同一份计划时间，另外保存实际观测时间和接收时间，用来看延迟和数据新鲜度。试跑只反馈探针配置是否可用，不计入正式样本序列；确实漏采时直接标记缺口，不补造成功或失败样本。
-3. [运维工作流](../../../modules/operations/workflows.py) 按到期顺序分批派发机外探针，把慢探针与通知派发、其他环境隔离开，避免单个超时探针堵死整条维护队列。机内探针继续沿用 ENV-05 的节点分批领取；并发数先实测目标机和 Worker 的资源开销再定，继续复用现有 Worker。
-4. 同步调整 [探针配置界面](../../../apps/desktop/src/components/EnvironmentProbes.tsx)，分别展示最后观测时间、下次计划采样时间和漏采原因。
+1. 新增 `probe_schedules` 调度表，由监测模块统一维护每条启用策略的下次到期时间、样本序号和在途有效期，按策略修订与探针编号分序列管理。保留 [ProbeSettings](../../../packages/contracts/operations/probes.py) 15～3600 秒的配置范围，机外采样按秒计算到期并改为每 5 秒触发一次（`*/5 * * * * *`），删掉截断到整分钟的换算代码。
+2. 采样派发和连续性判断共用同一份计划时间（`scheduled_at`），另外保存实际观测时间（`observed_at`）和接收时间（`received_at`），作业同时携带有效期 `expires_at` 并在过期时自动跳过。试跑只反馈探针配置是否可用，不计入正式样本序列；确实漏采时标记缺口原因（`gap_reason`）并断开连续计数，不补造样本。
+3. [运维工作流](../../../modules/operations/workflows.py) 将机外探针独立到 `external_probes` 队列（默认并发 4，可用 `CLOUDHELM_WORKER_PROBE_CONCURRENCY` 调至 1～16），由定时任务 `cloudhelm-external-probe-v1` 按环境领取批次并入队无绑定临时工作流 `operations.external_probe_batch.v1` 并发执行，与通知和维护队列隔离。机内探针由 Remote Agent 后台按环境并发执行并自动跳过过期作业。
+4. 同步调整 [探针配置界面](../../../apps/desktop/src/components/EnvironmentProbes.tsx)，分别展示最后观测时间、下次计划采样时间、连续漏采次数和漏采原因（区分节点失联、采样器异常与业务探测失败）。
 
 **怎么验证**
 
@@ -50,17 +50,17 @@
 
 前置 OPS-01。涉及 [Incident 定义](../../../packages/contracts/operations/incidents.py)、[事故表](../../../modules/operations/tables.py)、[故障判断](../../../modules/operations/incidents.py)、[保存入口](../../../modules/operations/incident_store.py) 和 [详情查询](../../../modules/operations/queries.py)。
 
-**现在的问题**
+**改前问题**
 
-- 事故连续通过恢复窗口进入 `resolved`、但还没人工关闭时，如果线上故障再次出现，[故障判断](../../../modules/operations/incidents.py) 会走 `reopened` 复用原事故单。但 [保存入口](../../../modules/operations/incident_store.py) 只在 `change == "opened"` 时才派发自动调查，通知队列也只认 `opened`、`resolved`、`closed` 而直接跳过 `reopened`，再加上旧的人工确认和去重键仍绑在原单上。结果值班人员只收到上次的“已恢复”通知，故障复发时既没通知也没调查。
-- 事故记录里没有固化创建故障单时确认的线上来源，[详情查询](../../../modules/operations/queries.py) 在展示关联部署时按 `created_at <= opened_at` 去猜最近一次部署编号，遇到中途失败或混合版本就会对错记录。
+- 事故连续通过恢复窗口进入 `resolved`、但还没人工关闭时，如果线上故障再次出现，改前 [故障判断](../../../modules/operations/incidents.py) 会走 `reopened` 复用原事故单。但 [保存入口](../../../modules/operations/incident_store.py) 只在 `change == "opened"` 时才派发自动调查，通知队列也只认 `opened`、`resolved`、`closed` 而直接跳过 `reopened`，再加上旧的人工确认和去重键仍绑在原单上。结果值班人员只收到上次的“已恢复”通知，故障复发时既没通知也没调查。
+- 改前事故记录里没有固化创建故障单时确认的线上来源，[详情查询](../../../modules/operations/queries.py) 在展示关联部署时按 `created_at <= opened_at` 去猜最近一次部署编号，遇到中途失败或混合版本就会对错记录。
 
-**怎么改**
+**已落地改动**
 
-1. 用 `group_key` 归类同环境、同监测对象和同类原因的信号，容器异常按受影响服务区分。一次持续故障对应唯一的 `incident_id`，后续重复信号只更新最后观测时间与影响范围。创建故障单时，直接把触发样本引用、受影响服务和当时环境模块确认的版本来源写入事故记录。
+1. 用 `group_key` 归类同环境、同监测对象和同类原因的信号，容器异常按受影响服务拆分（`container:<service>:service_not_running`）。一次持续故障对应唯一的 `incident_id`，后续重复信号只更新最后观测时间与影响范围。建单时直接把触发样本引用（`trigger_sample`）、受影响服务和当时环境模块确认的版本来源（`live_source`）写入事故记录。
 2. 观察期内再次失败的，留在原事故单继续处理；一旦满足恢复条件进入 `resolved`，之后再次触发失败阈值时，哪怕旧单尚未人工关闭，也直接新建一条事故并用 `previous_id` 关联前一次事故。删掉把 `resolved` 改回 `investigating` 的路径，旧事故的确认、调查、费用和修复任务留在原单供追溯。
-3. 故障模块在同一个短事务里写入状态变化、同步事件、需要发送的通知和已获准的自动调查入队记录。[详情查询](../../../modules/operations/queries.py) 直接读取创建故障单时存下的来源记录，与环境当前实际状态分开展示，删掉按 `created_at <= opened_at` 猜部署编号的逻辑。
-4. 明确影响恢复判断的受影响服务和必需信号：从故障发生或处置完成里较晚的时间点开始算观察窗口，连续成功次数和观察时长都满足、现场已核对、且关联变更结果明确后，才确认恢复。无探针环境按现有容器和版本核对判断，并在界面标明缺少业务探针；人工关闭单独记录。
+3. 故障模块在同一个短事务里写入状态变化、同步事件、需要发送的通知和自动调查入队记录。[详情查询](../../../modules/operations/queries.py) 直接读取建单时存下的来源（`incident_live_source`），与环境当前实际运行态（`current_runtime`）分开展示，删掉按 `created_at <= opened_at` 猜部署编号的逻辑。
+4. 明确影响恢复判断的受影响服务和必需信号：从故障发生或处置完成里较晚的时间点开始算观察窗口，连续成功次数和观察时长都满足、现场已核对、且关联变更结果明确后，才确认恢复。无探针环境按现有容器和版本核对判断，并在界面标明缺少业务探针；关闭支持人工关闭和项目策略开关 `auto_close_resolved_incidents`。
 
 **怎么验证**
 
@@ -72,17 +72,17 @@
 
 前置 OPS-02。沿用现有的 [notification_outbox](../../../modules/operations/tables.py)、[通知派发](../../../modules/operations/notifications.py) 和 [发送适配](../../../modules/operations/webhook.py)，不另建第二套通知库。
 
-**现在的问题**
+**改前问题**
 
-- 目前 `notification_outbox` 用单行覆盖的方式记录发送状态，既没有把每次发送尝试、静默或冷却原因、送达与超时升级过程分别留痕，也没有在界面里把“已送达”“已确认”和“业务尚未恢复”拆开展示。
-- 投递超时进入 `unknown` 后，[通知派发](../../../modules/operations/notifications.py) 缺少按原通知 ID 向渠道回查结果的步骤，只能继续重发或判失败；加上按 `(incident_id, change, channel_id)` 去重并受旧单确认状态影响，故障复发时容易被旧确认挡住提醒。
+- 改前 `notification_outbox` 用单行覆盖的方式记录发送状态，既没有把每次发送尝试、静默或冷却原因、送达与超时升级过程分别留痕，也没有在界面里把“已送达”“已确认”和“业务尚未恢复”拆开展示。
+- 投递超时进入 `unknown` 后，改前 [通知派发](../../../modules/operations/notifications.py) 缺少按原通知 ID 向渠道回查结果的步骤，只能继续重发或判失败；加上按 `(incident_id, change, channel_id)` 去重并受旧单确认状态影响，故障复发时容易被旧确认挡住提醒。
 
-**怎么改**
+**已落地改动**
 
-1. 事故状态变化时在事务内产生通知请求，通知模块按“事故 + 通知类型 + 渠道”去重，记录策略版本、接收对象、静默状态和冷却原因。渠道凭据只存引用，日志、事件和诊断记录里只保留脱敏标识。
-2. 单独记录每次发送尝试、送达时间、人工确认、下次重试时间和升级结果。送达后仍独立判断是否超时未确认；人工确认只停止该事故的后续升级，不改变业务健康状态。业务恢复后停止重发过时的旧告警，但保留恢复通知。
-3. 同步更新 [故障详情页](../../../apps/desktop/src/components/IncidentDetailPane.tsx)，展示各渠道的送达与升级情况、谁在何时确认，以及尚未恢复的原因。新事故按当前策略重新计算静默期和冷却期，旧事故的确认不会抑制新事故的提醒。
-4. 实际网络请求放到数据库事务之外执行。投递超时或结果不明时，按原通知 ID 核对已有记录；能向渠道查询投递结果的先查询再判断，无法确认时标为结果不明并提供人工处理入口，不把“请求已发出”当成“已送达”。
+1. 事故状态变化时在事务内产生通知请求（涵盖 `opened`、`escalated`、`resolved`、`closed` 与 `remediation_stopped`），通知模块按“事故 + 通知类型 + 渠道”去重，记录策略版本、接收对象、静默状态和冷却/停发原因（`suppression_reason`）。渠道凭据只存引用，日志、事件和诊断记录里只保留脱敏标识。
+2. 新增 `notification_attempts` 单独记录每次发送、回查与人工核对尝试，通知派发移至独立 `notifications` 队列（并发 2，每 15 秒触发 `cloudhelm-notifications-v1`）。送达后仍独立判断是否超时未确认；支持单条与事故级人工确认，确认只停止该事故的后续升级，不改变业务健康状态。业务恢复后停止重发过时的旧告警，但保留恢复通知。
+3. 同步更新 [故障详情页](../../../apps/desktop/src/components/IncidentDetailPane.tsx)，拆开展示人工确认状态、业务恢复状态和各渠道逐次尝试日志。新事故按当前策略重新计算静默期和冷却期，旧事故的确认不会抑制新事故的提醒。
+4. 实际网络请求放到数据库事务之外执行。投递超时或结果不明时保持 `unknown`，支持回查的 `webhook` 渠道先按原通知 ID 发起状态回查；无法自动确认时提供 `reconcile_notification` 人工核对入口（`confirmed_delivered`、`mark_failed`、`retry_query`），不把“请求已发出”当成“已送达”。
 
 **怎么验证**
 
@@ -93,16 +93,16 @@
 
 前置 OPS-03。
 
-**现在的问题**
+**改前问题**
 
-- [调查记录表](../../../modules/operations/investigation_tables.py) 和 [修复任务表](../../../modules/operations/repair_tables.py) 都直接用 `incident_id` 当主键，导致一次事故只能挂一次调查、建一个修复任务，无法在同一事故下补充调查或发起二次修复。
-- [快速修复](../../../modules/operations/repair.py) 还会顺着 `original_task_id` 读取原开发任务的声明；如果线上运行的是导入代码构建、从未经过 AI 开发的 Release，连修复任务都建不出来。
+- 改前 [调查记录表](../../../modules/operations/investigation_tables.py) 和 [修复任务表](../../../modules/operations/repair_tables.py) 都直接用 `incident_id` 当主键，导致一次事故只能挂一次调查、建一个修复任务，无法在同一事故下补充调查或发起二次修复。
+- 改前 [快速修复](../../../modules/operations/repair.py) 还会顺着 `original_task_id` 读取原开发任务的声明；如果线上运行的是导入代码构建、从未经过 AI 开发的 Release，连修复任务都建不出来。
 
-**怎么改**
+**已落地改动**
 
-1. 改为按独立的处置 ID 记录每次处置，挂在对应事故下面，保存发起人、时间、当时依据的环境观测、处置类型和结果引用：只读调查引用 `RUN-03` 的只读会话，重启、回滚和恢复引用 `ENV` 章节的维护或部署操作，代码修复引用开发任务。事故详情按时间列出各次处置，实时状态直接从各自负责的模块查询。
-2. 改造 [线上修复来源](../../../modules/operations/repair_live.py) 和 [任务输入创建](../../../modules/operations/repair_source.py)，直接消费环境模块确认的线上服务版本、Release 里记录的仓库与提交以及当前项目策略。事故记录用于说明最初的判断依据，真正执行前再核对一次现场；遇到混合版本时按受影响服务选定来源，来源不明就先停下来核对，绝不用主线最新提交顶替。
-3. 删掉读取 `original_task_id` 原任务声明和按事故编号直接复用旧任务的路径，让从未用 AI 开发的 Release 也能正常发起修复：按当前项目配置确定预算、权限、验收资产和写入范围，通过开发模块创建维护分支与修复任务。重复提交同一次处置返回原任务，主动发起补充修复时新建处置 ID，完整保留历史记录。
+1. 新增 [处置表](../../../modules/operations/response_tables.py)（`incident_responses`、`incident_remediation_states`）、[调查轮次表](../../../modules/operations/investigation_tables.py)（`incident_investigation_runs`）并将 `incident_repairs` 改为按独立 `response_id` 主键记录每次处置。处置记录挂在对应事故下面，保存发起人、来源（`manual`/`automatic`）、时间、依据的观测、处置类型和结果引用；[处置查询](../../../modules/operations/responses.py)与 `GET .../responses` 按时间列出各次处置，实时状态直接从各自负责的模块查询。
+2. 改造 [线上修复来源](../../../modules/operations/repair_live.py) 和 [任务输入创建](../../../modules/operations/repair_source.py)，直接消费环境模块确认的线上服务版本、Release 里记录的仓库与提交以及当前项目策略。执行前重新核对现场；遇到混合版本时通过 `GET .../repair-source?services=` 与 `target_services` 按受影响服务选定归属同一 Release 的来源，来源不明或跨版本时直接拦截。
+3. 彻底删掉读取 `original_task_id` 原任务声明和按事故编号单条复用的限制，让从未用 AI 开发的 Release 也能正常发起修复：按当前项目配置与线上提交的 `cloudhelm.project.json` 确定预算、权限、验收资产和写入范围，通过开发模块创建维护分支与修复任务。重复提交同一次处置返回原任务，主动发起补充修复时新建 `response_id`，并通过 `GET .../repairs` 与 `GET .../priority?task_id=` 支持多修复任务管理。
 4. 修复代码走正常的集成、发布和部署流程上线，完成后由监测模块重新观察、故障模块独立判断恢复。需要把修复带回主线时，通过 [回合并入口](../../../modules/operations/backmerge.py)（`create_backmerge`）单独创建回合并任务，避免把未完成的主线改动带进修复版本。同步更新 [修复接口](../../../services/hub-api/routes_repair.py) 和 [桌面修复面板](../../../apps/desktop/src/components/IncidentRepair.tsx)。
 
 **怎么验证**

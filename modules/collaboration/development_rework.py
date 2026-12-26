@@ -19,7 +19,7 @@ from modules.collaboration.command_support import TaskCommandContext, lock_task_
 from modules.collaboration.rework import record_feedback_in_uow
 from modules.collaboration.tables import work_items
 from modules.integration.autopilot_rework import integration_failure_sources, short_hash, withdraw_failed_entry
-from modules.projects.tables import projects
+from modules.projects.tables import project_deliveries, projects
 from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome
 from modules.workflow.tables import autopilot_jobs
 from packages.contracts.integration.composition import CompositionView
@@ -50,6 +50,53 @@ def project_rework_limit(connection, project_id: str) -> int:
         projects.c.project_id == project_id,
     ))
     return int(limit) if limit is not None else 0
+
+
+def _resolve_rework_budget(
+    connection,
+    task: Mapping[str, Any],
+) -> tuple[str | None, int, int, bool]:
+    """解析任务的返工次数与上限；关联故障的修复任务继承并共享事故级返工限额。"""
+    from modules.operations.repair_tables import incident_repairs
+    from modules.operations.response_tables import incident_remediation_states
+
+    task_id = task["task_id"]
+    task_used = auto_rework_attempts_used(connection, task)
+    delivery = connection.execute(
+        select(project_deliveries.c.incident_id, project_deliveries.c.rework_limit).where(
+            project_deliveries.c.task_id == task_id,
+        )
+    ).mappings().one_or_none()
+    incident_id = delivery["incident_id"] if delivery is not None else None
+    delivery_limit = (
+        int(delivery["rework_limit"])
+        if delivery is not None and delivery["rework_limit"] is not None
+        else None
+    )
+    if incident_id is None:
+        incident_id = connection.scalar(
+            select(incident_repairs.c.incident_id).where(incident_repairs.c.task_id == task_id)
+        )
+    if incident_id is None:
+        limit = delivery_limit if delivery_limit is not None else project_rework_limit(connection, task["project_id"])
+        return None, task_used, limit, task_used >= limit
+
+    state = connection.execute(
+        select(
+            incident_remediation_states.c.rework_attempts_used,
+            incident_remediation_states.c.rework_attempts_limit,
+        )
+        .where(incident_remediation_states.c.incident_id == incident_id)
+        .with_for_update()
+    ).mappings().one_or_none()
+    if state is not None:
+        used = max(int(state["rework_attempts_used"]), task_used)
+        limit = int(state["rework_attempts_limit"])
+        exhausted = used >= limit or (delivery_limit is not None and task_used >= delivery_limit)
+        return str(incident_id), used, limit, exhausted
+
+    limit = delivery_limit if delivery_limit is not None else project_rework_limit(connection, task["project_id"])
+    return str(incident_id), task_used, limit, task_used >= limit
 
 
 def _ready_targets(connection, task, work_item_ids):
@@ -99,23 +146,25 @@ def trigger_auto_rework(
     delivery_config: bool = False,
 ) -> AutopilotOutcome:
     guidance = list(details)
+    incident_id: str | None = None
+    project_id = ctx.project_id
     with UnitOfWork(ctx.runtime.engine) as uow:
         task, auth = lock_task_access(uow, ctx.actor, ctx.subject_id, "task.command")
+        project_id = task["project_id"]
         if auth.envelope.permission_revision != ctx.expected_permission_revision:
             return AutopilotOutcome("waiting_user", "permission_revision_changed")
         if not task_is_current(task, ctx):
             return AutopilotOutcome("completed", "task_not_current")
         if has_active_handoff(uow.connection, ctx.subject_id):
             return AutopilotOutcome("waiting_user", "workspace_handoff_active")
-        used = auto_rework_attempts_used(uow.connection, task)
-        limit = project_rework_limit(uow.connection, task["project_id"])
+        incident_id, used, limit, exhausted = _resolve_rework_budget(uow.connection, task)
         # 人工测试已在提交结论时登记返工。集成失败则先保留证据，即使次数用完也能交给用户处理。
         if failure is not None:
             envelope = get_by_id(uow.connection, ctx.source_command_id).envelope
             context = TaskCommandContext(uow, ctx.actor, task, auth, envelope)
             sources = integration_failure_sources(
                 context, failure, merge_entry, report, target_work_item_ids, reason_title, guidance,
-                delivery_config=delivery_config and used < limit,
+                delivery_config=delivery_config and not exhausted,
             )
             if not sources:
                 return AutopilotOutcome("completed", "integration_attempt_not_current")
@@ -125,16 +174,43 @@ def trigger_auto_rework(
                 withdraw_failed_entry(context, merge_entry, ctx.runtime.client)
             target_work_item_ids = tuple(source["work_item_id"] for source in sources)
 
-        if used >= limit:
+        if exhausted:
+            if incident_id is not None:
+                from modules.operations.remediation import on_repair_rework_limit_reached_in_uow
+
+                on_repair_rework_limit_reached_in_uow(
+                    uow.connection,
+                    client=ctx.runtime.client,
+                    project_id=project_id,
+                    incident_id=incident_id,
+                    task_id=task["task_id"],
+                    used=used,
+                    limit=limit,
+                    command_id=ctx.source_command_id,
+                )
             return AutopilotOutcome("waiting_user", "auto_rework_limit_reached")
         targets = _ready_targets(uow.connection, task, target_work_item_ids)
         if isinstance(targets, AutopilotOutcome):
+            if incident_id is not None and targets.reason_code == "auto_rework_limit_reached":
+                from modules.operations.remediation import on_repair_rework_limit_reached_in_uow
+
+                on_repair_rework_limit_reached_in_uow(
+                    uow.connection,
+                    client=ctx.runtime.client,
+                    project_id=project_id,
+                    incident_id=incident_id,
+                    task_id=task["task_id"],
+                    used=used,
+                    limit=limit,
+                    command_id=ctx.source_command_id,
+                )
             return targets
         if not targets:
             return AutopilotOutcome("waiting_user", "auto_rework_target_unavailable")
 
     message = _format_rework_message(reason_title, guidance, attempt_no=used + 1, max_attempts=limit)
     starter = agent_starter(ctx)
+    queued_any = False
     for item_id, session_id, session_version in targets:
         outcome = start_work_item_run(
             ctx, starter, item_id, role="developer",
@@ -143,7 +219,34 @@ def trigger_auto_rework(
             human_message=message, queued_code=AUTO_REWORK_QUEUED_CODE,
         )
         if outcome.reason_code != AUTO_REWORK_QUEUED_CODE:
+            if incident_id is not None and outcome.state == "waiting_user":
+                from modules.operations.remediation import on_repair_rework_limit_reached_in_uow
+
+                with UnitOfWork(ctx.runtime.engine) as uow:
+                    on_repair_rework_limit_reached_in_uow(
+                        uow.connection,
+                        client=ctx.runtime.client,
+                        project_id=project_id,
+                        incident_id=incident_id,
+                        task_id=ctx.subject_id,
+                        used=used,
+                        limit=limit,
+                        command_id=ctx.source_command_id,
+                        trigger_prefix="after-repair-blocked",
+                        detail=outcome.reason_code,
+                    )
             return outcome
+        queued_any = True
+    if queued_any and incident_id is not None:
+        from modules.operations.remediation import record_rework_attempt_in_uow
+
+        with UnitOfWork(ctx.runtime.engine) as uow:
+            record_rework_attempt_in_uow(
+                uow.connection,
+                incident_id=incident_id,
+                workflow_id=ctx.workflow_id,
+                used=used + 1,
+            )
     return AutopilotOutcome("waiting_external", AUTO_REWORK_QUEUED_CODE)
 
 

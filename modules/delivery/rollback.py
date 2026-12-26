@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, timedelta
+from types import SimpleNamespace
+from typing import Literal
 from uuid import uuid4
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 from database.commands import lock_and_get, save_result
 from database.uow import UnitOfWork
@@ -37,7 +40,7 @@ from modules.delivery.remote_store import step_results
 from modules.delivery.target_facts import fresh_target, read_target, target_reconciliation_pending
 from modules.maintenance.conflicts import environment_operation_conflict
 from modules.releases.validation_recipe import delivery_digest
-from modules.releases.validity import require_release_valid
+from modules.releases.validity import check_release_validity, require_release_valid
 from modules.sync.events import append_event
 from packages.contracts.deployments.records import EnvironmentBinding
 from packages.contracts.deployments.requests import (
@@ -51,6 +54,91 @@ from packages.contracts.releases.compose import EnvironmentConfigFileRef
 
 _ROLLBACK_SCHEMA = "rollback-plan-r2"
 _INVALID_SHA256 = "sha256:" + ("0" * 64)
+
+
+@dataclass(frozen=True, slots=True)
+class SafeRollbackTarget:
+    deployment_id: str
+    plan_id: str
+    release_id: str
+    environment_revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class AutoRollbackExecutionResult:
+    approved: bool
+    outcome: str
+    code: str
+    release_id: str | None = None
+    plan_id: str | None = None
+    operation_id: str | None = None
+    response_id: str | None = None
+    todo_id: str | None = None
+    risk_summary: str | None = None
+
+
+def select_safe_rollback_target(
+    connection,
+    project_id: str,
+    binding_id: str,
+) -> SafeRollbackTarget | None:
+    """筛选最近一次可安全回滚的历史成功部署，排除当前故障版本、已撤销或无效 Release 和非成功部署。"""
+    from modules.delivery.cancel_application import cancellation_status
+    from modules.delivery.closeout_application import operation_closed
+
+    binding_row = connection.execute(
+        select(environment_bindings).where(
+            environment_bindings.c.project_id == project_id,
+            environment_bindings.c.binding_id == binding_id,
+        )
+    ).mappings().one_or_none()
+    if binding_row is None:
+        return None
+    now = connection.scalar(select(func.clock_timestamp()))
+    runtime = resolve_environment_runtime(connection, project_id, binding_row, now)
+    if runtime.version_status != "confirmed":
+        return None
+    current_release_id = (
+        runtime.effective_release_id
+        or runtime.confirmed_release_id
+        or binding_row["confirmed_release_id"]
+    )
+    if not current_release_id:
+        return None
+
+    revs = environment_revisions.c
+    rows = connection.execute(
+        select(revs.operation_id, revs.plan_id, revs.environment_revision)
+        .where(revs.binding_id == binding_id)
+        .order_by(revs.environment_revision.desc())
+        .limit(64)
+    ).all()
+    for rev in rows:
+        try:
+            plan = read_object(connection, project_id, "plan", rev.plan_id).value
+        except TaskBoundaryError:
+            continue
+        if plan.project_id != project_id or plan.binding.binding_id != binding_id:
+            continue
+        if plan.release_id == current_release_id:
+            continue
+        if operation_closed(connection, rev.operation_id) or cancellation_status(connection, rev.operation_id):
+            continue
+        if not check_release_validity(connection, project_id, plan.release_id).valid:
+            continue
+        results = step_results(connection, rev.operation_id)
+        if not plan.steps or not all(
+            step.step_id in results and results[step.step_id].status == "succeeded"
+            for step in plan.steps
+        ):
+            continue
+        return SafeRollbackTarget(
+            deployment_id=rev.operation_id,
+            plan_id=rev.plan_id,
+            release_id=plan.release_id,
+            environment_revision=int(rev.environment_revision),
+        )
+    return None
 
 
 def _resolve_historical_deployment(db, project_id: str, binding_id: str, deployment_id: str):
@@ -289,6 +377,7 @@ def create_rollback_plan(
     request: CreateRollbackPlanRequest,
     *,
     idempotency_key: str,
+    origin: Literal["manual", "automatic"] = "manual",
 ) -> RollbackPlanResult:
     """按历史成功部署或指定 Release 创建应用回滚计划，全程复用标准计划与预检链路。"""
     from modules.delivery.deployment_application import DELIVERY_EVENT_SCHEMA, delivery_context
@@ -355,6 +444,12 @@ def create_rollback_plan(
         try:
             with db.begin_nested():
                 row, binding = lock_binding(db, project_id, binding_id)
+                if request.incident_id is not None:
+                    from modules.operations.application import read_incident
+
+                    incident = read_incident(db, project_id, request.incident_id)
+                    if incident.binding_id != binding_id:
+                        raise TaskBoundaryError("rollback_incident_mismatch", status_code=409)
                 if target_reconciliation_pending(db, binding.installation_id):
                     raise TaskBoundaryError("target_executor_reconciliation_pending", status_code=409)
                 target, observed, now = fresh_target(db, binding)
@@ -569,6 +664,31 @@ def create_rollback_plan(
                         )
                         readiness = review_readiness(context, plan_obj, checks)
                         record_plan_readiness(uow, project_id, plan_obj.object_id, context.envelope.command_id, readiness)
+                        if request.incident_id is not None:
+                            from modules.operations.responses import record_incident_response
+
+                            record_incident_response(
+                                db,
+                                incident_id=request.incident_id,
+                                project_id=project_id,
+                                binding_id=binding_id,
+                                kind="rollback",
+                                origin=origin,
+                                target_kind="deployment_plan",
+                                target_id=plan_obj.object_id,
+                                observation_id=observed.observation_id,
+                                observed_at=observed.observed_at,
+                                environment_revision=int(row["environment_revision"]),
+                                release_id=target_release_id,
+                                created_by=auth.caller.subject_id,
+                                command_id=context.envelope.command_id,
+                                metadata={
+                                    "source_deployment_id": source_deployment_id,
+                                    "config_revision_id": effective_config_id,
+                                    "rollback_skip_migrations": bool(needs_risk_ack),
+                                },
+                                created_at=now,
+                            )
                         result = RollbackPlanResult(
                             command_id=context.envelope.command_id,
                             project_id=project_id,
@@ -620,3 +740,140 @@ def create_rollback_plan(
 
         save_result(db, context.envelope, result, status_code=status, authorization=auth)
         return result
+
+
+def execute_preauthorized_rollback(
+    runtime,
+    project_id: str,
+    binding_id: str,
+    *,
+    incident_id: str,
+    idempotency_key: str,
+    reason: str = "故障自动处置预授权回滚",
+) -> AutoRollbackExecutionResult:
+    """供 Worker 自动处置（AUTO-05）执行预授权回滚：筛选安全版本、生成回滚计划并按预授权批准入队。"""
+    from modules.delivery.deployment_application import approve_prepared_plan
+    from modules.delivery.preauthorization import current_authorization
+    from modules.identity.actors import AuthoritativeResource, actor_for_command
+    from modules.identity.authorization import authorize_current
+    from modules.identity.errors import IdentityError
+    from modules.operations.response_tables import incident_responses
+
+    with UnitOfWork(runtime.control_engine) as uow:
+        db = uow.connection
+        now = db.scalar(select(func.clock_timestamp()))
+        grant = current_authorization(db, project_id, binding_id)
+        if (
+            grant.scope is None
+            or grant.command_id is None
+            or grant.updated_by is None
+            or now >= grant.scope.expires_at
+            or "rollback" not in grant.scope.actions
+        ):
+            return AutoRollbackExecutionResult(
+                approved=False,
+                outcome="manual_approval_required",
+                code="deployment_manual_approval_required",
+            )
+        try:
+            grantor = actor_for_command(uow, grant.command_id)
+            resource = AuthoritativeResource(project_id, "project", project_id)
+            authorize_current(uow, grantor, resource, "project.manage")
+            authorize_current(uow, grantor, resource, "deployment.approve")
+        except IdentityError:
+            return AutoRollbackExecutionResult(
+                approved=False,
+                outcome="manual_approval_required",
+                code="deployment_manual_approval_required",
+            )
+        target = select_safe_rollback_target(db, project_id, binding_id)
+        if target is None:
+            return AutoRollbackExecutionResult(
+                approved=False,
+                outcome="no_safe_rollback_target",
+                code="no_safe_rollback_target",
+            )
+
+    delivery_app = SimpleNamespace(engine=runtime.engine, control_engine=runtime.control_engine)
+    plan_result = create_rollback_plan(
+        delivery_app,
+        grantor,
+        project_id,
+        binding_id,
+        CreateRollbackPlanRequest(
+            target_deployment_id=target.deployment_id,
+            target_release_id=target.release_id,
+            acknowledge_migration_risk=False,
+            reason=reason,
+            incident_id=incident_id,
+        ),
+        idempotency_key=f"{idempotency_key}:plan",
+        origin="automatic",
+    )
+    if plan_result.outcome != "planned":
+        return AutoRollbackExecutionResult(
+            approved=False,
+            outcome=plan_result.outcome,
+            code=plan_result.code,
+            release_id=plan_result.target_release_id,
+            todo_id=plan_result.todo_id,
+            risk_summary=plan_result.risk_summary,
+        )
+    if plan_result.readiness is None or not plan_result.readiness.ready:
+        failed_code = (
+            next((chk.code for chk in plan_result.readiness.checks if not chk.passed), "deployment_readiness_failed")
+            if plan_result.readiness is not None
+            else "deployment_readiness_required"
+        )
+        return AutoRollbackExecutionResult(
+            approved=False,
+            outcome="rejected",
+            code=failed_code,
+            release_id=plan_result.target_release_id,
+            plan_id=plan_result.plan_id,
+        )
+
+    prepared_proxy = SimpleNamespace(
+        project_id=project_id,
+        binding_id=binding_id,
+        plan_id=plan_result.plan_id,
+        plan_digest=plan_result.plan_digest,
+        readiness=plan_result.readiness,
+        delivery_id=None,
+    )
+    approved = approve_prepared_plan(runtime, prepared_proxy)
+    if approved is None or approved.body.code == "deployment_manual_approval_required":
+        return AutoRollbackExecutionResult(
+            approved=False,
+            outcome="manual_approval_required",
+            code="deployment_manual_approval_required",
+            release_id=plan_result.target_release_id,
+            plan_id=plan_result.plan_id,
+        )
+    if approved.body.outcome != "approved":
+        return AutoRollbackExecutionResult(
+            approved=False,
+            outcome="rejected",
+            code=approved.body.code,
+            release_id=plan_result.target_release_id,
+            plan_id=plan_result.plan_id,
+        )
+
+    with UnitOfWork(runtime.control_engine) as uow:
+        response_id = uow.connection.scalar(
+            select(incident_responses.c.response_id).where(
+                incident_responses.c.incident_id == incident_id,
+                incident_responses.c.kind == "rollback",
+                incident_responses.c.target_kind == "deployment_plan",
+                incident_responses.c.target_id == plan_result.plan_id,
+            )
+        )
+    return AutoRollbackExecutionResult(
+        approved=True,
+        outcome="approved",
+        code="deployment_approved",
+        release_id=plan_result.target_release_id,
+        plan_id=plan_result.plan_id,
+        operation_id=approved.body.operation_id,
+        response_id=str(response_id) if response_id is not None else None,
+    )
