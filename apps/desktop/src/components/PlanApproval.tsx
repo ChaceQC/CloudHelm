@@ -3,7 +3,7 @@ import { codeOf, objectPath, sessionChanged } from "../api";
 import { formatLocalTime, shortenId } from "../lib/format";
 import { approvalExpiry, useHubTime } from "../lib/hubTime";
 import { useCommandAction } from "../lib/useCommandAction";
-import "../styles/phase4-deploy.css";
+import "../styles/deploy.css";
 import type { Deployment, DeploymentReadiness } from "../types";
 import type { Hub } from "../useHub";
 import { IconCheckCircle, IconRefresh, IconShieldAlert } from "./Icons";
@@ -184,7 +184,7 @@ export function PlanApproval({
   const involvesMigration = !isRecovery && (hasMigrationStep || targetDbRev !== null);
 
   return (
-    <section className="ch-p4d-approval-top">
+    <section className="ch-approval-top">
       <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <h3 className="ch-section-title">预检与批准</h3>

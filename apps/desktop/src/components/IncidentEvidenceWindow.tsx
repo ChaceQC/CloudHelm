@@ -4,7 +4,7 @@ import { formatBytes, formatCpu, formatDuration, formatLocalTime } from "../lib/
 import { useIncidentQuery } from "../lib/incidents";
 import type { AppNavigation } from "../lib/navigation";
 import { INCIDENT_SOURCE_LABELS } from "../lib/status";
-import "../styles/phase4-ops-settings.css";
+import "../styles/ops-settings.css";
 import type { EvidenceMetric, EvidenceWindowView, IncidentView, LogLevel } from "../types";
 import type { Hub } from "../useHub";
 import { IconChevronDown, IconSearch } from "./Icons";
@@ -292,9 +292,9 @@ function EvidenceResults({ hub, route, reload }: { hub: Hub; route: string; relo
             {metrics.map(row => {
               const { tone, highLatency } = classifyMetricRow(row, highLatencyMs);
               const rowClass = tone === "danger"
-                ? "ch-p4-metric-spike-danger"
+                ? "ch-metric-spike-danger"
                 : tone === "warn"
-                  ? "ch-p4-metric-spike-warn"
+                  ? "ch-metric-spike-warn"
                   : undefined;
               const periodLabel = formatDuration(row.period_seconds);
               return (

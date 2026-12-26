@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { codeOf, objectPath } from "../api";
-import "../styles/phase4-deploy.css";
+import "../styles/deploy.css";
 import type {
   DeliverySummaryItem, EnvironmentConfigFileListView, EnvironmentConfigFileRef,
   EnvironmentConfigFileView, EnvironmentListView, EnvironmentSecretListView,
@@ -388,13 +388,13 @@ export function CreateDeliveryModal({
               maxLength={160}
               placeholder="例如 prod / staging / test"
             />
-            <div className="ch-p4d-slot-chips">
+            <div className="ch-slot-chips">
               <span className="ch-muted" style={{ fontSize: 12 }}>常用名称：</span>
               {ENV_NAME_SUGGESTIONS.map(name => (
                 <button
                   key={name}
                   type="button"
-                  className={`ch-p4d-slot-chip ${envId.trim() === name ? "active" : ""}`}
+                  className={`ch-slot-chip ${envId.trim() === name ? "active" : ""}`}
                   onClick={() => setEnvId(name)}
                 >
                   {name}

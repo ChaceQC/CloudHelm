@@ -19,7 +19,7 @@ import type {
   SourceImportListView, SourceImportView,
 } from "./types";
 import type { Hub } from "./useHub";
-import "./styles/phase4-inbox-create.css";
+import "./styles/inbox-create.css";
 
 const DECLARATION_TEMPLATE = JSON.stringify({
   title: "示例任务标题",

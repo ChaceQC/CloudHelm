@@ -7,7 +7,7 @@ import { ActionButton, EmptyState, ErrorNotice, StatusBadge, TimeText } from "./
 import { shortenId } from "./lib/format";
 import type { AppNavigation, MergeQueueJumpTarget } from "./lib/navigation";
 import { useScopedQuery } from "./lib/useScopedQuery";
-import "./styles/phase4-merge-test.css";
+import "./styles/merge-test.css";
 import type { MergeQueueEntry, MergeQueuePage } from "./types";
 import type { Hub } from "./useHub";
 

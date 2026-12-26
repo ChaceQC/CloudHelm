@@ -5,7 +5,7 @@ import { ModalShell } from "./ModalShell";
 import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid, StatusBadge } from "./Primitives";
 import type { RemoteBootstrapResult, SshProbeResult } from "../types";
 import type { Hub } from "../useHub";
-import "../styles/phase4-ops-settings.css";
+import "../styles/ops-settings.css";
 
 type WizardStep = 1 | 2 | 3;
 
@@ -376,7 +376,7 @@ export function RemoteSshBootstrapModal({
         </div>
       ) : (
         <div className="ch-form-stack">
-          <div className="ch-p4-wizard-steps" role="tablist" aria-label="接入远端节点步骤">
+          <div className="ch-wizard-steps" role="tablist" aria-label="接入远端节点步骤">
             {wizardSteps.map(item => {
               const isActive = step === item.id;
               const isCompleted = item.done && !isActive;
@@ -386,7 +386,7 @@ export function RemoteSshBootstrapModal({
                   type="button"
                   role="tab"
                   aria-selected={isActive}
-                  className={`ch-p4-wizard-step${isActive ? " active" : ""}${isCompleted ? " done" : ""}`}
+                  className={`ch-wizard-step${isActive ? " active" : ""}${isCompleted ? " done" : ""}`}
                   disabled={isBusy || !item.unlocked}
                   onClick={() => {
                     if (!item.unlocked || isBusy) return;
@@ -394,12 +394,12 @@ export function RemoteSshBootstrapModal({
                     setStep(item.id);
                   }}
                 >
-                  <span className="ch-p4-wizard-num">
+                  <span className="ch-wizard-num">
                     {isCompleted ? <IconCheck size={12} /> : item.id}
                   </span>
                   <span style={{ minWidth: 0 }}>
-                    <div className="ch-p4-wizard-title">{item.title}</div>
-                    <div className="ch-p4-wizard-sub ch-p4-truncate">{item.sub}</div>
+                    <div className="ch-wizard-title">{item.title}</div>
+                    <div className="ch-wizard-sub ch-truncate">{item.sub}</div>
                   </span>
                 </button>
               );
@@ -534,9 +534,9 @@ export function RemoteSshBootstrapModal({
                 {authMode === "private_key" ? (
                   <div className="ch-form-row">
                     <div className="ch-field">
-                      <div className="ch-p4-file-row">
+                      <div className="ch-file-row">
                         <span className="ch-field-label">SSH 私钥 PEM</span>
-                        <div className="ch-p4-inline-actions">
+                        <div className="ch-inline-actions">
                           <input
                             ref={keyFileRef}
                             type="file"
@@ -545,7 +545,7 @@ export function RemoteSshBootstrapModal({
                           />
                           <button
                             type="button"
-                            className="ch-btn ch-p4-btn-xs"
+                            className="ch-btn ch-btn-xs"
                             onClick={() => keyFileRef.current?.click()}
                           >
                             <IconFolder size={12} />
@@ -607,7 +607,7 @@ export function RemoteSshBootstrapModal({
                     <strong>节点资源配额</strong>
                     <span className="ch-field-hint">限制节点上部署容器的硬资源上限</span>
                   </div>
-                  <div className="ch-p4-quota-grid">
+                  <div className="ch-quota-grid">
                     <label className="ch-field">
                       <span className="ch-field-label">内存上限 (GiB)</span>
                       <input

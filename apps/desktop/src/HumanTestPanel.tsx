@@ -9,7 +9,7 @@ import type { AppNavigation } from "./lib/navigation";
 import { formatPreviewEntrySummary, PREVIEW_MODE_LABELS, PREVIEW_START_HINTS, useProjectPreview } from "./lib/preview";
 import { useCommandAction } from "./lib/useCommandAction";
 import { useScopedQuery } from "./lib/useScopedQuery";
-import "./styles/phase4-merge-test.css";
+import "./styles/merge-test.css";
 import type { HumanTestOptions, HumanTestSession, Task } from "./types";
 import type { Hub } from "./useHub";
 

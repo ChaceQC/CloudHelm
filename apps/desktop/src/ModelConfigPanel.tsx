@@ -8,7 +8,7 @@ import { useCommandAction } from "./lib/useCommandAction";
 import { useScopedQuery } from "./lib/useScopedQuery";
 import type { CustomModelSpec, ModelConfigCatalogView, ModelConfigView, PendingCommand } from "./types";
 import type { Hub } from "./useHub";
-import "./styles/phase4-ops-settings.css";
+import "./styles/ops-settings.css";
 
 const EFFECTIVE_REASONS = {
   project_explicit_default: "项目级默认（优先于全局）",
@@ -138,8 +138,8 @@ function ConfigCard({
       </div>
 
       {/* 默认折叠的紧凑模型与定价摘要条 */}
-      <div className="ch-p4-model-summary-strip">
-        <div className="ch-p4-model-summary-left">
+      <div className="ch-model-summary-strip">
+        <div className="ch-model-summary-left">
           <span className="ch-muted">默认模型：</span>
           {defaultSpec ? (
             <>
@@ -153,7 +153,7 @@ function ConfigCard({
         </div>
         <button
           type="button"
-          className="ch-btn ch-p4-btn-xs ch-btn-ghost"
+          className="ch-btn ch-btn-xs ch-btn-ghost"
           aria-expanded={tableOpen}
           onClick={() => setTableOpen(v => !v)}
         >

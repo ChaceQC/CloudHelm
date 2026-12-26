@@ -99,7 +99,7 @@ def prioritize(db, client, dispatch, queue):
     if not grant or not _active(db, grant):
         return False
     # 只在有批准的任务入队时查 DBOS。普通任务的队首不变，新的批准也不能重置连续插队次数。
-    db.execute(select(func.pg_advisory_xact_lock(func.hashtext("p5-priority-" + queue))))
+    db.execute(select(func.pg_advisory_xact_lock(func.hashtext("priority-queue-" + queue))))
     pending = client.list_workflows(queue_name=queue, status="ENQUEUED", attributes={"class": "normal"},
                                     limit=1, sort_desc=False, load_input=False, load_output=False)
     waiting = pending[0].workflow_id if pending else None

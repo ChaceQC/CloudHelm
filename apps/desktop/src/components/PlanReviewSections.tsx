@@ -1,7 +1,7 @@
 import { stringify } from "../api";
 import { formatBytes, formatCpu, formatDuration, shortenId } from "../lib/format";
 import { FAILURE_POLICY_LABELS, STEP_KIND_LABELS, STOP_MODE_LABELS } from "../lib/status";
-import "../styles/phase4-deploy.css";
+import "../styles/deploy.css";
 import type {
   ComposeEnvConfigFileMount, ComposeNetworkSpec, ComposeSecretFileMount, Deployment,
   DeploymentHealthProbe, DeploymentStepProgress, EnvironmentConfigFileRef, Json, RegistryImageSource,
@@ -666,7 +666,7 @@ export function PlanStepperSection({ deployment }: { deployment: Deployment }) {
                     <IconChevronDown size={13} />
                   </summary>
                   <div className="ch-disclosure-body ch-form-stack" style={{ gap: 8 }}>
-                    <div className="ch-p4d-digest-grid">
+                    <div className="ch-digest-grid">
                       <div className="ch-kv-item">
                         <dt>结果查询引用 (result_query_ref)</dt>
                         <dd><IdChip value={step.result_query_ref} /></dd>

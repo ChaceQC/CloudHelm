@@ -3,7 +3,7 @@ import { codeOf } from "../api";
 import { formatBytes } from "../lib/format";
 import { useCommandAction } from "../lib/useCommandAction";
 import { useScopedQuery } from "../lib/useScopedQuery";
-import "../styles/phase4-deploy.css";
+import "../styles/deploy.css";
 import type {
   DeliveryObject,
   EnvironmentConfigFileListView,
@@ -529,8 +529,8 @@ export function EnvironmentSecretsPanel({
               const rowKey = `env:${bindingId}:secret:${item.secret_version_id}:revoke`;
               const rowRevoking = revokeAction.isRunning(rowKey);
               return (
-                <div key={group.name} className="ch-p4d-secret-group">
-                  <div className="ch-p4d-secret-head">
+                <div key={group.name} className="ch-secret-group">
+                  <div className="ch-secret-head">
                     <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
                       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                         <span className="ch-mono" style={{ fontWeight: 600 }}>{item.name}</span>
@@ -590,7 +590,7 @@ export function EnvironmentSecretsPanel({
                           const oldKey = `env:${bindingId}:secret:${oldItem.secret_version_id}:revoke`;
                           const oldRevoking = revokeAction.isRunning(oldKey);
                           return (
-                            <div key={oldItem.secret_version_id} className="ch-p4d-secret-history-row">
+                            <div key={oldItem.secret_version_id} className="ch-secret-history-row">
                               <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                                 <span className="ch-code-tag">v{oldItem.version}</span>
                                 <span className="ch-code-tag">{oldItem.kind === "env" ? "环境变量" : "机密文件"}</span>
@@ -667,7 +667,7 @@ export function EnvironmentSecretsPanel({
           {secretSlots.length > 0 && (
             <div className="ch-field">
               <span className="ch-field-label">当前版本声明的密钥槽位（点击快速填入，也可手填自定义名）</span>
-              <div className="ch-p4d-slot-chips">
+              <div className="ch-slot-chips">
                 {secretSlots.map(slot => {
                   const configured = activeSecretNames.has(slot.name);
                   const selected = secretName.trim() === slot.name;
@@ -675,7 +675,7 @@ export function EnvironmentSecretsPanel({
                     <button
                       key={slot.name}
                       type="button"
-                      className={`ch-p4d-slot-chip${selected ? " active" : ""}`}
+                      className={`ch-slot-chip${selected ? " active" : ""}`}
                       title={`类型：${slot.kind === "env" ? "环境变量" : "机密文件"}；目标：${slot.target || "—"}${slot.services.length ? `；服务：${slot.services.join("、")}` : ""}`}
                       onClick={() => applySecretSlot(slot)}
                     >
@@ -833,8 +833,8 @@ export function EnvironmentSecretsPanel({
             {configGroups.map(group => {
               const latest = group.latest;
               return (
-                <div key={group.slotName} className="ch-p4d-secret-group">
-                  <div className="ch-p4d-secret-head">
+                <div key={group.slotName} className="ch-secret-group">
+                  <div className="ch-secret-head">
                     <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
                       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                         <span className="ch-mono" style={{ fontWeight: 600 }}>{latest.slot_name}</span>
@@ -891,7 +891,7 @@ export function EnvironmentSecretsPanel({
                       </summary>
                       <div className="ch-disclosure-body" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                         {group.history.map(oldFile => (
-                          <details key={oldFile.file_version_id} className="ch-p4d-secret-history-row" style={{ display: "block" }}>
+                          <details key={oldFile.file_version_id} className="ch-secret-history-row" style={{ display: "block" }}>
                             <summary style={{ cursor: "pointer", display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                               <span className="ch-code-tag">v{oldFile.version}</span>
                               <span className="ch-muted">{formatBytes(oldFile.size_bytes)}</span>
@@ -935,7 +935,7 @@ export function EnvironmentSecretsPanel({
           {configSlots.length > 0 && (
             <div className="ch-field">
               <span className="ch-field-label">当前版本声明的配置文件槽位（点击快速填入，也可手填自定义槽位）</span>
-              <div className="ch-p4d-slot-chips">
+              <div className="ch-slot-chips">
                 {configSlots.map(slot => {
                   const configured = configuredSlotNames.has(slot.name);
                   const selected = slotName.trim() === slot.name;
@@ -943,7 +943,7 @@ export function EnvironmentSecretsPanel({
                     <button
                       key={slot.name}
                       type="button"
-                      className={`ch-p4d-slot-chip${selected ? " active" : ""}`}
+                      className={`ch-slot-chip${selected ? " active" : ""}`}
                       title={`挂载路径：${slot.target || "—"}${slot.services.length ? `；服务：${slot.services.join("、")}` : ""}${slot.required ? "（必填）" : "（可选）"}`}
                       onClick={() => {
                         setSlotName(slot.name);

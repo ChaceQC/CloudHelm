@@ -9,7 +9,7 @@ import type { AppNavigation } from "./lib/navigation";
 import { useScopedQuery } from "./lib/useScopedQuery";
 import type { ModelConfigCatalogView, SourceImportListView } from "./types";
 import type { Hub } from "./useHub";
-import "./styles/phase4-inbox-create.css";
+import "./styles/inbox-create.css";
 
 function shortBranch(ref?: string | null): string {
   if (!ref) return "main";

@@ -6,7 +6,7 @@ import { ModalShell } from "./components/ModalShell";
 import { Callout, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
 import type { AppNavigation } from "./lib/navigation";
 import type { Hub } from "./useHub";
-import "./styles/phase4-ops-settings.css";
+import "./styles/ops-settings.css";
 
 const RECENT_HUBS_KEY = "cloudhelm-recent-hubs";
 const DEV_LOOPBACK_KEY = "cloudhelm-dev-loopback";

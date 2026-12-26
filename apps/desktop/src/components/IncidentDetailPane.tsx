@@ -5,7 +5,7 @@ import { type Incident as LegacyIncident, useIncidentQuery } from "../lib/incide
 import type { AppNavigation } from "../lib/navigation";
 import { INCIDENT_SOURCE_LABELS, PROBE_SOURCE_LABELS } from "../lib/status";
 import { useCommandAction } from "../lib/useCommandAction";
-import "../styles/phase4-ops-settings.css";
+import "../styles/ops-settings.css";
 import type {
   IncidentDetailView,
   IncidentRepairView,
@@ -440,7 +440,7 @@ export function IncidentDetailPane({
         <div className="ch-detail-title-bar">
           <div className="ch-detail-heading">
             <h2 className="ch-detail-title">
-              <span className={`ch-p4-sev-badge ${incident.severity}`}>
+              <span className={`ch-sev-badge ${incident.severity}`}>
                 {incident.severity === "critical" ? "严重" : "告警"}
               </span>
               <span>{incident.impact}</span>
@@ -508,8 +508,8 @@ export function IncidentDetailPane({
         </div>
 
         {/* 第 2 行：核心元信息 + 恢复摘要 + 单行可展开探针胶囊 */}
-        <div className="ch-p4-incident-subbar">
-          <div className="ch-p4-incident-meta">
+        <div className="ch-incident-subbar">
+          <div className="ch-incident-meta">
             <span>环境 <strong>{incident.environment_id}</strong></span>
             <span>·</span>
             <StatusBadge value={incident.status} domain="incident" />
@@ -533,7 +533,7 @@ export function IncidentDetailPane({
             )}
           </div>
 
-          <div className="ch-p4-incident-pills">
+          <div className="ch-incident-pills">
             {incident.status !== "closed" && (
               recovery.length === 0
                 ? <StatusBadge value="resolved" domain="incident" label="已满足持续恢复" />
@@ -551,7 +551,7 @@ export function IncidentDetailPane({
             )}
             <button
               type="button"
-              className={`ch-p4-probe-capsule ${probeSummary.tone}`}
+              className={`ch-probe-capsule ${probeSummary.tone}`}
               aria-expanded={probesOpen}
               onClick={() => setProbesOpen(v => !v)}
               title="点击展开或收起各探针明细"
@@ -566,15 +566,15 @@ export function IncidentDetailPane({
         </div>
 
         {probesOpen && (
-          <div className="ch-p4-probe-drawer">
+          <div className="ch-probe-drawer">
             {data.probes.length === 0 ? (
               <span className="ch-muted" style={{ fontSize: 12 }}>当前环境暂无已配置的探针。</span>
             ) : (
               data.probes.map(probe => {
                 const st = probeStatusLine(probe);
                 return (
-                  <div className="ch-p4-probe-item" key={probe.probe_key}>
-                    <div className="ch-p4-probe-item-head">
+                  <div className="ch-probe-item" key={probe.probe_key}>
+                    <div className="ch-probe-item-head">
                       <strong className="ch-mono">{probe.probe_key}</strong>
                       <StatusBadge value={st.tone} label={st.tone === "passed" ? "正常" : st.tone === "failed" ? "异常" : st.tone === "stale" ? "过期" : "待定"} />
                     </div>

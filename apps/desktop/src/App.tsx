@@ -29,11 +29,11 @@ import "./styles/base.css";
 import "./styles/shell.css";
 import "./styles/components.css";
 import "./styles/panels.css";
-import "./styles/phase4-inbox-create.css";
-import "./styles/phase4-task-agent.css";
-import "./styles/phase4-merge-test.css";
-import "./styles/phase4-deploy.css";
-import "./styles/phase4-ops-settings.css";
+import "./styles/inbox-create.css";
+import "./styles/task-agent.css";
+import "./styles/merge-test.css";
+import "./styles/deploy.css";
+import "./styles/ops-settings.css";
 
 const TaskPanel = lazy(() => import("./TaskPanel").then(m => ({ default: m.TaskPanel })));
 const MergeQueuePanel = lazy(() => import("./MergeQueuePanel").then(m => ({ default: m.MergeQueuePanel })));

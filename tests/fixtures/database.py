@@ -27,8 +27,8 @@ from database.settings import DatabaseRole, DatabaseSettings, load_database_sett
 from modules.platform_paths import state_path
 
 _ROOT = Path(__file__).resolve().parents[2]
-_RUNTIME_ROOT = state_path("p1-fixtures")
-_COMPOSE = _ROOT / "infra/p1/compose.yaml"
+_RUNTIME_ROOT = state_path("test-postgres")
+_COMPOSE = _ROOT / "infra/test-postgres/compose.yaml"
 _DOCKER_SOCKET = "unix:///var/run/docker.sock"
 
 
@@ -67,7 +67,7 @@ def _runtime_directory() -> Path:
         raise DatabaseFixtureError("fixture_requires_linux_posix")
     if not Path("/var/run/docker.sock").is_socket():
         raise DatabaseFixtureError("local_docker_socket_required")
-    root = state_path("p1-fixtures")
+    root = state_path("test-postgres")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     state = root.stat()
     if state.st_uid != os.getuid() or state.st_mode & 0o077:
@@ -143,7 +143,7 @@ def _credentials(fixture: DatabaseFixture) -> SecretStr:
                          host="127.0.0.1", port=fixture.port, database="cloudhelm")
         _private_file(fixture.runtime_dir / f"{role}_database_url", url.render_as_string(hide_password=False))
     _private_file(fixture.runtime_dir / "compose.env", (
-        f"CLOUDHELM_P1_PORT={fixture.port}\nCLOUDHELM_P1_RUNTIME_DIR={fixture.runtime_dir}\n"
+        f"CLOUDHELM_TEST_PG_PORT={fixture.port}\nCLOUDHELM_TEST_PG_RUNTIME_DIR={fixture.runtime_dir}\n"
     ))
     return bootstrap
 
@@ -174,7 +174,7 @@ def _bootstrap_roles(fixture: DatabaseFixture, password: SecretStr) -> None:
 
 def _remove_runtime(directory: Path) -> None:
     resolved = directory.resolve()
-    root = state_path("p1-fixtures").resolve()
+    root = state_path("test-postgres").resolve()
     if resolved.parent != root or not resolved.name.startswith("instance-"):
         raise DatabaseFixtureError("fixture_cleanup_path_invalid")
     shutil.rmtree(resolved)
@@ -185,7 +185,7 @@ def database_fixture(*, port: int = 55433, initialize: bool = True) -> Iterator[
     """Yield protected role settings; remove only this unique project and runtime directory."""
     _check_port(port)
     runtime_dir = _runtime_directory()
-    fixture = DatabaseFixture(f"cloudhelm-p1-{uuid4().hex[:12]}", port, runtime_dir, None)
+    fixture = DatabaseFixture(f"cloudhelm-test-pg-{uuid4().hex[:12]}", port, runtime_dir, None)
     docker_attempted = False
     cleanup_ok = False
     try:

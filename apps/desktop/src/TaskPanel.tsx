@@ -20,7 +20,7 @@ import type { AppNavigation, TaskDiffIntent, TaskTab, VerificationJumpTarget } f
 import { buildOperationJump } from "./lib/navigation";
 import { explainCode, TASK_STAGE_LABELS } from "./lib/status";
 import { useCommandAction } from "./lib/useCommandAction";
-import "./styles/phase4-task-agent.css";
+import "./styles/task-agent.css";
 import type { Task, WorkItem } from "./types";
 import type { Hub } from "./useHub";
 import { VerificationPanel } from "./VerificationPanel";

@@ -3,7 +3,7 @@ import { objectPath } from "../api";
 import { shortenId } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
 import { useCommandAction } from "../lib/useCommandAction";
-import "../styles/phase4-deploy.css";
+import "../styles/deploy.css";
 import type { DeliverySummaryItem, ReleaseListItem, RollbackPlanResult, Task } from "../types";
 import type { Hub } from "../useHub";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -208,12 +208,12 @@ export function EnvironmentPlansTab({
                       {planItem.release_id && relInfo ? (
                         <button
                           type="button"
-                          className="ch-p4d-release-btn"
+                          className="ch-release-btn"
                           title={`${relInfo.heading}${relInfo.shortCommit ? ` · ${relInfo.shortCommit}` : ""}\n${planItem.release_id}`}
                           onClick={() => nav.openRelease(planItem.release_id!)}
                         >
-                          <span className="ch-p4d-release-main">{relInfo.heading}</span>
-                          <span className="ch-p4d-release-sub">
+                          <span className="ch-release-main">{relInfo.heading}</span>
+                          <span className="ch-release-sub">
                             {relInfo.shortCommit && <span className="ch-code-inline">{relInfo.shortCommit}</span>}
                             {(relInfo.createdAt || planItem.created_at) && (
                               <TimeText value={relInfo.createdAt ?? planItem.created_at} relativeOnly />

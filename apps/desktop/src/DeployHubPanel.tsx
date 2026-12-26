@@ -8,7 +8,7 @@ import { ResizablePane } from "./components/ResizablePane";
 import { shortenId } from "./lib/format";
 import type { AppNavigation, DeployJumpTarget, DeployViewTab } from "./lib/navigation";
 import { useScopedQuery } from "./lib/useScopedQuery";
-import "./styles/phase4-deploy.css";
+import "./styles/deploy.css";
 import type {
   EnvironmentListView, ReleaseListItem, ReleaseListView, TargetListItemView, TargetListView, Task,
 } from "./types";
@@ -416,10 +416,10 @@ export function DeployHubPanel({
                               <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                                 <button
                                   type="button"
-                                  className="ch-p4d-release-btn"
+                                  className="ch-release-btn"
                                   onClick={() => nav.openRelease(rel.object_id)}
                                 >
-                                  <span className="ch-p4d-release-main">{heading}</span>
+                                  <span className="ch-release-main">{heading}</span>
                                 </button>
                                 {shortCommit && <span className="ch-code-inline">{shortCommit}</span>}
                                 {rel.created_at && (
@@ -574,7 +574,7 @@ export function DeployHubPanel({
                   >
                     <div className="ch-row-top">
                       <span
-                        className="ch-p4d-row-heading"
+                        className="ch-row-heading"
                         title={`${row.name} · ${row.targetName}`}
                       >
                         <span
@@ -583,15 +583,15 @@ export function DeployHubPanel({
                           style={{ alignSelf: "center" }}
                         />
                         <span className="ch-row-title">{row.name}</span>
-                        <span className="ch-p4d-row-target">· {row.targetName}</span>
+                        <span className="ch-row-target">· {row.targetName}</span>
                       </span>
                       {primaryTodo && (
-                        <span className="ch-p4d-badge-cluster" title={`全部待办状态：${todoTooltip}`}>
+                        <span className="ch-badge-cluster" title={`全部待办状态：${todoTooltip}`}>
                           <span className={`ch-status ${primaryTodo.tone}`} style={{ height: 19, padding: "0 6px" }}>
                             {primaryTodo.label}
                           </span>
                           {extraCount > 0 && (
-                            <span className="ch-p4d-extra-pill" aria-label={`另有 ${extraCount} 项待办状态：${todoTooltip}`}>
+                            <span className="ch-extra-pill" aria-label={`另有 ${extraCount} 项待办状态：${todoTooltip}`}>
                               +{extraCount}
                             </span>
                           )}

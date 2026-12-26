@@ -8,7 +8,7 @@ import { useCommandAction } from "./lib/useCommandAction";
 import { useScopedQuery } from "./lib/useScopedQuery";
 import type { CollaborationMode, Project, ProjectAutomationSettings, ProjectAutomationSettingsView } from "./types";
 import type { Hub } from "./useHub";
-import "./styles/phase4-ops-settings.css";
+import "./styles/ops-settings.css";
 
 const BUDGET_PRESETS = ["5", "10", "20", "50"];
 const INCIDENT_BUDGET_PRESETS = ["0", "1", "2", "5"];
@@ -607,7 +607,7 @@ export function ProjectSettingsPanel({
         </section>
 
         <div className="ch-settings-save-bar">
-          <span className="ch-p4-save-status">
+          <span className="ch-save-status">
             {changedParts.length > 0 ? (
               <span style={{ color: "var(--warn-fg)", fontWeight: 500 }}>
                 有未保存修改（{changedParts.join("、")}），点击右侧按钮一并保存

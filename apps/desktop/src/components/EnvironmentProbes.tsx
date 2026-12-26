@@ -3,7 +3,7 @@ import { formatDuration } from "../lib/format";
 import { PROBE_SOURCE_LABELS } from "../lib/status";
 import { useCommandAction } from "../lib/useCommandAction";
 import { useScopedQuery } from "../lib/useScopedQuery";
-import "../styles/phase4-deploy.css";
+import "../styles/deploy.css";
 import type {
   NotificationOverviewView,
   ProbeEntryView,
@@ -518,9 +518,9 @@ function ProbeForm({
               {headerRows.length === 0 ? (
                 <span className="ch-field-hint">未配置自定义请求头，可按需添加（如 X-Probe-Source）。</span>
               ) : (
-                <div className="ch-p4d-kv-editor">
+                <div className="ch-kv-editor">
                   {headerRows.map(row => (
-                    <div key={row.id} className="ch-p4d-kv-row">
+                    <div key={row.id} className="ch-kv-row">
                       <input
                         className="ch-input ch-input-mono"
                         aria-label="请求头名称"
@@ -567,9 +567,9 @@ function ProbeForm({
               {jsonRows.length === 0 ? (
                 <span className="ch-field-hint">可按点号路径检查 JSON 响应字段，例如字段 status 等于文本 ok。</span>
               ) : (
-                <div className="ch-p4d-kv-editor">
+                <div className="ch-kv-editor">
                   {jsonRows.map(row => (
-                    <div key={row.id} className="ch-p4d-kv-row-typed">
+                    <div key={row.id} className="ch-kv-row-typed">
                       <input
                         className="ch-input ch-input-mono"
                         aria-label="JSON 字段路径"

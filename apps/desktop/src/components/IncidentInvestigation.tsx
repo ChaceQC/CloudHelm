@@ -3,7 +3,7 @@ import type { ReadonlyAgentRunDetail } from "../agent-contract.generated";
 import { amountPattern, type IncidentQueryResult, useIncidentQuery } from "../lib/incidents";
 import type { AppNavigation } from "../lib/navigation";
 import { useCommandAction } from "../lib/useCommandAction";
-import "../styles/phase4-ops-settings.css";
+import "../styles/ops-settings.css";
 import type { BudgetCurrency, IncidentView, ModelConfigCatalogView, PendingCommand, RestartListView } from "../types";
 import type { Hub } from "../useHub";
 import type { Progress } from "./IncidentRepair";
@@ -131,15 +131,15 @@ export function IncidentInvestigation(props: InvestigationProps) {
           {release_id && <IdChip label="当时版本" value={release_id} onClick={() => nav.openRelease(release_id)} />}
         </div>
 
-        <div className="ch-p4-diag-grid">
+        <div className="ch-diag-grid">
           {diagSections.map(section => (
-            <div className="ch-p4-diag-card" key={section.label}>
-              <div className="ch-p4-diag-card-head">
+            <div className="ch-diag-card" key={section.label}>
+              <div className="ch-diag-card-head">
                 <span>{section.label}</span>
                 <span className="ch-muted">{section.lines.length} 项</span>
               </div>
               {section.lines.length > 0 ? (
-                <ul className="ch-p4-diag-list">
+                <ul className="ch-diag-list">
                   {section.lines.map((line, index) => (
                     <li key={`${section.label}-${index}`}>
                       <MarkdownView content={line} />
@@ -153,19 +153,19 @@ export function IncidentInvestigation(props: InvestigationProps) {
           ))}
         </div>
 
-        <div className="ch-p4-preset-cards" aria-label="快捷排查与处置入口">
+        <div className="ch-preset-cards" aria-label="快捷排查与处置入口">
           {presetJumpCards.map(card => (
             <button
               key={card.key}
               type="button"
-              className="ch-p4-preset-card"
+              className="ch-preset-card"
               onClick={() => onReview(card.key)}
             >
               <div style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", justifyContent: "space-between" }}>
                 <strong>{card.title}</strong>
                 {card.recommended && <StatusBadge value="info" label="推荐" />}
               </div>
-              <span className="ch-p4-preset-card-desc">{card.desc}</span>
+              <span className="ch-preset-card-desc">{card.desc}</span>
             </button>
           ))}
         </div>

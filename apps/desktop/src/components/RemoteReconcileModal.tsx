@@ -5,7 +5,7 @@ import { ModalShell } from "./ModalShell";
 import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid } from "./Primitives";
 import type { RemoteReconcileExecutorResult, SshProbeResult, TargetListItemView } from "../types";
 import type { Hub } from "../useHub";
-import "../styles/phase4-ops-settings.css";
+import "../styles/ops-settings.css";
 
 const MAX_KEY_FILE_BYTES = 256 * 1024;
 
@@ -273,9 +273,9 @@ export function RemoteReconcileModal({
           {authMode === "private_key" ? (
             <div className="ch-form-row">
               <div className="ch-field">
-                <div className="ch-p4-file-row">
+                <div className="ch-file-row">
                   <span className="ch-field-label">SSH 私钥 PEM</span>
-                  <div className="ch-p4-inline-actions">
+                  <div className="ch-inline-actions">
                     <input
                       ref={keyFileRef}
                       type="file"
@@ -284,7 +284,7 @@ export function RemoteReconcileModal({
                     />
                     <button
                       type="button"
-                      className="ch-btn ch-p4-btn-xs"
+                      className="ch-btn ch-btn-xs"
                       onClick={() => keyFileRef.current?.click()}
                     >
                       <IconFolder size={12} />

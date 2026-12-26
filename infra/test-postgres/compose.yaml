@@ -1,4 +1,4 @@
-name: cloudhelm-p1-fixture
+name: cloudhelm-test-postgres
 services:
   postgres:
     image: postgres:16.13@sha256:5d143123fdf80462d1778cd4f24b9f7ca13c87174bca19141fb194c5a1ebca59
@@ -10,7 +10,7 @@ services:
     secrets:
       - bootstrap_password
     ports:
-      - "127.0.0.1:${CLOUDHELM_P1_PORT:?}:5432"
+      - "127.0.0.1:${CLOUDHELM_TEST_PG_PORT:?}:5432"
     command:
       - postgres
       - -c
@@ -46,4 +46,4 @@ services:
         max-file: "2"
 secrets:
   bootstrap_password:
-    file: "${CLOUDHELM_P1_RUNTIME_DIR:?}/bootstrap_password"
+    file: "${CLOUDHELM_TEST_PG_RUNTIME_DIR:?}/bootstrap_password"

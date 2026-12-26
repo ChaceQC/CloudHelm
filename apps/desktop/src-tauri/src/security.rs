@@ -544,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn allows_p3_routes_and_rejects_traversal_or_unknown() {
+    fn allows_extended_routes_and_rejects_traversal_or_unknown() {
         for (method, route) in [
             ("GET", "/api/health/stack"),
             ("POST", "/api/projects"),
@@ -828,7 +828,7 @@ mod tests {
     }
 
     #[test]
-    fn phase4_probes_channels_logs_backups_and_rollbacks_routes() {
+    fn probes_channels_logs_backups_and_rollbacks_routes() {
         for (method, route) in [
             ("POST", "/api/projects/p1/environments/b1/probes/api-health/delete"),
             ("GET", "/api/projects/p1/environments/b1/notification-channels"),
@@ -847,7 +847,7 @@ mod tests {
             ("GET", "/api/projects/p1/environments/b1/services/api/logs?tail=50&level=ERROR&stream=stderr"),
             ("GET", "/api/projects/p1/environments/b1/services/worker/logs?tail=1000&stream=tty&level=WARN&follow=false"),
         ] {
-            assert!(route_allowed(method, route), "expected phase4 route allowed: {method} {route}");
+            assert!(route_allowed(method, route), "expected operations route allowed: {method} {route}");
         }
 
         // Notification channel creation carries optional secret and must go through secret route only.
@@ -882,7 +882,7 @@ mod tests {
             ("POST", "/api/projects/p1/environments/b1/services/api/logs"),
             ("POST", "/api/projects/p1/environments/b1/backups/../delete"),
         ] {
-            assert!(!route_allowed(method, route), "expected phase4 route denied: {method} {route}");
+            assert!(!route_allowed(method, route), "expected operations route denied: {method} {route}");
         }
     }
 

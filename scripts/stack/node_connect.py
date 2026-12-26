@@ -44,7 +44,7 @@ from scripts.stack.runtime_io import runner, wait_http_health
 def package(ca, token):
     files = subprocess.check_output(["git", "ls-files", "-z", "--cached",
         "--", "database", "modules", "packages/contracts", "services/dev-runner", "services/remote-agent",
-        "scripts", "infra/p1/reference-build", "infra/p1/p4-buildkit.apparmor", "examples/standalone-project",
+        "scripts", "infra/reference-build", "infra/runtime/buildkit.apparmor", "examples/standalone-project",
         "docs/acceptance/reference", "docs/implementation/reference-requirements-r1.md",
         "pyproject.toml"], encoding="utf-8")
     output = BytesIO()

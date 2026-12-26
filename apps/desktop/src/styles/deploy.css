@@ -1,13 +1,13 @@
-/* Phase 4 Step 4.5 — 发布与环境、审批、密钥与探针局部样式 */
+/* 发布与环境、审批、密钥与探针局部样式 */
 
-.ch-p4d-badge-cluster {
+.ch-badge-cluster {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
 }
 
-.ch-p4d-extra-pill {
+.ch-extra-pill {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -23,7 +23,7 @@
   line-height: 1;
 }
 
-.ch-p4d-row-heading {
+.ch-row-heading {
   display: inline-flex;
   align-items: baseline;
   gap: 5px;
@@ -31,7 +31,7 @@
   overflow: hidden;
 }
 
-.ch-p4d-row-target {
+.ch-row-target {
   color: var(--text-muted);
   font-size: var(--text-xs);
   font-weight: 400;
@@ -40,7 +40,7 @@
   white-space: nowrap;
 }
 
-.ch-p4d-release-btn {
+.ch-release-btn {
   display: inline-flex;
   flex-direction: column;
   align-items: flex-start;
@@ -55,12 +55,12 @@
   font-family: var(--font-sans);
 }
 
-.ch-p4d-release-btn:hover .ch-p4d-release-main {
+.ch-release-btn:hover .ch-release-main {
   color: var(--accent-text);
   text-decoration: underline;
 }
 
-.ch-p4d-release-main {
+.ch-release-main {
   font-size: var(--text-base);
   font-weight: 600;
   color: var(--text-primary);
@@ -70,7 +70,7 @@
   max-width: 100%;
 }
 
-.ch-p4d-release-sub {
+.ch-release-sub {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -79,7 +79,7 @@
   color: var(--text-muted);
 }
 
-.ch-p4d-logs-bar {
+.ch-logs-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -88,7 +88,7 @@
   margin-bottom: 12px;
 }
 
-.ch-p4d-approval-top {
+.ch-approval-top {
   border: 1px solid var(--accent-border);
   border-radius: var(--radius-md);
   background: var(--bg-surface);
@@ -98,7 +98,7 @@
   gap: 12px;
 }
 
-.ch-p4d-secret-group {
+.ch-secret-group {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--bg-surface);
@@ -108,7 +108,7 @@
   gap: 8px;
 }
 
-.ch-p4d-secret-head {
+.ch-secret-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -116,7 +116,7 @@
   flex-wrap: wrap;
 }
 
-.ch-p4d-secret-history-row {
+.ch-secret-history-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -129,14 +129,14 @@
   font-size: 12px;
 }
 
-.ch-p4d-slot-chips {
+.ch-slot-chips {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
 
-.ch-p4d-slot-chip {
+.ch-slot-chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -151,76 +151,76 @@
   cursor: pointer;
 }
 
-.ch-p4d-slot-chip:hover {
+.ch-slot-chip:hover {
   border-color: var(--accent);
   color: var(--accent-text);
 }
 
-.ch-p4d-slot-chip.active {
+.ch-slot-chip.active {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent-text);
   font-weight: 600;
 }
 
-.ch-p4d-kv-editor {
+.ch-kv-editor {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.ch-p4d-kv-row {
+.ch-kv-row {
   display: grid;
   grid-template-columns: minmax(140px, 1fr) minmax(140px, 1fr) auto;
   gap: 8px;
   align-items: center;
 }
 
-.ch-p4d-kv-row-typed {
+.ch-kv-row-typed {
   display: grid;
   grid-template-columns: minmax(140px, 1.1fr) 96px minmax(140px, 1.1fr) auto;
   gap: 8px;
   align-items: center;
 }
 
-.ch-p4d-duration-row {
+.ch-duration-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 88px;
   gap: 6px;
   align-items: center;
 }
 
-.ch-p4d-member-row {
+.ch-member-row {
   display: flex;
   gap: 6px;
   align-items: center;
 }
 
-.ch-p4d-member-row > select,
-.ch-p4d-member-row > input {
+.ch-member-row > select,
+.ch-member-row > input {
   flex: 1;
   min-width: 0;
 }
 
-.ch-p4d-digest-grid {
+.ch-digest-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 8px 12px;
   margin-bottom: 8px;
 }
 
-.ch-card .ch-p4d-approval-top {
+.ch-card .ch-approval-top {
   border: none;
   border-left: 3px solid var(--accent);
   background: var(--bg-subtle);
 }
 
-.ch-card .ch-p4d-secret-group {
+.ch-card .ch-secret-group {
   border: none;
   background: var(--bg-subtle);
 }
 
-.ch-p4d-secret-group .ch-p4d-secret-history-row {
+.ch-secret-group .ch-secret-history-row {
   border: none;
   border-top: 1px solid var(--border-subtle);
   border-radius: 0;
@@ -229,8 +229,8 @@
 }
 
 @media (max-width: 720px) {
-  .ch-p4d-kv-row,
-  .ch-p4d-kv-row-typed {
+  .ch-kv-row,
+  .ch-kv-row-typed {
     grid-template-columns: 1fr;
   }
 }

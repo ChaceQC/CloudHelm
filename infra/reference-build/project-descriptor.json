@@ -1,5 +1,5 @@
 {
-  "schema_revision": "p1-reference-project-descriptor-r1",
+  "schema_revision": "reference-project-descriptor-r1",
   "project": "reference-notes",
   "support_scope": "cloudhelm-wsl-controlled-development-r1",
   "build_variant": "fixed-notes-offline-linux-amd64-r1",

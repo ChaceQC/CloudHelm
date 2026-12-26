@@ -1084,7 +1084,7 @@ CREATE TABLE cloudhelm.workflow_bindings (
     request_digest character varying(71) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT ck_workflow_bindings_advance_revision CHECK (((advance_revision >= 0) AND (advance_revision <= '9007199254740991'::bigint))),
-    CONSTRAINT ck_workflow_bindings_p1_business_kind CHECK (((business_kind)::text = ANY ((ARRAY['task'::character varying, 'project'::character varying, 'workspace'::character varying, 'build'::character varying, 'deployment'::character varying, 'agent_run'::character varying, 'autopilot'::character varying])::text[])))
+    CONSTRAINT ck_workflow_bindings_business_kind CHECK (((business_kind)::text = ANY ((ARRAY['task'::character varying, 'project'::character varying, 'workspace'::character varying, 'build'::character varying, 'deployment'::character varying, 'agent_run'::character varying, 'autopilot'::character varying])::text[])))
 );
 
 CREATE TABLE cloudhelm.workspace_candidates (

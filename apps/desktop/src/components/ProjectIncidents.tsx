@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboa
 import { formatLocalTime } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
 import { useScopedQuery } from "../lib/useScopedQuery";
-import "../styles/phase4-ops-settings.css";
+import "../styles/ops-settings.css";
 import type { IncidentView, Project } from "../types";
 import type { Hub } from "../useHub";
 import { IconCheckCircle, IconRefresh, IconSearch, IconShieldAlert } from "./Icons";
@@ -169,7 +169,7 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
             </div>
           </div>
 
-          <div className="ch-p4-list-controls">
+          <div className="ch-list-controls">
             <div className="ch-search-box">
               <IconSearch size={13} />
               <input
@@ -182,23 +182,23 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
               />
             </div>
 
-            <div className="ch-p4-filter-chips" role="group" aria-label="按状态筛选故障">
+            <div className="ch-incident-filter-chips" role="group" aria-label="按状态筛选故障">
               {filterChips.map(chip => (
                 <button
                   key={chip.key}
                   type="button"
-                  className={`ch-p4-filter-chip ${statusFilter === chip.key ? "active" : ""}`}
+                  className={`ch-incident-filter-chip ${statusFilter === chip.key ? "active" : ""}`}
                   aria-pressed={statusFilter === chip.key}
                   onClick={() => setStatusFilter(chip.key)}
                 >
                   <span>{chip.label}</span>
-                  <span className="ch-p4-filter-chip-count">{chip.count}</span>
+                  <span className="ch-incident-filter-chip-count">{chip.count}</span>
                 </button>
               ))}
             </div>
 
             {data && !channelsConfigured && (
-              <div className="ch-p4-channel-banner">
+              <div className="ch-channel-banner">
                 <span>未配置通知渠道，故障仅在桌面端展示</span>
                 <button
                   type="button"
@@ -237,11 +237,11 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
               type="button"
               onClick={() => select(item.incident_id)}
               onKeyDown={e => handleRowKeyDown(e, idx)}
-              className={`ch-list-row ch-p4-incident-row sev-${item.severity} ${item.status === "closed" ? "is-closed" : ""} ${id === item.incident_id ? "selected" : ""}`}
+              className={`ch-list-row ch-incident-row sev-${item.severity} ${item.status === "closed" ? "is-closed" : ""} ${id === item.incident_id ? "selected" : ""}`}
               aria-pressed={id === item.incident_id}
             >
               <div className="ch-row-top">
-                <span className={`ch-p4-sev-badge ${item.severity}`}>
+                <span className={`ch-sev-badge ${item.severity}`}>
                   {item.severity === "critical" ? "严重" : "告警"}
                 </span>
                 <span className="ch-row-title" style={{ flex: 1 }}>{item.impact}</span>

@@ -17,7 +17,7 @@ import type { AppNavigation } from "./lib/navigation";
 import { FAILURE_POLICY_LABELS, STEP_KIND_LABELS } from "./lib/status";
 import { useCommandAction } from "./lib/useCommandAction";
 import { useScopedQuery } from "./lib/useScopedQuery";
-import "./styles/phase4-deploy.css";
+import "./styles/deploy.css";
 import type { Deployment, DeploymentReadiness, ReleaseListItem } from "./types";
 import type { Hub } from "./useHub";
 
@@ -311,7 +311,7 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
                     onOpenModal={() => setApproveModalOpen(true)}
                   />
                 ) : (
-                  <section className="ch-p4d-approval-top">
+                  <section className="ch-approval-top">
                     <div className="ch-section-head">
                       <h3 className="ch-section-title">部署前预检与批准</h3>
                       {effectiveReadiness && (

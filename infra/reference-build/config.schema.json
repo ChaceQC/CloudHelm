@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "cloudhelm:p1:reference-notes:config:r1",
+  "$id": "cloudhelm:reference-notes:config:r1",
   "type": "object",
   "additionalProperties": false,
   "required": ["data_revision", "migration_revision"],

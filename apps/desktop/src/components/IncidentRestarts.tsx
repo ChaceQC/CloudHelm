@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { type IncidentQueryResult, useIncidentQuery } from "../lib/incidents";
 import type { AppNavigation } from "../lib/navigation";
 import { useCommandAction } from "../lib/useCommandAction";
-import "../styles/phase4-ops-settings.css";
+import "../styles/ops-settings.css";
 import type { IncidentView, PendingCommand, RestartListView, RestartOperationView, RestartStatus } from "../types";
 import type { Hub } from "../useHub";
 import { ConfirmDialog } from "./ConfirmDialog";

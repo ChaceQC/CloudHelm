@@ -44,10 +44,10 @@ def install():
     subprocess.run(["install", "-o", str(uid), "-g", str(gid), "-m", "0600", "-t", state,
                     "credential", "agent.json"], check=True)
     Path("ca.crt").chmod(0o644)
-    profile = "cloudhelm-p4-buildkit-" + root.name
-    rules = Path("infra/p1/p4-buildkit.apparmor").read_text(encoding="utf-8")
+    profile = "cloudhelm-buildkit-" + root.name
+    rules = Path("infra/runtime/buildkit.apparmor").read_text(encoding="utf-8")
     with (Path("/etc/apparmor.d") / profile).open("x", encoding="utf-8") as file:
-        file.write(rules.replace("cloudhelm-p4-buildkit", profile))
+        file.write(rules.replace("cloudhelm-buildkit", profile))
 
     host = f"cloudhelm-{root.name}-host.service"
     agent = f"cloudhelm-{root.name}-runner.service"

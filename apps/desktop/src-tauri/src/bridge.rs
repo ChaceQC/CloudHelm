@@ -751,7 +751,7 @@ mod tests {
         assert_eq!(validate(&request).err().as_deref(), Some("git_repository_url_invalid"));
 
         request.route = "/api/projects/p1/source-imports".into();
-        request.body = Some(json!({ "expected_project_revision": 1, "reference_revision": "p0-reference-input-set-r1" }));
+        request.body = Some(json!({ "expected_project_revision": 1, "reference_revision": "reference-input-set-r1" }));
         assert!(matches!(validate(&request), Ok(ValidatedPost::Command(..))));
     }
 
@@ -831,7 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn phase4_backup_restore_and_channel_test_validation() {
+    fn backup_restore_and_channel_test_validation() {
         let test_req = HubRequest {
             method: "POST".into(),
             route: "/api/projects/p1/environments/b1/notification-channels/ch-1/test".into(),

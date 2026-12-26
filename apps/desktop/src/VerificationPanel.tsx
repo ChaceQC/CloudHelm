@@ -11,7 +11,7 @@ import { explainCode, statusInfo } from "./lib/status";
 import { useCommandAction } from "./lib/useCommandAction";
 import { useScopedQuery } from "./lib/useScopedQuery";
 import { mergeItemName, useTaskMergeQueue } from "./lib/useTaskMergeQueue";
-import "./styles/phase4-merge-test.css";
+import "./styles/merge-test.css";
 import type {
   FixedCandidateView, Task, VerificationCheckResult, VerificationListView, VerificationPhase, VerificationView, WorkItem,
 } from "./types";

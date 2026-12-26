@@ -7,7 +7,7 @@ import { ACTION_META, ROLE_LABELS } from "./lib/status";
 import { useCommandAction } from "./lib/useCommandAction";
 import type { MemberRole, PendingCommand, RoleBindingPage, RoleBindingView } from "./types";
 import type { CommandOutcome, Hub } from "./useHub";
-import "./styles/phase4-ops-settings.css";
+import "./styles/ops-settings.css";
 
 const ROLE_DEFAULT_ACTIONS: Record<MemberRole, string[]> = {
   developer: [
@@ -235,7 +235,7 @@ export function ProjectMembersPanel({ hub }: { hub: Hub }) {
         {knownMembers.length > 0 && (
           <div className="ch-field">
             <span className="ch-field-label">快捷选择已有成员（也可直接在下方输入新成员用户 ID）</span>
-            <div className="ch-p4-member-chips">
+            <div className="ch-member-chips">
               {knownMembers.map(member => {
                 const isSelf = member.user_id === currentUserId;
                 const active = userId.trim() === member.user_id;

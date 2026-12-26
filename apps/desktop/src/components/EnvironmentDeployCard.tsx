@@ -5,7 +5,7 @@ import type { AppNavigation } from "../lib/navigation";
 import { STEP_KIND_LABELS } from "../lib/status";
 import { useCommandAction } from "../lib/useCommandAction";
 import { useScopedQuery } from "../lib/useScopedQuery";
-import "../styles/phase4-deploy.css";
+import "../styles/deploy.css";
 import type {
   DeliverySummaryItem, Deployment, EnvironmentView, InboxConfigNeeded, InboxPendingApproval,
   ReleaseListItem, TargetListItemView, Task,
@@ -95,12 +95,12 @@ function ReleaseLinkTileValue({
   return (
     <button
       type="button"
-      className="ch-p4d-release-btn"
+      className="ch-release-btn"
       title={`${meta.title}${meta.shortCommit ? ` · ${meta.shortCommit}` : ""}\n${releaseId}`}
       onClick={() => onOpen(releaseId)}
     >
-      <span className="ch-p4d-release-main">{meta.title}</span>
-      <span className="ch-p4d-release-sub">
+      <span className="ch-release-main">{meta.title}</span>
+      <span className="ch-release-sub">
         {meta.shortCommit && <span className="ch-code-inline">{meta.shortCommit}</span>}
         {meta.createdAt && <TimeText value={meta.createdAt} relativeOnly />}
       </span>
@@ -678,7 +678,7 @@ export function EnvironmentDeployCard({
           />
         ) : tab === "logs" ? (
           <div className="ch-form-stack">
-            <div className="ch-p4d-logs-bar">
+            <div className="ch-logs-bar">
               <SegmentedControl<LogsSegment>
                 ariaLabel="日志与监控视图"
                 value={logsSegment}

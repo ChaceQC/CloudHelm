@@ -29,7 +29,7 @@ workflow_bindings = Table(
     ),
     CheckConstraint(
         "business_kind IN ('task', 'project', 'workspace', 'build', 'deployment', 'agent_run', 'autopilot')",
-        name="p1_business_kind",
+        name="business_kind",
     ),
     CheckConstraint(
         "advance_revision >= 0 AND advance_revision <= 9007199254740991",

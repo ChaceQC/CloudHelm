@@ -1,20 +1,20 @@
-/* Phase 4 Step 4.5 (Items 5/6/7): 故障页、节点向导、模型与设置页局部样式 */
+/* 故障页、节点向导、模型与设置页局部样式 */
 
 /* 1. 故障列表：搜索、筛选芯片、严重程度色带与徽章 */
-.ch-p4-list-controls {
+.ch-list-controls {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.ch-p4-filter-chips {
+.ch-incident-filter-chips {
   display: flex;
   align-items: center;
   gap: 5px;
   flex-wrap: wrap;
 }
 
-.ch-p4-filter-chip {
+.ch-incident-filter-chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -31,24 +31,24 @@
   transition: background 100ms ease, border-color 100ms ease, color 100ms ease;
 }
 
-.ch-p4-filter-chip:hover {
+.ch-incident-filter-chip:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
 
-.ch-p4-filter-chip.active {
+.ch-incident-filter-chip.active {
   background: var(--accent-soft);
   border-color: var(--accent-border);
   color: var(--accent-text);
   font-weight: 600;
 }
 
-.ch-p4-filter-chip-count {
+.ch-incident-filter-chip-count {
   font-variant-numeric: tabular-nums;
   opacity: 0.78;
 }
 
-.ch-p4-channel-banner {
+.ch-channel-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -62,25 +62,25 @@
   font-size: var(--text-xs);
 }
 
-.ch-p4-incident-row {
+.ch-incident-row {
   position: relative;
   border-left: 3px solid transparent !important;
   padding-left: 11px !important;
 }
 
-.ch-p4-incident-row.sev-critical {
+.ch-incident-row.sev-critical {
   border-left-color: var(--danger-dot) !important;
 }
 
-.ch-p4-incident-row.sev-warning {
+.ch-incident-row.sev-warning {
   border-left-color: var(--warn-dot) !important;
 }
 
-.ch-p4-incident-row.is-closed {
+.ch-incident-row.is-closed {
   opacity: 0.76;
 }
 
-.ch-p4-sev-badge {
+.ch-sev-badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -93,20 +93,20 @@
   flex-shrink: 0;
 }
 
-.ch-p4-sev-badge.critical {
+.ch-sev-badge.critical {
   background: var(--danger-bg);
   color: var(--danger-fg);
   border: 1px solid var(--danger-border);
 }
 
-.ch-p4-sev-badge.warning {
+.ch-sev-badge.warning {
   background: var(--warn-bg);
   color: var(--warn-fg);
   border: 1px solid var(--warn-border);
 }
 
 /* 2. 故障详情：紧凑 2 行头部与可展开探针摘要胶囊 */
-.ch-p4-incident-subbar {
+.ch-incident-subbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -115,7 +115,7 @@
   margin-top: 6px;
 }
 
-.ch-p4-incident-meta {
+.ch-incident-meta {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -125,14 +125,14 @@
   min-width: 0;
 }
 
-.ch-p4-incident-pills {
+.ch-incident-pills {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
 
-.ch-p4-probe-capsule {
+.ch-probe-capsule {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -149,30 +149,30 @@
   transition: background 100ms ease, border-color 100ms ease;
 }
 
-.ch-p4-probe-capsule:hover {
+.ch-probe-capsule:hover {
   background: var(--bg-hover);
   border-color: var(--border-strong);
 }
 
-.ch-p4-probe-capsule.ok {
+.ch-probe-capsule.ok {
   background: var(--success-bg);
   border-color: var(--success-border);
   color: var(--success-fg);
 }
 
-.ch-p4-probe-capsule.warn {
+.ch-probe-capsule.warn {
   background: var(--warn-bg);
   border-color: var(--warn-border);
   color: var(--warn-fg);
 }
 
-.ch-p4-probe-capsule.danger {
+.ch-probe-capsule.danger {
   background: var(--danger-bg);
   border-color: var(--danger-border);
   color: var(--danger-fg);
 }
 
-.ch-p4-probe-drawer {
+.ch-probe-drawer {
   margin-top: 8px;
   padding: 9px 11px;
   border-radius: var(--radius-sm);
@@ -183,7 +183,7 @@
   gap: 8px;
 }
 
-.ch-p4-probe-item {
+.ch-probe-item {
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -194,7 +194,7 @@
   font-size: var(--text-xs);
 }
 
-.ch-p4-probe-item-head {
+.ch-probe-item-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -202,19 +202,19 @@
 }
 
 /* 3. 预设诊断卡片网格、快捷操作卡片与监控异常行高亮 */
-.ch-p4-diag-grid {
+.ch-diag-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 
 @media (max-width: 960px) {
-  .ch-p4-diag-grid {
+  .ch-diag-grid {
     grid-template-columns: 1fr;
   }
 }
 
-.ch-p4-diag-card {
+.ch-diag-card {
   padding: 10px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
@@ -224,7 +224,7 @@
   gap: 6px;
 }
 
-.ch-p4-diag-card-head {
+.ch-diag-card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -234,7 +234,7 @@
   color: var(--text-secondary);
 }
 
-.ch-p4-diag-list {
+.ch-diag-list {
   margin: 0;
   padding-left: 16px;
   display: flex;
@@ -243,17 +243,17 @@
   font-size: var(--text-sm);
 }
 
-.ch-p4-diag-list li::marker {
+.ch-diag-list li::marker {
   color: var(--text-faint);
 }
 
-.ch-p4-preset-cards {
+.ch-preset-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 8px;
 }
 
-.ch-p4-preset-card {
+.ch-preset-card {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -270,45 +270,45 @@
   transition: border-color 100ms ease, background 100ms ease, box-shadow 100ms ease;
 }
 
-.ch-p4-preset-card:hover:not(:disabled) {
+.ch-preset-card:hover:not(:disabled) {
   border-color: var(--accent-border);
   background: var(--accent-soft);
 }
 
-.ch-p4-preset-card:disabled {
+.ch-preset-card:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 
-.ch-p4-preset-card-desc {
+.ch-preset-card-desc {
   font-size: var(--text-xs);
   color: var(--text-muted);
 }
 
-.ch-p4-metric-spike-danger {
+.ch-metric-spike-danger {
   background: var(--danger-bg) !important;
 }
 
-.ch-p4-metric-spike-danger td:first-child {
+.ch-metric-spike-danger td:first-child {
   box-shadow: inset 3px 0 0 var(--danger-dot);
 }
 
-.ch-p4-metric-spike-warn {
+.ch-metric-spike-warn {
   background: var(--warn-bg) !important;
 }
 
-.ch-p4-metric-spike-warn td:first-child {
+.ch-metric-spike-warn td:first-child {
   box-shadow: inset 3px 0 0 var(--warn-dot);
 }
 
 /* 4. 接入节点 3 步向导与配额网格 */
-.ch-p4-wizard-steps {
+.ch-wizard-steps {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
-.ch-p4-wizard-step {
+.ch-wizard-step {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -324,24 +324,24 @@
   transition: border-color 100ms ease, background 100ms ease;
 }
 
-.ch-p4-wizard-step:disabled {
+.ch-wizard-step:disabled {
   cursor: default;
   opacity: 0.65;
 }
 
-.ch-p4-wizard-step.active {
+.ch-wizard-step.active {
   border-color: var(--accent-border);
   background: var(--accent-soft);
   color: var(--text-primary);
 }
 
-.ch-p4-wizard-step.done {
+.ch-wizard-step.done {
   border-color: var(--success-border);
   background: var(--success-bg);
   color: var(--success-fg);
 }
 
-.ch-p4-wizard-num {
+.ch-wizard-num {
   width: 22px;
   height: 22px;
   border-radius: var(--radius-full);
@@ -356,45 +356,45 @@
   flex-shrink: 0;
 }
 
-.ch-p4-wizard-step.active .ch-p4-wizard-num {
+.ch-wizard-step.active .ch-wizard-num {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-fg);
 }
 
-.ch-p4-wizard-step.done .ch-p4-wizard-num {
+.ch-wizard-step.done .ch-wizard-num {
   background: var(--success-dot);
   border-color: var(--success-dot);
   color: var(--step-badge-dark-fg, #0b111e);
 }
 
-.ch-p4-wizard-title {
+.ch-wizard-title {
   font-size: var(--text-sm);
   font-weight: 600;
   line-height: 1.25;
 }
 
-.ch-p4-wizard-sub {
+.ch-wizard-sub {
   font-size: var(--text-xs);
   color: var(--text-muted);
 }
 
-.ch-p4-quota-grid {
+.ch-quota-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
 }
 
 @media (max-width: 720px) {
-  .ch-p4-quota-grid {
+  .ch-quota-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .ch-p4-wizard-steps {
+  .ch-wizard-steps {
     grid-template-columns: 1fr;
   }
 }
 
-.ch-p4-file-row {
+.ch-file-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -403,19 +403,19 @@
 }
 
 /* 5. 模型配置：厂商预设、紧凑摘要条 */
-.ch-p4-vendor-grid {
+.ch-vendor-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
 }
 
 @media (max-width: 680px) {
-  .ch-p4-vendor-grid {
+  .ch-vendor-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-.ch-p4-vendor-card {
+.ch-vendor-card {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -431,27 +431,27 @@
   transition: border-color 100ms ease, background 100ms ease;
 }
 
-.ch-p4-vendor-card:hover {
+.ch-vendor-card:hover {
   background: var(--bg-hover);
   border-color: var(--border-strong);
 }
 
-.ch-p4-vendor-card.active {
+.ch-vendor-card.active {
   border-color: var(--accent-border);
   background: var(--accent-soft);
 }
 
-.ch-p4-vendor-name {
+.ch-vendor-name {
   font-size: var(--text-sm);
   font-weight: 600;
 }
 
-.ch-p4-vendor-meta {
+.ch-vendor-meta {
   font-size: var(--text-xs);
   color: var(--text-muted);
 }
 
-.ch-p4-model-summary-strip {
+.ch-model-summary-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -464,7 +464,7 @@
   font-size: var(--text-xs);
 }
 
-.ch-p4-model-summary-left {
+.ch-model-summary-left {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -473,14 +473,14 @@
 }
 
 /* 6. 成员快捷选择与项目设置 */
-.ch-p4-member-chips {
+.ch-member-chips {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
 
-.ch-p4-save-status {
+.ch-save-status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -495,30 +495,30 @@
   flex-shrink: 0;
 }
 
-.ch-p4-inline-actions {
+.ch-inline-actions {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
 }
 
-.ch-p4-btn-xs {
+.ch-btn-xs {
   height: 24px;
   padding: 0 8px;
   font-size: var(--text-xs);
 }
 
-.ch-p4-truncate {
+.ch-truncate {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 /* Flatten nested cards inside outer card / drawer containers */
-.ch-card .ch-p4-diag-card,
-.ch-card .ch-p4-model-summary-strip,
-.ch-card .ch-p4-probe-drawer,
-.ch-p4-probe-drawer .ch-p4-probe-item,
-.ch-modal-body .ch-p4-wizard-step:not(.active):not(.done) {
+.ch-card .ch-diag-card,
+.ch-card .ch-model-summary-strip,
+.ch-card .ch-probe-drawer,
+.ch-probe-drawer .ch-probe-item,
+.ch-modal-body .ch-wizard-step:not(.active):not(.done) {
   border: none;
 }

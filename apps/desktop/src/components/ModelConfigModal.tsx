@@ -12,7 +12,7 @@ import {
 } from "./ModelItemEditor";
 import { ActionButton, Callout, ErrorNotice } from "./Primitives";
 import { ReasoningEffortSelect, ServiceTierSelect } from "./ServiceTierField";
-import "../styles/phase4-ops-settings.css";
+import "../styles/ops-settings.css";
 
 type VendorKey = "claude" | "deepseek" | "openai" | "ollama";
 
@@ -619,16 +619,16 @@ export function ModelConfigModal({
       {!isEdit && (
         <div className="ch-field">
           <span className="ch-field-label">快捷选择常用厂商（自动填充协议、地址与默认模型）</span>
-          <div className="ch-p4-vendor-grid">
+          <div className="ch-vendor-grid">
             {VENDOR_PRESETS.map(preset => (
               <button
                 key={preset.key}
                 type="button"
-                className={`ch-p4-vendor-card${selectedVendor === preset.key ? " active" : ""}`}
+                className={`ch-vendor-card${selectedVendor === preset.key ? " active" : ""}`}
                 onClick={() => applyVendorPreset(preset)}
               >
-                <span className="ch-p4-vendor-name">{preset.title}</span>
-                <span className="ch-p4-vendor-meta">{preset.subtitle}</span>
+                <span className="ch-vendor-name">{preset.title}</span>
+                <span className="ch-vendor-meta">{preset.subtitle}</span>
               </button>
             ))}
           </div>

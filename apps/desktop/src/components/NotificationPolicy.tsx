@@ -7,7 +7,7 @@ import {
 } from "../lib/status";
 import { useCommandAction } from "../lib/useCommandAction";
 import { useScopedQuery } from "../lib/useScopedQuery";
-import "../styles/phase4-deploy.css";
+import "../styles/deploy.css";
 import type {
   NotificationChannelListView,
   NotificationChannelType,
@@ -149,7 +149,7 @@ function RecipientField({
   return (
     <div className="ch-field">
       <span className="ch-field-label">{label}</span>
-      <div className="ch-p4d-member-row">
+      <div className="ch-member-row">
         {useSelect ? (
           <select
             className="ch-select"
@@ -223,7 +223,7 @@ function DurationField({
   return (
     <div className="ch-field">
       <span className="ch-field-label">{label}</span>
-      <div className="ch-p4d-duration-row">
+      <div className="ch-duration-row">
         <input
           className="ch-input"
           type="number"

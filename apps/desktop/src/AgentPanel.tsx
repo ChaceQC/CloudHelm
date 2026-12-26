@@ -17,7 +17,7 @@ import { shortenId, workItemName } from "./lib/format";
 import type { AppNavigation } from "./lib/navigation";
 import { statusInfo } from "./lib/status";
 import { useCommandAction } from "./lib/useCommandAction";
-import "./styles/phase4-task-agent.css";
+import "./styles/task-agent.css";
 import type { CommandReceipt, Task } from "./types";
 import type { Hub } from "./useHub";
 
