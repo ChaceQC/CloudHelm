@@ -75,7 +75,15 @@ class DevelopmentResult(Contract):
 
 
 def _enqueue_release(uow, client, task_id, command_id):
-    enqueue_autopilot(uow, client, "task.after_completed", task_id, command_id, f"auto-after-completed-{task_id}")
+    enqueue_autopilot(
+        uow,
+        client,
+        "task.after_completed",
+        task_id,
+        command_id,
+        f"auto-after-completed-{task_id}",
+        trigger_kind="task_completed",
+    )
 
 
 def record_development_result(uow, client, task, command_id):
@@ -185,6 +193,9 @@ def enqueue_delivery_advance_in_uow(
     subject_id: str | None = None,
     control_revision: int | None = None,
     input_revision: int | None = None,
+    trigger_kind: str | None = None,
+    related_object_kind: str | None = None,
+    related_object_id: str | None = None,
 ) -> str | None:
     """在调用方事务内入队交付或发布自动推进任务，按 dedupe_key 去重。"""
     require_transaction(uow.connection)
@@ -204,6 +215,9 @@ def enqueue_delivery_advance_in_uow(
         permission_revision=permission_revision,
         control_revision=control_revision,
         input_revision=input_revision,
+        trigger_kind=trigger_kind,
+        related_object_kind=related_object_kind,
+        related_object_id=related_object_id,
     )
 
 
@@ -219,6 +233,9 @@ def _dispatch_autopilot(
     dedupe_key: str,
     subject_kind: str = "delivery",
     subject_id: str | None = None,
+    trigger_kind: str | None = None,
+    related_object_kind: str | None = None,
+    related_object_id: str | None = None,
 ):
     if enqueue_autopilot_fn is None:
         return None
@@ -233,6 +250,9 @@ def _dispatch_autopilot(
             dedupe_key=dedupe_key,
             subject_kind=subject_kind,
             subject_id=subject_id if subject_id is not None else delivery_id,
+            trigger_kind=trigger_kind,
+            related_object_kind=related_object_kind,
+            related_object_id=related_object_id,
         )
     return enqueue_delivery_advance_in_uow(
         uow,
@@ -245,6 +265,9 @@ def _dispatch_autopilot(
         dedupe_key=dedupe_key,
         subject_kind=subject_kind,
         subject_id=subject_id if subject_id is not None else delivery_id,
+        trigger_kind=trigger_kind,
+        related_object_kind=related_object_kind,
+        related_object_id=related_object_id,
     )
 
 
@@ -436,6 +459,9 @@ def start_project_delivery(
                 dedupe_key=f"auto-prepare-deployments-{delivery_id}",
                 subject_kind="delivery",
                 subject_id=delivery_id,
+                trigger_kind="delivery_started",
+                related_object_kind="release",
+                related_object_id=manifest.release_id,
             )
         return result
 
@@ -674,6 +700,9 @@ def notify_delivery_after_build_in_uow(
             dedupe_key=make_bounded_dedupe_key("auto-after-build", delivery_id, build_operation_id),
             subject_kind="delivery",
             subject_id=delivery_id,
+            trigger_kind="build_finished",
+            related_object_kind="build_operation",
+            related_object_id=build_operation_id,
         )
         enqueued += 1
     return enqueued

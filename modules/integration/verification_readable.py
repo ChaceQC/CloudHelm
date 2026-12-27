@@ -85,21 +85,33 @@ def _format_code_column(check: VerificationCheckResult) -> str:
     return "-"
 
 
+@dataclass(frozen=True, slots=True)
+class _PhaseRow:
+    check_id: str
+    kind_label: str
+    status_label: str
+    is_passed: bool
+    code_col: str
+    duration: str
+    detail: str
+
+
 def _phase_rows(
     phase: VerificationPhase, passed: set[str], failed: set[str],
-) -> tuple[list[tuple[str, str, str, str, str, str]], list[tuple[str, str | None, str | None]]]:
-    rows: list[tuple[str, str, str, str, str, str]] = []
+) -> tuple[list[_PhaseRow], list[tuple[str, str | None, str | None]]]:
+    rows: list[_PhaseRow] = []
     logs: list[tuple[str, str | None, str | None]] = []
     if phase.checks:
         for item in phase.checks:
             duration = f"{item.duration_ms} ms" if item.duration_ms is not None else "-"
-            rows.append((
-                item.check_id,
-                _CHECK_KIND.get(item.kind, item.kind),
-                _CHECK_STATUS.get(item.status, item.status),
-                _format_code_column(item),
-                duration,
-                _cell(item.summary),
+            rows.append(_PhaseRow(
+                check_id=item.check_id,
+                kind_label=_CHECK_KIND.get(item.kind, item.kind),
+                status_label=_CHECK_STATUS.get(item.status, item.status),
+                is_passed=item.status == "passed",
+                code_col=_format_code_column(item),
+                duration=duration,
+                detail=_cell(item.summary),
             ))
             if item.stdout_tail or item.stderr_tail:
                 logs.append((item.check_id, item.stdout_tail, item.stderr_tail))
@@ -108,20 +120,31 @@ def _phase_rows(
     reported = list(dict.fromkeys((*phase.passed_check_ids, *phase.failed_check_ids)))
     for check_id in reported:
         if check_id in failed:
-            status = "失败"
+            status_code = "failed"
+            status_label = _CHECK_STATUS["failed"]
             detail = (
                 _cell(phase.failure_detail)
                 if phase.failure_detail and check_id in phase.failure_detail
                 else f"阶段 `{phase.phase}` 返回失败（退出码 `{phase.exit_code}`）。"
             )
         elif check_id in passed:
-            status = "通过"
+            status_code = "passed"
+            status_label = _CHECK_STATUS["passed"]
             detail = f"阶段 `{phase.phase}` 检查通过。"
         else:
-            status = "缺少结果"
+            status_code = "missing"
+            status_label = "缺少结果"
             detail = f"阶段 `{phase.phase}` 未确认最终判定。"
         code_col = f"退出码 `{phase.exit_code}`" if phase.exit_code is not None else "-"
-        rows.append((check_id, "自定义", status, code_col, "-", detail))
+        rows.append(_PhaseRow(
+            check_id=check_id,
+            kind_label="自定义",
+            status_label=status_label,
+            is_passed=status_code == "passed",
+            code_col=code_col,
+            duration="-",
+            detail=detail,
+        ))
     return rows, logs
 
 
@@ -145,16 +168,16 @@ def publish_verification(view: VerificationView) -> VerificationPublication:
     lines.extend(("## 各阶段检查结果", ""))
     for phase in report.phases:
         rows, logs = _phase_rows(phase, passed, failed)
-        assigned.update(row[0] for row in rows)
-        passed_count = sum(1 for row in rows if row[2] == "通过")
+        assigned.update(row.check_id for row in rows)
+        passed_count = sum(1 for row in rows if row.is_passed)
         lines.extend((f"### 阶段 `{phase.phase}`（{passed_count}/{len(rows)} 项通过）", ""))
         if rows:
             lines.extend((
                 "| 检查项 | 类型 | 状态 | 退出码 / HTTP | 耗时 | 摘要 |",
                 "|---|---|---|---|---|---|",
                 *(
-                    f"| `{cid}` | {kind} | {status} | {code_col} | {duration} | {detail} |"
-                    for cid, kind, status, code_col, duration, detail in rows
+                    f"| `{row.check_id}` | {row.kind_label} | {row.status_label} | {row.code_col} | {row.duration} | {row.detail} |"
+                    for row in rows
                 ),
                 "",
             ))
@@ -173,20 +196,23 @@ def publish_verification(view: VerificationView) -> VerificationPublication:
     missing_rows = [
         (
             check_id,
-            "失败" if check_id in failed else "通过" if check_id in passed else "缺少结果",
+            "failed" if check_id in failed else "passed" if check_id in passed else "missing",
             "未在已完成的验收阶段中上报此检查项。",
         )
         for check_id in report.expected_check_ids
         if check_id not in assigned
     ]
     if missing_rows:
-        count = sum(status == "通过" for _, status, _ in missing_rows)
+        count = sum(status_code == "passed" for _, status_code, _ in missing_rows)
         lines.extend((
             f"### 未上报的检查项（{count}/{len(missing_rows)} 项通过）",
             "",
             "| 检查项 | 状态 | 摘要 |",
             "|---|---|---|",
-            *(f"| `{cid}` | {status} | {detail} |" for cid, status, detail in missing_rows),
+            *(
+                f"| `{cid}` | {_CHECK_STATUS.get(status_code, '缺少结果')} | {detail} |"
+                for cid, status_code, detail in missing_rows
+            ),
             "",
         ))
 

@@ -99,6 +99,8 @@ class ResourceDispatcher:
             receipt = ExecutorReceipt.model_validate(receipt.model_dump(mode="python"))
         if receipt.identity != request.resources.identity or receipt.request_digest != request.resources.request_digest:
             raise ValueError("resource_receipt_identity_mismatch")
+        wake_host_id: str | None = None
+        wake_trigger_id: str | None = None
         with UnitOfWork(self.application.control_engine) as uow:
             assert_schema_ready(uow.connection)
             lock_pool(uow, receipt.identity.host_resource_pool_id)
@@ -121,23 +123,26 @@ class ResourceDispatcher:
                      receipt_sequence=receipt.sequence))
             _record_observation(uow, row, changed)
             if current.state != "released" and changed.state == "released" and self.autopilot_client is not None:
-                host_id = uow.connection.scalar(
+                wake_host_id = uow.connection.scalar(
                     select(resource_pools.c.physical_host_id).where(
                         resource_pools.c.host_resource_pool_id == row["host_resource_pool_id"],
                     )
                 )
-                if host_id is not None:
-                    from modules.delivery.waking import wake_host_capacity_waiters_in_uow
+                wake_trigger_id = f"res-{reservation_id}-{changed.allocation_revision}"
+        if wake_host_id is not None and wake_trigger_id is not None and self.autopilot_client is not None:
+            from modules.delivery.waking import wake_host_capacity_waiters
 
-                    wake_host_capacity_waiters_in_uow(
-                        uow,
-                        host_id,
-                        f"res-{reservation_id}-{changed.allocation_revision}",
-                        client=self.autopilot_client,
-                    )
-            return changed
+            wake_host_capacity_waiters(
+                self.application.control_engine,
+                wake_host_id,
+                trigger_id=wake_trigger_id,
+                client=self.autopilot_client,
+            )
+        return changed
 
     def _hold(self, reservation_id, state):
+        wake_host_id: str | None = None
+        wake_trigger_id: str | None = None
         with UnitOfWork(self.application.control_engine) as uow:
             row = read_reservation(uow, reservation_id)
             lock_pool(uow, row["host_resource_pool_id"])
@@ -153,21 +158,22 @@ class ResourceDispatcher:
             ).values(allocation_json=changed.model_dump(mode="json")))
             _record_observation(uow, row, changed)
             if current.state != "released" and changed.state == "released" and self.autopilot_client is not None:
-                host_id = uow.connection.scalar(
+                wake_host_id = uow.connection.scalar(
                     select(resource_pools.c.physical_host_id).where(
                         resource_pools.c.host_resource_pool_id == row["host_resource_pool_id"],
                     )
                 )
-                if host_id is not None:
-                    from modules.delivery.waking import wake_host_capacity_waiters_in_uow
+                wake_trigger_id = f"res-{reservation_id}-{changed.allocation_revision}"
+        if wake_host_id is not None and wake_trigger_id is not None and self.autopilot_client is not None:
+            from modules.delivery.waking import wake_host_capacity_waiters
 
-                    wake_host_capacity_waiters_in_uow(
-                        uow,
-                        host_id,
-                        f"res-{reservation_id}-{changed.allocation_revision}",
-                        client=self.autopilot_client,
-                    )
-            return changed
+            wake_host_capacity_waiters(
+                self.application.control_engine,
+                wake_host_id,
+                trigger_id=wake_trigger_id,
+                client=self.autopilot_client,
+            )
+        return changed
 
 
 def _record_observation(uow, row, allocation):

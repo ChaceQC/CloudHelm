@@ -8,9 +8,11 @@ from typing import Protocol
 from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 
+from database.json_access import json_text
 from database.readiness import assert_schema_ready, require_maintenance_role
 from database.uow import require_transaction
 from modules.collaboration.errors import TaskBoundaryError
+from modules.delivery.deployment_store import binding_installation_id, binding_target_id
 from modules.delivery.deployment_tables import deployment_plans, delivery_targets, environment_bindings, target_observations
 from modules.delivery.emergency_store import maintenance_pending
 from packages.contracts.common.primitives import delivery_digest
@@ -128,7 +130,7 @@ def lock_target_execution(connection, installation_id):
 def target_reconciliation_pending(connection, installation_id):
     target = delivery_targets.c
     pending = select(target.target_id).where(target.installation_id == installation_id,
-        target.executor_reconciliation["pending"].astext.is_not(None))
+        json_text(target.executor_reconciliation, "pending").is_not(None))
     return connection.scalar(select(or_(pending.exists(), maintenance_pending(installation_id))))
 
 
@@ -156,8 +158,10 @@ def binding_stop_confirmed():
     # 只有 Hub 核对原凭据、许可和结果后才写入停止事件。取消申请本身不能用于换进程。
     bindings, events = environment_bindings.c, event_log.c
     return select(events.event_id).where(
-        events.event_id == "deployment-stop-" + bindings.active_operation_id,
-        events.project_id == bindings.project_id, events.event_type == "deployment.stopped",
+        events.project_id == bindings.project_id,
+        events.aggregate_kind == "deployment",
+        events.aggregate_id == bindings.active_operation_id,
+        events.event_type == "deployment.stopped",
         events.aggregate_version == bindings.environment_revision + 1,
     ).exists()
 
@@ -165,7 +169,7 @@ def binding_stop_confirmed():
 def stopped_binding_operations(connection, installation_id) -> tuple[str, ...]:
     bindings = environment_bindings.c
     active = select(bindings.active_operation_id, binding_stop_confirmed()).where(
-        bindings.value_json["installation_id"].astext == installation_id,
+        binding_installation_id() == installation_id,
         bindings.active_operation_id.is_not(None)).order_by(bindings.active_operation_id)
     stopped = []
     for operation, confirmed in connection.execute(active):
@@ -202,7 +206,9 @@ def begin_target_executor_reconciliation(connection, project_id, target_id, sele
     return intent, stopped
 
 
-def complete_target_executor_reconciliation(connection, project_id, target_id, intent, observed, *, client=None):
+def complete_target_executor_reconciliation(
+    connection, project_id, target_id, intent, observed, *, post_commit_wakes=None,
+):
     selection = intent.selection
     lock_target_execution(connection, selection.installation_id)
     row = _read_target_row(connection, project_id, target_id, selection.installation_id)
@@ -225,24 +231,25 @@ def complete_target_executor_reconciliation(connection, project_id, target_id, i
     connection.execute(update(delivery_targets).where(delivery_targets.c.project_id == project_id,
         delivery_targets.c.target_id == target_id).values(registration_json=updated.model_dump(mode="json"),
             digest=delivery_digest(updated), executor_reconciliation=completed.model_dump(mode="json")))
-    if client is not None:
-        from modules.delivery.waking import wake_environment_waiters_in_uow
+    if post_commit_wakes is not None:
+        from modules.delivery.waking import EnvironmentWakeRequest
 
         binding_ids = connection.scalars(
             select(environment_bindings.c.binding_id).where(
                 environment_bindings.c.project_id == project_id,
-                environment_bindings.c.value_json["target_id"].astext == target_id,
-                environment_bindings.c.value_json["installation_id"].astext == current.installation_id,
+                binding_target_id() == target_id,
+                binding_installation_id() == current.installation_id,
             )
         ).all()
         reconcile_id = f"{target_id}-g{result.generation}"
         for binding_id in binding_ids:
-            wake_environment_waiters_in_uow(
-                connection,
-                project_id,
-                binding_id,
-                f"rec-{reconcile_id}",
-                client=client,
+            post_commit_wakes.append(
+                EnvironmentWakeRequest(
+                    project_id=project_id,
+                    binding_id=binding_id,
+                    trigger_kind="executor_reconciled",
+                    trigger_id=reconcile_id,
+                )
             )
     return result
 
@@ -269,11 +276,11 @@ def replace_unplanned_target_executor(uow, project_id, previous_instance, proof)
         raise TaskBoundaryError("target_executor_replacement_mismatch")
     bindings = environment_bindings.c
     already_used = select(bindings.binding_id).where(bindings.project_id == project_id,
-        bindings.value_json["target_id"].astext == value.target_id,
+        binding_target_id() == value.target_id,
         or_(bindings.environment_revision != 0, bindings.active_operation_id.is_not(None)))
     plans = deployment_plans.c
     planned = select(plans.plan_id).where(plans.project_id == project_id,
-        plans.value_json["binding"]["target_id"].astext == value.target_id)
+        json_text(plans.value_json, "binding", "target_id") == value.target_id)
     if any(connection.execute(select(already_used.exists(), planned.exists())).one()):
         raise TaskBoundaryError("target_executor_replacement_requires_reconciliation")
     digest = delivery_digest(value)
@@ -305,7 +312,7 @@ def read_target(connection, project_id, target_id, installation_id):
     return _target_registration(_read_target_row(connection, project_id, target_id, installation_id))
 
 
-def register_observation(uow, project_id, proof, *, received_at=None, client=None):
+def register_observation(uow, project_id, proof, *, received_at=None, client=None, post_commit_wakes=None):
     from modules.delivery.deployment_store import lock_binding
     from modules.operations.drift import record_drift
 
@@ -331,19 +338,20 @@ def register_observation(uow, project_id, proof, *, received_at=None, client=Non
             record_drift(uow.connection, row, latest, target, client=client)
             now = received_at if received_at is not None else uow.connection.scalar(select(func.clock_timestamp()))
             if (
-                client is not None
+                post_commit_wakes is not None
                 and latest.reconciled
                 and latest.observed_at <= now < latest.observed_at + timedelta(seconds=60)
                 and not target_reconciliation_pending(uow.connection, binding.installation_id)
             ):
-                from modules.delivery.waking import wake_environment_waiters_in_uow
+                from modules.delivery.waking import EnvironmentWakeRequest
 
-                wake_environment_waiters_in_uow(
-                    uow,
-                    project_id,
-                    binding.binding_id,
-                    f"obs-{inserted}",
-                    client=client,
+                post_commit_wakes.append(
+                    EnvironmentWakeRequest(
+                        project_id=project_id,
+                        binding_id=binding.binding_id,
+                        trigger_kind="observation",
+                        trigger_id=inserted,
+                    )
                 )
     return digest
 
@@ -359,10 +367,10 @@ def current_executor_observation(project_id):
     target, observed = delivery_targets.c, target_observations.c.value_json
     return and_(
         target.project_id == project_id,
-        target.target_id == observed["target_id"].astext,
-        target.installation_id == observed["installation_id"].astext,
-        target.registration_json["executor_instance"].astext == observed["executor_instance"].astext,
-        target.registration_json["generation"].astext == observed["generation"].astext,
+        target.target_id == json_text(observed, "target_id"),
+        target.installation_id == json_text(observed, "installation_id"),
+        json_text(target.registration_json, "executor_instance") == json_text(observed, "executor_instance"),
+        json_text(target.registration_json, "generation") == json_text(observed, "generation"),
     )
 
 
@@ -371,7 +379,7 @@ def latest_observation(connection, binding, *, current_only=False):
     query = select(target_observations).where(observations.binding_id == binding.binding_id)
     if current_only:
         query = query.join(delivery_targets, current_executor_observation(binding.project_id)).where(
-            delivery_targets.c.executor_reconciliation["pending"].astext.is_(None))
+            json_text(delivery_targets.c.executor_reconciliation, "pending").is_(None))
     row = connection.execute(query.order_by(
         observations.observed_at.desc(), observations.observation_id.desc()).limit(1)).mappings().first()
     if row is None:
@@ -396,8 +404,8 @@ def latest_previous_executor_observation(
         .where(
             observations.binding_id == binding.binding_id,
             or_(
-                observations.value_json["executor_instance"].astext != current_executor,
-                observations.value_json["generation"].astext != str(current_generation),
+                json_text(observations.value_json, "executor_instance") != current_executor,
+                json_text(observations.value_json, "generation") != str(current_generation),
             ),
         )
         .order_by(observations.observed_at.desc(), observations.observation_id.desc())

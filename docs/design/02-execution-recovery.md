@@ -19,7 +19,7 @@
 |组件|接入方式|职责范围|
 |---|---|---|
 |`hub-api`|FastAPI + DBOSClient|鉴权、受理业务命令、同事务入队、查询与预览代理；不调 `DBOS.launch`，不跑工作流|
-|`hub-worker`|单个 DBOS 应用进程|注册并运行各领域工作流和 step，消费 8 条队列调用领域服务；不直接跑生成的业务代码|
+|`hub-worker`|单个 DBOS 应用进程|注册并运行各领域工作流和 step，消费 10 条队列调用领域服务；不直接跑生成的业务代码|
 |PostgreSQL|同一个库里的 `cloudhelm` 业务 schema 与 `dbos` schema|分别存业务状态和 DBOS 记录（同一实例里的两个不同库无法共用一个事务）|
 |Runner / Remote Agent|平台执行协议|管理真实进程、物理资源、本地账本和资源版本号；不持有 Hub 数据库凭据|
 |Conductor|默认不部署|未来扩展多 worker 故障转移时的可选组件，引入前需单独评估资源和安全|
@@ -43,7 +43,7 @@ DBOS 对重复 `workflow_id` 返回已有执行的机制，不能代替平台层
 
 ### 1.2 启动与最小部署
 
-DBOS 作为 Python 依赖打进 `hub-worker`，FastAPI 和 worker 在同机分进程部署、共用同一个 Hub 数据库。所有工作流和步骤必须在 `DBOS.launch` 之前加载；启动前先检查 schema、应用版本、安装锁与运行模式，`launch` 后注册 8 条队列与定时维护计划并报就绪。API 进程统一管理 `DBOSClient` 生命周期，不为单次请求临时建连接池。
+DBOS 作为 Python 依赖打进 `hub-worker`，FastAPI 和 worker 在同机分进程部署、共用同一个 Hub 数据库。所有工作流和步骤必须在 `DBOS.launch` 之前加载；启动前先检查 schema、应用版本、安装锁与运行模式，`launch` 后注册 10 条队列与定时维护计划并报就绪。API 进程统一管理 `DBOSClient` 生命周期，不为单次请求临时建连接池。
 
 常规重启由 systemd 或容器管理器在确认旧进程退出后拉起单个 worker，不另写租约去抢 DBOS 流程。DBOS 自动恢复要求检查点完整、代码版本兼容且通过恢复前检查。恢复旧数据库备份绝不能走常规启动入口，必须走 D05 的恢复隔离流程。
 
@@ -172,7 +172,7 @@ DBOS 是唯一持久调度引擎（`APPLICATION_NAME = "cloudhelm-hub"`、`APPLI
 |`model_probe`|`agent_runtime.model_probe.v1`（无业务绑定的短时模型端点连通性探针）|并发 `4`，轮询间隔 `0.2s`；只读解密模型密钥并在事务外探测，不占常规模型队列|
 |`external_probes`|`operations.external_probe.v1`（每 5 秒定时调度）与 `operations.external_probe_batch.v1`（按环境并发机外探测）|默认并发 `4`（上限 `16`，由 `CLOUDHELM_WORKER_PROBE_CONCURRENCY` 控制）；单环境超时不阻塞通知和维护队列|
 |`notifications`|`operations.notifications.v1`（每 15 秒定时处理告警投递、渠道状态回查与超时升级）|并发 `2`；与探针采样和维护巡检隔离|
-|`maintenance`|定时短批次维护：`workspaces.preview.maintenance.v1`（预览超时巡检）、`agent_runtime.reply_timeouts.v1`（回复超时标记）|并发 `1`；通过 DBOS 定时计划（`* * * * *`）分批运行，不为每条等待常驻工作流|
+|`maintenance`|定时短批次维护：`workspaces.preview.maintenance.v1`（预览超时巡检）、`agent_runtime.reply_timeouts.v1`（回复超时标记）、`operations.data_retention.v1`（DBOS 终态工作流与高频业务表按保留窗口清理）|并发 `1`；通过 DBOS 定时计划分批运行，不为每条等待常驻工作流|
 
 父流程等子任务时不能和子任务抢占重执行物理资源；组合任务用一份父级物理预留盖住全部子进程。队列限额只管调度槽，管不住已经拉起来的远端进程，最终能否运行仍以宿主机物理资源池（`resource_pools`）的实时容量为准。
 
@@ -248,6 +248,10 @@ Task 完成的业务条件见 D01 §2.1，本节说明执行器怎么核对以�
 首次安装进入运行前中断时的手动清理与解锁，详见 [D04 第 9.4 节](04-release-deployment.md#94-首次安装启动前的手动收尾)。永久作废记录必须先于停止检查落盘，失败或丢响应都不恢复旧启动权，也不把未知步骤改写成成功或失败。
 
 已完成操作的去重记录保留时长，至少覆盖命令可接受窗口、最大重试时长和允许时钟偏差。过期命令禁止再启动新副作用；按权限查历史结果不赋予重跑权，也不允许清掉去重记录后把旧命令再跑一遍。
+
+`hub-worker` 在 `maintenance` 队列上每 15 分钟运行一次 `operations.data_retention.v1`：
+- 通过 DBOS 官方 `list_workflows` / `delete_workflows` 接口清理超出保留窗口的终态工作流（高频定时与临时工作流默认保留 24 小时，绑定业务对象的工作流默认保留 7 天），自动跳过业务库里仍在排队或运行中的 `autopilot_jobs` 与 `agent_runs`。
+- 分批清理高频业务表（日志与指标证据、历史节点观测与漂移、探针样本、远端时间样本、已结束 Run 的流式分块、已分发 `outbox`、超期 `sync_dispatch_events` 与终态通知尝试记录），清理 `sync_dispatch_events` 时在同一事务里同步推进 `sync_streams.retained_from`，让过期游标重连准确收到重新拉取提示。
 
 未完成、`unknown`、还没确认停止，以及还在被业务或恢复流程引用的记录，一律不进常规 TTL 清理。取消和完成写入的作废记录要一直留到所有相关旧消息都不可能再被受理；精简历史时也要保留能拒绝重放的 ID 和摘要。Task 唯一完成报告长期留存。
 

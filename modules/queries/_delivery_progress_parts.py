@@ -3,22 +3,30 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from types import SimpleNamespace
 
 from sqlalchemy import DateTime, and_, func, null, or_, select, true
 
-from database.commands import commands
+from database.commands import command_release_id, command_schema_revision, commands
+from database.json_access import json_int, json_path, json_text
 from modules.builds.errors import BuildBoundaryError
 from modules.builds.queries import build_view, read_build_intent
 from modules.delivery.deployment_prepare import DEPLOYMENT_PREPARE_SCHEMA
-from modules.delivery.deployment_queries import project_deployment_status
+from modules.delivery.deployment_queries import DeploymentProjection, project_deployments_batch
+from modules.delivery.deployment_store import (
+    approval_operation_id,
+    plan_binding_id,
+    plan_release_id,
+)
 from modules.delivery.deployment_tables import (
     delivery_config_todos,
     deployment_approvals,
+    deployment_closeouts,
     deployment_plans,
     environment_authorizations,
     environment_bindings,
+    environment_revisions,
 )
+from modules.delivery.remote_tables import remote_closeouts
 from modules.operations.investigation_tables import incident_investigations
 from modules.operations.repair_tables import incident_repairs
 from modules.operations.response_tables import incident_remediation_states, incident_responses
@@ -97,14 +105,15 @@ def load_build_step(connection, project_id: str, build_id: str | None) -> Delive
     )
 
 
-def _build_single_deployment(connection, project_id: str, plan, *, policy: DeliveryPolicy, monitoring_row=None):
-    refs = SimpleNamespace(
-        plan_id=plan.plan_id,
-        binding=plan,
-        steps=tuple(SimpleNamespace(step_id=s["step_id"]) for s in plan.steps),
-    )
-    state = project_deployment_status(connection, project_id, refs, plan._mapping, plan if plan.operation_id else None)
-    code = plan.code if state in ("failed_known", "needs_reconciliation", "partially_applied") else None
+def _build_single_deployment(
+    plan,
+    projection: DeploymentProjection,
+    *,
+    policy: DeliveryPolicy,
+    monitoring_row=None,
+) -> DeliveryDeployment:
+    state = projection.effective_status
+    code = (plan.code or projection.reason_code) if state in ("failed_known", "needs_reconciliation", "partially_applied") else None
     resume = {
         "approval_pending": "审批人批准部署计划",
         "awaiting_remote_agent": "等待目标节点领取部署计划",
@@ -116,7 +125,7 @@ def _build_single_deployment(connection, project_id: str, plan, *, policy: Deliv
         "failed_known": "环境管理员核对部署失败原因",
     }.get(state)
     if state in ("cancel_requested", "stopped"):
-        code = plan.cancelled
+        code = projection.cancel_code or plan.cancelled
     elif state == "awaiting_remote_agent":
         code = plan.staged or "deployment_awaiting_remote_agent"
         if plan.authorization_changed or plan.expired:
@@ -181,20 +190,20 @@ def load_deployments(connection, row, policy: DeliveryPolicy) -> tuple[DeliveryD
     )
 
     c = commands.c
-    binding = c.result_json["binding_id"].astext
+    binding = json_text(c.result_json, "binding_id")
     attempts = {
         item.binding_id: item
         for item in connection.execute(
             select(
                 binding.label("binding_id"),
-                c.result_json["outcome"].astext.label("outcome"),
-                c.result_json["code"].astext.label("code"),
+                json_text(c.result_json, "outcome").label("outcome"),
+                json_text(c.result_json, "code").label("code"),
                 c.created_at,
             )
             .where(
                 c.project_id == row.project_id,
-                c.envelope_json["request_schema_revision"].astext == DEPLOYMENT_PREPARE_SCHEMA,
-                c.result_json["release_id"].astext == release_id,
+                command_schema_revision() == DEPLOYMENT_PREPARE_SCHEMA,
+                command_release_id() == release_id,
                 binding.in_(row.binding_ids),
             )
             .distinct(binding)
@@ -217,8 +226,9 @@ def load_deployments(connection, row, policy: DeliveryPolicy) -> tuple[DeliveryD
         open_todos.setdefault(item.binding_id, item)
 
     b, p, a, e = environment_bindings.c, deployment_plans.c, deployment_approvals.c, event_log.c
+    er, dc, rc = environment_revisions.c, deployment_closeouts.c, remote_closeouts.c
     readiness = (
-        select(e.payload["checks"])
+        select(json_path(e.payload, "checks"))
         .where(
             e.project_id == row.project_id,
             e.aggregate_kind == "deployment_plan",
@@ -229,76 +239,86 @@ def load_deployments(connection, row, policy: DeliveryPolicy) -> tuple[DeliveryD
         .limit(1)
         .scalar_subquery()
     )
-    operation = a.value_json["operation_id"].astext
+    operation = approval_operation_id()
     deployment_event = and_(
         e.project_id == row.project_id,
         e.aggregate_kind == "deployment",
         e.aggregate_id == operation,
     )
     observed = (
-        select(e.created_at, e.payload["reason_code"].astext.label("code"))
+        select(e.created_at, json_text(e.payload, "reason_code").label("code"))
         .where(
             deployment_event,
             e.event_type == "deployment.step_observed",
-            e.payload["status"].astext != "running",
+            json_text(e.payload, "status") != "running",
         )
         .order_by(e.created_at.desc(), e.aggregate_version.desc())
         .limit(1)
         .lateral()
     )
     staged = (
-        select(e.payload["blocking_code"].astext)
+        select(json_text(e.payload, "blocking_code"))
         .where(deployment_event, e.event_type == "deployment.staged")
         .scalar_subquery()
     )
     cancelled = (
-        select(e.payload["code"].astext)
+        select(json_text(e.payload, "code"))
         .where(deployment_event, e.event_type == "deployment.cancel_requested")
         .scalar_subquery()
     )
     active = (operation == b.active_operation_id).is_(True)
     grant = environment_authorizations.c
     latest = select(func.max(grant.revision)).where(grant.binding_id == b.binding_id).scalar_subquery()
-    authorized = a.value_json["preauthorization_revision"].as_integer()
-    expired = a.value_json["expires_at"].astext.cast(DateTime(timezone=True)) <= func.now()
-    plans = {
-        plan.binding_id: plan
-        for plan in connection.execute(
-            select(
-                b.binding_id,
-                b.environment_id,
-                b.active_operation_id,
-                p.plan_id,
-                p.created_at,
-                p.value_json["steps"].label("steps"),
-                operation.label("operation_id"),
-                active.label("active"),
-                readiness.label("checks"),
-                expired.label("expired"),
-                (authorized != latest).label("authorization_changed"),
-                observed.c.created_at.label("observed_at"),
-                observed.c.code,
-                staged.label("staged"),
-                cancelled.label("cancelled"),
-            )
-            .select_from(
-                deployment_plans.join(
-                    environment_bindings,
-                    b.binding_id == p.value_json["binding"]["binding_id"].astext,
-                )
-            )
-            .outerjoin(deployment_approvals, and_(a.project_id == row.project_id, a.plan_id == p.plan_id))
-            .outerjoin(observed, true())
-            .where(
-                b.project_id == row.project_id,
-                p.project_id == row.project_id,
-                p.value_json["release_id"].astext == release_id,
-                b.binding_id.in_(row.binding_ids),
-            )
-            .distinct(b.binding_id)
-            .order_by(b.binding_id, active.desc(), p.created_at.desc(), p.plan_id.desc())
+    authorized = json_int(a.value_json, "preauthorization_revision")
+    expired = json_text(a.value_json, "expires_at").cast(DateTime(timezone=True)) <= func.now()
+    plan_rows = connection.execute(
+        select(
+            b.binding_id,
+            b.environment_id,
+            b.active_operation_id,
+            p.plan_id,
+            p.created_at,
+            json_path(p.value_json, "steps").label("steps_json"),
+            a.plan_id.label("approved_plan_id"),
+            operation.label("operation_id"),
+            er.environment_revision.label("env_revision"),
+            dc.created_at.label("closed_at"),
+            rc.id.label("remote_closeout_id"),
+            active.label("active"),
+            readiness.label("checks"),
+            expired.label("expired"),
+            (authorized != latest).label("authorization_changed"),
+            observed.c.created_at.label("observed_at"),
+            observed.c.code,
+            staged.label("staged"),
+            cancelled.label("cancelled"),
         )
-    }
+        .select_from(
+            deployment_plans.join(
+                environment_bindings,
+                b.binding_id == plan_binding_id(),
+            )
+        )
+        .outerjoin(deployment_approvals, and_(a.project_id == row.project_id, a.plan_id == p.plan_id))
+        .outerjoin(environment_revisions, and_(er.plan_id == p.plan_id, er.operation_id == operation))
+        .outerjoin(deployment_closeouts, and_(dc.project_id == row.project_id, dc.operation_id == operation))
+        .outerjoin(remote_closeouts, rc.id == operation)
+        .outerjoin(observed, true())
+        .where(
+            b.project_id == row.project_id,
+            p.project_id == row.project_id,
+            plan_release_id() == release_id,
+            b.binding_id.in_(row.binding_ids),
+        )
+        .distinct(b.binding_id)
+        .order_by(b.binding_id, active.desc(), p.created_at.desc(), p.plan_id.desc())
+    ).all()
+    plans = {plan.binding_id: plan for plan in plan_rows}
+    projections = (
+        project_deployments_batch(connection, row.project_id, [plan._mapping for plan in plan_rows])
+        if plan_rows
+        else {}
+    )
 
     mon = deployment_monitoring_observations.c
     mon_rows = connection.execute(
@@ -357,7 +377,9 @@ def load_deployments(connection, row, policy: DeliveryPolicy) -> tuple[DeliveryD
             mon_row = mon_by_op.get(plan.operation_id) if plan.operation_id else None
             if mon_row is None:
                 mon_row = mon_by_binding.get(binding_id)
-            targets.append(_build_single_deployment(connection, row.project_id, plan, policy=policy, monitoring_row=mon_row))
+            targets.append(
+                _build_single_deployment(plan, projections[plan.plan_id], policy=policy, monitoring_row=mon_row)
+            )
     return tuple(targets)
 
 
@@ -375,14 +397,14 @@ def load_related(connection, row) -> tuple[DeliveryRelation, ...]:
     )
     report = incident_investigations.c.report_json
     release_expr = func.coalesce(
-        r.value_json["source"]["release_id"].astext,
-        i.value_json["live_source"]["confirmed_release_id"].astext,
-        i.value_json["confirmed_release_id"].astext,
-        report["release_id"].astext,
+        json_text(r.value_json, "source", "release_id"),
+        json_text(i.value_json, "live_source", "confirmed_release_id"),
+        json_text(i.value_json, "confirmed_release_id"),
+        json_text(report, "release_id"),
     )
     incident_plan_id = func.coalesce(
-        i.value_json["live_source"]["confirmed_plan_id"].astext,
-        i.value_json["confirmed_plan_id"].astext,
+        json_text(i.value_json, "live_source", "confirmed_plan_id"),
+        json_text(i.value_json, "confirmed_plan_id"),
     )
 
     rel_conds = [releases.c.delivery_id == row.delivery_id]
@@ -512,14 +534,15 @@ def load_related(connection, row) -> tuple[DeliveryRelation, ...]:
         ).mappings().all()
     )
 
-    rework_filter = e.payload["release_id"].astext.in_(original)
+    rework_rel_expr = json_text(e.payload, "release_id")
+    rework_filter = rework_rel_expr.in_(original)
     if row.task_id is not None:
         rework_filter = or_(rework_filter, d.task_id == row.task_id)
     relations.extend(
         connection.execute(
             select(
-                e.payload["binding_id"].astext.label("binding_id"),
-                e.payload["release_id"].astext.label("release_id"),
+                json_text(e.payload, "binding_id").label("binding_id"),
+                rework_rel_expr.label("release_id"),
                 e.aggregate_id.label("plan_id"),
                 null().label("incident_id"),
                 d.task_id.label("repair_task_id"),

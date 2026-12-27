@@ -13,16 +13,13 @@ from sqlalchemy import func, select
 from modules.builds.queries import read_build_intent
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.writable_paths import project_writable_globs
-from modules.delivery.closeout_application import original_deployment
-from modules.delivery.deployment_planning import _database_service_role
 from modules.delivery.deployment_store import lock_binding, read_object
-from modules.delivery.deployment_tables import environment_revisions, target_observations
+from modules.delivery.deployment_tables import target_observations
 from modules.delivery.environment_state import (
-    confirmed_plan_record,
     require_live_source_ready,
     resolve_environment_runtime,
 )
-from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
+from modules.delivery.target_facts import target_reconciliation_pending
 from modules.integration.git_merge import _create_ref, _reference, _target
 from modules.maintenance.conflicts import environment_operation_conflict
 from modules.operations.application import read_incident
@@ -30,6 +27,7 @@ from modules.projects.deployment_inventory import _read_descriptor
 from modules.repositories.revisions import read_registered_repository, read_source_revision
 from modules.workspaces.git_objects import GitObjectStore
 from modules.workspaces.safe_paths import WorkspaceFileError
+from packages.contracts.deployments.records import TargetObservation
 from packages.contracts.operations.repair import RepairSource
 from packages.contracts.projects.descriptor import DESCRIPTOR_FILENAME, ProjectDescriptor
 
@@ -46,116 +44,6 @@ def _normalize_target_services(names: Sequence[str] | None) -> tuple[str, ...]:
                 if len(seen) >= 16:
                     break
     return tuple(seen)
-
-
-def _check_service_origin(db, binding, role, service, artifact, identity, deployed, origins):
-    image = artifact.manifest_digest if identity == "oci_manifest" else artifact.config_digest
-    if (
-        service.docker_identity_kind != identity
-        or service.loaded_image_id != image
-        or service.manifest_digest != artifact.manifest_digest
-        or service.config_digest != artifact.config_digest
-    ):
-        raise TaskBoundaryError("repair_image_mismatch", object_ids=(role,))
-    if not service.release_id:
-        raise TaskBoundaryError("repair_release_mismatch", object_ids=(role,))
-    if not service.config_revision_id:
-        raise TaskBoundaryError("repair_configuration_mismatch", object_ids=(role,))
-    operation = service.operation_id
-    if operation not in deployed:
-        raise TaskBoundaryError("repair_operation_mismatch", object_ids=(role,))
-    if operation not in origins:
-        _, plan, approval = original_deployment(db, binding.project_id, operation)
-        if plan.object_id != deployed[operation]:
-            raise TaskBoundaryError("repair_operation_mismatch", object_ids=(role,))
-        origins[operation] = plan.value, approval
-    origin, approval = origins[operation]
-    update = origin.step_inputs["service_update"]
-    if (
-        origin.binding != binding
-        or origin.release_id != service.release_id
-        or approval.config_revision_id != service.config_revision_id
-        or update["expected_loaded_image_ids"].get(role) != service.loaded_image_id
-        or update["expected_config_digests"].get(role) != service.config_digest
-    ):
-        raise TaskBoundaryError("repair_operation_mismatch", object_ids=(role,))
-
-
-def _check_services(db, row, binding, release, state, config_id, identity):
-    artifacts = {item.role: item for item in release.artifacts}
-    if set(state.services) != artifacts.keys():
-        raise TaskBoundaryError(
-            "repair_release_mismatch",
-            object_ids=tuple(sorted(artifacts.keys() ^ state.services.keys())),
-        )
-    revisions = environment_revisions.c
-    deployed = dict(
-        db.execute(
-            select(revisions.operation_id, revisions.plan_id).where(
-                revisions.binding_id == binding.binding_id,
-                revisions.environment_revision <= state.environment_revision,
-                revisions.operation_id.in_(
-                    {service.operation_id for service in state.services.values() if service.operation_id}
-                ),
-            )
-        ).tuples().all()
-    )
-    db_role = _database_service_role(release.definition, release.runtime.services)
-    confirmed_obj = confirmed_plan_record(db, row)
-    current_plan = confirmed_obj.value if confirmed_obj is not None else None
-    current_downtime = (
-        set((current_plan.step_inputs.get("service_update") or {}).get("downtime_services") or ())
-        if current_plan is not None
-        else None
-    )
-    origins = {}
-    for role, service in state.services.items():
-        _check_service_origin(db, binding, role, service, artifacts[role], identity, deployed, origins)
-        retained = (
-            current_plan is not None
-            and current_downtime is not None
-            and role not in current_downtime
-            and role in current_plan.expected_state.services
-        )
-        # 保留的数据库或未改动服务可沿用原发布和配置标签；其余服务必须与当前线上版本一致。
-        if role != db_role and not retained:
-            if service.release_id != release.release_id:
-                raise TaskBoundaryError("repair_release_mismatch", object_ids=(role,))
-            if service.config_revision_id != config_id:
-                raise TaskBoundaryError("repair_configuration_mismatch", object_ids=(role,))
-
-
-def _check_selected_services(db, binding, release, state, selected_services: tuple[str, ...], identity):
-    """混合版本场景下，逐一核对选定修复服务的镜像摘要、来源发布与历史部署审批。"""
-    artifacts = {item.role: item for item in release.artifacts}
-    selected_ops = {
-        state.services[role].operation_id
-        for role in selected_services
-        if role in state.services and state.services[role].operation_id
-    }
-    revisions = environment_revisions.c
-    deployed = (
-        dict(
-            db.execute(
-                select(revisions.operation_id, revisions.plan_id).where(
-                    revisions.binding_id == binding.binding_id,
-                    revisions.environment_revision <= state.environment_revision,
-                    revisions.operation_id.in_(selected_ops),
-                )
-            ).tuples().all()
-        )
-        if selected_ops
-        else {}
-    )
-    origins = {}
-    for role in selected_services:
-        service = state.services.get(role)
-        artifact = artifacts.get(role)
-        if service is None or artifact is None:
-            raise TaskBoundaryError("repair_source_unverified", object_ids=(role,))
-        if service.release_id != release.release_id:
-            raise TaskBoundaryError("repair_release_mismatch", object_ids=(role,))
-        _check_service_origin(db, binding, role, service, artifact, identity, deployed, origins)
 
 
 def _select_mixed_release(runtime, selected: tuple[str, ...]) -> tuple[str, str]:
@@ -251,24 +139,23 @@ def resolve_live_source(
     if runtime.observation_status in {"executor_takeover_pending", "missing", "stale"}:
         require_live_source_ready(runtime)
 
-    if runtime.version_status in {"uninitialized", "not_deployed"}:
+    if runtime.version_status == "uninitialized":
         raise TaskBoundaryError("repair_source_not_deployed")
-    if runtime.version_status in {"unknown", "unverified"}:
+    if runtime.version_status == "unknown":
         raise TaskBoundaryError(
             "repair_source_unverified",
             object_ids=runtime.observation_issues or (),
         )
 
+    require_live_source_ready(runtime)
     explicit_services = _normalize_target_services(target_services)
     incident_services = _normalize_target_services(incident.affected_services if incident is not None else ())
 
     if runtime.version_status == "mixed":
-        require_live_source_ready(runtime)
         selected = explicit_services or incident_services
         effective_release_id, effective_config_id = _select_mixed_release(runtime, selected)
         resolved_target_services = selected
-    elif runtime.version_status == "confirmed":
-        require_live_source_ready(runtime)
+    else:
         effective_release_id = runtime.effective_release_id or runtime.confirmed_release_id
         effective_config_id = runtime.effective_config_revision_id or runtime.confirmed_config_revision_id
         if not effective_release_id or not effective_config_id:
@@ -281,11 +168,20 @@ def resolve_live_source(
             resolved_target_services = explicit_services
         else:
             resolved_target_services = tuple(svc for svc in incident_services if svc in runtime.services)
-    else:
-        raise TaskBoundaryError("repair_source_unverified")
 
-    target, observation, now = fresh_target(db, binding)
+    obs_row = db.execute(
+        select(target_observations.c.value_json, target_observations.c.observed_at).where(
+            target_observations.c.observation_id == runtime.observation_id,
+            target_observations.c.binding_id == binding_id,
+        )
+    ).mappings().one_or_none()
+    if obs_row is None:
+        raise TaskBoundaryError("target_observation_missing")
+    observation = TargetObservation.model_validate(obs_row["value_json"]).model_copy(
+        update={"observed_at": obs_row["observed_at"]}
+    )
     state = observation.state
+
     # 节点每轮上报都会换编号。只要用户查看的观测仍新鲜，且现场和执行器未变，就使用最新观测。
     if requested and requested != observation.observation_id:
         history = target_observations.c
@@ -294,8 +190,8 @@ def resolve_live_source(
                 history.observation_id == requested,
                 history.binding_id == binding_id,
                 history.observed_at > now - timedelta(seconds=60),
-                history.value_json["executor_instance"].astext == target.executor_instance,
-                history.value_json["generation"].astext == str(target.generation),
+                history.value_json["executor_instance"].astext == runtime.executor_instance,
+                history.value_json["generation"].astext == str(runtime.generation),
                 history.value_json["reconciled"].as_boolean(),
                 history.value_json["state"] == state.model_dump(mode="json"),
             )
@@ -305,36 +201,14 @@ def resolve_live_source(
 
     if state.environment_revision != row["environment_revision"]:
         raise TaskBoundaryError("repair_release_mismatch")
-    if state.unregistered_resources:
-        raise TaskBoundaryError("repair_environment_drift", object_ids=state.unregistered_resources)
 
     release = read_object(db, project_id, "release", effective_release_id).value
     if runtime.version_status == "confirmed":
-        confirmed_obj = confirmed_plan_record(db, row)
-        migrations = release.definition.deployment_migrations()
-        if confirmed_obj is not None and confirmed_obj.value.rollback_skip_migrations:
-            expected_db_rev = (confirmed_obj.value.step_inputs.get("health_verify") or {}).get("database_revision")
-            if state.database_revision != expected_db_rev:
-                raise TaskBoundaryError("repair_database_mismatch")
-        elif migrations:
-            db_role = _database_service_role(release.definition, release.runtime.services)
-            db_running = db_role is None or (db_role in state.services and state.services[db_role].state == "running")
-            if state.database_revision is not None and state.database_revision != migrations[-1].revision:
-                raise TaskBoundaryError("repair_database_mismatch")
-            if state.database_revision is None and db_running:
-                raise TaskBoundaryError("repair_database_mismatch")
-        elif not release.definition.has_migrations and state.database_revision is not None:
-            raise TaskBoundaryError("repair_database_mismatch")
-        _check_services(db, row, binding, release, state, effective_config_id, target.docker_identity_kind)
-        # 容器故障停机时，节点上报的汇总 release_id 和 config_revision_id 可能为空，各服务标签已在上方核对完毕。
+        # 容器故障停机时，节点上报的汇总 release_id 和 config_revision_id 可能为空，各服务来源已在 runtime 阶段核对完毕。
         if state.release_id is not None and state.release_id != release.release_id:
             raise TaskBoundaryError("repair_release_mismatch")
         if state.config_revision_id is not None and state.config_revision_id != effective_config_id:
             raise TaskBoundaryError("repair_configuration_mismatch")
-    else:
-        _check_selected_services(
-            db, binding, release, state, resolved_target_services, target.docker_identity_kind,
-        )
 
     repository, manifest_digest = _resolve_release_repository(db, project_id, release)
     source = RepairSource(

@@ -57558,6 +57558,38 @@
         ],
         "title": "InboxTaskAttention"
       },
+      "InboxTruncation": {
+        "properties": {
+          "tasks": {
+            "type": "boolean",
+            "title": "Tasks",
+            "default": false
+          },
+          "pending_approvals": {
+            "type": "boolean",
+            "title": "Pending Approvals",
+            "default": false
+          },
+          "config_needed": {
+            "type": "boolean",
+            "title": "Config Needed",
+            "default": false
+          },
+          "incident_actions": {
+            "type": "boolean",
+            "title": "Incident Actions",
+            "default": false
+          },
+          "human_tests": {
+            "type": "boolean",
+            "title": "Human Tests",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "InboxTruncation"
+      },
       "Incident": {
         "properties": {
           "incident_id": {
@@ -62428,6 +62460,18 @@
             ],
             "title": "Last Detail"
           },
+          "message_detail": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message Detail"
+          },
           "escalated_from_id": {
             "anyOf": [
               {
@@ -66059,6 +66103,14 @@
             "type": "integer",
             "minimum": 0.0,
             "title": "Action Required Count"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "default": false
+          },
+          "truncated_sections": {
+            "$ref": "#/components/schemas/InboxTruncation"
           },
           "running_pipelines": {
             "items": {

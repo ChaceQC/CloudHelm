@@ -16,7 +16,7 @@ from database.tables import BUSINESS_REVISION, is_supported_postgresql_version, 
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, DBOS_SCHEMA, DBOS_SDK_VERSION
 
 ROLE_NAMES = {"api": "cloudhelm_api", "worker": "cloudhelm_worker", "migrator": "cloudhelm_migrator"}
-ROLE_CONNECTION_LIMITS = {"api": 6, "worker": 16, "migrator": 4}
+ROLE_CONNECTION_LIMITS = {"api": 16, "worker": 36, "migrator": 4}
 
 
 class DatabaseNotReady(RuntimeError):

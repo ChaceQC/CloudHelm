@@ -472,7 +472,20 @@ def integration_failure_sources(
             return []
         candidates = {snap.binding.work_item_id: snap for snap, _ in selections.values()}
         source_id = failure.operation_id
-        refs = [_ref("evidence", source_id + "-result", COMPOSITION_SCHEMA, "integration", failure)]
+        result_event_id = connection.scalar(
+            select(event_log.c.event_id)
+            .where(
+                event_log.c.project_id == task["project_id"],
+                event_log.c.correlation_id == source_id,
+                event_log.c.schema_version == COMPOSITION_SCHEMA,
+                event_log.c.event_type == "task.composition_" + failure.state,
+            )
+            .order_by(event_log.c.created_at.desc(), event_log.c.event_id.desc())
+            .limit(1)
+        )
+        if result_event_id is None:
+            return []
+        refs = [_ref("evidence", result_event_id, COMPOSITION_SCHEMA, "integration", failure)]
     else:
         current = read_entry(connection, entry.entry_id, for_update=True)
         if (current != entry or entry.control_revision != task["control_revision"]

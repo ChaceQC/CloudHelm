@@ -1,19 +1,31 @@
-"""环境与宿主机等待者的事务内精准唤醒，按环境或宿主机范围触发续跑并去重。"""
+"""环境与宿主机等待者的提交后两阶段精准唤醒。
+
+阶段 1 在无锁只读短事务内筛选活跃等待的交付与故障，避免在环境绑定或资源池行锁内做重校验；
+阶段 2 仅在存在待唤醒候选时开启极短写事务，复核当前状态后入队并去重。
+"""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
-from types import SimpleNamespace
+from typing import Literal
 
-from sqlalchemy import func, or_, select
-from sqlalchemy.engine import Connection
+from sqlalchemy import and_, func, or_, select
 
 from database.commands import commands
-from database.uow import require_transaction
+from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.tables import tasks
 from modules.delivery.autopilot import enqueue_delivery_advance, make_bounded_dedupe_key
-from modules.delivery.deployment_store import read_object
+from modules.delivery.deployment_store import (
+    approval_delivery_id,
+    binding_installation_id,
+    binding_target_id,
+    plan_binding_id,
+    plan_release_id,
+    read_object,
+)
 from modules.delivery.deployment_tables import (
     delivery_config_todos,
     delivery_targets as delivery_targets_table,
@@ -25,40 +37,75 @@ from modules.delivery.target_facts import read_target, target_reconciliation_pen
 from modules.maintenance.conflicts import environment_operation_conflict
 from modules.operations.monitoring_activation import resolve_monitoring_policy
 from modules.operations.response_tables import incident_remediation_states
-from modules.operations.tables import incidents
+from modules.operations.tables import deployment_monitoring_observations, incidents
 from modules.projects.deliveries import delivery_targets
 from modules.projects.tables import project_deliveries
 from modules.releases.tables import releases
 from modules.releases.validity import check_release_validity
-from packages.contracts.deployments.records import EnvironmentBinding
+from modules.workflow.tables import autopilot_jobs
+
+WakeTriggerKind = Literal[
+    "observation",
+    "host_capacity_released",
+    "config_updated",
+    "emergency_handed_back",
+    "restore_finished",
+    "executor_reconciled",
+    "deployment_cancelled",
+    "deployment_stopped",
+    "backup_finished",
+    "restart_finished",
+]
+
+_VALID_WAKE_TRIGGER_KINDS = frozenset({
+    "observation",
+    "host_capacity_released",
+    "config_updated",
+    "emergency_handed_back",
+    "restore_finished",
+    "executor_reconciled",
+    "deployment_cancelled",
+    "deployment_stopped",
+    "backup_finished",
+    "restart_finished",
+})
 
 
-def _connection_and_uow(uow):
-    if isinstance(uow, Connection):
-        db = uow
-        uow_proxy = SimpleNamespace(connection=db)
-    else:
-        db = uow.connection
-        uow_proxy = uow
-    require_transaction(db)
-    return db, uow_proxy
+@dataclass(frozen=True, slots=True)
+class EnvironmentWakeRequest:
+    project_id: str
+    binding_id: str
+    trigger_kind: WakeTriggerKind
+    trigger_id: str
+    wake_deliveries: bool = True
+    wake_incidents: bool = True
 
 
-def _delivery_task_stopped(db, task_id: str | None) -> bool:
-    if task_id is None:
-        return False
-    row = db.execute(
-        select(tasks.c.state, tasks.c.deleted_at, tasks.c.cancel_requested_at).where(
-            tasks.c.task_id == task_id,
-        )
-    ).one_or_none()
-    if row is None:
-        return True
-    return (
-        row.deleted_at is not None
-        or row.cancel_requested_at is not None
-        or row.state in {"cancelled", "failed"}
-    )
+@dataclass(frozen=True, slots=True)
+class HostCapacityWakeRequest:
+    host_id: str
+    trigger_id: str
+
+
+WakeRequest = EnvironmentWakeRequest | HostCapacityWakeRequest
+
+
+@dataclass(frozen=True, slots=True)
+class _DeliveryWakeCandidate:
+    delivery_id: str
+    release_id: str
+    source_command_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class _IncidentWakeCandidate:
+    incident_id: str
+
+
+def _validate_trigger_kind(trigger_kind: WakeTriggerKind) -> WakeTriggerKind:
+    if trigger_kind not in _VALID_WAKE_TRIGGER_KINDS:
+        raise ValueError("wake_trigger_kind_invalid")
+    return trigger_kind
 
 
 def _resolve_delivery_release_id(db, project_id: str, row) -> str | None:
@@ -116,11 +163,11 @@ def _has_attempted_deployment_for_binding(
         .join(deployment_plans, plans.plan_id == approvals.plan_id)
         .where(
             plans.project_id == project_id,
-            plans.value_json["binding"]["binding_id"].astext == binding_id,
-            plans.value_json["release_id"].astext == release_id,
+            plan_binding_id() == binding_id,
+            plan_release_id() == release_id,
             or_(
                 plans.delivery_id == delivery_id,
-                approvals.value_json["delivery_id"].astext == delivery_id,
+                approval_delivery_id() == delivery_id,
             ),
         )
         .limit(1)
@@ -146,8 +193,8 @@ def _has_current_pending_plan(
             plans.project_id == project_id,
             approvals.plan_id.is_(None),
             plans.delivery_id == delivery_id,
-            plans.value_json["binding"]["binding_id"].astext == binding_row["binding_id"],
-            plans.value_json["release_id"].astext == release_id,
+            plan_binding_id() == binding_row["binding_id"],
+            plan_release_id() == release_id,
         )
         .order_by(plans.created_at.desc(), plans.plan_id.desc())
         .limit(4)
@@ -176,7 +223,7 @@ def _has_current_pending_plan(
 def _valid_source_command_id(db, project_id: str, command_id: str | None) -> str | None:
     if not command_id:
         return None
-    found = db.scalar(
+    return db.scalar(
         select(commands.c.command_id).where(
             commands.c.command_id == command_id,
             commands.c.project_id == project_id,
@@ -184,19 +231,98 @@ def _valid_source_command_id(db, project_id: str, command_id: str | None) -> str
             commands.c.status_code < 300,
         )
     )
-    return found
 
 
-def _wake_deliveries_for_binding(
-    uow_proxy,
+def _query_waiting_deliveries(db, project_id: str, binding_id: str):
+    """只查询当前处于外部等待或首轮监测未闭环的活跃交付，跳过已删除、已取消及历史完成记录。"""
+    d, t = project_deliveries.c, tasks.c
+    aj = autopilot_jobs.c
+    aj_latest = autopilot_jobs.alias("aj_latest").c
+    mon = deployment_monitoring_observations.c
+
+    aj_subject_match = or_(
+        and_(aj.subject_kind == "delivery", aj.subject_id == d.delivery_id),
+        and_(d.release_id.is_not(None), aj.subject_kind == "release", aj.subject_id == d.release_id),
+    )
+    aj_latest_subject_match = or_(
+        and_(aj_latest.subject_kind == "delivery", aj_latest.subject_id == d.delivery_id),
+        and_(
+            d.release_id.is_not(None),
+            aj_latest.subject_kind == "release",
+            aj_latest.subject_id == d.release_id,
+        ),
+    )
+    has_waiting_job = (
+        select(aj.workflow_id)
+        .where(
+            aj.project_id == project_id,
+            aj.action == "release.prepare_deployments",
+            aj.state == "waiting_external",
+            aj_subject_match,
+        )
+        .exists()
+    )
+    latest_prepare_state = (
+        select(aj_latest.state)
+        .where(
+            aj_latest.project_id == project_id,
+            aj_latest.action == "release.prepare_deployments",
+            aj_latest_subject_match,
+        )
+        .order_by(
+            aj_latest.created_at.desc(),
+            aj_latest.finished_at.desc().nulls_first(),
+            aj_latest.workflow_id.desc(),
+        )
+        .limit(1)
+        .scalar_subquery()
+    )
+    has_pending_monitoring = (
+        select(mon.operation_id)
+        .where(
+            mon.project_id == project_id,
+            mon.status == "pending_first_sample",
+            or_(
+                mon.delivery_id == d.delivery_id,
+                and_(d.release_id.is_not(None), mon.release_id == d.release_id),
+            ),
+        )
+        .exists()
+    )
+    task_active = or_(
+        d.task_id.is_(None),
+        and_(
+            t.task_id.is_not(None),
+            t.deleted_at.is_(None),
+            t.cancel_requested_at.is_(None),
+            t.state.notin_(("cancelled", "failed")),
+        ),
+    )
+    return db.execute(
+        select(d.delivery_id, d.task_id, d.command_id, d.release_id, d.binding_ids)
+        .select_from(project_deliveries.outerjoin(tasks, t.task_id == d.task_id))
+        .where(
+            d.project_id == project_id,
+            d.binding_ids.contains([binding_id]),
+            task_active,
+            or_(
+                and_(has_waiting_job, latest_prepare_state == "waiting_external"),
+                has_pending_monitoring,
+            ),
+        )
+        .order_by(d.created_at.desc(), d.delivery_id.desc())
+        .limit(64)
+    ).mappings().all()
+
+
+def _collect_delivery_candidates(
     db,
     project_id: str,
     binding_id: str,
-    trigger_id: str,
     *,
-    client,
+    trigger_kind: WakeTriggerKind,
     now: datetime,
-) -> int:
+) -> tuple[_DeliveryWakeCandidate, ...]:
     from modules.delivery.autopilot_handlers import _environment_release_gate, _has_approved_unstarted_plan
 
     target_row = db.execute(
@@ -206,36 +332,25 @@ def _wake_deliveries_for_binding(
         )
     ).mappings().one_or_none()
     if target_row is None or target_row["active_operation_id"] is not None:
-        return 0
+        return ()
     if environment_operation_conflict(db, binding_id, now=now) is not None:
-        return 0
-    target_binding = EnvironmentBinding.model_validate(target_row["value_json"])
-    if target_reconciliation_pending(db, target_binding.installation_id):
-        return 0
+        return ()
+    installation_id = target_row["installation_id"]
+    if target_reconciliation_pending(db, installation_id):
+        return ()
     try:
-        target_reg = read_target(db, project_id, target_binding.target_id, target_binding.installation_id)
+        target_reg = read_target(db, project_id, target_row["target_id"], installation_id)
     except TaskBoundaryError:
         target_reg = None
 
-    d = project_deliveries.c
-    delivery_rows = db.execute(
-        select(d.delivery_id, d.task_id, d.command_id, d.release_id, d.binding_ids)
-        .where(
-            d.project_id == project_id,
-            d.binding_ids.contains([binding_id]),
-        )
-        .order_by(d.created_at.desc(), d.delivery_id.desc())
-        .limit(64)
-    ).mappings().all()
+    delivery_rows = _query_waiting_deliveries(db, project_id, binding_id)
     if not delivery_rows:
-        return 0
+        return ()
 
-    woken = 0
-    is_heartbeat = trigger_id.startswith("obs-")
+    candidates: list[_DeliveryWakeCandidate] = []
+    is_heartbeat = trigger_kind == "observation"
     for row in delivery_rows:
         delivery_id = row["delivery_id"]
-        if _delivery_task_stopped(db, row["task_id"]):
-            continue
         release_id = _resolve_delivery_release_id(db, project_id, row)
         if release_id is None:
             continue
@@ -296,27 +411,21 @@ def _wake_deliveries_for_binding(
         source_cmd = _valid_source_command_id(db, project_id, row["command_id"])
         if source_cmd is None:
             continue
-
-        dedupe_key = make_bounded_dedupe_key("wake-env", delivery_id, binding_id, trigger_id)
-        enqueue_delivery_advance(
-            uow_proxy,
-            client,
-            action="release.prepare_deployments",
-            delivery_id=delivery_id,
-            release_id=release_id,
-            project_id=project_id,
-            source_command_id=source_cmd,
-            dedupe_key=dedupe_key,
+        candidates.append(
+            _DeliveryWakeCandidate(
+                delivery_id=delivery_id,
+                release_id=release_id,
+                source_command_id=source_cmd,
+            )
         )
-        woken += 1
-    return woken
+    return tuple(candidates)
 
 
 def _should_wake_incident(
     rem_status: str | None,
     pending_todo_kind: str | None,
     stop_reason: str | None,
-    trigger_id: str,
+    trigger_kind: WakeTriggerKind,
 ) -> bool:
     if rem_status is None or rem_status in {"stopped", "recovered"}:
         return False
@@ -324,42 +433,38 @@ def _should_wake_incident(
         if pending_todo_kind == "monitoring_disconnected":
             return True
         if pending_todo_kind == "environment_busy":
-            return not trigger_id.startswith("obs-")
+            return trigger_kind != "observation"
         if pending_todo_kind == "waiting_host_capacity":
-            return trigger_id.startswith("cap-")
+            return trigger_kind == "host_capacity_released"
         return False
     if rem_status == "waiting_human":
-        if trigger_id.startswith("cfg-"):
+        if trigger_kind == "config_updated":
             return (
                 pending_todo_kind == "deployment_configuration_required"
                 or stop_reason == "deployment_configuration_required"
             )
-        if trigger_id.startswith("emg-"):
+        if trigger_kind == "emergency_handed_back":
             return (
                 stop_reason == "emergency_maintenance_active"
                 or pending_todo_kind == "manual_intervention_required"
             )
-        if trigger_id.startswith("restore-"):
+        if trigger_kind == "restore_finished":
             return stop_reason == "restore_result_unknown"
         return False
     if rem_status in {"active", "waiting_action", "running"}:
-        if trigger_id.startswith("obs-"):
+        if trigger_kind == "observation":
             return pending_todo_kind == "monitoring_disconnected"
         return True
     return False
 
 
-def _wake_incidents_for_binding(
+def _collect_incident_candidates(
     db,
     project_id: str,
     binding_id: str,
-    trigger_id: str,
     *,
-    client,
-    now: datetime,
-) -> int:
-    from modules.operations.remediation import enqueue_auto_remediation
-
+    trigger_kind: WakeTriggerKind,
+) -> tuple[_IncidentWakeCandidate, ...]:
     inc, rem = incidents.c, incident_remediation_states.c
     rows = db.execute(
         select(
@@ -379,91 +484,223 @@ def _wake_incidents_for_binding(
         .limit(32)
     ).mappings().all()
 
-    woken = 0
+    candidates: list[_IncidentWakeCandidate] = []
     for row in rows:
-        if not _should_wake_incident(
-            row["rem_status"], row["pending_todo_kind"], row["stop_reason"], trigger_id,
+        if _should_wake_incident(
+            row["rem_status"], row["pending_todo_kind"], row["stop_reason"], trigger_kind,
         ):
-            continue
-        incident_id = row["incident_id"]
-        dedupe_key = make_bounded_dedupe_key("wake-inc", incident_id, trigger_id)
-        wf_id = enqueue_auto_remediation(
-            db,
-            client=client,
-            project_id=project_id,
-            incident_id=incident_id,
-            trigger_key=trigger_id,
-            command_id=None,
-            now=now,
-            dedupe_key=dedupe_key,
+            candidates.append(_IncidentWakeCandidate(incident_id=row["incident_id"]))
+    return tuple(candidates)
+
+
+def _enqueue_environment_candidates_in_uow(
+    uow: UnitOfWork,
+    project_id: str,
+    binding_id: str,
+    *,
+    trigger_kind: WakeTriggerKind,
+    trigger_id: str,
+    client,
+    delivery_candidates: Sequence[_DeliveryWakeCandidate],
+    incident_candidates: Sequence[_IncidentWakeCandidate],
+    now: datetime,
+) -> int:
+    db = uow.connection
+    woken = 0
+    autopilot_trigger_kind = f"wake_{trigger_kind}"
+
+    if delivery_candidates:
+        eb = environment_bindings.c
+        binding_row = db.execute(
+            select(eb.active_operation_id, eb.installation_id).where(
+                eb.project_id == project_id,
+                eb.binding_id == binding_id,
+            )
+        ).mappings().one_or_none()
+        env_clear = (
+            binding_row is not None
+            and binding_row["active_operation_id"] is None
+            and environment_operation_conflict(db, binding_id, now=now) is None
+            and not target_reconciliation_pending(db, binding_row["installation_id"])
         )
-        if wf_id is not None:
-            woken += 1
+        if env_clear:
+            for candidate in delivery_candidates:
+                dedupe_key = make_bounded_dedupe_key(
+                    "wake-env", candidate.delivery_id, binding_id, trigger_kind, trigger_id,
+                )
+                enqueue_delivery_advance(
+                    uow,
+                    client,
+                    action="release.prepare_deployments",
+                    delivery_id=candidate.delivery_id,
+                    release_id=candidate.release_id,
+                    project_id=project_id,
+                    source_command_id=candidate.source_command_id,
+                    dedupe_key=dedupe_key,
+                    trigger_kind=autopilot_trigger_kind,
+                    related_object_kind="environment",
+                    related_object_id=binding_id,
+                )
+                woken += 1
+
+    if incident_candidates:
+        from modules.operations.remediation import enqueue_auto_remediation
+
+        for candidate in incident_candidates:
+            dedupe_key = make_bounded_dedupe_key("wake-inc", candidate.incident_id, trigger_kind, trigger_id)
+            wf_id = enqueue_auto_remediation(
+                db,
+                client=client,
+                project_id=project_id,
+                incident_id=candidate.incident_id,
+                trigger_key=f"{trigger_kind}-{trigger_id}",
+                command_id=None,
+                now=now,
+                dedupe_key=dedupe_key,
+                trigger_kind=autopilot_trigger_kind,
+                related_object_kind="environment",
+                related_object_id=binding_id,
+            )
+            if wf_id is not None:
+                woken += 1
     return woken
 
 
-def wake_environment_waiters_in_uow(
-    uow,
+def wake_environment_waiters(
+    engine,
     project_id: str,
     binding_id: str,
-    trigger_id: str,
     *,
+    trigger_kind: WakeTriggerKind,
+    trigger_id: str,
     client,
     wake_deliveries: bool = True,
     wake_incidents: bool = True,
 ) -> int:
-    """在当前事务内按环境精准唤醒满足推进条件的交付和活跃故障自动处置。"""
+    """在主事务提交后分两阶段唤醒环境等待者：无锁只读筛选候选，非空时再开极短写事务入队。"""
     if client is None:
         return 0
-    db, uow_proxy = _connection_and_uow(uow)
-    now = db.scalar(select(func.clock_timestamp()))
-    woken = 0
-    if wake_deliveries:
-        woken += _wake_deliveries_for_binding(
-            uow_proxy, db, project_id, binding_id, trigger_id, client=client, now=now,
-        )
-    if wake_incidents:
-        woken += _wake_incidents_for_binding(
-            db, project_id, binding_id, trigger_id, client=client, now=now,
-        )
-    return woken
+    _validate_trigger_kind(trigger_kind)
 
+    with engine.connect() as db:
+        now = db.scalar(select(func.clock_timestamp()))
+        delivery_candidates = (
+            _collect_delivery_candidates(db, project_id, binding_id, trigger_kind=trigger_kind, now=now)
+            if wake_deliveries
+            else ()
+        )
+        incident_candidates = (
+            _collect_incident_candidates(db, project_id, binding_id, trigger_kind=trigger_kind)
+            if wake_incidents
+            else ()
+        )
 
-def wake_host_capacity_waiters_in_uow(
-    uow,
-    host_id: str,
-    trigger_id: str,
-    *,
-    client,
-) -> int:
-    """在当前事务内根据物理宿主机找出关联环境，逐一唤醒因容量或环境占用等待的交付和事故。"""
-    if client is None or not host_id:
+    if not delivery_candidates and not incident_candidates:
         return 0
-    db, uow_proxy = _connection_and_uow(uow)
-    dt, eb = delivery_targets_table.c, environment_bindings.c
-    binding_pairs = db.execute(
-        select(eb.project_id, eb.binding_id)
-        .select_from(
-            environment_bindings.join(
-                delivery_targets_table,
-                (dt.project_id == eb.project_id)
-                & (dt.target_id == eb.value_json["target_id"].astext)
-                & (dt.installation_id == eb.value_json["installation_id"].astext),
-            )
-        )
-        .where(dt.physical_host_id == host_id)
-        .order_by(eb.project_id.asc(), eb.binding_id.asc())
-        .distinct()
-    ).all()
 
-    woken = 0
-    cap_trigger = f"cap-{trigger_id}"
-    for project_id, binding_id in binding_pairs:
-        woken += wake_environment_waiters_in_uow(
-            uow_proxy,
+    with UnitOfWork(engine) as uow:
+        now_write = uow.connection.scalar(select(func.clock_timestamp()))
+        return _enqueue_environment_candidates_in_uow(
+            uow,
             project_id,
             binding_id,
-            cap_trigger,
+            trigger_kind=trigger_kind,
+            trigger_id=trigger_id,
             client=client,
+            delivery_candidates=delivery_candidates,
+            incident_candidates=incident_candidates,
+            now=now_write,
         )
+
+
+def wake_host_capacity_waiters(
+    engine,
+    host_id: str,
+    *,
+    trigger_id: str,
+    client,
+) -> int:
+    """在主事务提交后根据物理宿主机找出关联环境，分两阶段唤醒因容量或环境占用等待的交付和事故。"""
+    if client is None or not host_id:
+        return 0
+
+    trigger_kind: WakeTriggerKind = "host_capacity_released"
+    pending_by_binding: list[
+        tuple[str, str, tuple[_DeliveryWakeCandidate, ...], tuple[_IncidentWakeCandidate, ...]]
+    ] = []
+
+    with engine.connect() as db:
+        dt, eb = delivery_targets_table.c, environment_bindings.c
+        binding_pairs = db.execute(
+            select(eb.project_id, eb.binding_id)
+            .select_from(
+                environment_bindings.join(
+                    delivery_targets_table,
+                    (dt.project_id == eb.project_id)
+                    & (dt.target_id == binding_target_id())
+                    & (dt.installation_id == binding_installation_id()),
+                )
+            )
+            .where(dt.physical_host_id == host_id)
+            .order_by(eb.project_id.asc(), eb.binding_id.asc())
+            .distinct()
+        ).all()
+        if not binding_pairs:
+            return 0
+        now = db.scalar(select(func.clock_timestamp()))
+        for project_id, binding_id in binding_pairs:
+            delivery_candidates = _collect_delivery_candidates(
+                db, project_id, binding_id, trigger_kind=trigger_kind, now=now,
+            )
+            incident_candidates = _collect_incident_candidates(
+                db, project_id, binding_id, trigger_kind=trigger_kind,
+            )
+            if delivery_candidates or incident_candidates:
+                pending_by_binding.append((project_id, binding_id, delivery_candidates, incident_candidates))
+
+    if not pending_by_binding:
+        return 0
+
+    woken = 0
+    with UnitOfWork(engine) as uow:
+        now_write = uow.connection.scalar(select(func.clock_timestamp()))
+        for project_id, binding_id, delivery_candidates, incident_candidates in pending_by_binding:
+            woken += _enqueue_environment_candidates_in_uow(
+                uow,
+                project_id,
+                binding_id,
+                trigger_kind=trigger_kind,
+                trigger_id=trigger_id,
+                client=client,
+                delivery_candidates=delivery_candidates,
+                incident_candidates=incident_candidates,
+                now=now_write,
+            )
     return woken
+
+
+def run_post_commit_wakes(engine, wakes: Sequence[WakeRequest], *, client) -> int:
+    """在外层主写事务提交释放行锁后，依次执行已登记的唤醒请求。"""
+    if client is None or not wakes:
+        return 0
+    total = 0
+    for request in wakes:
+        if isinstance(request, EnvironmentWakeRequest):
+            total += wake_environment_waiters(
+                engine,
+                request.project_id,
+                request.binding_id,
+                trigger_kind=request.trigger_kind,
+                trigger_id=request.trigger_id,
+                client=client,
+                wake_deliveries=request.wake_deliveries,
+                wake_incidents=request.wake_incidents,
+            )
+        elif isinstance(request, HostCapacityWakeRequest):
+            total += wake_host_capacity_waiters(
+                engine,
+                request.host_id,
+                trigger_id=request.trigger_id,
+                client=client,
+            )
+    return total

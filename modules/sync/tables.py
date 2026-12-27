@@ -19,6 +19,7 @@ event_log = Table(
     Column("aggregate_version", BigInteger, nullable=False),
     Column("event_type", String(160), nullable=False),
     Column("schema_version", String(160), nullable=False),
+    Column("correlation_id", String(160)),
     Column("payload", JSONB, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint(
@@ -26,6 +27,25 @@ event_log = Table(
         name="aggregate_version",
     ),
     CheckConstraint("jsonb_typeof(payload) = 'object'", name="payload_object"),
+)
+Index(
+    "ix_event_log_project_aggregate_created",
+    event_log.c.project_id,
+    event_log.c.aggregate_kind,
+    event_log.c.aggregate_id,
+    event_log.c.created_at,
+)
+Index(
+    "ix_event_log_project_type_created",
+    event_log.c.project_id,
+    event_log.c.event_type,
+    event_log.c.created_at,
+)
+Index(
+    "ix_event_log_project_correlation",
+    event_log.c.project_id,
+    event_log.c.correlation_id,
+    postgresql_where=event_log.c.correlation_id.is_not(None),
 )
 
 outbox = Table(
@@ -40,6 +60,11 @@ Index(
     outbox.c.created_at,
     outbox.c.event_id,
     postgresql_where=outbox.c.dispatched_at.is_(None),
+)
+Index(
+    "ix_outbox_dispatched_at",
+    outbox.c.dispatched_at,
+    postgresql_where=outbox.c.dispatched_at.is_not(None),
 )
 
 streams = Table(
@@ -57,5 +82,7 @@ dispatch_events = Table(
     Column("project_id", String(160), ForeignKey("cloudhelm.sync_streams.project_id"), primary_key=True),
     Column("cursor", BigInteger, primary_key=True),
     Column("event_id", String(160), ForeignKey("cloudhelm.event_log.event_id"), nullable=False, unique=True),
+    Column("dispatched_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     CheckConstraint("cursor > 0 AND cursor <= 9007199254740991", name="cursor_range"),
 )
+Index("ix_sync_dispatch_events_dispatched_at", dispatch_events.c.dispatched_at)

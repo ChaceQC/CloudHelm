@@ -17,7 +17,16 @@ _SUPPORTED_ACTIONS = frozenset({"incident.auto_investigate", "incident.auto_reme
 
 
 def enqueue_autopilot(
-    uow: UnitOfWork, client: DBOSClient, action: str, subject_id: str, source_command_id: str, dedupe_key: str,
+    uow: UnitOfWork,
+    client: DBOSClient,
+    action: str,
+    subject_id: str,
+    source_command_id: str,
+    dedupe_key: str,
+    *,
+    trigger_kind: str | None = None,
+    related_object_kind: str | None = None,
+    related_object_id: str | None = None,
 ) -> str:
     if action not in _SUPPORTED_ACTIONS:
         raise ValueError("autopilot_action_invalid")
@@ -28,6 +37,9 @@ def enqueue_autopilot(
         uow, client, action, subject_id, source_command_id, dedupe_key,
         subject_kind="incident", project_id=project_id,
         permission_revision=source_permission_revision(uow, project_id, source_command_id),
+        trigger_kind=trigger_kind,
+        related_object_kind=related_object_kind,
+        related_object_id=related_object_id,
     )
 
 

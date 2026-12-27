@@ -172,7 +172,9 @@ def apply_runtime_permissions(connection: Connection) -> None:
             connection.exec_driver_sql(
                 f"GRANT UPDATE (handoff_json, evidence_json, output_ref_json) ON cloudhelm.deployment_analyses TO {name}"
             )
-            connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.probe_samples, cloudhelm.drift_records TO {name}")
+            connection.exec_driver_sql(
+                f"GRANT INSERT, DELETE ON cloudhelm.probe_samples, cloudhelm.drift_records TO {name}"
+            )
             connection.exec_driver_sql(f"GRANT INSERT, DELETE ON cloudhelm.evidence_logs TO {name}")
             connection.exec_driver_sql(
                 "GRANT INSERT, DELETE, UPDATE (samples, last_at, state, cpu_millicores, memory_bytes, "
@@ -187,7 +189,7 @@ def apply_runtime_permissions(connection: Connection) -> None:
                 f"ON cloudhelm.notification_outbox TO {name}"
             )
             connection.exec_driver_sql(
-                "GRANT INSERT, UPDATE (finished_at, outcome, status_code, detail, external_ref) "
+                "GRANT INSERT, UPDATE (finished_at, outcome, status_code, detail, external_ref), DELETE "
                 f"ON cloudhelm.notification_attempts TO {name}"
             )
             connection.exec_driver_sql(
@@ -247,6 +249,10 @@ def apply_runtime_permissions(connection: Connection) -> None:
             for table in ("agent_histories", "agent_model_requests", "agent_model_request_results",
                           "agent_run_stream_chunks", "agent_messages", "agent_inbox_deliveries"):
                 connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.{table} TO {name}")
+            connection.exec_driver_sql(f"GRANT DELETE ON cloudhelm.agent_run_stream_chunks TO {name}")
+            connection.exec_driver_sql(f"GRANT DELETE ON cloudhelm.outbox TO {name}")
+            connection.exec_driver_sql(f"GRANT DELETE ON cloudhelm.sync_dispatch_events TO {name}")
+            connection.exec_driver_sql(f"GRANT UPDATE (retained_from) ON cloudhelm.sync_streams TO {name}")
             connection.exec_driver_sql(
                 f"GRANT UPDATE (state, delivered_at, processed_at) ON cloudhelm.agent_inbox_deliveries TO {name}"
             )
@@ -318,7 +324,8 @@ def apply_runtime_permissions(connection: Connection) -> None:
             for table in ("delivery_remote_samples", "delivery_remote_grants", "delivery_remote_results",
                           "delivery_remote_closeouts"):
                 connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.{table} TO {name}")
-            connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.delivery_target_observations TO {name}")
+            connection.exec_driver_sql(f"GRANT DELETE ON cloudhelm.delivery_remote_samples TO {name}")
+            connection.exec_driver_sql(f"GRANT INSERT, DELETE ON cloudhelm.delivery_target_observations TO {name}")
             # The worker offers, stops and closes; its channel facade records what the Runner reports.
             connection.exec_driver_sql(f"GRANT UPDATE (lock_revision) ON cloudhelm.resource_runner_credentials TO {name}")
             connection.exec_driver_sql(

@@ -2126,6 +2126,7 @@ export interface NotificationDeliveryView {
   last_attempt_at?: string | null;
   last_status_code?: number | null;
   last_detail?: string | null;
+  message_detail?: string | null;
   escalated_from_id?: string | null;
   escalation_reason?: NotificationEscalationReason | null;
   reconciliation_status?: NotificationReconciliationStatus;

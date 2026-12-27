@@ -101,7 +101,7 @@ def poll_deployment_work(
             if operation_closed(db, operation):
                 continue
             active = row["active_operation_id"] == operation
-            cancellation = cancellation_status(db, operation)
+            cancellation = cancellation_status(db, operation, project_id=credential["project_id"])
             expired = approval.preauthorization_revision is not None and denied in {
                 "deployment_approval_expired", "deployment_plan_expired_or_changed",
             }
@@ -297,6 +297,9 @@ def _enqueue_next_target_environments_in_uow(
             project_id=project_id,
             source_command_id=effective_cmd,
             dedupe_key=dedupe_key,
+            trigger_kind="deployment_succeeded",
+            related_object_kind="environment",
+            related_object_id=completed_binding_id,
         )
 
 
@@ -306,6 +309,7 @@ def record_deployment_step_result(
     result: RemoteStepResult,
     *,
     client=None,
+    post_commit_wakes=None,
 ) -> dict[str, Any]:
     """核对部署步骤执行回报并落地；已关闭或已成功操作的迟到回报只归档事件，绝不写回状态表。"""
     db = uow.connection
@@ -349,7 +353,7 @@ def record_deployment_step_result(
             raise TaskBoundaryError("remote_message_identity_conflict")
         return {"digest": digest, "status": result.status}
 
-    cancellation = cancellation_status(db, result.operation_id)
+    cancellation = cancellation_status(db, result.operation_id, project_id=project_id)
     closed = (cancellation == "stopped") or operation_closed(db, result.operation_id)
     existing_results = step_results(db, result.operation_id)
     already_succeeded = bool(plan.value.steps) and all(
@@ -448,15 +452,15 @@ def record_deployment_step_result(
                 completed_binding_id=binding.binding_id,
                 fallback_command_id=command_id,
             )
-        if client is not None:
-            from modules.delivery.waking import wake_host_capacity_waiters_in_uow
+        if post_commit_wakes is not None:
+            from modules.delivery.waking import HostCapacityWakeRequest
 
             target = read_target(db, project_id, binding.target_id, binding.installation_id)
-            wake_host_capacity_waiters_in_uow(
-                uow,
-                target.physical_host_id,
-                f"dep-{result.operation_id}",
-                client=client,
+            post_commit_wakes.append(
+                HostCapacityWakeRequest(
+                    host_id=target.physical_host_id,
+                    trigger_id=f"dep-{result.operation_id}",
+                )
             )
     elif linked_incidents and (result.status == "failed_known" or cancellation in {"cancel_requested", "stopped"}):
         from modules.operations.remediation import on_deployment_failed_in_uow
@@ -483,6 +487,9 @@ def record_deployment_step_result(
                 plan.value.release_id,
                 command_id,
                 f"auto-deploy-failed-{plan.object_id}",
+                trigger_kind="deployment_failed",
+                related_object_kind="deployment_plan",
+                related_object_id=plan.object_id,
             )
     return {"digest": digest, "status": result.status}
 
@@ -521,7 +528,7 @@ def query_deployment_operation_status(
     registered = registered_rev is not None
     active_on_binding = row["active_operation_id"] == operation_id
     closed = operation_closed(db, operation_id)
-    cancellation = cancellation_status(db, operation_id)
+    cancellation = cancellation_status(db, operation_id, project_id=credential["project_id"])
 
     terminal_code: str | None = None
     if not registered and not cancellation and not closed:

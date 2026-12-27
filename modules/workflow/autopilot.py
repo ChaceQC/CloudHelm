@@ -66,6 +66,9 @@ class AutopilotContext:
     actor: RecordedCommandActor
     runtime: AutopilotRuntime
     recovering: bool
+    trigger_kind: str | None = None
+    related_object_kind: str | None = None
+    related_object_id: str | None = None
 
 
 AutopilotHandler = Callable[[AutopilotContext], AutopilotOutcome]
@@ -98,13 +101,28 @@ def _dedupe_lock_key(dedupe_key: str) -> int:
     return int.from_bytes(digest[:8], "big", signed=True)
 
 
-def _request_digest(action: str, subject_id: str, source_command_id: str, dedupe_key: str) -> str:
-    return canonical_digest({
+def _request_digest(
+    action: str,
+    subject_id: str,
+    source_command_id: str,
+    dedupe_key: str,
+    *,
+    trigger_kind: str | None = None,
+    related_object_kind: str | None = None,
+    related_object_id: str | None = None,
+) -> str:
+    payload: dict[str, Any] = {
         "action": action,
         "subject_id": subject_id,
         "source_command_id": source_command_id,
         "dedupe_key": dedupe_key,
-    })
+    }
+    if trigger_kind is not None:
+        payload["trigger_kind"] = trigger_kind
+    if related_object_kind is not None or related_object_id is not None:
+        payload["related_object_kind"] = related_object_kind
+        payload["related_object_id"] = related_object_id
+    return canonical_digest(payload)
 
 
 def bind_autopilot_job(
@@ -120,15 +138,31 @@ def bind_autopilot_job(
     permission_revision: int,
     control_revision: int | None = None,
     input_revision: int | None = None,
+    trigger_kind: str | None = None,
+    related_object_kind: str | None = None,
+    related_object_id: str | None = None,
 ) -> str:
     """只接收业务模块确认过的操作引用，在当前事务里去重和入队。"""
     require_transaction(uow.connection)
     _validate_token(subject_id, "autopilot_subject_invalid")
     _validate_token(source_command_id, "autopilot_source_command_invalid")
     _validate_token(dedupe_key, "autopilot_dedupe_key_invalid")
+    if trigger_kind is not None and (not isinstance(trigger_kind, str) or not _SAFE_CODE.fullmatch(trigger_kind)):
+        raise ValueError("autopilot_trigger_kind_invalid")
+    if (related_object_kind is None) != (related_object_id is None):
+        raise ValueError("autopilot_related_object_invalid")
+    if related_object_kind is not None:
+        if not isinstance(related_object_kind, str) or not _SAFE_CODE.fullmatch(related_object_kind) or len(related_object_kind) > 32:
+            raise ValueError("autopilot_related_object_invalid")
+        _validate_token(related_object_id, "autopilot_related_object_invalid")
 
     workflow_id = _workflow_id(dedupe_key)
-    digest = _request_digest(action, subject_id, source_command_id, dedupe_key)
+    digest = _request_digest(
+        action, subject_id, source_command_id, dedupe_key,
+        trigger_kind=trigger_kind,
+        related_object_kind=related_object_kind,
+        related_object_id=related_object_id,
+    )
     uow.connection.execute(select(func.pg_advisory_xact_lock(_dedupe_lock_key(dedupe_key))))
     existing = uow.connection.execute(select(autopilot_jobs).where(
         autopilot_jobs.c.dedupe_key == dedupe_key,
@@ -136,7 +170,10 @@ def bind_autopilot_job(
     if existing is not None:
         if (existing["workflow_id"] != workflow_id or existing["request_digest"] != digest
                 or existing["action"] != action or existing["subject_id"] != subject_id
-                or existing["source_command_id"] != source_command_id):
+                or existing["source_command_id"] != source_command_id
+                or existing["trigger_kind"] != trigger_kind
+                or existing["related_object_kind"] != related_object_kind
+                or existing["related_object_id"] != related_object_id):
             raise ValueError("autopilot_dedupe_conflict")
         return existing["workflow_id"]
 
@@ -144,6 +181,9 @@ def bind_autopilot_job(
         workflow_id=workflow_id,
         dedupe_key=dedupe_key,
         action=action,
+        trigger_kind=trigger_kind,
+        related_object_kind=related_object_kind,
+        related_object_id=related_object_id,
         subject_kind=subject_kind,
         subject_id=subject_id,
         project_id=project_id,
@@ -226,6 +266,9 @@ def _dispatch(
         expected_control_revision=job["expected_control_revision"],
         expected_input_validity_revision=job["expected_input_validity_revision"],
         actor=actor, runtime=runtime, recovering=job["state"] == "running",
+        trigger_kind=job.get("trigger_kind"),
+        related_object_kind=job.get("related_object_kind"),
+        related_object_id=job.get("related_object_id"),
     )
 
 

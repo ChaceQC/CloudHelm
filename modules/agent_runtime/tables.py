@@ -102,3 +102,4 @@ agent_run_stream_chunks = Table(
     ),
     CheckConstraint("octet_length(payload_json::text) <= 4096", name="payload_bounded"),
 )
+Index("ix_agent_run_stream_chunks_created_at", agent_run_stream_chunks.c.created_at)

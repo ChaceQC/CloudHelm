@@ -5,6 +5,7 @@ from uuid import uuid4
 from sqlalchemy import insert, select, update
 
 from database.commands import lock_and_get, save_result
+from database.json_access import json_text
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
@@ -52,7 +53,7 @@ def receive_report(connection, credential, report, incarnation):
         seen = select(event_log.c.event_id).where(event_log.c.project_id == project_id,
             event_log.c.aggregate_id == gate.maintenance_id,
             event_log.c.event_type.in_(("maintenance.reported", "maintenance.rechecked")),
-            event_log.c.payload["hub_incarnation"].astext == incarnation)
+            json_text(event_log.c.payload, "hub_incarnation") == incarnation)
         if connection.scalar(select(seen.exists())):
             return response
         _current_target(connection, project_id, report, state.generation)
@@ -108,7 +109,7 @@ def approve_handback(engine, actor, project_id, maintenance_id, request, *, idem
     raise TaskBoundaryError(rejected.code)
 
 
-def _approve(connection, command, project_id, maintenance_id, request):
+def _approve(connection, command, project_id, maintenance_id, request, *, event_id=None):
     lock_target_execution(connection, request.resource_scope[-1])
     state, record = maintenance_record(connection, project_id, maintenance_id)
     report = record.report
@@ -137,8 +138,8 @@ def _approve(connection, command, project_id, maintenance_id, request):
             digest=delivery_digest(updated)))
     append_event(connection, command_id=command.command_id, project_id=project_id,
         aggregate_kind="maintenance", aggregate_id=maintenance_id, aggregate_version=state.version + 1,
-        event_id=key + "-decision", event_type="maintenance.approved", schema_version="maintenance-decision-r1",
-        payload=decision)
+        event_id=event_id, event_type="maintenance.approved", schema_version="maintenance-decision-r1",
+        correlation_id=key, payload=decision)
     return decision
 
 
@@ -153,7 +154,7 @@ def query_decision(connection, credential, maintenance_id, incarnation):
     return record.decision
 
 
-def receive_receipt(connection, credential, receipt, incarnation, *, client=None):
+def receive_receipt(connection, credential, receipt, incarnation, *, post_commit_wakes=None):
     project_id, handback = credential["project_id"], receipt.handback
     state, record = maintenance_record(connection, project_id, handback.maintenance_id)
     report, decision = record.report, record.decision
@@ -196,16 +197,17 @@ def receive_receipt(connection, credential, receipt, incarnation, *, client=None
         ))
     append_event(connection, command_id=decision.hub_confirmation_ref.object_id, project_id=project_id,
         aggregate_kind="maintenance", aggregate_id=handback.maintenance_id, aggregate_version=state.version + 1,
-        event_id=report_key(project_id, handback.maintenance_id) + "-unlocked",
-        event_type="maintenance.unlocked", schema_version="maintenance-receipt-r1", payload=receipt)
-    if client is not None:
-        from modules.delivery.waking import wake_environment_waiters_in_uow
+        event_type="maintenance.unlocked", schema_version="maintenance-receipt-r1",
+        correlation_id=report_key(project_id, handback.maintenance_id), payload=receipt)
+    if post_commit_wakes is not None:
+        from modules.delivery.waking import EnvironmentWakeRequest
 
-        wake_environment_waiters_in_uow(
-            connection,
-            project_id,
-            report.plan.binding_id,
-            f"emg-{report.gate.recovery_operation_id}",
-            client=client,
+        post_commit_wakes.append(
+            EnvironmentWakeRequest(
+                project_id=project_id,
+                binding_id=report.plan.binding_id,
+                trigger_kind="emergency_handed_back",
+                trigger_id=report.gate.recovery_operation_id,
+            )
         )
     return response

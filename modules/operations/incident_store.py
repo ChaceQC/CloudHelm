@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-import inspect
 from types import SimpleNamespace
 
 from sqlalchemy import or_, select, update
@@ -124,11 +123,7 @@ def _can_enqueue_autopilot(connection, project_id: str, command_id: str | None) 
 
 
 def _record_initial_diagnosis(connection, incident: Incident, ts: datetime) -> None:
-    params = inspect.signature(record_diagnosis).parameters
-    if len(params) >= 3:
-        record_diagnosis(connection, incident, ts)
-    else:
-        record_diagnosis(connection, incident)
+    record_diagnosis(connection, incident, ts)
 
 
 def persist_incident(
@@ -207,6 +202,7 @@ def persist_incident(
                 stored.incident_id,
                 event_command_id,
                 f"auto-investigate-{stored.incident_id}",
+                trigger_kind="incident_opened",
             )
 
     if change in {"resolved", "closed"}:
@@ -236,6 +232,7 @@ def persist_incident(
                 trigger_key=f"regressed-r{stored.revision}",
                 command_id=event_command_id,
                 now=ts,
+                trigger_kind="incident_regressed",
             )
 
     if change in {"opened", "resolved", "closed"}:

@@ -187,6 +187,7 @@ def trigger_auto_rework(
                     used=used,
                     limit=limit,
                     command_id=ctx.source_command_id,
+                    trigger_kind="repair_rework_limit",
                 )
             return AutopilotOutcome("waiting_user", "auto_rework_limit_reached")
         targets = _ready_targets(uow.connection, task, target_work_item_ids)
@@ -203,6 +204,7 @@ def trigger_auto_rework(
                     used=used,
                     limit=limit,
                     command_id=ctx.source_command_id,
+                    trigger_kind="repair_rework_limit",
                 )
             return targets
         if not targets:
@@ -232,7 +234,7 @@ def trigger_auto_rework(
                         used=used,
                         limit=limit,
                         command_id=ctx.source_command_id,
-                        trigger_prefix="after-repair-blocked",
+                        trigger_kind="repair_blocked",
                         detail=outcome.reason_code,
                     )
             return outcome

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import func, select, update
 
+from database.json_access import json_text
 from database.uow import UnitOfWork
 from modules.builds.commands import accept_build
 from modules.builds.queries import build_view, find_reusable_build, read_build_intent
@@ -26,7 +27,12 @@ from modules.delivery.cancel_application import cancellation_status
 from modules.delivery.closeout_application import operation_closed
 from modules.delivery.deployment_application import approve_prepared_plan
 from modules.delivery.deployment_prepare import prepare_deployment
-from modules.delivery.deployment_store import read_object
+from modules.delivery.deployment_store import (
+    approval_operation_id,
+    plan_binding_id,
+    plan_release_id,
+    read_object,
+)
 from modules.delivery.deployment_tables import (
     delivery_targets as delivery_targets_table,
     deployment_approvals,
@@ -187,6 +193,9 @@ def _invoke_create_release(
             dedupe_key=make_bounded_dedupe_key("auto-prepare-deployments", dedupe_target),
             subject_kind=subject_kind,
             subject_id=subject_id,
+            trigger_kind="release_created",
+            related_object_kind="release",
+            related_object_id=release_id,
         )
 
     with UnitOfWork(runtime.engine) as uow:
@@ -339,14 +348,11 @@ def handle_after_completed(ctx: AutopilotContext) -> AutopilotOutcome:
 
 
 def _recorded_build_operation_for_delivery(connection, ctx: AutopilotContext, delivery_id: str) -> str | None:
-    """从 delivery.after_build 去重键或 delivery.started 事件还原本次交付关联的构建操作 ID。"""
-    prefix = f"auto-after-build-{delivery_id}-"
-    if ctx.dedupe_key.startswith(prefix):
-        candidate = ctx.dedupe_key.removeprefix(prefix)
-        if candidate:
-            return candidate
+    """优先从作业记录的关联对象字段读取构建操作 ID，未携带时回查 delivery.started 事件。"""
+    if ctx.related_object_kind == "build_operation" and ctx.related_object_id:
+        return ctx.related_object_id
     return connection.scalar(
-        select(event_log.c.payload["build_operation_id"].astext)
+        select(json_text(event_log.c.payload, "build_operation_id"))
         .where(
             event_log.c.project_id == ctx.project_id,
             event_log.c.aggregate_kind == "delivery",
@@ -510,6 +516,9 @@ def handle_delivery_advance_source(ctx: AutopilotContext) -> AutopilotOutcome:
                     project_id=ctx.project_id,
                     source_command_id=ctx.source_command_id,
                     dedupe_key=dedupe_key,
+                    trigger_kind="release_reused",
+                    related_object_kind="release",
+                    related_object_id=existing_release,
                 )
             return AutopilotOutcome("ready", "release_reused")
 
@@ -562,21 +571,10 @@ def handle_delivery_advance_source(ctx: AutopilotContext) -> AutopilotOutcome:
 
 
 def _lookup_validation_for_after_check(connection, project_id: str, ctx: AutopilotContext, *, delivery_id: str | None, task_id: str | None) -> ReleaseValidationRecord | None:
-    suffix = None
-    for prefix in ("auto-after-release-validation-", "auto-after-release-check-"):
-        if ctx.dedupe_key.startswith(prefix):
-            suffix = ctx.dedupe_key.removeprefix(prefix)
-            break
-    if suffix:
-        found = read_release_validation(connection, project_id, suffix)
+    if ctx.related_object_kind == "release_validation" and ctx.related_object_id:
+        found = read_release_validation(connection, project_id, ctx.related_object_id)
         if found is not None:
             return found
-        row = connection.execute(select(release_validations).where(
-            release_validations.c.project_id == project_id,
-            release_validations.c.command_id == suffix,
-        )).mappings().one_or_none()
-        if row is not None:
-            return _validation_row_to_record(row)
     if delivery_id is not None:
         found = latest_release_validation_for_delivery(connection, project_id, delivery_id)
         if found is not None:
@@ -695,7 +693,7 @@ def _environment_release_gate(
     confirmed_plan_id = binding_row["confirmed_plan_id"]
     if not confirmed_op or not confirmed_plan_id:
         return False, None
-    if operation_closed(connection, confirmed_op) or cancellation_status(connection, confirmed_op):
+    if operation_closed(connection, confirmed_op) or cancellation_status(connection, confirmed_op, project_id=project_id):
         return False, None
     plan = read_object(connection, project_id, "plan", confirmed_plan_id).value
     if plan.release_id != release_id:
@@ -740,22 +738,22 @@ def _environment_passed_release(
 def _has_approved_unstarted_plan(connection, project_id: str, binding_row, release_id: str, now) -> bool:
     plans, approvals = deployment_plans.c, deployment_approvals.c
     rows = connection.execute(
-        select(plans.plan_id, approvals.value_json["operation_id"].astext.label("operation_id"))
+        select(plans.plan_id, approval_operation_id().label("operation_id"))
         .select_from(deployment_plans.join(
             deployment_approvals,
             (approvals.plan_id == plans.plan_id) & (approvals.project_id == plans.project_id),
         ))
         .where(
             plans.project_id == project_id,
-            plans.value_json["binding"]["binding_id"].astext == binding_row["binding_id"],
-            plans.value_json["release_id"].astext == release_id,
+            plan_binding_id() == binding_row["binding_id"],
+            plan_release_id() == release_id,
         )
         .order_by(approvals.created_at.desc())
         .limit(4)
     ).mappings().all()
     for row in rows:
         op_id = row["operation_id"]
-        if operation_closed(connection, op_id) or cancellation_status(connection, op_id):
+        if operation_closed(connection, op_id) or cancellation_status(connection, op_id, project_id=project_id):
             continue
         plan = read_object(connection, project_id, "plan", row["plan_id"]).value
         approval = read_object(connection, project_id, "approval", row["plan_id"]).value
@@ -986,12 +984,9 @@ def handle_deployment_rework(ctx: AutopilotContext) -> AutopilotOutcome:
     runtime = ctx.runtime
     if runtime is None or runtime.engineering is None:
         return AutopilotOutcome("failed", "deployment_rework_runtime_unavailable")
-    if ctx.dedupe_key.startswith("auto-deploy-rework-"):
-        plan_id = ctx.dedupe_key.removeprefix("auto-deploy-rework-")
-    elif ctx.dedupe_key.startswith("auto-deploy-failed-"):
-        plan_id = ctx.dedupe_key.removeprefix("auto-deploy-failed-")
-    else:
-        return AutopilotOutcome("failed", "autopilot_deploy_rework_key_unrecognized")
+    if ctx.related_object_kind != "deployment_plan" or not ctx.related_object_id:
+        return AutopilotOutcome("failed", "autopilot_deploy_rework_plan_missing")
+    plan_id = ctx.related_object_id
 
     agents_proxy = SimpleNamespace(
         engine=runtime.engine,

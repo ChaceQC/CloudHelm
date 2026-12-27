@@ -211,10 +211,13 @@ def _complete_after_merge(ctx: AutopilotContext, *, attempt_id: str | None = Non
 
 
 def handle_after_merge_applied(ctx: AutopilotContext) -> AutopilotOutcome:
-    if not ctx.dedupe_key.startswith("auto-after-merge-"):
+    if (
+        ctx.trigger_kind not in {"merge_applied", "merge_cleanup"}
+        or ctx.related_object_kind != "merge_attempt"
+        or not ctx.related_object_id
+    ):
         return AutopilotOutcome("failed", "autopilot_merge_key_unrecognized")
-    attempt_id = ctx.dedupe_key.removeprefix("auto-after-merge-").partition(":")[0]
-    return _complete_after_merge(ctx, attempt_id=attempt_id)
+    return _complete_after_merge(ctx, attempt_id=ctx.related_object_id)
 
 
 def enqueue_after_cleanup_in_uow(uow, client, task, operation_id):
@@ -231,17 +234,23 @@ def enqueue_after_cleanup_in_uow(uow, client, task, operation_id):
     if merged is None:
         return
     return enqueue_autopilot(
-        uow, client, "task.after_merge_applied", task["task_id"], merged.apply_command_id,
+        uow,
+        client,
+        "task.after_merge_applied",
+        task["task_id"],
+        merged.apply_command_id,
         f"auto-after-merge-{merged.attempt_id}:{operation_id}",
+        trigger_kind="merge_cleanup",
+        related_object_kind="merge_attempt",
+        related_object_id=merged.attempt_id,
     )
 
 
 def _handle_human_test_rework(ctx: AutopilotContext, *, session_id: str | None = None) -> AutopilotOutcome:
     if session_id is None:
-        suffix = ctx.dedupe_key.removeprefix("auto-human-test-rework-")
-        session_id, sep, _ = suffix.rpartition("-")
-        if not sep or not session_id:
+        if ctx.related_object_kind != "human_test_session" or not ctx.related_object_id:
             return AutopilotOutcome("failed", "autopilot_human_test_key_unrecognized")
+        session_id = ctx.related_object_id
 
     with UnitOfWork(ctx.runtime.control_engine) as uow:
         task = _current_task(uow.connection, ctx)
@@ -292,27 +301,27 @@ def _handle_human_test_rework(ctx: AutopilotContext, *, session_id: str | None =
 
 
 def handle_after_human_test(ctx: AutopilotContext) -> AutopilotOutcome:
-    if ctx.dedupe_key.startswith("auto-human-test-rework-"):
+    if ctx.trigger_kind == "human_test_rework":
         return _handle_human_test_rework(ctx)
-    if ctx.dedupe_key.startswith("auto-after-human-preview-stopped-"):
-        environment_id = ctx.dedupe_key.removeprefix("auto-after-human-preview-stopped-")
-        if environment_id:
-            from modules.sandboxes.preview_access import _environment
+    if ctx.trigger_kind == "human_preview_stopped":
+        if ctx.related_object_kind != "preview_environment" or not ctx.related_object_id:
+            return AutopilotOutcome("failed", "autopilot_human_test_key_unrecognized")
+        from modules.sandboxes.preview_access import _environment
 
-            with UnitOfWork(ctx.runtime.control_engine) as uow:
-                env = _environment(uow.connection, environment_id)
-                session_id = env.human_test_session_id if env is not None else None
-                session = read_session(uow.connection, session_id) if session_id else None
-            if (
-                session is not None
-                and session.conclusion is not None
-                and session.conclusion.conclusion == "changes_requested"
-            ):
-                return _handle_human_test_rework(ctx, session_id=session.session_id)
+        with UnitOfWork(ctx.runtime.control_engine) as uow:
+            env = _environment(uow.connection, ctx.related_object_id)
+            session_id = env.human_test_session_id if env is not None else None
+            session = read_session(uow.connection, session_id) if session_id else None
+        if (
+            session is not None
+            and session.conclusion is not None
+            and session.conclusion.conclusion == "changes_requested"
+        ):
+            return _handle_human_test_rework(ctx, session_id=session.session_id)
         return _complete_after_merge(ctx)
-    if not ctx.dedupe_key.startswith("auto-after-human-test-"):
-        return AutopilotOutcome("failed", "autopilot_human_test_key_unrecognized")
-    return _complete_after_merge(ctx)
+    if ctx.trigger_kind == "human_test_concluded":
+        return _complete_after_merge(ctx)
+    return AutopilotOutcome("failed", "autopilot_human_test_key_unrecognized")
 
 
 def enqueue_after_human_test_in_uow(
@@ -322,6 +331,9 @@ def enqueue_after_human_test_in_uow(
     *,
     session_command_id: str | None,
     dedupe_key: str,
+    trigger_kind: str | None = None,
+    related_object_kind: str | None = None,
+    related_object_id: str | None = None,
 ) -> str | None:
     """使用同一任务已授权的任务级命令入队 task.after_human_test。"""
     require_transaction(uow.connection)
@@ -350,6 +362,13 @@ def enqueue_after_human_test_in_uow(
         return None
 
     return enqueue_autopilot(
-        uow, client, "task.after_human_test",
-        task["task_id"], source_command_id, dedupe_key,
+        uow,
+        client,
+        "task.after_human_test",
+        task["task_id"],
+        source_command_id,
+        dedupe_key,
+        trigger_kind=trigger_kind,
+        related_object_kind=related_object_kind,
+        related_object_id=related_object_id,
     )

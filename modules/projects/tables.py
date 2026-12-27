@@ -88,3 +88,14 @@ project_deliveries = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
 )
 Index("ix_project_deliveries_incident", project_deliveries.c.incident_id)
+Index(
+    "ix_project_deliveries_binding_ids",
+    project_deliveries.c.binding_ids,
+    postgresql_using="gin",
+)
+Index(
+    "ix_project_deliveries_project_created",
+    project_deliveries.c.project_id,
+    project_deliveries.c.created_at.desc(),
+    project_deliveries.c.delivery_id.desc(),
+)

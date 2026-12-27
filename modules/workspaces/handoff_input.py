@@ -56,7 +56,7 @@ def record_handoff_input_invalidation(
     task = context.task
     append_event(context.uow.connection, command_id=context.envelope.command_id, project_id=task["project_id"],
         aggregate_kind="task", aggregate_id=task["task_id"], aggregate_version=task["version"],
-        event_id=returned.operation_id + "-input-invalidated", event_type=_INVALIDATED, schema_version=_SCHEMA,
+        event_type=_INVALIDATED, schema_version=_SCHEMA, correlation_id=returned.operation_id,
         payload=_HandoffInputInvalidated(handoff_id=handoff_id,
             input_validity_revision=task["input_validity_revision"],
             returned_snapshot_digest=workspace_metadata_digest(returned.snapshot)))
@@ -120,6 +120,9 @@ def confirm_handoff_input(
                 uow, client, "task.resume_progress",
                 context.task["task_id"], command.command_id,
                 f"auto-handoff-confirmed-{handoff_id}-{command.command_id}",
+                trigger_kind="handoff_confirmed",
+                related_object_kind="handoff",
+                related_object_id=handoff_id,
             )
         return result
 
@@ -141,7 +144,7 @@ def _verify_current_return(
     proof = _HandoffInputInvalidated(handoff_id=record.handoff_id,
         input_validity_revision=task["input_validity_revision"], returned_snapshot_digest=digest)
     if task["input_status"] != "needs_review" or connection.scalar(select(event_log.c.event_id).where(
-        event_log.c.event_id == returned.operation_id + "-input-invalidated",
+        event_log.c.correlation_id == returned.operation_id,
         event_log.c.project_id == task["project_id"], event_log.c.aggregate_kind == "task",
         event_log.c.aggregate_id == task["task_id"], event_log.c.event_type == _INVALIDATED,
         event_log.c.schema_version == _SCHEMA, event_log.c.payload == proof.model_dump(mode="json"),

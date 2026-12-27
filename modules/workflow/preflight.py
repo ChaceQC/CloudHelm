@@ -13,6 +13,7 @@ from modules.workflow.version import (
 EXTERNAL_PROBE_WORKFLOW = "operations.external_probe.v1"
 EXTERNAL_PROBE_BATCH_WORKFLOW = "operations.external_probe_batch.v1"
 NOTIFICATIONS_WORKFLOW = "operations.notifications.v1"
+DATA_RETENTION_WORKFLOW = "operations.data_retention.v1"
 MODEL_PROBE_WORKFLOW = "agent_runtime.model_probe.v1"
 PUSH_RECONCILIATION_WORKFLOW = "repositories.reconcile_push.v1"
 MODEL_PROBE_QUEUE = "model_probe"
@@ -28,6 +29,7 @@ MAINTENANCE_SCHEDULES = {
     "cloudhelm-external-probe-v1": (EXTERNAL_PROBE_WORKFLOW, EXTERNAL_PROBE_QUEUE, "*/5 * * * * *"),
     "cloudhelm-notifications-v1": (NOTIFICATIONS_WORKFLOW, NOTIFICATIONS_QUEUE, "*/15 * * * * *"),
     "cloudhelm-push-reconciliation-v1": (PUSH_RECONCILIATION_WORKFLOW, "engineering", "* * * * *"),
+    "cloudhelm-data-retention-v1": (DATA_RETENTION_WORKFLOW, "maintenance", "*/15 * * * *"),
 }
 
 

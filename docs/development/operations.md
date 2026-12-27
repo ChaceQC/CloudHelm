@@ -54,7 +54,7 @@
 2. **保存通知策略**：填写不同的主接收人 `recipient_id` 与备用接收人 `backup_id`、发送超时 `delivery_seconds`（60～3600 秒）、人工确认时限 `ack_seconds`（60～86400 秒）、重试间隔 `retry_seconds`（60～3600 秒）、冷却时间 `cooldown_seconds`（0～86400 秒）、可选 UTC 静默截止时间 `silence_until` 及绑定的 `channel_ids`（最多 16 个）。
 3. **投递、尝试留痕与不明状态核对**：
    - 后台由独立 `notifications` 队列（并发 2）的定时任务 `cloudhelm-notifications-v1` 每 15 秒处理到期通知，所有外发与回查网络请求都在数据库事务外执行。
-   - 通知事件覆盖 `opened`、`escalated`、`resolved`、`closed` 与 `remediation_stopped`（自动处置停止告警）。每次发送、状态回查和人工核对都在 `notification_attempts` 单独记录时间、类型、结果、状态码与操作人；命中静默、冷却、停用渠道、已确认或已恢复而停发的通知同样记录 `suppression_reason`。
+   - 通知事件覆盖 `opened`、`escalated`、`resolved`、`closed` 与 `remediation_stopped`（自动处置停止告警）。通知附带的业务摘要（如自动处置停止原因）保存在独立字段 `message_detail`，失败重试或回查改写 `last_detail` 不会冲掉原始摘要。每次发送、状态回查和人工核对都在 `notification_attempts` 单独记录时间、类型、结果、状态码与操作人；命中静默、冷却、停用渠道、已确认或已恢复而停发的通知直接写入枚举字段 `suppression_reason`。
    - 投递超时或响应丢失时保持 `unknown`（送达情况未知），不会默认标为已送达。支持回查的 `webhook` 渠道先按原 `notification_id` 发起状态回查（`GET` 带 `delivery_id` 参数与 `X-CloudHelm-Query: status` 请求头）；无法自动确认时转为待人工核对，由值班人员通过 `POST .../actions`（`action="reconcile_notification"`）提交 `confirmed_delivered`、`mark_failed`（按策略触发升级）或 `retry_query`。
 4. **人工确认、升级与独立重算**：
    - 值班人员可按单条已送达通知确认，也可不传 `notification_id` 执行事故级确认。人工确认只停止该事故后续告警重发与升级，不改变业务恢复状态。
@@ -86,7 +86,7 @@
 
 - **编排与次数上限**：自动调查完成后（或模型不可用时按预设诊断降级），系统入队 `incident.auto_remediate` 并在 `incident_remediation_states` 记录进度与限额。每起事故的自动重启、自动回滚和自动修复**各自最多执行 1 次**。
 - **各动作安全边界**：
-  - **自动重启**：按受影响服务申请预授权重启，自动排除数据库和初始化服务。
+  - **自动重启**：按受影响服务申请预授权重启，自动排除数据库和初始化服务。如果受影响服务全属于数据库或初始化服务、无法自动重启，系统会记下跳过记录，并继续按 `restart -> rollback -> repair` 顺位检查策略与预授权是否允许自动回滚或自动修复，只有在没有可用降级动作时才停手告警。
   - **自动回滚**：走统一回滚计划与数据库迁移兼容检查；若缺少可回滚版本、缺少环境配置、存在未确认的迁移风险或超出预授权，立即停下等待人工处理。
   - **自动修复**：从核实的线上提交创建修复任务并继承本起事故的剩余修复预算和返工次数上限（`max_auto_rework_attempts`），不重置限额，也不代填人工告警确认。
 - **暂停与超限停手告警**：遇到本机应急模式、结果不明的数据恢复、监测断连或冲突操作时暂停自动写入；本机应急和覆盖业务数据的恢复始终仅走人工审批。达到动作次数上限、返工上限、修复预算耗尽、存在未结算模型费用或缺少授权时，系统停止自动处置并向告警渠道发送 `remediation_stopped` 通知，列出停止原因和已尝试动作，交由值班人员接手。
@@ -156,6 +156,9 @@
 在 WSL `Ubuntu-24.04` 仓库根目录，使用隔离临时数据库和 Docker 运行现行运维集成与端到端测试（运行结束后自动清理容器、网络、卷与临时目录）：
 
 ```bash
+# 高频业务表与 DBOS 历史工作流保留窗口清理、禁止重启降级链及通知摘要重试验证
+uv run --locked --offline --no-sync python -B -m tests.integration.operations.retention
+
 # 阶段 6 运维专项集成验证：秒级探针调度与漏采隔离、事故分组与复发新建、通知留痕与回查/核对、多轮调查与多次修复及 AUTO-05 自动处置
 uv run --locked --offline --no-sync python -B -m tests.integration.operations.phase6_operations
 

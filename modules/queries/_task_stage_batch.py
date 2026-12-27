@@ -1,4 +1,4 @@
-"""按页批量计算任务的轻量阶段、待处理提示、工作项计数与活跃人工测试状态。"""
+"""按页批量预加载任务只读事实并调用统一判定函数计算任务阶段与待处理提示。"""
 
 from __future__ import annotations
 
@@ -11,17 +11,15 @@ from typing import Any
 from sqlalchemy import and_, case, func, select
 from sqlalchemy.engine import Connection
 
+from database.json_access import json_text
 from modules.agent_runtime.tables import agent_runs, agent_sessions
-from modules.collaboration.tables import task_inputs, task_reference_records, task_wait_conditions, work_items
+from modules.collaboration.facts import project_merged_stage_blockers
+from modules.collaboration.tables import task_wait_conditions, work_items
 from modules.collaboration.task_stage import (
-    _BUDGET_CODES,
-    _MERGE_UNKNOWN_EVENTS,
-    _MODEL_CONFIG_CODES,
-    _PERMISSION_STOP_CODES,
-    _UNKNOWN_SUFFIXES,
-    _attention_from_run,
-    _merge_stage,
-    _work_item_attention,
+    MERGE_UNKNOWN_EVENTS,
+    TaskStageInputs,
+    evaluate_task_stage,
+    parse_release_validation_row,
 )
 from modules.integration.composition import SCHEMA as COMPOSITION_SCHEMA
 from modules.integration.human_test_tables import human_test_sessions
@@ -31,7 +29,6 @@ from modules.releases.tables import release_validations, releases
 from modules.sandboxes.development_tables import (
     workspace_development_environment_operations as dev_operations,
 )
-from modules.sandboxes.preview_access_tables import preview_environments
 from modules.sync.tables import event_log
 from modules.workflow.tables import autopilot_jobs
 from modules.workspaces.handoff_tables import workspace_handoffs
@@ -41,7 +38,7 @@ from packages.contracts.integration.merge_queue import MergeQueueEntry
 from packages.contracts.integration.product_checks import FinalCheckRequest, ProductCheck
 from packages.contracts.releases.validations import ReleaseValidationRecord
 from packages.contracts.tasks.control import CancellationIntent
-from packages.contracts.tasks.results import TaskAttention, TaskBlocker, TaskStage
+from packages.contracts.tasks.results import TaskAttention, TaskStage
 from packages.contracts.tasks.work_items import WorkItemRequirements
 
 
@@ -113,35 +110,36 @@ def _load_updated_at(connection: Connection, project_id: str, task_ids: tuple[st
 
 def _load_agent_activity(
     connection: Connection, task_ids: tuple[str, ...],
-) -> tuple[dict[str, set[str]], dict[str, list[Mapping[str, Any]]]]:
+) -> tuple[dict[str, frozenset[str]], dict[str, list[Mapping[str, Any]]]]:
     if not task_ids:
         return {}, {}
-    active_roles: dict[str, set[str]] = {}
+    r, s = agent_runs.c, agent_sessions.c
+    active_roles_raw: dict[str, set[str]] = {}
     for row in connection.execute(
         select(
-            agent_sessions.c.task_id,
-            agent_runs.c.start_json["policy"]["role"].astext.label("role"),
+            s.task_id,
+            json_text(r.start_json, "policy", "role").label("role"),
         )
-        .select_from(agent_runs.join(agent_sessions, agent_sessions.c.session_id == agent_runs.c.session_id))
+        .select_from(agent_runs.join(agent_sessions, s.session_id == r.session_id))
         .where(
-            agent_sessions.c.task_id.in_(task_ids),
-            agent_sessions.c.deleted_at.is_(None),
-            agent_runs.c.state.in_(("queued", "running")),
+            s.task_id.in_(task_ids),
+            s.deleted_at.is_(None),
+            r.state.in_(("queued", "running")),
         )
     ).mappings():
         if row["role"]:
-            active_roles.setdefault(row["task_id"], set()).add(row["role"])
+            active_roles_raw.setdefault(row["task_id"], set()).add(row["role"])
 
     latest_runs: dict[str, list[Mapping[str, Any]]] = {}
-    r, s = agent_runs.c, agent_sessions.c
     sub = (
         select(
             s.task_id,
+            r.run_id,
             r.session_id,
             r.state,
             r.created_at,
-            r.start_json["policy"]["role"].astext.label("role"),
-            r.start_json["context"]["work_item_id"].astext.label("work_item_id"),
+            json_text(r.start_json, "policy", "role").label("role"),
+            json_text(r.start_json, "context", "work_item_id").label("work_item_id"),
             r.result_json,
         )
         .select_from(agent_runs.join(agent_sessions, s.session_id == r.session_id))
@@ -152,16 +150,19 @@ def _load_agent_activity(
     for row in connection.execute(sub).mappings():
         latest_runs.setdefault(row["task_id"], []).append(row)
     for runs in latest_runs.values():
-        runs.sort(key=lambda item: item["created_at"], reverse=True)
-    return active_roles, latest_runs
+        runs.sort(key=lambda item: (item["created_at"], item["run_id"]), reverse=True)
+    return {tid: frozenset(roles) for tid, roles in active_roles_raw.items()}, latest_runs
 
 
 def _load_autopilot_jobs(
-    connection: Connection, project_id: str, task_rows: Sequence[Mapping[str, Any]], delivery_by_task: Mapping[str, str],
+    connection: Connection,
+    project_id: str,
+    task_rows: Sequence[Mapping[str, Any]],
+    delivery_by_task: Mapping[str, str],
 ):
     task_map = {row["task_id"]: row for row in task_rows}
     task_ids = tuple(task_map.keys())
-    pending_actions: dict[str, set[str]] = {}
+    pending_actions_raw: dict[str, set[str]] = {}
     human_test_rework: set[str] = set()
     latest_finished: dict[str, Mapping[str, Any]] = {}
     latest_release_job: dict[str, Mapping[str, Any]] = {}
@@ -171,7 +172,7 @@ def _load_autopilot_jobs(
             select(
                 j.subject_id,
                 j.action,
-                j.dedupe_key,
+                j.trigger_kind,
                 j.expected_control_revision,
                 j.expected_input_validity_revision,
             ).where(
@@ -187,10 +188,10 @@ def _load_autopilot_jobs(
                 or row["expected_input_validity_revision"] != task["input_validity_revision"]
             ):
                 continue
-            if row["action"] == "task.after_human_test" and row["dedupe_key"].startswith("auto-human-test-rework-"):
+            if row["action"] == "task.after_human_test" and row["trigger_kind"] == "human_test_rework":
                 human_test_rework.add(row["subject_id"])
             else:
-                pending_actions.setdefault(row["subject_id"], set()).add(row["action"])
+                pending_actions_raw.setdefault(row["subject_id"], set()).add(row["action"])
 
         for row in connection.execute(
             select(
@@ -259,248 +260,128 @@ def _load_autopilot_jobs(
             tid = completed_deliveries[row["subject_id"]]
             latest_release_job.setdefault(tid, row)
 
+    pending_actions = {tid: frozenset(acts) for tid, acts in pending_actions_raw.items()}
     return pending_actions, human_test_rework, latest_finished, latest_release_job, pending_delivery_tasks
 
 
-def _autopilot_attention_from_job(
-    job: Mapping[str, Any] | None,
-    latest_progress_at: datetime | None,
-) -> TaskAttention | None:
-    if job is None or job["state"] in {"ready", "completed"}:
-        return None
-    reason = job["reason_code"] or ""
-    if job["state"] == "waiting_external" and not reason.endswith(_UNKNOWN_SUFFIXES):
-        return None
-    if latest_progress_at is not None and job["finished_at"] is not None and latest_progress_at > job["finished_at"]:
-        return None
-    if reason == "auto_continue_limit_reached":
-        return TaskAttention(
-            kind="blocked", code=reason,
-            summary="开发会话已达到自动续跑轮次上限，后台已停止继续推进。",
-            next_action="查看当前改动与执行记录，按需手动继续会话、调高续跑上限或接管修改。",
-        )
-    if reason == "auto_rework_limit_reached":
-        return TaskAttention(
-            kind="rework_limit", code=reason,
-            summary="自动返工已达到次数上限，后台已停止继续尝试。",
-            next_action="查看最近的冲突或验收失败明细，补充指导、调高返工上限或接管修改。",
-        )
-    if reason.endswith(_UNKNOWN_SUFFIXES):
-        return TaskAttention(
-            kind="operation_unknown", code=reason,
-            summary="有外部执行操作的结果尚未确认，后台已暂停自动推进。",
-            next_action="请到操作核对中查询原操作结果，确认后再继续。",
-        )
-    if reason in _BUDGET_CODES:
-        return TaskAttention(
-            kind="budget_exhausted", code=reason,
-            summary="任务预算不足或当前模型计费配置不匹配，后台已停止继续调用模型。",
-            next_action="核对费用与模型定价后，调整预算或模型配置再继续。",
-        )
-    if reason in _MODEL_CONFIG_CODES:
-        return TaskAttention(
-            kind="blocked", code=reason,
-            summary="项目未配置可用的默认模型，或模型密钥不可用，无法自动启动会话。",
-            next_action="在模型配置中启用默认模型并核对密钥后，再继续任务。",
-        )
-    if reason == "verification_product_source_required":
-        return TaskAttention(
-            kind="blocked", code=reason,
-            summary="当前发起人与项目验收资产登记人不一致，未能自动启动正式验收。",
-            next_action="由具备项目管理与验收权限的成员发起正式验收。",
-        )
-    if reason in {"auto_rework_target_unavailable", "merge_withdraw_failed"}:
-        return TaskAttention(
-            kind="blocked", code=reason,
-            summary="自动返工前置条件未满足，后台已暂停继续推进。",
-            next_action="核对开发会话和合并队列状态后，手动决定后续处理。",
-        )
-    if reason.startswith("work_plan_"):
-        return TaskAttention(
-            kind="blocked", code=reason,
-            summary="协调 Agent 给出的分工方案未通过校验，未能自动保存。",
-            next_action="查看协调建议并手动调整分工，或补充说明后重新协调。",
-        )
-    if reason in _PERMISSION_STOP_CODES:
-        return TaskAttention(
-            kind="blocked", code=reason,
-            summary="原发起人的权限已变更或不足，后台已停止自动推进。",
-            next_action="确认项目成员权限后，由有权限的成员继续操作。",
-        )
-    if job["state"] == "failed":
-        return TaskAttention(
-            kind="blocked", code=reason or "autopilot_execution_failed",
-            summary="后台自动推进步骤执行失败，已暂停继续调度。",
-            next_action="查看执行明细定位原因后决定重试或接管处理。",
-        )
-    if job["state"] == "waiting_user":
-        return TaskAttention(
-            kind="blocked", code=reason or "task_action_required",
-            summary="任务正在等待你处理。",
-            next_action="查看当前工作项和最近的执行记录，处理待办后继续。",
-        )
-    return None
-
-
-def _merged_blockers_batch(
+def _load_merge_facts(
     connection: Connection,
     project_id: str,
-    merged_tasks: Sequence[Mapping[str, Any]],
-) -> dict[str, tuple[TaskBlocker, ...]]:
-    """批量检查已合入但尚未完成的任务上的返工、人工测试门与预览环境阻塞。"""
-    if not merged_tasks:
-        return {}
-    task_ids = tuple(row["task_id"] for row in merged_tasks)
-    blockers: dict[str, list[TaskBlocker]] = {tid: [] for tid in task_ids}
-
-    # 1. 未解决阻塞返工项
-    ev = event_log.c
-    rework_rows = connection.execute(
-        select(
-            ev.payload["task_id"].astext.label("task_id"),
-            ev.payload["issue_id"].astext.label("issue_id"),
-            ev.payload["severity"].astext.label("severity"),
-        ).where(
-            ev.project_id == project_id,
-            ev.event_type == "rework.issue_received",
-            ev.payload["task_id"].astext.in_(task_ids),
-            ev.payload["severity"].astext == "blocking",
-        )
-    ).mappings().all()
-    if rework_rows:
-        issue_ids = tuple(dict.fromkeys(r["issue_id"] for r in rework_rows if r["issue_id"]))
-        resolved_ids = set(
-            connection.scalars(
-                select(ev.aggregate_id).where(
-                    ev.project_id == project_id,
-                    ev.event_type == "rework.issue_resolved",
-                    ev.aggregate_id.in_(issue_ids),
-                )
-            )
-        ) if issue_ids else set()
-        for row in rework_rows:
-            if row["issue_id"] and row["issue_id"] not in resolved_ids:
-                blockers[row["task_id"]].append(
-                    TaskBlocker(code="rework_unresolved", object_kind="rework_issue", object_id=row["issue_id"])
-                )
-
-    # 2. 人工测试要求但尚未登记结论
-    ti = task_inputs.c
-    tr = task_reference_records.c
-    input_rows = connection.execute(
-        select(ti.task_id, ti.input_validity_revision, ti.human_conclusion_key).where(ti.task_id.in_(task_ids))
-    ).mappings().all()
-    input_by_task = {(r["task_id"], int(r["input_validity_revision"])): r["human_conclusion_key"] for r in input_rows}
-
-    policy_ref_ids: dict[str, str] = {}
-    for task in merged_tasks:
-        pol_ref = (task.get("declaration_json") or {}).get("human_test_policy_ref")
-        if isinstance(pol_ref, dict) and pol_ref.get("object_id"):
-            policy_ref_ids[task["task_id"]] = pol_ref["object_id"]
-    if policy_ref_ids:
-        gate_ids = set(
-            connection.scalars(
-                select(tr.metadata_json["policy_id"].astext).where(
-                    tr.project_id == project_id,
-                    tr.kind == "policy",
-                    tr.metadata_json["is_completion_gate"].as_boolean(),
-                )
-            )
-        )
-        # 按 object_id 核对策略是否要求人工测试
-        gate_objects = set(
-            connection.scalars(
-                select(tr.reference_json["object_id"].astext).where(
-                    tr.project_id == project_id,
-                    tr.kind == "policy",
-                    tr.reference_json["object_id"].astext.in_(tuple(set(policy_ref_ids.values()))),
-                    tr.metadata_json["is_completion_gate"].as_boolean(),
-                )
-            )
-        )
-        for task in merged_tasks:
-            tid = task["task_id"]
-            if policy_ref_ids.get(tid) in (gate_objects | gate_ids):
-                key = input_by_task.get((tid, int(task["input_validity_revision"])))
-                if key is None:
-                    blockers[tid].append(TaskBlocker(code="human_test_gate_unresolved", object_kind="task", object_id=tid))
-
-    # 3. 活跃预览环境占用
-    pe = preview_environments.c
+    active_ids: tuple[str, ...],
+) -> tuple[dict[str, MergeQueueEntry], dict[str, datetime]]:
+    if not active_ids:
+        return {}, {}
+    mq, ev = merge_queue.c, event_log.c
+    merge_by_task: dict[str, MergeQueueEntry] = {}
     for row in connection.execute(
-        select(pe.task_id, pe.environment_id).where(
-            pe.project_id == project_id,
-            pe.task_id.in_(task_ids),
-            pe.state.notin_(("stopped", "destroyed", "failed")),
-        )
+        select(mq.task_id, mq.record_json)
+        .where(mq.project_id == project_id, mq.task_id.in_(active_ids), mq.state != "withdrawn")
+        .distinct(mq.task_id)
+        .order_by(mq.task_id, mq.position.desc())
     ).mappings():
-        if row["task_id"]:
-            blockers[row["task_id"]].append(
-                TaskBlocker(
-                    code="preview_environment_active",
-                    object_kind="preview_environment",
-                    object_id=row["environment_id"],
-                    environment_id=row["environment_id"],
+        merge_by_task[row["task_id"]] = MergeQueueEntry.model_validate(row["record_json"])
+
+    latest_merge_at: dict[str, datetime] = {}
+    if merge_by_task:
+        for row in connection.execute(
+            select(
+                mq.task_id,
+                func.greatest(func.max(mq.created_at), func.max(ev.created_at)).label("latest_at"),
+            )
+            .select_from(
+                merge_queue.outerjoin(
+                    event_log,
+                    and_(
+                        ev.project_id == project_id,
+                        ev.aggregate_kind == "integration",
+                        ev.aggregate_id == mq.entry_id,
+                        ev.event_type != "integration.withdrawn",
+                    ),
                 )
             )
-    return {tid: tuple(items) for tid, items in blockers.items()}
+            .where(
+                mq.project_id == project_id,
+                mq.task_id.in_(tuple(merge_by_task.keys())),
+                mq.state != "withdrawn",
+            )
+            .group_by(mq.task_id)
+        ).mappings():
+            if row["latest_at"] is not None:
+                latest_merge_at[row["task_id"]] = row["latest_at"]
+    return merge_by_task, latest_merge_at
 
 
-def _completed_stage_batch(
-    task_id: str,
-    has_release: bool,
-    release_validation: ReleaseValidationRecord | None,
-    pending_task_actions: set[str],
-    has_pending_delivery_job: bool,
-    latest_release_job: Mapping[str, Any] | None,
-) -> tuple[TaskStage, TaskAttention | None]:
-    if has_release:
-        return "done", None
-    if release_validation is not None:
-        if release_validation.state == "queued" or (
-            release_validation.state == "running" and release_validation.stage != "cleanup"
+def _load_checks_batch(
+    connection: Connection,
+    project_id: str,
+    active_ids: tuple[str, ...],
+    awaiting_ev_ids: tuple[str, ...],
+    missing_rel_ids: tuple[str, ...],
+) -> tuple[dict[str, ProductCheck], dict[str, ReleaseValidationRecord], dict[str, datetime]]:
+    ev = event_log.c
+    task_id_expr = json_text(ev.payload, "task_id")
+
+    latest_check_at: dict[str, datetime] = {}
+    final_check_by_task: dict[str, ProductCheck] = {}
+    if active_ids:
+        for tid, last_at in connection.execute(
+            select(task_id_expr.label("task_id"), func.max(ev.created_at).label("last_at"))
+            .where(
+                ev.project_id == project_id,
+                ev.aggregate_kind == "product_check",
+                task_id_expr.in_(active_ids),
+            )
+            .group_by(task_id_expr)
         ):
-            return "preparing_release", None
-        if release_validation.state == "running" and release_validation.stage == "cleanup":
-            return "needs_attention", TaskAttention(
-                kind="operation_unknown",
-                code=release_validation.reason_code or "release_validation_cleanup_unconfirmed",
-                summary="发布前运行验证清理结果尚未确认，已停止自动打包 Release。",
-                next_action="请核对原验证操作结果，确认无残留后再决定是否重跑发布验证。",
+            if tid and last_at is not None:
+                latest_check_at[tid] = last_at
+
+    if awaiting_ev_ids:
+        for row in connection.execute(
+            select(task_id_expr.label("task_id"), ev.payload)
+            .where(
+                ev.project_id == project_id,
+                ev.aggregate_kind == "product_check",
+                task_id_expr.in_(awaiting_ev_ids),
             )
-        if release_validation.state == "failed":
-            return "needs_attention", TaskAttention(
-                kind="blocked",
-                code=release_validation.reason_code or "release_validation_failed",
-                summary="发布前运行验证未通过，未能自动生成 Release。",
-                next_action="查看发布验证失败原因并修复后重新发起验证。",
+            .order_by(ev.created_at.desc(), ev.aggregate_version.desc())
+        ).mappings():
+            tid = row["task_id"]
+            if tid in final_check_by_task:
+                continue
+            check = ProductCheck.model_validate(row["payload"])
+            if isinstance(check.request, FinalCheckRequest):
+                final_check_by_task[tid] = check
+
+    rel_val_by_task: dict[str, ReleaseValidationRecord] = {}
+    val_task_ids = tuple(dict.fromkeys((*active_ids, *missing_rel_ids)))
+    missing_rel_set = set(missing_rel_ids)
+    if val_task_ids:
+        rv = release_validations.c
+        for row in connection.execute(
+            select(
+                rv.task_id,
+                rv.value_json,
+                rv.state,
+                rv.stage,
+                rv.revoked_at,
+                rv.revoked_reason,
+                rv.updated_at,
+                rv.finished_at,
             )
-        if release_validation.state == "revoked":
-            return "needs_attention", TaskAttention(
-                kind="blocked",
-                code=release_validation.revoked_reason or "release_validation_revoked",
-                summary="发布前运行验证已被撤销，需要重新验证后才能创建 Release。",
-                next_action="核对最新构建与验收依据后重新发起发布验证。",
-            )
-    if (pending_task_actions & {"task.after_completed", "task.after_release_check"}) or has_pending_delivery_job:
-        return "preparing_release", None
-    if latest_release_job is not None:
-        reason = latest_release_job["reason_code"] or ""
-        if latest_release_job["state"] == "failed":
-            return "needs_attention", TaskAttention(
-                kind="blocked",
-                code=reason or "release_autopilot_failed",
-                summary="任务已完成，但自动打包 Release 步骤执行失败。",
-                next_action="查看发布验证与构建记录，确认原因后重试创建 Release。",
-            )
-        if latest_release_job["state"] == "waiting_user":
-            return "needs_attention", TaskAttention(
-                kind="blocked",
-                code=reason or "release_action_required",
-                summary="任务已完成，打包 Release 还需要你处理。",
-                next_action="核对发起人权限与发布条件后，手动完成发布打包。",
-            )
-    return "done", None
+            .where(rv.project_id == project_id, rv.task_id.in_(val_task_ids))
+            .distinct(rv.task_id)
+            .order_by(rv.task_id, rv.created_at.desc(), rv.operation_id.desc())
+        ).mappings():
+            tid = row["task_id"]
+            updated_at = row["updated_at"]
+            if updated_at is not None:
+                prev = latest_check_at.get(tid)
+                latest_check_at[tid] = updated_at if prev is None or updated_at > prev else prev
+            if tid in missing_rel_set:
+                rel_val_by_task[tid] = parse_release_validation_row(row)
+
+    return final_check_by_task, rel_val_by_task, latest_check_at
 
 
 def batch_derive_task_states(
@@ -508,7 +389,7 @@ def batch_derive_task_states(
     project_id: str,
     task_rows: Sequence[Mapping[str, Any]],
 ) -> dict[str, TaskBatchState]:
-    """用 O(1) 条批量 SQL 推导整批任务的阶段、待处理提示、工作项统计与交付关联。"""
+    """批量预加载整页任务的只读事实，并调用统一判定树推导阶段、待处理提示与交付关联。"""
     if not task_rows:
         return {}
     task_ids = tuple(row["task_id"] for row in task_rows)
@@ -559,7 +440,11 @@ def batch_derive_task_states(
         ht = human_test_sessions.c
         for row in connection.execute(
             select(ht.task_id, ht.session_id, ht.state)
-            .where(ht.project_id == project_id, ht.task_id.in_(active_ids), ht.state.in_(("preparing", "awaiting_human", "testing")))
+            .where(
+                ht.project_id == project_id,
+                ht.task_id.in_(active_ids),
+                ht.state.in_(("preparing", "awaiting_human", "testing")),
+            )
             .order_by(ht.created_at.desc())
         ).mappings():
             active_ht.setdefault(row["task_id"], row)
@@ -569,40 +454,25 @@ def batch_derive_task_states(
         _load_autopilot_jobs(connection, project_id, dynamic_rows, delivery_by_task)
     )
 
-    # 合并队列最新条目
-    merge_by_task: dict[str, MergeQueueEntry] = {}
-    merge_created_by_task: dict[str, datetime] = {}
-    if active_ids:
-        mq = merge_queue.c
-        for row in connection.execute(
-            select(mq.task_id, mq.record_json, mq.created_at)
-            .where(mq.project_id == project_id, mq.task_id.in_(active_ids), mq.state != "withdrawn")
-            .distinct(mq.task_id)
-            .order_by(mq.task_id, mq.position.desc())
-        ).mappings():
-            merge_by_task[row["task_id"]] = MergeQueueEntry.model_validate(row["record_json"])
-            merge_created_by_task[row["task_id"]] = row["created_at"]
+    merge_by_task, latest_merge_at_by_task = _load_merge_facts(connection, project_id, active_ids)
+    awaiting_ev_ids = tuple(tid for tid, entry in merge_by_task.items() if entry.state == "awaiting_evidence")
 
-    # 仅针对等待验收 / 合入中 / 已合入的任务按需查关联状态
-    ev = event_log.c
-    awaiting_ev_ids = tuple(tid for tid, m in merge_by_task.items() if m.state == "awaiting_evidence")
-    final_check_by_task: dict[str, tuple[ProductCheck, datetime]] = {}
-    if awaiting_ev_ids:
-        for row in connection.execute(
-            select(ev.payload["task_id"].astext.label("task_id"), ev.payload, ev.created_at)
-            .where(
-                ev.project_id == project_id,
-                ev.aggregate_kind == "product_check",
-                ev.payload["task_id"].astext.in_(awaiting_ev_ids),
+    has_release_tasks: set[str] = set()
+    if completed_ids:
+        has_release_tasks = set(
+            connection.scalars(
+                select(releases.c.task_id).where(
+                    releases.c.project_id == project_id,
+                    releases.c.task_id.in_(completed_ids),
+                    releases.c.revoked_at.is_(None),
+                )
             )
-            .order_by(ev.created_at.desc(), ev.aggregate_version.desc())
-        ).mappings():
-            tid = row["task_id"]
-            if tid in final_check_by_task:
-                continue
-            check = ProductCheck.model_validate(row["payload"])
-            if isinstance(check.request, FinalCheckRequest):
-                final_check_by_task[tid] = (check, row["created_at"])
+        )
+    missing_rel_ids = tuple(tid for tid in completed_ids if tid not in has_release_tasks)
+
+    final_check_by_task, rel_val_by_task, latest_check_at_by_task = _load_checks_batch(
+        connection, project_id, active_ids, awaiting_ev_ids, missing_rel_ids,
+    )
 
     unknown_dev_tasks = set(
         connection.scalars(
@@ -613,10 +483,11 @@ def batch_derive_task_states(
         )
     ) if awaiting_ev_ids else set()
 
+    ev = event_log.c
     applying_entries = {
-        m.entry_id: (tid, m)
-        for tid, m in merge_by_task.items()
-        if m.state in {"applying", "preparing"}
+        entry.entry_id: (tid, entry)
+        for tid, entry in merge_by_task.items()
+        if entry.state in {"applying", "preparing"}
     }
     unknown_merge_tasks: set[str] = set()
     if applying_entries:
@@ -632,19 +503,18 @@ def batch_derive_task_states(
                 ev.aggregate_id,
                 ev.created_at.desc(),
                 ev.aggregate_version.desc(),
-                case((ev.event_type.in_(_MERGE_UNKNOWN_EVENTS), 1), else_=0).desc(),
+                case((ev.event_type.in_(MERGE_UNKNOWN_EVENTS), 1), else_=0).desc(),
             )
         ).mappings():
             tid, entry = applying_entries[row["aggregate_id"]]
             expected_ev = "integration.apply_unknown" if entry.state == "applying" else "integration.prepare_unknown"
             if (
                 row["event_type"] == expected_ev
-                and isinstance(row["payload"], dict)
+                and isinstance(row["payload"], Mapping)
                 and row["payload"].get("attempt_id") == entry.attempt_id
             ):
                 unknown_merge_tasks.add(tid)
 
-    # 组合视图（用于 active 且未进合入或已合入返工的任务）
     comp_ids = tuple(
         tid for tid in active_ids if tid not in merge_by_task or merge_by_task[tid].state == "merged"
     )
@@ -662,11 +532,10 @@ def batch_derive_task_states(
         ).mappings():
             comp_by_task[row["aggregate_id"]] = CompositionView.model_validate(row["payload"])
 
-    # 初始启动权限拒绝事件
     init_perm_reason: dict[tuple[str, int], str] = {}
     if active_ids:
         for row in connection.execute(
-            select(ev.aggregate_id, ev.aggregate_version, ev.payload["reason"].astext.label("reason")).where(
+            select(ev.aggregate_id, ev.aggregate_version, json_text(ev.payload, "reason").label("reason")).where(
                 ev.project_id == project_id,
                 ev.aggregate_kind == "task",
                 ev.aggregate_id.in_(active_ids),
@@ -676,216 +545,49 @@ def batch_derive_task_states(
             if row["reason"]:
                 init_perm_reason[(row["aggregate_id"], int(row["aggregate_version"]))] = row["reason"]
 
-    # 已合入任务阻塞项
-    merged_tasks = [r for r in active_rows if r["task_id"] in merge_by_task and merge_by_task[r["task_id"]].state == "merged"]
-    merged_blockers = _merged_blockers_batch(connection, project_id, merged_tasks)
+    merged_tasks = [
+        r for r in active_rows
+        if r["task_id"] in merge_by_task and merge_by_task[r["task_id"]].state == "merged"
+    ]
+    merged_blockers = project_merged_stage_blockers(connection, project_id, merged_tasks)
 
-    # 已完成任务的 Release 与发布验证状态
-    has_release_tasks: set[str] = set()
-    rel_val_by_task: dict[str, ReleaseValidationRecord] = {}
-    if completed_ids:
-        has_release_tasks = set(
-            connection.scalars(
-                select(releases.c.task_id).where(
-                    releases.c.project_id == project_id,
-                    releases.c.task_id.in_(completed_ids),
-                    releases.c.revoked_at.is_(None),
-                )
-            )
-        )
-        missing_rel_ids = tuple(tid for tid in completed_ids if tid not in has_release_tasks)
-        if missing_rel_ids:
-            rv = release_validations.c
-            for row in connection.execute(
-                select(rv.task_id, rv.value_json, rv.state, rv.stage, rv.revoked_at, rv.revoked_reason, rv.updated_at, rv.finished_at)
-                .where(rv.project_id == project_id, rv.task_id.in_(missing_rel_ids))
-                .distinct(rv.task_id)
-                .order_by(rv.task_id, rv.created_at.desc(), rv.operation_id.desc())
-            ).mappings():
-                payload = dict(row["value_json"])
-                payload.update({
-                    "state": row["state"],
-                    "stage": row["stage"],
-                    "revoked_at": row["revoked_at"],
-                    "revoked_reason": row["revoked_reason"],
-                    "updated_at": row["updated_at"],
-                    "finished_at": row["finished_at"],
-                })
-                rel_val_by_task[row["task_id"]] = ReleaseValidationRecord.model_validate(payload)
-
-    # 逐条组装结果（纯内存计算，零额外 SQL）
     results: dict[str, TaskBatchState] = {}
     for task in task_rows:
         tid = task["task_id"]
         items = work_items_by_task.get(tid, [])
         req_items = [item for item in items if item.required]
         req_done = sum(1 for item in req_items if item.state in {"submitted", "accepted"})
-        updated_at = max(
-            ts for ts in (task["created_at"], updated_at_map.get(tid)) if ts is not None
-        )
+        updated_at = max(ts for ts in (task["created_at"], updated_at_map.get(tid)) if ts is not None)
         cancellation = _cancellation_intent(task)
-        state = task["state"]
-        stage: TaskStage
-        attention: TaskAttention | None = None
+        merge_entry = merge_by_task.get(tid)
 
-        if state == "cancelled":
-            stage = "done"
-        elif state == "failed":
-            stage, attention = "needs_attention", TaskAttention(
-                kind="failed", code="task_failed",
-                summary="任务执行失败，自动流程已停止。",
-                next_action="查看执行明细定位原因后重新发起或清理任务。",
+        stage, attention = evaluate_task_stage(
+            TaskStageInputs(
+                task=task,
+                work_items=items,
+                blockers=merged_blockers.get(tid, ()),
+                composition=comp_by_task.get(tid),
+                has_active_handoff=tid in active_handoffs,
+                wait_blocked_reason=wait_reasons.get(tid),
+                active_roles=active_roles_by_task.get(tid, frozenset()),
+                latest_runs=latest_runs_by_task.get(tid, ()),
+                pending_autopilot_actions=pending_actions.get(tid, frozenset()),
+                has_human_test_rework_job=tid in ht_rework_tasks,
+                latest_finished_job=latest_finished.get(tid),
+                latest_merge_entry=merge_entry,
+                latest_merge_at=latest_merge_at_by_task.get(tid),
+                latest_final_check=final_check_by_task.get(tid),
+                latest_release_validation=rel_val_by_task.get(tid),
+                latest_check_at=latest_check_at_by_task.get(tid),
+                has_active_human_test=tid in active_ht,
+                has_unknown_dev_op=tid in unknown_dev_tasks,
+                has_unknown_merge_op=tid in unknown_merge_tasks,
+                initial_permission_denied_reason=init_perm_reason.get((tid, int(task["version"]))),
+                has_release=tid in has_release_tasks,
+                has_pending_delivery_release_job=tid in pending_delivery_tasks,
+                latest_release_job=latest_release_job.get(tid),
             )
-        elif task["cancel_requested_at"] is not None:
-            stage, attention = "needs_attention", TaskAttention(
-                kind="cancelling", code="cancellation_in_progress",
-                summary="已收到取消请求，正在等待后台核对原有操作全部停止。",
-                next_action="稍候自动完成取消；若长时间未结束，可在操作核对中查看阻塞项。",
-            )
-        elif state == "completed":
-            stage, attention = _completed_stage_batch(
-                tid,
-                tid in has_release_tasks,
-                rel_val_by_task.get(tid),
-                pending_actions.get(tid, set()),
-                tid in pending_delivery_tasks,
-                latest_release_job.get(tid),
-            )
-        elif state == "paused":
-            stage, attention = "needs_attention", TaskAttention(
-                kind="paused", code="task_paused",
-                summary="任务已暂停，后台不会继续派发新的自动步骤。",
-                next_action="确认无误后点击恢复任务，继续自动推进。",
-            )
-        elif task["input_status"] != "valid":
-            stage, attention = "needs_attention", TaskAttention(
-                kind="input_review", code="input_not_current",
-                summary="任务输入已变更或尚未确认有效，自动流程已暂停。",
-                next_action="核对并确认最新任务输入后再继续推进。",
-            )
-        elif tid in active_handoffs:
-            stage, attention = "needs_attention", TaskAttention(
-                kind="human_handoff", code="workspace_handoff_active",
-                summary="当前工作区已由人工接管，自动推进已暂停等待交还。",
-                next_action="完成本地修改后交还工作区并确认输入，后台将继续推进。",
-            )
-        elif state == "waiting_input":
-            stage, attention = "needs_attention", TaskAttention(
-                kind="human_decision", code="task_waiting_input",
-                summary="任务正在等待你补充信息或拍板确认。",
-                next_action="查看待办说明并提交决定。",
-            )
-        elif state == "draft":
-            stage = "starting"
-        elif tid in wait_reasons:
-            reason = wait_reasons[tid]
-            action = "请在「开发与会话」查看原因，处理后暂停再恢复任务。"
-            if reason in _BUDGET_CODES:
-                action = "请核对本轮用量、任务预算和模型定价。"
-            elif reason in _MODEL_CONFIG_CODES:
-                action = "请在「模型配置」检查原会话使用的模型，修复后暂停再恢复任务。"
-            elif reason in _PERMISSION_STOP_CODES:
-                action = "请管理员核对原发起人的账号和成员权限，修复后暂停再恢复任务。"
-            stage, attention = "needs_attention", TaskAttention(
-                kind="budget_exhausted" if reason in _BUDGET_CODES else "blocked",
-                code=reason,
-                summary="已收到操作结果，原会话暂时无法继续。",
-                next_action=action,
-            )
-        else:
-            active_roles = active_roles_by_task.get(tid, set())
-            runs = latest_runs_by_task.get(tid, [])
-            run_attention = _attention_from_run(runs, items)
-            pending = pending_actions.get(tid, set())
-            ht_rework = tid in ht_rework_tasks
-            autopilot_attention = None
-            if not pending and not ht_rework:
-                latest_run_at = runs[0]["created_at"] if runs else None
-                check_tuple = final_check_by_task.get(tid)
-                latest_check_at = check_tuple[1] if check_tuple else None
-                latest_merge_at = merge_created_by_task.get(tid)
-                latest_progress = max(
-                    (ts for ts in (latest_run_at, latest_merge_at, latest_check_at) if ts is not None),
-                    default=None,
-                )
-                autopilot_attention = _autopilot_attention_from_job(latest_finished.get(tid), latest_progress)
-
-            merge_entry = merge_by_task.get(tid)
-            composition = comp_by_task.get(tid)
-            if merge_entry is not None:
-                check_obj = final_check_by_task[tid][0] if tid in final_check_by_task else None
-                stage, attention = _merge_stage(
-                    merge_entry,
-                    check_obj,
-                    items,
-                    merged_blockers.get(tid, ()),
-                    composition,
-                    merge_entry.state == "merged" and tid in active_ht,
-                    active_roles=active_roles,
-                    run_attention=run_attention,
-                    has_unknown_dev_op=(merge_entry.state == "awaiting_evidence" and tid in unknown_dev_tasks),
-                    has_unknown_merge_op=tid in unknown_merge_tasks,
-                    pending_rework_autopilot=ht_rework or bool(
-                        pending & {"task.resume_progress", "task.after_agent_run", "task.after_composition"}
-                    ),
-                    pending_merge_autopilot="task.after_merge_prepared" in pending,
-                    pending_check_autopilot="task.after_final_check" in pending,
-                    pending_completion_autopilot=bool(pending & {"task.after_merge_applied", "task.after_human_test"}),
-                    autopilot_attention=autopilot_attention,
-                )
-            elif composition is not None and composition.state in {"queued", "blocked"}:
-                if composition.state == "queued":
-                    stage = "composing"
-                elif active_roles:
-                    stage = "planning" if "coordinator" in active_roles else "developing"
-                elif pending & {"task.after_composition", "task.after_agent_run"}:
-                    stage = "composing"
-                elif autopilot_attention is not None and autopilot_attention.kind == "rework_limit":
-                    stage, attention = "needs_attention", autopilot_attention
-                elif run_attention is not None:
-                    stage, attention = "needs_attention", run_attention
-                else:
-                    path_hint = f"（冲突文件：{composition.conflict_path}）" if composition.conflict_path else ""
-                    stage, attention = "needs_attention", TaskAttention(
-                        kind="merge_conflict", code=composition.code,
-                        summary=f"多工作项候选组合时发现冲突或输入不一致{path_hint}，已暂停自动推进。",
-                        next_action="查看冲突路径并处理返工或调整候选后重新组合。",
-                    )
-            else:
-                item_att = _work_item_attention(items)
-                if item_att is not None:
-                    stage, attention = "needs_attention", item_att
-                elif active_roles:
-                    stage = "planning" if "coordinator" in active_roles else "developing"
-                elif run_attention is not None:
-                    stage, attention = "needs_attention", run_attention
-                elif autopilot_attention is not None:
-                    stage, attention = "needs_attention", autopilot_attention
-                elif not items or all(i.state == "pending" for i in items):
-                    perm_reason = init_perm_reason.get((tid, int(task["version"])))
-                    if perm_reason is not None:
-                        stage, attention = "needs_attention", TaskAttention(
-                            kind="blocked", code=perm_reason,
-                            summary=(
-                                "发起人的账号已停用，任务未能启动。"
-                                if perm_reason == "identity_not_current"
-                                else "发起人已没有启动任务的权限。"
-                            ),
-                            next_action="请有权限的项目成员先暂停任务，再恢复任务。",
-                        )
-                    else:
-                        stage = "starting"
-                else:
-                    assigned = [i for i in items if i.assignment is not None]
-                    if task.get("collaboration_mode") == "multi" and not assigned:
-                        stage = "planning"
-                    else:
-                        integ = next((i for i in assigned if i.assignment.key == "integration"), None)
-                        if integ is not None and integ.state not in {"submitted", "accepted"}:
-                            devs = [i for i in assigned if i.assignment.key != "integration" and not i.assignment.transferred_to]
-                            stage = "composing" if (devs and all(i.state in {"submitted", "accepted"} for i in devs)) else "developing"
-                        else:
-                            stage = "developing"
+        )
 
         results[tid] = TaskBatchState(
             stage=stage,

@@ -2,7 +2,7 @@
 
 from sqlalchemy import (
     BigInteger, CheckConstraint, Column, DateTime, ForeignKey, Index, Integer, String, Table,
-    UniqueConstraint, func,
+    UniqueConstraint, func, text,
 )
 
 from database.metadata import BUSINESS_SCHEMA, metadata
@@ -42,6 +42,9 @@ autopilot_jobs = Table(
     Column("workflow_id", String(160), primary_key=True),
     Column("dedupe_key", String(160), nullable=False, unique=True),
     Column("action", String(64), nullable=False),
+    Column("trigger_kind", String(64)),
+    Column("related_object_kind", String(32)),
+    Column("related_object_id", String(160)),
     Column("subject_kind", String(32), nullable=False),
     Column("subject_id", String(160), nullable=False),
     Column("project_id", String(160), ForeignKey(f"{BUSINESS_SCHEMA}.projects.project_id"), nullable=False),
@@ -76,5 +79,16 @@ autopilot_jobs = Table(
     ),
     CheckConstraint("attempts >= 0", name="autopilot_attempts"),
     CheckConstraint("request_digest ~ '^sha256:[0-9a-f]{64}$'", name="autopilot_request_digest"),
+    CheckConstraint("(related_object_kind IS NULL) = (related_object_id IS NULL)", name="related_pair"),
+    CheckConstraint("trigger_kind IS NULL OR trigger_kind ~ '^[a-z][a-z0-9_]{0,63}$'", name="trigger_kind"),
 )
 Index("ix_autopilot_jobs_project_subject", autopilot_jobs.c.project_id, autopilot_jobs.c.subject_id)
+Index(
+    "ix_autopilot_jobs_waiting",
+    autopilot_jobs.c.project_id,
+    autopilot_jobs.c.action,
+    autopilot_jobs.c.state,
+    autopilot_jobs.c.subject_kind,
+    autopilot_jobs.c.subject_id,
+    postgresql_where=text("state IN ('waiting_external', 'waiting_user', 'queued', 'running')"),
+)

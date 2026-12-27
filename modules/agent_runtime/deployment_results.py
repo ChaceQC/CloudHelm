@@ -4,7 +4,7 @@ from sqlalchemy import select
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_queries import deployment_view
-from modules.delivery.deployment_store import lock_binding, read_object
+from modules.delivery.deployment_store import approval_operation_id, lock_binding, plan_binding_id, read_object
 from modules.delivery.deployment_tables import deployment_approvals, deployment_plans
 from modules.builds.queries import build_view, read_build_intent
 from modules.builds.tables import build_runs
@@ -19,7 +19,7 @@ def _plan_id(db, project_id, ref):
         p = deployment_plans.c
         return db.scalar(select(p.plan_id).where(p.project_id == project_id, p.plan_id == ref))
     a = deployment_approvals.c
-    return db.scalar(select(a.plan_id).where(a.project_id == project_id, a.value_json["operation_id"].astext == ref))
+    return db.scalar(select(a.plan_id).where(a.project_id == project_id, approval_operation_id() == ref))
 
 
 def check_selection(db, project_id, binding_id, result_id):
@@ -38,8 +38,7 @@ def check_selection(db, project_id, binding_id, result_id):
         found = _plan_id(db, project_id, result_id)
         if found and binding_id:
             p = deployment_plans.c
-            found = db.scalar(select(p.plan_id).where(p.plan_id == found,
-                p.value_json["binding"]["binding_id"].astext == binding_id))
+            found = db.scalar(select(p.plan_id).where(p.plan_id == found, plan_binding_id() == binding_id))
     if not found:
         raise TaskBoundaryError("deployment_result_not_found", status_code=404)
 

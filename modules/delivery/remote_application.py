@@ -24,7 +24,12 @@ from modules.delivery.deployment_remote import (
     record_deployment_step_result,
     validate_result,
 )
-from modules.delivery.deployment_store import lock_binding, read_object
+from modules.delivery.deployment_store import (
+    binding_installation_id,
+    binding_target_id,
+    lock_binding,
+    read_object,
+)
 from modules.delivery.deployment_tables import environment_bindings
 from modules.delivery.environment_secrets import decrypt_plan_bundle_inputs
 from modules.delivery.permit_clock import PermitClock
@@ -39,6 +44,7 @@ from modules.delivery.target_facts import (
     register_observation,
     target_reconciliation_pending,
 )
+from modules.delivery.waking import WakeRequest, run_post_commit_wakes
 from modules.maintenance.application import poll_maintenance_work, query_maintenance_operation_status
 from modules.maintenance.backup_remote import (
     issue_backup_permit,
@@ -149,8 +155,8 @@ class RemoteApplication:
             )
             rows = uow.connection.execute(select(environment_bindings.c.value_json).where(
                 environment_bindings.c.project_id == credential["project_id"],
-                environment_bindings.c.value_json["target_id"].astext == credential["target_id"],
-                environment_bindings.c.value_json["installation_id"].astext == credential["installation_id"],
+                binding_target_id() == credential["target_id"],
+                binding_installation_id() == credential["installation_id"],
             ).limit(17)).scalars().all()
             if len(rows) > 16:
                 raise TaskBoundaryError("remote_bindings_scope_exceeded")
@@ -225,6 +231,7 @@ class RemoteApplication:
             return RemotePollResult(kind="idle", status="idle", code="no_pending_plan")
 
     def observe(self, token, request):
+        wakes: list[WakeRequest] = []
         with UnitOfWork(self.engine) as uow:
             credential = authenticate_remote(uow, token)
             value = request.observation
@@ -240,12 +247,15 @@ class RemoteApplication:
                 collect_target_observation(_ChannelProducer(value), value),
                 received_at=now,
                 client=self.client,
+                post_commit_wakes=wakes,
             )
             if request.evidence:
                 record_services(uow.connection, value, request.evidence, now)
             if request.probes:
                 record_remote_probes(uow.connection, value.binding_id, value, request.probes, client=self.client)
-            return {"digest": digest}
+            response = {"digest": digest}
+        run_post_commit_wakes(self.engine, wakes, client=self.client)
+        return response
 
     def report_probes(self, token, request):
         with UnitOfWork(self.engine) as uow:
@@ -266,7 +276,7 @@ class RemoteApplication:
             credential = authenticate_remote(uow, token)
             context, plan, approval = approved_operation(uow, credential, operation_id)
             lock_binding(uow.connection, context.project_id, plan.value.binding.binding_id)
-            require_open_operation(uow.connection, operation_id)
+            require_open_operation(uow.connection, operation_id, project_id=context.project_id)
             now = uow.connection.scalar(select(func.clock_timestamp()))
             check_approval_current(context, plan, approval, now)
             if (
@@ -315,9 +325,14 @@ class RemoteApplication:
             )
 
     def report(self, token, result):
+        wakes: list[WakeRequest] = []
         with UnitOfWork(self.engine) as uow:
             credential = authenticate_remote(uow, token)
-            return record_deployment_step_result(uow, credential, result, client=self.client)
+            response = record_deployment_step_result(
+                uow, credential, result, client=self.client, post_commit_wakes=wakes,
+            )
+        run_post_commit_wakes(self.engine, wakes, client=self.client)
+        return response
 
     def operation_status(self, token, operation_id, request):
         with UnitOfWork(self.engine) as uow:
@@ -355,28 +370,64 @@ class RemoteApplication:
             )
 
     def restart_permit(self, token, request):
+        wakes: list[WakeRequest] = []
         with UnitOfWork(self.engine) as uow:
-            return issue_restart(uow, authenticate_remote(uow, token), request, self.clock, client=self.client)
+            permit = issue_restart(
+                uow, authenticate_remote(uow, token), request, self.clock,
+                client=self.client, post_commit_wakes=wakes,
+            )
+        run_post_commit_wakes(self.engine, wakes, client=self.client)
+        return permit
 
     def restart_result(self, token, result):
+        wakes: list[WakeRequest] = []
         with UnitOfWork(self.engine) as uow:
-            return report_restart(uow, authenticate_remote(uow, token), result, client=self.client)
+            response = report_restart(
+                uow, authenticate_remote(uow, token), result,
+                client=self.client, post_commit_wakes=wakes,
+            )
+        run_post_commit_wakes(self.engine, wakes, client=self.client)
+        return response
 
     def backup_permit(self, token, request):
+        wakes: list[WakeRequest] = []
         with UnitOfWork(self.engine) as uow:
-            return issue_backup_permit(uow, authenticate_remote(uow, token), request, self.clock, client=self.client)
+            permit = issue_backup_permit(
+                uow, authenticate_remote(uow, token), request, self.clock,
+                post_commit_wakes=wakes,
+            )
+        run_post_commit_wakes(self.engine, wakes, client=self.client)
+        return permit
 
     def restore_permit(self, token, request):
+        wakes: list[WakeRequest] = []
         with UnitOfWork(self.engine) as uow:
-            return issue_restore_permit(uow, authenticate_remote(uow, token), request, self.clock, client=self.client)
+            permit = issue_restore_permit(
+                uow, authenticate_remote(uow, token), request, self.clock,
+                post_commit_wakes=wakes,
+            )
+        run_post_commit_wakes(self.engine, wakes, client=self.client)
+        return permit
 
     def backup_result(self, token, result):
+        wakes: list[WakeRequest] = []
         with UnitOfWork(self.engine) as uow:
-            return report_backup_result(uow, authenticate_remote(uow, token), result, client=self.client)
+            response = report_backup_result(
+                uow, authenticate_remote(uow, token), result,
+                post_commit_wakes=wakes,
+            )
+        run_post_commit_wakes(self.engine, wakes, client=self.client)
+        return response
 
     def restore_result(self, token, result):
+        wakes: list[WakeRequest] = []
         with UnitOfWork(self.engine) as uow:
-            return report_restore_result(uow, authenticate_remote(uow, token), result, client=self.client)
+            response = report_restore_result(
+                uow, authenticate_remote(uow, token), result,
+                post_commit_wakes=wakes,
+            )
+        run_post_commit_wakes(self.engine, wakes, client=self.client)
+        return response
 
     def closeout(self, token, receipt):
         with UnitOfWork(self.engine) as uow:
@@ -394,7 +445,7 @@ class RemoteApplication:
             if (
                 row["active_operation_id"] != operation
                 or operation_closed(connection, operation)
-                or cancellation_status(connection, operation) != "cancel_requested"
+                or cancellation_status(connection, operation, project_id=credential["project_id"]) != "cancel_requested"
             ):
                 return RemotePollResult(kind="idle", status="idle", code="no_pending_plan")
             grants = connection.execute(select(remote_grants.c.id, remote_grants.c.credential_id).where(
@@ -411,8 +462,13 @@ class RemoteApplication:
             )
 
     def stop(self, token, receipt):
+        wakes: list[WakeRequest] = []
         with UnitOfWork(self.engine) as uow:
-            return accept_remote_stop(uow.connection, authenticate_remote(uow, token), receipt, client=self.client)
+            response = accept_remote_stop(
+                uow.connection, authenticate_remote(uow, token), receipt, post_commit_wakes=wakes,
+            )
+        run_post_commit_wakes(self.engine, wakes, client=self.client)
+        return response
 
     @contextmanager
     def _emergency(self, token):
@@ -446,15 +502,20 @@ class RemoteApplication:
     def emergency_receipt(self, token, receipt):
         from modules.delivery.emergency_application import receive_receipt
 
+        wakes: list[WakeRequest] = []
         with self._emergency(token) as (connection, credential):
-            return receive_receipt(connection, credential, receipt, self.clock.incarnation, client=self.client)
+            response = receive_receipt(
+                connection, credential, receipt, self.clock.incarnation, post_commit_wakes=wakes,
+            )
+        run_post_commit_wakes(self.engine, wakes, client=self.client)
+        return response
 
     def open_artifact(self, token, operation, storage_id):
         with UnitOfWork(self.engine) as uow:
             credential = authenticate_remote(uow, token)
             context, plan, approval = approved_operation(uow, credential, operation)
             lock_binding(uow.connection, context.project_id, plan.value.binding.binding_id)
-            require_open_operation(uow.connection, operation)
+            require_open_operation(uow.connection, operation, project_id=context.project_id)
             check_approval_current(context, plan, approval, uow.connection.scalar(select(func.clock_timestamp())))
             deployment = package_plan(uow.connection, plan, approval)
             registry_roles = {item.role for item in deployment.plan.registry_sources}
@@ -589,7 +650,7 @@ class RemoteApplication:
             with self.artifact_store.open_archive(storage_id, expected_platform=expected_platform) as stream:
                 with UnitOfWork(self.engine) as uow:
                     lock_binding(uow.connection, project_id, binding_id)
-                    require_open_operation(uow.connection, operation)
+                    require_open_operation(uow.connection, operation, project_id=project_id)
                 yield stream
         except ArtifactContentError as error:
             if hub_location_id is not None:

@@ -114,6 +114,7 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     from modules.integration.autopilot_handlers import register_integration_autopilot_handlers
     from modules.integration.workflows import register_merge_workflows
     from modules.operations.autopilot_handlers import register_operations_autopilot_handlers
+    from modules.operations.retention import DATA_RETENTION_WORKFLOW, data_retention, register_retention_workflow
     from modules.operations.workflows import external_probe, notifications, register_operations_workflows
     from modules.workflow.autopilot import (
         AutopilotOutcome, AutopilotRuntime, clear_autopilot_handlers, register_autopilot_workflows,
@@ -160,6 +161,7 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     register_merge_workflows(engineering.merge_operation, check, compose)
     register_preview_workflows(engineering.preview_environment, engineering.preview_maintenance)
     register_operations_workflows(application.engine, client=application.dbos_client)
+    register_retention_workflow(application.engine, application.dbos_client)
     clear_autopilot_handlers()
     if enable_autopilot:
         register_development_autopilot_handlers()
@@ -206,6 +208,7 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
         EXTERNAL_PROBE_WORKFLOW: external_probe,
         NOTIFICATIONS_WORKFLOW: notifications,
         PUSH_RECONCILIATION_WORKFLOW: reconcile_push,
+        DATA_RETENTION_WORKFLOW: data_retention,
     }
     for name, (workflow_name, queue_name, cron_expr) in MAINTENANCE_SCHEDULES.items():
         if DBOS.get_schedule(name) is None:
@@ -223,6 +226,7 @@ def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10,
     settings = load_database_settings("worker")
     pools = create_business_pools(settings)
     client = None
+    dbos_client_engine = None
     system_engine = None
     engineering = None
     dbos_attempted = False
@@ -239,8 +243,9 @@ def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10,
         from modules.collaboration.application import TaskApplication
         from .engineering_runtime import create_engineering_runtime
 
+        dbos_client_engine = create_engine_from_settings(settings, purpose="dbos_client")
         client = DBOSClient(
-            system_database_engine=pools.normal, dbos_system_schema=DBOS_SCHEMA,
+            system_database_engine=dbos_client_engine, dbos_system_schema=DBOS_SCHEMA,
             application_name=APPLICATION_NAME, serializer=DBOSPortableJSONSerializer(),
             use_listen_notify=False, retry_connection_errors=False,
             system_database_polling_concurrency=1, observability_query_timeout_sec=5,
@@ -288,8 +293,14 @@ def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10,
                 if engineering is not None:
                     engineering.close()
             finally:
-                if client is not None:
-                    client.destroy()
-                if system_engine is not None:
-                    system_engine.dispose()
-                pools.dispose()
+                try:
+                    if client is not None:
+                        client.destroy()
+                finally:
+                    try:
+                        if dbos_client_engine is not None:
+                            dbos_client_engine.dispose()
+                    finally:
+                        if system_engine is not None:
+                            system_engine.dispose()
+                        pools.dispose()

@@ -1,6 +1,6 @@
 """同一环境每个服务只收一批半分钟日志，资源和探测按分钟归并。"""
 
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Integer, String, Table
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Index, Integer, String, Table
 from sqlalchemy.dialects.postgresql import JSONB
 
 from database.metadata import metadata
@@ -13,6 +13,7 @@ evidence_logs = Table("evidence_logs", metadata,
     Column("truncated", Boolean, nullable=False),
     Column("gap", Boolean, nullable=False),
 )
+Index("ix_evidence_logs_at", evidence_logs.c.at)
 
 evidence_metrics = Table("evidence_metrics", metadata,
     Column("binding_id", String(160), ForeignKey("cloudhelm.environment_bindings.binding_id"), primary_key=True),
@@ -28,3 +29,4 @@ evidence_metrics = Table("evidence_metrics", metadata,
     Column("failures", Integer, nullable=False),
     Column("gap", Boolean, nullable=False),
 )
+Index("ix_evidence_metrics_at_period", evidence_metrics.c.at, evidence_metrics.c.period_seconds)

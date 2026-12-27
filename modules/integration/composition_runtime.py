@@ -31,8 +31,10 @@ from .composition_workspace import apply_files
 
 def _load_plan(connection, operation_id):
     raw = connection.scalar(select(event_log.c.payload).where(
-        event_log.c.event_id == operation_id, event_log.c.schema_version == SCHEMA,
-        event_log.c.event_type == "task.composition_queued"))
+        event_log.c.correlation_id == operation_id,
+        event_log.c.schema_version == SCHEMA,
+        event_log.c.event_type == "task.composition_queued",
+    ).order_by(event_log.c.created_at.desc(), event_log.c.event_id.desc()).limit(1))
     if raw is None:
         raise TaskBoundaryError("composition_not_found", status_code=404)
     plan = CompositionView.model_validate(raw)
@@ -125,7 +127,11 @@ def execute_composition(engineering, operation_id: str) -> dict:
     with UnitOfWork(engineering.engine) as uow:
         plan = _load_plan(uow.connection, operation_id)
         result = uow.connection.scalar(select(event_log.c.payload).where(
-            event_log.c.event_id == operation_id + "-result"))
+            event_log.c.project_id == plan.project_id,
+            event_log.c.correlation_id == operation_id,
+            event_log.c.schema_version == SCHEMA,
+            event_log.c.event_type.in_(("task.composition_ready", "task.composition_blocked")),
+        ).order_by(event_log.c.created_at.desc(), event_log.c.event_id.desc()).limit(1))
         if result:
             return {"operation_id": operation_id, "state": result["state"], "code": result["code"]}
     try:
@@ -155,7 +161,14 @@ def execute_composition(engineering, operation_id: str) -> dict:
         record_composition(uow.connection, context.task, plan.model_copy(update=outcome))
         if item is not None and engineering.client is not None:
             enqueue_autopilot(
-                uow, engineering.client, "task.after_composition",
-                plan.task_id, plan.command_id, f"auto-after-compose-{plan.operation_id}",
+                uow,
+                engineering.client,
+                "task.after_composition",
+                plan.task_id,
+                plan.command_id,
+                f"auto-after-compose-{plan.operation_id}",
+                trigger_kind="composition_finished",
+                related_object_kind="composition",
+                related_object_id=plan.operation_id,
             )
     return {"operation_id": operation_id, "state": outcome["state"], "code": outcome["code"]}

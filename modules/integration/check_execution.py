@@ -192,6 +192,9 @@ def execute_check(runtime, command_id):
                             run.task_id,
                             command_id,
                             f"auto-after-final-check-{command_id}",
+                            trigger_kind="final_check_finished",
+                            related_object_kind="product_check",
+                            related_object_id=command_id,
                         )
         run = next_run
 

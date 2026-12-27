@@ -6,7 +6,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from sqlalchemy import exists, func, or_, select, text, update
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import Engine
 
@@ -97,17 +97,6 @@ def _clean_detail(detail: str | None) -> str | None:
         return None
     cleaned = sanitize_notification_detail(detail)
     return cleaned or None
-
-
-def _can_update_suppression_reason(connection) -> bool:
-    return bool(
-        connection.scalar(
-            text(
-                "SELECT has_column_privilege(current_user, "
-                "'cloudhelm.notification_outbox', 'suppression_reason', 'UPDATE')"
-            )
-        )
-    )
 
 
 def _next_attempt_no(connection, notification_id: str) -> int:
@@ -212,13 +201,6 @@ def _is_incident_acknowledged(connection, incident_id: str, incident_ack_at: dat
 
 def _stop_active_alerts_on_recovery(connection, incident_id: str) -> None:
     q = outbox.c
-    pending_values: dict[str, object] = {
-        "status": "suppressed",
-        "next_attempt_at": None,
-        "last_detail": _RECOVERED_SUPPRESS_DETAIL,
-    }
-    if _can_update_suppression_reason(connection):
-        pending_values["suppression_reason"] = "incident_recovered"
     connection.execute(
         update(outbox)
         .where(
@@ -226,7 +208,12 @@ def _stop_active_alerts_on_recovery(connection, incident_id: str) -> None:
             q.change.in_(_ALERT_CHANGES),
             q.status == "pending",
         )
-        .values(**pending_values)
+        .values(
+            status="suppressed",
+            suppression_reason="incident_recovered",
+            next_attempt_at=None,
+            last_detail=_RECOVERED_SUPPRESS_DETAIL,
+        )
     )
     connection.execute(
         update(outbox)
@@ -290,7 +277,7 @@ def _is_in_cooldown(
             incidents.c.group_key == group_key,
             incidents.c.incident_id != incident_id,
             q.change == "opened",
-            or_(q.status != "suppressed", q.suppression_reason.is_(None)),
+            q.status != "suppressed",
         )
     )
     return bool(last_created is not None and now < _normalize_utc(last_created) + timedelta(seconds=cooldown_seconds))
@@ -367,14 +354,14 @@ def enqueue_incident_notifications(
 
     suppression_reason: str | None = None
     silence_until: datetime | None = None
-    default_detail = _clean_detail(detail)
+    message_detail = _clean_detail(detail)
+    suppress_detail: str | None = None
 
     if change == "opened":
         if settings.silence_until is not None and current_now < _normalize_utc(settings.silence_until):
             suppression_reason = "silenced"
             silence_until = _normalize_utc(settings.silence_until)
-            if default_detail is None:
-                default_detail = "当前处于静默窗口内，本次告警仅留痕不发送"
+            suppress_detail = "当前处于静默窗口内，本次告警仅留痕不发送"
         elif _is_in_cooldown(
             connection,
             binding_id=incident.binding_id,
@@ -384,8 +371,7 @@ def enqueue_incident_notifications(
             cooldown_seconds=settings.cooldown_seconds,
         ):
             suppression_reason = "cooldown"
-            if default_detail is None:
-                default_detail = "命中同组故障冷却窗口，本次告警仅留痕不发送"
+            suppress_detail = "命中同组故障冷却窗口，本次告警仅留痕不发送"
 
     created_ids: list[str] = []
 
@@ -396,7 +382,7 @@ def enqueue_incident_notifications(
         next_attempt_at: datetime | None,
         row_suppression_reason: str | None,
         row_silence_until: datetime | None,
-        row_detail: str | None,
+        row_last_detail: str | None,
     ) -> None:
         inserted_id = connection.scalar(
             insert(outbox)
@@ -413,7 +399,8 @@ def enqueue_incident_notifications(
                 next_attempt_at=next_attempt_at,
                 suppression_reason=row_suppression_reason,
                 silence_until=row_silence_until,
-                last_detail=_clean_detail(row_detail),
+                last_detail=_clean_detail(row_last_detail),
+                message_detail=message_detail,
                 reconciliation_status="none",
             )
             .on_conflict_do_nothing(
@@ -432,7 +419,7 @@ def enqueue_incident_notifications(
                 next_attempt_at=None,
                 row_suppression_reason=suppression_reason,
                 row_silence_until=silence_until,
-                row_detail=default_detail,
+                row_last_detail=suppress_detail,
             )
         else:
             _insert_outbox_row(
@@ -441,7 +428,7 @@ def enqueue_incident_notifications(
                 next_attempt_at=current_now,
                 row_suppression_reason=None,
                 row_silence_until=None,
-                row_detail=default_detail,
+                row_last_detail=None,
             )
 
     for channel_id in disabled_channels:
@@ -451,7 +438,7 @@ def enqueue_incident_notifications(
             next_attempt_at=None,
             row_suppression_reason="channel_disabled",
             row_silence_until=None,
-            row_detail=_clean_detail(detail) or "绑定的通知渠道已停用或不存在，本次通知未投递",
+            row_last_detail="绑定的通知渠道已停用或不存在，本次通知未投递",
         )
 
     return tuple(created_ids)
@@ -534,7 +521,6 @@ def acknowledge_incident_notifications(
         .with_for_update()
     ).mappings().all()
 
-    can_set_reason = _can_update_suppression_reason(connection)
     for row in alert_rows:
         row_id = row["notification_id"]
         if row["status"] == "delivered":
@@ -552,14 +538,16 @@ def acknowledge_incident_notifications(
                     update(outbox).where(q.notification_id == row_id).values(next_attempt_at=None)
                 )
         elif row["status"] == "pending":
-            suppress_values: dict[str, object] = {
-                "status": "suppressed",
-                "next_attempt_at": None,
-                "last_detail": _ACK_SUPPRESS_DETAIL,
-            }
-            if can_set_reason:
-                suppress_values["suppression_reason"] = "incident_acknowledged"
-            connection.execute(update(outbox).where(q.notification_id == row_id).values(**suppress_values))
+            connection.execute(
+                update(outbox)
+                .where(q.notification_id == row_id)
+                .values(
+                    status="suppressed",
+                    suppression_reason="incident_acknowledged",
+                    next_attempt_at=None,
+                    last_detail=_ACK_SUPPRESS_DETAIL,
+                )
+            )
 
 
 def reconcile_notification_action(
@@ -708,19 +696,6 @@ def reconcile_notification_action(
     )
 
 
-def _infer_suppression_reason(row: dict) -> str | None:
-    if row["suppression_reason"] is not None:
-        return row["suppression_reason"]
-    if row["status"] != "suppressed":
-        return None
-    detail = row.get("last_detail") or ""
-    if detail == _ACK_SUPPRESS_DETAIL:
-        return "incident_acknowledged"
-    if detail == _RECOVERED_SUPPRESS_DETAIL:
-        return "incident_recovered"
-    return None
-
-
 def list_incident_notifications(
     connection,
     incident_id: str,
@@ -789,7 +764,7 @@ def list_incident_notifications(
                 recipient_display_name=names.get(row["recipient_id"]),
                 change=row["change"],
                 status=row["status"],
-                suppression_reason=_infer_suppression_reason(dict(row)),
+                suppression_reason=row["suppression_reason"],
                 silence_until=row["silence_until"],
                 created_at=row["created_at"],
                 delivered_at=row["delivered_at"],
@@ -803,6 +778,7 @@ def list_incident_notifications(
                 last_attempt_at=row["last_attempt_at"],
                 last_status_code=int(row["last_status_code"]) if row["last_status_code"] is not None else None,
                 last_detail=row["last_detail"],
+                message_detail=row["message_detail"],
                 escalated_from_id=row["escalated_from_id"],
                 escalation_reason=row["escalation_reason"],
                 reconciliation_status=row["reconciliation_status"],
@@ -840,8 +816,6 @@ def _build_runtime(row, *, secret: str | None) -> NotificationChannelRuntime:
 
 def _build_message(row) -> NotificationMessage:
     incident = row.incident_json or {}
-    # 仅在首次发送时附带入队阶段写入的停止原因，避免重试时把上次网络错误误当作处置摘要。
-    detail = row.last_detail if (row.change == "remediation_stopped" and int(row.attempts) == 0) else None
     return NotificationMessage(
         notification_id=row.notification_id,
         project_id=row.project_id,
@@ -855,7 +829,7 @@ def _build_message(row) -> NotificationMessage:
         source=incident.get("source", ""),
         reason=incident.get("reason", ""),
         affected_services=tuple(incident.get("affected_services") or ()),
-        detail=detail,
+        detail=row.message_detail,
     )
 
 
@@ -1058,18 +1032,20 @@ def _apply_query_result(
                 detail=detail,
                 external_ref=ref,
             )
-            values: dict[str, object] = {
-                "status": "suppressed",
-                "next_attempt_at": None,
-                "reconciliation_status": "none",
-                "last_attempt_at": finish_time,
-                "last_status_code": query_outcome.status_code,
-                "last_detail": detail,
-                "channel_message_ref": ref,
-            }
-            if _can_update_suppression_reason(connection):
-                values["suppression_reason"] = reason
-            connection.execute(update(outbox).where(q.notification_id == row.notification_id).values(**values))
+            connection.execute(
+                update(outbox)
+                .where(q.notification_id == row.notification_id)
+                .values(
+                    status="suppressed",
+                    suppression_reason=reason,
+                    next_attempt_at=None,
+                    reconciliation_status="none",
+                    last_attempt_at=finish_time,
+                    last_status_code=query_outcome.status_code,
+                    last_detail=detail,
+                    channel_message_ref=ref,
+                )
+            )
             return
 
         deadline = _normalize_utc(row.created_at) + timedelta(seconds=int(policy["delivery_seconds"]))
@@ -1175,28 +1151,32 @@ def _prepare_send_due(
     if row.stop_alert:
         reason = "incident_recovered" if row.incident_recovered else "incident_acknowledged"
         detail = _RECOVERED_SUPPRESS_DETAIL if row.incident_recovered else _ACK_SUPPRESS_DETAIL
-        values: dict[str, object] = {
-            "status": "suppressed",
-            "next_attempt_at": None,
-            "reconciliation_status": "none",
-            "last_detail": detail,
-        }
-        if _can_update_suppression_reason(connection):
-            values["suppression_reason"] = reason
-        connection.execute(update(outbox).where(q.notification_id == row.notification_id).values(**values))
+        connection.execute(
+            update(outbox)
+            .where(q.notification_id == row.notification_id)
+            .values(
+                status="suppressed",
+                suppression_reason=reason,
+                next_attempt_at=None,
+                reconciliation_status="none",
+                last_detail=detail,
+            )
+        )
         return None, None, None, None, 0
 
     if row.channel_type is None or not row.channel_enabled:
         detail = "通知渠道已停用或不存在，本次通知停止投递"
-        values = {
-            "status": "suppressed",
-            "next_attempt_at": None,
-            "reconciliation_status": "none",
-            "last_detail": detail,
-        }
-        if _can_update_suppression_reason(connection):
-            values["suppression_reason"] = "channel_disabled"
-        connection.execute(update(outbox).where(q.notification_id == row.notification_id).values(**values))
+        connection.execute(
+            update(outbox)
+            .where(q.notification_id == row.notification_id)
+            .values(
+                status="suppressed",
+                suppression_reason="channel_disabled",
+                next_attempt_at=None,
+                reconciliation_status="none",
+                last_detail=detail,
+            )
+        )
         return None, None, None, None, 0
 
     channel_config = row.channel_config or {}
@@ -1373,18 +1353,20 @@ def _apply_send_result(
             detail=safe_detail,
             external_ref=external_ref,
         )
-        values: dict[str, object] = {
-            "status": "suppressed",
-            "next_attempt_at": None,
-            "reconciliation_status": "none",
-            "last_attempt_at": finish_time,
-            "last_status_code": outcome.status_code,
-            "last_detail": safe_detail,
-            "channel_message_ref": external_ref,
-        }
-        if _can_update_suppression_reason(connection):
-            values["suppression_reason"] = reason
-        connection.execute(update(outbox).where(q.notification_id == row.notification_id).values(**values))
+        connection.execute(
+            update(outbox)
+            .where(q.notification_id == row.notification_id)
+            .values(
+                status="suppressed",
+                suppression_reason=reason,
+                next_attempt_at=None,
+                reconciliation_status="none",
+                last_attempt_at=finish_time,
+                last_status_code=outcome.status_code,
+                last_detail=safe_detail,
+                channel_message_ref=external_ref,
+            )
+        )
         return
 
     can_retry = outcome.retryable and int(row.attempts) < max_retries + 1 and finish_time < deadline

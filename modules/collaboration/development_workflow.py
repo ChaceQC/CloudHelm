@@ -243,15 +243,28 @@ def enqueue_after_agent_run_in_uow(uow, client, task, run, role, state, reason) 
     # 用户可能在旧 Run 写入中断结果前点了恢复。此时恢复流程看见活跃 Run，需等它退出后再派发。
     resumed = state == "interrupted" and reason == "task_paused"
     if resumed or (state == "succeeded" and reason in {*AUTO_CONTINUE_REASONS, "agent_plan_ready", "agent_candidate_ready"}):
-        enqueue_autopilot(uow, client, "task.after_agent_run", task["task_id"],
-                          run["source_command_id"], f"auto-after-run-{run['run_id']}")
+        enqueue_autopilot(
+            uow,
+            client,
+            "task.after_agent_run",
+            task["task_id"],
+            run["source_command_id"],
+            f"auto-after-run-{run['run_id']}",
+            trigger_kind="agent_run_finished",
+            related_object_kind="agent_run",
+            related_object_id=run["run_id"],
+        )
 
 
 def handle_after_agent_run(ctx: AutopilotContext) -> AutopilotOutcome:
-    if not ctx.dedupe_key.startswith("auto-after-run-"):
+    if (
+        ctx.trigger_kind != "agent_run_finished"
+        or ctx.related_object_kind != "agent_run"
+        or not ctx.related_object_id
+    ):
         return AutopilotOutcome("failed", "autopilot_run_key_unrecognized")
 
-    run_id = ctx.dedupe_key.removeprefix("auto-after-run-")
+    run_id = ctx.related_object_id
     with UnitOfWork(ctx.runtime.control_engine) as uow:
         run_row = uow.connection.execute(
             select(
@@ -317,6 +330,9 @@ def enqueue_candidate_progress_in_uow(uow, client, operation_id: str, registrati
         task_id,
         intent.result.command_id,
         f"auto-after-candidate-{registration.receipt.snapshot.candidate_id}",
+        trigger_kind="candidate_frozen",
+        related_object_kind="candidate",
+        related_object_id=registration.receipt.snapshot.candidate_id,
     )
 
 

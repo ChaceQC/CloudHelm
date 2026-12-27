@@ -2921,7 +2921,7 @@ def run_group4_ops04(hub, fixture) -> dict:
                     uow.connection,
                     command_id=cmd_mix,
                     project_id=project_id,
-                    aggregate_kind="emergency_maintenance",
+                    aggregate_kind="maintenance",
                     aggregate_id=handback_op_id,
                     aggregate_version=1,
                     event_id=handback_op_id + "-reported",
@@ -2933,12 +2933,13 @@ def run_group4_ops04(hub, fixture) -> dict:
                     uow.connection,
                     command_id=cmd_mix,
                     project_id=project_id,
-                    aggregate_kind="emergency_maintenance",
+                    aggregate_kind="maintenance",
                     aggregate_id=handback_op_id,
                     aggregate_version=2,
                     event_id=handback_op_id + "-reported-unlocked",
                     event_type="maintenance.unlocked",
                     schema_version="maintenance-receipt-r1",
+                    correlation_id=handback_op_id + "-reported",
                     payload=receipt_mix,
                 )
                 uow.connection.execute(

@@ -1015,6 +1015,9 @@ def _enqueue_after_validation_in_uow(uow, client, record: ReleaseValidationRecor
             dedupe_key=f"auto-after-release-validation-{record.operation_id}",
             subject_kind="delivery",
             subject_id=delivery_id,
+            trigger_kind="release_validation_finished",
+            related_object_kind="release_validation",
+            related_object_id=record.operation_id,
         )
         return
     if record.task_id is not None:
@@ -1032,6 +1035,9 @@ def _enqueue_after_validation_in_uow(uow, client, record: ReleaseValidationRecor
                 record.task_id,
                 record.command_id,
                 f"auto-after-release-check-{record.operation_id}",
+                trigger_kind="release_validation_finished",
+                related_object_kind="release_validation",
+                related_object_id=record.operation_id,
             )
 
 

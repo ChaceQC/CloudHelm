@@ -5,12 +5,14 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from database.commands import lock_and_get, save_result
+from database.json_access import json_text
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.closeout_application import operation_closed, original_deployment, original_remote_operation
-from modules.delivery.deployment_store import lock_binding
-from modules.delivery.deployment_tables import environment_revisions
+from modules.delivery.deployment_store import approval_operation_id, lock_binding
+from modules.delivery.deployment_tables import deployment_approvals, environment_revisions
 from modules.delivery.target_facts import read_target
+from modules.delivery.waking import EnvironmentWakeRequest, HostCapacityWakeRequest, run_post_commit_wakes
 from packages.contracts.common.primitives import delivery_digest
 from modules.delivery.remote_tables import remote_grants
 from modules.execution.operation_index import read_operation
@@ -23,18 +25,57 @@ from packages.contracts.deployments.requests import DeliveryCommandBody, Deliver
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, ResourceScope, request_digest
 
 
-def cancellation_status(connection, operation_id):
-    status = connection.scalar(select(event_log.c.payload["status"].astext).where(
-        event_log.c.event_id == "deployment-cancel-" + operation_id))
-    if status == "cancel_requested" and connection.scalar(select(event_log.c.event_id).where(
-            event_log.c.event_id == "deployment-stop-" + operation_id)):
+def _resolve_deployment_project_id(connection, operation_id: str, project_id: str | None) -> str | None:
+    if project_id is not None:
+        return project_id
+    return connection.scalar(
+        select(deployment_approvals.c.project_id).where(approval_operation_id() == operation_id)
+    )
+
+
+def cancellation_status(connection, operation_id, *, project_id=None):
+    events = event_log.c
+    resolved_project_id = _resolve_deployment_project_id(connection, operation_id, project_id)
+    filters = [
+        events.aggregate_kind == "deployment",
+        events.aggregate_id == operation_id,
+        events.event_type.in_(("deployment.cancel_requested", "deployment.stopped")),
+    ]
+    if resolved_project_id is not None:
+        filters.append(events.project_id == resolved_project_id)
+    rows = connection.execute(
+        select(events.event_type, json_text(events.payload, "status").label("status"))
+        .where(*filters)
+        .order_by(events.created_at.desc(), events.event_id.desc())
+    ).mappings().all()
+    if not rows:
+        return None
+    has_stopped = any(row["event_type"] == "deployment.stopped" for row in rows)
+    cancel_status = next(
+        (row["status"] for row in rows if row["event_type"] == "deployment.cancel_requested"),
+        None,
+    )
+    if cancel_status == "cancel_requested" and has_stopped:
         return "stopped"
-    return status
+    return cancel_status
 
 
-def stop_receipt(connection, operation_id) -> RemoteStopReceipt | None:
-    payload = connection.scalar(select(event_log.c.payload).where(
-        event_log.c.event_id == "deployment-stop-" + operation_id))
+def stop_receipt(connection, operation_id, *, project_id=None) -> RemoteStopReceipt | None:
+    events = event_log.c
+    resolved_project_id = _resolve_deployment_project_id(connection, operation_id, project_id)
+    filters = [
+        events.aggregate_kind == "deployment",
+        events.aggregate_id == operation_id,
+        events.event_type == "deployment.stopped",
+    ]
+    if resolved_project_id is not None:
+        filters.append(events.project_id == resolved_project_id)
+    payload = connection.scalar(
+        select(events.payload)
+        .where(*filters)
+        .order_by(events.created_at.desc(), events.event_id.desc())
+        .limit(1)
+    )
     return RemoteStopReceipt.model_validate(payload) if payload is not None else None
 
 
@@ -55,6 +96,8 @@ def cancel_deployment(engine, actor, project_id, operation_id, request, *, idemp
 
     if not isinstance(actor, AuthenticatedActor):
         raise TaskBoundaryError("deployment_cancel_requires_human", status_code=403)
+    cancel_result: DeploymentCancellation | None = None
+    post_commit_wake: EnvironmentWakeRequest | None = None
     with UnitOfWork(engine) as uow:
         connection = uow.connection
         delivery_context(uow, actor, project_id, "resource.read")
@@ -97,10 +140,10 @@ def cancel_deployment(engine, actor, project_id, operation_id, request, *, idemp
                 select(environment_revisions.c.operation_id).where(environment_revisions.c.operation_id == operation_id))):
             code, status = "deployment_operation_closed", 409
         elif (request.expected_control_revision != plan.value.expected_state.environment_revision + 1
-                or cancellation_status(connection, operation_id)):
+                or cancellation_status(connection, operation_id, project_id=project_id)):
             code, status = "deployment_control_revision_conflict", 409
         else:
-            result = request_stop(
+            cancel_result = request_stop(
                 connection,
                 plan,
                 operation_id,
@@ -108,39 +151,50 @@ def cancel_deployment(engine, actor, project_id, operation_id, request, *, idemp
                 "deployment_cancel_requested",
                 active=active or has_issued_grants,
             )
-            save_result(connection, command, result, status_code=202, authorization=decision)
-            if result.status == "stopped" and autopilot_client is not None:
-                from modules.delivery.waking import wake_environment_waiters_in_uow
-
-                wake_environment_waiters_in_uow(
-                    uow,
-                    project_id,
-                    approval.binding_id,
-                    f"cancel-{operation_id}",
-                    client=autopilot_client,
+            save_result(connection, command, cancel_result, status_code=202, authorization=decision)
+            if cancel_result.status == "stopped" and autopilot_client is not None:
+                post_commit_wake = EnvironmentWakeRequest(
+                    project_id=project_id,
+                    binding_id=approval.binding_id,
+                    trigger_kind="deployment_cancelled",
+                    trigger_id=operation_id,
                 )
-            return result
-        rejected = DeliveryCommandResult(command_id=command.command_id, project_id=project_id, operation_id=operation_id,
-            outcome="rejected", code=code)
-        save_result(connection, command, rejected, status_code=status, authorization=decision)
+        if cancel_result is None:
+            rejected = DeliveryCommandResult(command_id=command.command_id, project_id=project_id, operation_id=operation_id,
+                outcome="rejected", code=code)
+            save_result(connection, command, rejected, status_code=status, authorization=decision)
+    if cancel_result is not None:
+        if post_commit_wake is not None:
+            run_post_commit_wakes(engine, (post_commit_wake,), client=autopilot_client)
+        return cancel_result
     raise TaskBoundaryError(code, status_code=status)
 
 
-def accept_remote_stop(connection, credential, receipt, *, client=None):
+def accept_remote_stop(connection, credential, receipt, *, post_commit_wakes=None):
     from modules.delivery.remote_store import step_results
 
     operation = receipt.operation_id
+    project_id = credential["project_id"]
     _, plan, approval = original_remote_operation(connection, credential, operation)
-    row, binding = lock_binding(connection, credential["project_id"], approval.binding_id)
-    cancellation = connection.scalar(select(event_log.c.payload).where(
-        event_log.c.event_id == "deployment-cancel-" + operation))
+    row, binding = lock_binding(connection, project_id, approval.binding_id)
+    cancellation = connection.scalar(
+        select(event_log.c.payload)
+        .where(
+            event_log.c.project_id == project_id,
+            event_log.c.aggregate_kind == "deployment",
+            event_log.c.aggregate_id == operation,
+            event_log.c.event_type == "deployment.cancel_requested",
+        )
+        .order_by(event_log.c.created_at.desc(), event_log.c.event_id.desc())
+        .limit(1)
+    )
     if (not cancellation or cancellation["status"] != "cancel_requested"
             or receipt.control_revision != cancellation["control_revision"]
             or receipt.plan_digest != plan.digest or receipt.executor_instance != plan.value.executor_instance
             or receipt.generation != plan.value.generation):
         raise TaskBoundaryError("remote_stop_binding_invalid")
     response = {"digest": delivery_digest(receipt), "status": "received"}
-    if saved := stop_receipt(connection, operation):
+    if saved := stop_receipt(connection, operation, project_id=project_id):
         if saved != receipt:
             raise TaskBoundaryError("remote_message_identity_conflict")
         return response
@@ -178,28 +232,28 @@ def accept_remote_stop(connection, credential, receipt, *, client=None):
             confirmed_at=last_result.observed_at,
         )
         released_active = True
-    append_event(connection, command_id=cancellation["command_id"], project_id=credential["project_id"],
+    append_event(connection, command_id=cancellation["command_id"], project_id=project_id,
         aggregate_kind="deployment", aggregate_id=operation, aggregate_version=receipt.control_revision,
         event_id="deployment-stop-" + operation, event_type="deployment.stopped",
         schema_version="deployment-stop-r1", payload=receipt)
-    if client is not None:
+    if post_commit_wakes is not None:
         if released_active:
-            from modules.delivery.waking import wake_host_capacity_waiters_in_uow
-
-            target = read_target(connection, credential["project_id"], binding.target_id, binding.installation_id)
-            wake_host_capacity_waiters_in_uow(
-                connection, target.physical_host_id, f"stop-{operation}", client=client,
+            target = read_target(connection, project_id, binding.target_id, binding.installation_id)
+            post_commit_wakes.append(
+                HostCapacityWakeRequest(
+                    host_id=target.physical_host_id,
+                    trigger_id=f"stop-{operation}",
+                )
             )
         else:
-            from modules.delivery.waking import wake_environment_waiters_in_uow
-
-            wake_environment_waiters_in_uow(
-                connection,
-                credential["project_id"],
-                binding.binding_id,
-                f"stop-{operation}",
-                client=client,
-                wake_deliveries=False,
-                wake_incidents=True,
+            post_commit_wakes.append(
+                EnvironmentWakeRequest(
+                    project_id=project_id,
+                    binding_id=binding.binding_id,
+                    trigger_kind="deployment_stopped",
+                    trigger_id=operation,
+                    wake_deliveries=False,
+                    wake_incidents=True,
+                )
             )
     return response

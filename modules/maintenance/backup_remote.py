@@ -9,7 +9,11 @@ from sqlalchemy import case, func, select, update
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
-from modules.delivery.deployment_store import lock_binding
+from modules.delivery.deployment_store import (
+    binding_installation_id,
+    binding_target_id,
+    lock_binding,
+)
 from modules.delivery.deployment_tables import delivery_targets, environment_bindings
 from modules.delivery.environment_state import require_live_source_ready, resolve_environment_runtime
 from modules.delivery.preauthorization import current_authorization
@@ -62,12 +66,12 @@ def _installation_scope(
 ) -> tuple[dict[str, EnvironmentBinding], dict[tuple[str, str], TargetRegistration]]:
     eb = environment_bindings.c
     query = select(eb.binding_id, eb.value_json).where(
-        eb.value_json["installation_id"].astext == installation_id,
+        binding_installation_id() == installation_id,
     )
     if project_id is not None:
         query = query.where(eb.project_id == project_id)
     if target_id is not None:
-        query = query.where(eb.value_json["target_id"].astext == target_id)
+        query = query.where(binding_target_id() == target_id)
     bindings: dict[str, EnvironmentBinding] = {}
     for row in connection.execute(query).all():
         bindings[row.binding_id] = EnvironmentBinding.model_validate(row.value_json)
@@ -299,7 +303,7 @@ def _transition_restore_closed(db, restore, plan_data: dict, *, status: str, rea
     )
 
 
-def issue_backup_permit(uow, credential, request: BackupPermitRequest, clock, *, client=None) -> BackupPermit:
+def issue_backup_permit(uow, credential, request: BackupPermitRequest, clock, *, post_commit_wakes=None) -> BackupPermit:
     """在线核对备份计划、权限、预授权、现场状态与时钟后签发执行许可。"""
     db = uow.connection
     verify_mapping(db, credential, request, clock)
@@ -402,15 +406,16 @@ def issue_backup_permit(uow, credential, request: BackupPermitRequest, clock, *,
         code = error.code if isinstance(error, (TaskBoundaryError, IdentityError)) else None
         next_status = "expired" if now_inv >= plan.start_before else "invalidated"
         _transition_backup_closed(db, backup, manifest, status=next_status, reason_code=code, now=now_inv)
-        if client is not None:
-            from modules.delivery.waking import wake_environment_waiters_in_uow
+        if post_commit_wakes is not None:
+            from modules.delivery.waking import EnvironmentWakeRequest
 
-            wake_environment_waiters_in_uow(
-                uow,
-                binding.project_id,
-                binding.binding_id,
-                f"backup-{backup['operation_id']}-{next_status}",
-                client=client,
+            post_commit_wakes.append(
+                EnvironmentWakeRequest(
+                    project_id=binding.project_id,
+                    binding_id=binding.binding_id,
+                    trigger_kind="backup_finished",
+                    trigger_id=f"{backup['operation_id']}-{next_status}",
+                )
             )
         return BackupPermit(grant=None, grant_id=None, plan_digest=request.plan_digest, start_before=plan.start_before)
 
@@ -468,7 +473,7 @@ def issue_backup_permit(uow, credential, request: BackupPermitRequest, clock, *,
     return permit
 
 
-def issue_restore_permit(uow, credential, request: RestorePermitRequest, clock, *, client=None) -> RestorePermit:
+def issue_restore_permit(uow, credential, request: RestorePermitRequest, clock, *, post_commit_wakes=None) -> RestorePermit:
     """在线核对人工批准人权限与会话、备份摘要、现场状态与时钟后签发恢复许可。"""
     db = uow.connection
     verify_mapping(db, credential, request, clock)
@@ -566,15 +571,16 @@ def issue_restore_permit(uow, credential, request: RestorePermitRequest, clock, 
         code = error.code if isinstance(error, (TaskBoundaryError, IdentityError)) else None
         next_status = "expired" if now_inv >= plan.start_before else "invalidated"
         _transition_restore_closed(db, restore, plan_data, status=next_status, reason_code=code, now=now_inv)
-        if client is not None:
-            from modules.delivery.waking import wake_environment_waiters_in_uow
+        if post_commit_wakes is not None:
+            from modules.delivery.waking import EnvironmentWakeRequest
 
-            wake_environment_waiters_in_uow(
-                uow,
-                binding.project_id,
-                binding.binding_id,
-                f"restore-{restore['operation_id']}-{next_status}",
-                client=client,
+            post_commit_wakes.append(
+                EnvironmentWakeRequest(
+                    project_id=binding.project_id,
+                    binding_id=binding.binding_id,
+                    trigger_kind="restore_finished",
+                    trigger_id=f"{restore['operation_id']}-{next_status}",
+                )
             )
         return RestorePermit(grant=None, grant_id=None, plan_digest=request.plan_digest, start_before=plan.start_before)
 
@@ -632,7 +638,7 @@ def issue_restore_permit(uow, credential, request: RestorePermitRequest, clock, 
     return permit
 
 
-def report_backup_result(uow, credential, result: RemoteBackupResult, *, client=None) -> dict[str, str]:
+def report_backup_result(uow, credential, result: RemoteBackupResult, *, post_commit_wakes=None) -> dict[str, str]:
     """核对备份执行结果、许可绑定及加密制品摘要，并更新账本与事件。"""
     db = uow.connection if hasattr(uow, "connection") else uow
     _, binding, row = _lock_backup_for_credential(db, credential, result.backup_id, result.operation_id)
@@ -713,20 +719,21 @@ def report_backup_result(uow, credential, result: RemoteBackupResult, *, client=
         schema_version=BACKUP_EVENT_SCHEMA,
         payload=backup_view(saved),
     )
-    if result.status in {"succeeded", "failed", "not_started"} and client is not None:
-        from modules.delivery.waking import wake_environment_waiters_in_uow
+    if result.status in {"succeeded", "failed", "not_started"} and post_commit_wakes is not None:
+        from modules.delivery.waking import EnvironmentWakeRequest
 
-        wake_environment_waiters_in_uow(
-            uow,
-            row["project_id"],
-            binding.binding_id,
-            f"backup-{result.operation_id}-{result.status}",
-            client=client,
+        post_commit_wakes.append(
+            EnvironmentWakeRequest(
+                project_id=row["project_id"],
+                binding_id=binding.binding_id,
+                trigger_kind="backup_finished",
+                trigger_id=f"{result.operation_id}-{result.status}",
+            )
         )
     return response
 
 
-def report_restore_result(uow, credential, result: RemoteRestoreResult, *, client=None) -> dict[str, str]:
+def report_restore_result(uow, credential, result: RemoteRestoreResult, *, post_commit_wakes=None) -> dict[str, str]:
     """核对恢复结果、许可与后置状态；发生部分覆盖时保留告警状态并继续阻断互斥操作。"""
     db = uow.connection if hasattr(uow, "connection") else uow
     _, binding, row = _lock_restore_for_credential(
@@ -826,14 +833,15 @@ def report_restore_result(uow, credential, result: RemoteRestoreResult, *, clien
         schema_version=RESTORE_EVENT_SCHEMA,
         payload=restore_view(saved),
     )
-    if effective_status in {"succeeded", "failed", "not_started"} and client is not None:
-        from modules.delivery.waking import wake_environment_waiters_in_uow
+    if effective_status in {"succeeded", "failed", "not_started"} and post_commit_wakes is not None:
+        from modules.delivery.waking import EnvironmentWakeRequest
 
-        wake_environment_waiters_in_uow(
-            uow,
-            row["project_id"],
-            binding.binding_id,
-            f"restore-{result.operation_id}-{effective_status}",
-            client=client,
+        post_commit_wakes.append(
+            EnvironmentWakeRequest(
+                project_id=row["project_id"],
+                binding_id=binding.binding_id,
+                trigger_kind="restore_finished",
+                trigger_id=f"{result.operation_id}-{effective_status}",
+            )
         )
     return response

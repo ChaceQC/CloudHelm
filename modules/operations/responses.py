@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from modules.agent_runtime.tables import agent_runs
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.tables import task_completion_reports, task_declarations, tasks
+from modules.delivery.deployment_store import approval_operation_id, plan_release_id
 from modules.delivery.deployment_tables import (
     deployment_approvals,
     deployment_plans,
@@ -209,11 +210,11 @@ def _load_rollbacks(
     if not plan_ids:
         return {}
     dp, da, er = deployment_plans.c, deployment_approvals.c, environment_revisions.c
-    approval_op = da.value_json["operation_id"].astext
+    approval_op = approval_operation_id()
     plan_rows = connection.execute(
         select(
             dp.plan_id,
-            dp.value_json["release_id"].astext.label("release_id"),
+            plan_release_id().label("release_id"),
             dp.value_json["steps"].label("steps_json"),
             approval_op.label("operation_id"),
             er.environment_revision.label("env_revision"),

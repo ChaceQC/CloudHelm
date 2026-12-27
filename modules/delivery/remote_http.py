@@ -67,6 +67,7 @@ def create_app(application=None):
     @asynccontextmanager
     async def lifespan(app):
         engine = None
+        dbos_engine = None
         client = None
         if app.state.remote is None:
             from dbos import DBOSClient, DBOSPortableJSONSerializer
@@ -76,9 +77,11 @@ def create_app(application=None):
             from modules.artifacts.content_store import ArtifactStore
             from modules.workflow.version import APPLICATION_NAME, DBOS_SCHEMA
 
-            engine = create_engine_from_settings(load_database_settings("worker"), purpose="control")
+            settings = load_database_settings("worker")
+            engine = create_engine_from_settings(settings, purpose="remote")
+            dbos_engine = create_engine_from_settings(settings, purpose="dbos_client")
             client = DBOSClient(
-                system_database_engine=engine, dbos_system_schema=DBOS_SCHEMA,
+                system_database_engine=dbos_engine, dbos_system_schema=DBOS_SCHEMA,
                 application_name=APPLICATION_NAME, serializer=DBOSPortableJSONSerializer(),
                 use_listen_notify=False, retry_connection_errors=False,
                 system_database_polling_concurrency=1, observability_query_timeout_sec=5,
@@ -89,10 +92,16 @@ def create_app(application=None):
         try:
             yield
         finally:
-            if client is not None:
-                client.destroy()
-            if engine is not None:
-                engine.dispose()
+            try:
+                if client is not None:
+                    client.destroy()
+            finally:
+                try:
+                    if dbos_engine is not None:
+                        dbos_engine.dispose()
+                finally:
+                    if engine is not None:
+                        engine.dispose()
 
     app = FastAPI(title="CloudHelm Remote Agent channel", version="0.16.0", lifespan=lifespan,
         docs_url=None, redoc_url=None, debug=False)

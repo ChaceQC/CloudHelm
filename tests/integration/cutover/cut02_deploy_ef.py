@@ -334,8 +334,8 @@ def _f_pre_replace_and_mixed(fixture, hub, api, remote, dapp, pid, bid, target, 
     rcpt_m = rcpt_m.model_copy(update={"handback": rcpt_m.handback.model_copy(update={"expected_generation": target.generation})})
     with p6._maint_uow(fixture) as uow:
         cmd_f = uow.connection.scalar(select(event_log.c.command_id).where(event_log.c.project_id == pid).limit(1))
-        append_event(uow.connection, command_id=cmd_f, project_id=pid, aggregate_kind="emergency_maintenance", aggregate_id=hb_id, aggregate_version=1, event_id=hb_id, event_type="maintenance.reported", schema_version="maintenance-report-r1", payload=rec_m)
-        append_event(uow.connection, command_id=cmd_f, project_id=pid, aggregate_kind="emergency_maintenance", aggregate_id=hb_id, aggregate_version=2, event_id=hb_id + "-unlocked", event_type="maintenance.unlocked", schema_version="maintenance-receipt-r1", payload=rcpt_m)
+        append_event(uow.connection, command_id=cmd_f, project_id=pid, aggregate_kind="maintenance", aggregate_id=hb_id, aggregate_version=1, event_id=hb_id, event_type="maintenance.reported", schema_version="maintenance-report-r1", payload=rec_m)
+        append_event(uow.connection, command_id=cmd_f, project_id=pid, aggregate_kind="maintenance", aggregate_id=hb_id, aggregate_version=2, event_id=hb_id + "-unlocked", event_type="maintenance.unlocked", schema_version="maintenance-receipt-r1", correlation_id=hb_id, payload=rcpt_m)
         uow.connection.execute(update(environment_bindings).where(environment_bindings.c.binding_id == bid).values(active_operation_id=None, target_plan_id=None, target_release_id=None, target_config_revision_id=None, confirmed_state_source="emergency_handback", confirmed_operation_id=hb_id, confirmed_release_id=None, confirmed_config_revision_id=None, environment_revision=mixed.environment_revision))
     p5._send_observation(remote, token, target, bid, mixed)
     with hub.api.control.connect() as db:

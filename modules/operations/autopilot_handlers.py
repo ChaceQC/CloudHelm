@@ -38,7 +38,13 @@ _MODEL_UNAVAILABLE_CODES = frozenset({
 })
 
 
-def _fallback_to_remediation(ctx: AutopilotContext, *, trigger_key: str, reason_code: str) -> AutopilotOutcome:
+def _fallback_to_remediation(
+    ctx: AutopilotContext,
+    *,
+    trigger_key: str,
+    trigger_kind: str,
+    reason_code: str,
+) -> AutopilotOutcome:
     with UnitOfWork(ctx.runtime.engine) as uow:
         db = uow.connection
         now = db.scalar(select(func.clock_timestamp()))
@@ -63,6 +69,7 @@ def _fallback_to_remediation(ctx: AutopilotContext, *, trigger_key: str, reason_
             trigger_key=trigger_key,
             command_id=ctx.source_command_id,
             now=now,
+            trigger_kind=trigger_kind,
         )
     if wf_id is not None:
         return AutopilotOutcome("ready", "incident_remediation_queued")
@@ -132,6 +139,7 @@ def handle_incident_auto_investigate(ctx: AutopilotContext) -> AutopilotOutcome:
                         trigger_key="no_investigation",
                         command_id=ctx.source_command_id,
                         now=now,
+                        trigger_kind="investigation_disabled",
                     )
                     if wf_id is not None:
                         return AutopilotOutcome("ready", "incident_remediation_queued")
@@ -162,7 +170,10 @@ def handle_incident_auto_investigate(ctx: AutopilotContext) -> AutopilotOutcome:
             return AutopilotOutcome("completed", error.code)
         if error.code in _MODEL_UNAVAILABLE_CODES:
             return _fallback_to_remediation(
-                ctx, trigger_key=f"inv-unavailable-{error.code}", reason_code=error.code,
+                ctx,
+                trigger_key=f"inv-unavailable-{error.code}",
+                trigger_kind="investigation_unavailable",
+                reason_code=error.code,
             )
         return AutopilotOutcome("waiting_user", error.code)
     if result is None:

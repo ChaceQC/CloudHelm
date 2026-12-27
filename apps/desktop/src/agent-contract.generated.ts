@@ -87,6 +87,8 @@ export type ProjectInbox = {
   "project_id": string;
   "captured_at": string;
   "action_required_count": number;
+  "truncated"?: boolean;
+  "truncated_sections"?: InboxTruncation;
   "running_pipelines"?: Array<InboxPipelineItem>;
   "pending_approvals"?: Array<InboxPendingApproval>;
   "config_needed"?: Array<InboxConfigNeeded>;
@@ -344,6 +346,14 @@ type ActionsOperation = {
   "dispatch_limit"?: number;
   "dispatch_timeout_seconds"?: number;
   "lookup_timeout_seconds"?: number;
+};
+
+type InboxTruncation = {
+  "tasks"?: boolean;
+  "pending_approvals"?: boolean;
+  "config_needed"?: boolean;
+  "incident_actions"?: boolean;
+  "human_tests"?: boolean;
 };
 
 type InboxPipelineItem = {

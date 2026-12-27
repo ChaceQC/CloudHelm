@@ -357,8 +357,15 @@ def _finish_prepare(application, original, attempt, command_id):
                 and not task["ordinary_progress_closed"]
                 and entry.state in {"awaiting_evidence", "conflict"}):
             enqueue_autopilot(
-                uow, application.client, "task.after_merge_prepared",
-                entry.task_id, original.command_id, f"auto-merge-prepared-{attempt.attempt_id}",
+                uow,
+                application.client,
+                "task.after_merge_prepared",
+                entry.task_id,
+                original.command_id,
+                f"auto-merge-prepared-{attempt.attempt_id}",
+                trigger_kind="merge_prepared",
+                related_object_kind="merge_attempt",
+                related_object_id=attempt.attempt_id,
             )
         return {"entry_id": entry.entry_id, "state": entry.state}
 
@@ -435,8 +442,15 @@ def _finish_apply(
                     and task["state"] == "active"
                     and task["cancel_requested_at"] is None and not task["ordinary_progress_closed"]):
                 enqueue_autopilot(
-                    uow, application.client, "task.after_merge_applied",
-                    entry.task_id, command_id, f"auto-after-merge-{original.attempt_id}",
+                    uow,
+                    application.client,
+                    "task.after_merge_applied",
+                    entry.task_id,
+                    command_id,
+                    f"auto-after-merge-{original.attempt_id}",
+                    trigger_kind="merge_applied",
+                    related_object_kind="merge_attempt",
+                    related_object_id=original.attempt_id,
                 )
         else:
             suffix = content_digest((original.attempt_id + ":" + tip).encode("utf-8"))[7:]

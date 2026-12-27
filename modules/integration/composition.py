@@ -37,10 +37,19 @@ def latest_composition(connection, task, *, candidate_id=None):
 
 
 def record_composition(connection, task, view):
-    append_event(connection, command_id=view.command_id, project_id=view.project_id, aggregate_kind="task",
-        aggregate_id=view.task_id, aggregate_version=task["version"], schema_version=SCHEMA,
-        event_type="task.composition_" + view.state, payload=view,
-        event_id=view.operation_id if view.state == "queued" else view.operation_id + "-result")
+    append_event(
+        connection,
+        command_id=view.command_id,
+        project_id=view.project_id,
+        aggregate_kind="task",
+        aggregate_id=view.task_id,
+        aggregate_version=task["version"],
+        schema_version=SCHEMA,
+        event_type="task.composition_" + view.state,
+        payload=view,
+        event_id=view.operation_id if view.state == "queued" else None,
+        correlation_id=view.operation_id,
+    )
 
 
 def current_selection(connection, task, candidate_ids):

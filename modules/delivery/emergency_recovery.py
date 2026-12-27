@@ -3,6 +3,7 @@
 from sqlalchemy import select
 
 from database.commands import lock_and_get, save_result
+from database.json_access import json_text
 from database.readiness import DatabaseNotReady
 from modules.delivery.emergency_application import _approve
 from modules.delivery.emergency_evidence import approval_evidence
@@ -21,8 +22,10 @@ def restore_handback_approval(uow, record):
     command, grant = record.command, record.authorization
     maintenance_id = record.report.gate.maintenance_id
     _, current = maintenance_record(db, project, maintenance_id)
+    evidence_id = current.recheck_id or report_key(project, maintenance_id)
     if (current.status != "awaiting_hub" or current.report != record.report
-            or record.event_id != (current.recheck_id or report_key(project, maintenance_id)) + "-decision"
+            or record.decision.reconciliation_ref.object_id != evidence_id
+            or not record.event_id
             or grant.caller.kind != "human" or not grant.allowed):
         raise DatabaseNotReady("recovery_handback_basis_mismatch")
 
@@ -41,7 +44,7 @@ def restore_handback_approval(uow, record):
     if access.envelope.model_copy(update={"decision_id": grant.decision_id}) != grant:
         raise DatabaseNotReady("recovery_handback_authorization_mismatch")
     # 沿用首次审批对原部署、服务、迁移和执行器的检查。决定仍绑定原通道身份。
-    if _approve(db, command, project, maintenance_id, request) != record.decision:
+    if _approve(db, command, project, maintenance_id, request, event_id=record.event_id) != record.decision:
         raise DatabaseNotReady("recovery_handback_decision_mismatch")
 
 
@@ -50,7 +53,7 @@ def confirmed_handback(db, recovery_id, frozen_digest):
     audit = audit_records.c
     restored = db.scalar(select(audit.scope_json).where(
         audit.audit_session_id == recovery_id, audit.action == "maintenance.hub.restore_handback_approval",
-        audit.outcome == "allowed", audit.scope_json["frozen_inventory"]["digest"].astext == frozen_digest))
+        audit.outcome == "allowed", json_text(audit.scope_json, "frozen_inventory", "digest") == frozen_digest))
     if not restored:
         return None
     project, maintenance = restored["project_id"], restored["maintenance_id"]
@@ -59,8 +62,9 @@ def confirmed_handback(db, recovery_id, frozen_digest):
         return None
     report_id = report_key(project, maintenance)
     checked = approval_evidence(db, project, state, current, report_id)
-    if (not current.recheck_id or current.recovery_result_digest != restored["recovery_result_digest"]
+    if (not current.recheck_id or not state.receipt_event_id
+            or current.recovery_result_digest != restored["recovery_result_digest"]
             or current.receipt.handback.hub_confirmation_ref != checked.decision.hub_confirmation_ref):
         raise DatabaseNotReady("recovery_handback_basis_mismatch")
     return {"maintenance_id": maintenance, "command_id": checked.command.command_id,
-            "event_ids": [current.recheck_id, checked.event_id, report_id + "-unlocked"]}
+            "event_ids": [current.recheck_id, checked.event_id, state.receipt_event_id]}

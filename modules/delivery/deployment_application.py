@@ -7,6 +7,7 @@ from uuid import uuid4
 from sqlalchemy import func, select, update
 
 from database.commands import lock_and_get, save_result
+from database.json_access import json_text
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
@@ -23,7 +24,7 @@ from modules.delivery.deployment_queries import (
     deployment_view, deployment_views, list_release_views, project_deployment_status, release_view,
 )
 from modules.delivery.deployment_readiness import inspect_delivery, pending_manifest, review_readiness
-from modules.delivery.deployment_store import lock_binding, read_object
+from modules.delivery.deployment_store import approval_operation_id, lock_binding, read_object
 from modules.delivery.deployment_tables import (
     delivery_targets, deployment_approvals, deployment_plans, environment_bindings,
     target_observations,
@@ -40,6 +41,7 @@ from modules.releases.validation_recipe import delivery_digest
 from modules.delivery.remote_capacity import target_capacity
 from modules.delivery.ssh_tunnel import read_tunnel_endpoint
 from modules.delivery.target_facts import binding_stop_confirmed, current_executor_observation, latest_observation, read_target
+from modules.delivery.waking import WakeRequest, run_post_commit_wakes
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, actor_for_command, validate_actor
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
@@ -92,6 +94,7 @@ class DeliveryContext:
     autopilot_client: object = None
     delivery_id: str | None = None
     post_save_callbacks: list = field(default_factory=list)
+    post_commit_wakes: list[WakeRequest] = field(default_factory=list)
 
 
 def delivery_context(uow, actor, project_id, action, *, additional_user_ids=()):
@@ -128,7 +131,7 @@ _REQUESTS = {
 
 
 def execute_delivery(uow, actor, project_id, request, *, idempotency_key, target_id=None, enqueue_deployment=None,
-                     delivery_checks=(), autopilot_client=None):
+                     delivery_checks=(), autopilot_client=None, post_commit_wakes=None):
     if isinstance(request, CreateReleaseRequest):
         from modules.releases.commands import create_release
         from modules.releases.requests import enqueue_delivery_advance_in_uow
@@ -158,6 +161,9 @@ def execute_delivery(uow, actor, project_id, request, *, idempotency_key, target
                 dedupe_key=make_bounded_dedupe_key("auto-prepare-deployments", dedupe_target),
                 subject_kind=subject_kind,
                 subject_id=subject_id,
+                trigger_kind="release_created",
+                related_object_kind="release",
+                related_object_id=release_id,
             )
 
         return create_release(
@@ -177,7 +183,8 @@ def execute_delivery(uow, actor, project_id, request, *, idempotency_key, target
     if closing and not isinstance(actor, AuthenticatedActor):
         raise TaskBoundaryError("deployment_closeout_requires_human", status_code=403)
     return _execute_delivery(context, request, idempotency_key=idempotency_key, target_id=target_id,
-        enqueue_deployment=enqueue_deployment, autopilot_client=autopilot_client)
+        enqueue_deployment=enqueue_deployment, autopilot_client=autopilot_client,
+        post_commit_wakes=post_commit_wakes)
 
 
 def _delivery_replay(context, request, idempotency_key, target_id):
@@ -195,7 +202,7 @@ def _delivery_replay(context, request, idempotency_key, target_id):
 
 
 def _execute_delivery(context, request, *, idempotency_key, target_id=None, enqueue_deployment=None,
-                      autopilot_client=None):
+                      autopilot_client=None, post_commit_wakes=None):
     if previous := _delivery_replay(context, request, idempotency_key, target_id):
         return previous
     uow, project_id = context.uow, context.project_id
@@ -204,6 +211,8 @@ def _execute_delivery(context, request, *, idempotency_key, target_id=None, enqu
     closing = isinstance(request, CloseDeploymentRequest)
     context.enqueue_deployment = enqueue_deployment
     context.autopilot_client = autopilot_client
+    context.post_save_callbacks.clear()
+    context.post_commit_wakes.clear()
     try:
         with uow.connection.begin_nested():
             value = apply(context, request) if target_id is None else apply(context, target_id, request)
@@ -233,6 +242,8 @@ def _execute_delivery(context, request, *, idempotency_key, target_id=None, enqu
     if status in {200, 201}:
         for callback in context.post_save_callbacks:
             callback()
+        if post_commit_wakes is not None and context.post_commit_wakes:
+            post_commit_wakes.extend(context.post_commit_wakes)
     return DeliveryHttpResult(status_code=status, body=result)
 
 
@@ -353,10 +364,13 @@ class DeliveryApplication:
                     target_platform=plan.value.platform,
                 )
         # 在完成文件与网络检查后，重新在事务内校验权限、命令幂等与节点最新状态。
+        wakes: list[WakeRequest] = []
         with UnitOfWork(engine) as uow:
-            return execute_delivery(uow, actor, project_id, request, idempotency_key=idempotency_key,
+            result = execute_delivery(uow, actor, project_id, request, idempotency_key=idempotency_key,
                 target_id=target_id, enqueue_deployment=self.enqueue_deployment, delivery_checks=checks,
-                autopilot_client=self.autopilot_client)
+                autopilot_client=self.autopilot_client, post_commit_wakes=wakes)
+        run_post_commit_wakes(engine, wakes, client=self.autopilot_client)
+        return result
 
     def prepare_deployment(self, actor, project_id, binding_id, request, *, idempotency_key):
         return prepare_deployment_plan(
@@ -472,14 +486,14 @@ class DeliveryApplication:
             delivery_context(uow, actor, project_id, "resource.read")
             plan_id = uow.connection.scalar(select(deployment_approvals.c.plan_id).where(
                 deployment_approvals.c.project_id == project_id,
-                deployment_approvals.c.value_json["operation_id"].astext == operation_id))
+                approval_operation_id() == operation_id))
             if plan_id is None:
                 raise TaskBoundaryError("deployment_operation_not_found", status_code=404)
             return deployment_view(uow.connection, project_id, plan_id)
 
     def preflight(self, actor, project_id, plan_id, request):
         with UnitOfWork(self.control_engine) as uow:
-            owner = uow.connection.scalar(select(deployment_approvals.c.value_json["approver_user_id"].astext).where(
+            owner = uow.connection.scalar(select(json_text(deployment_approvals.c.value_json, "approver_user_id")).where(
                 deployment_approvals.c.plan_id == plan_id, deployment_approvals.c.project_id == project_id))
             context = delivery_context(uow, actor, project_id, "deployment.approve",
                 additional_user_ids=(owner,) if owner else ())

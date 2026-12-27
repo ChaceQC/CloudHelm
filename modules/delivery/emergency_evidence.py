@@ -33,7 +33,11 @@ def pending_approvals(connection) -> dict[str, HandbackApproval]:
     event, unlocked = event_log.c, event_log.alias("unlocked").c
     reports = select(event.project_id, event.aggregate_id, event.event_id).where(
         event.event_type == "maintenance.reported",
-        ~select(unlocked.event_id).where(unlocked.event_id == event.event_id + "-unlocked").exists())
+        ~select(unlocked.event_id).where(
+            unlocked.project_id == event.project_id,
+            unlocked.aggregate_id == event.aggregate_id,
+            unlocked.event_type == "maintenance.unlocked",
+        ).exists())
     for project_id, maintenance_id, report_id in connection.execute(reports):
         state, record = maintenance_record(connection, project_id, maintenance_id)
         if record.status != "awaiting_local":
@@ -49,16 +53,27 @@ def approval_evidence(connection, project_id, state, record, report_id) -> Handb
     confirmation = decision.hub_confirmation_ref
     # 重核后必须使用对应的新审批，原报告下的旧决定已经失效。
     evidence_id = record.recheck_id or report_id
-    event_id = evidence_id + "-decision"
-    command_id = connection.scalar(select(event.command_id).where(
-        event.event_id == event_id, event.event_type == "maintenance.approved",
-        event.project_id == project_id, event.aggregate_kind == "maintenance", event.aggregate_id == maintenance_id))
-    if (command_id != confirmation.object_id or decision.maintenance_id != maintenance_id
+    approved_row = connection.execute(
+        select(event.event_id, event.command_id)
+        .where(
+            event.event_type == "maintenance.approved",
+            event.project_id == project_id,
+            event.aggregate_kind == "maintenance",
+            event.aggregate_id == maintenance_id,
+            event.correlation_id == evidence_id,
+        )
+        .order_by(event.aggregate_version.desc(), event.created_at.desc())
+        .limit(1)
+    ).one_or_none()
+    if (approved_row is None or approved_row.command_id != confirmation.object_id
+            or (state.decision_event_id is not None and approved_row.event_id != state.decision_event_id)
+            or decision.maintenance_id != maintenance_id
             or decision.current_hub_incarnation != state.hub_incarnation
             or decision.reconciliation_ref.object_id != evidence_id
             or decision.recovery_result_digest != record.recovery_result_digest
             or decision.resource_scope != record.report.gate.resource_scope):
         raise DatabaseNotReady("recovery_handback_event_mismatch")
+    event_id, command_id = approved_row.event_id, approved_row.command_id
     stored = get_by_id(connection, command_id)
     if stored is None or stored.status_code != 200 or stored.result != decision.model_dump(mode="json"):
         raise DatabaseNotReady("recovery_handback_command_mismatch")

@@ -1,4 +1,4 @@
-"""项目交付分页列表查询：支持按任务、发布、环境与故障筛选并批量计算当前所处阶段。"""
+"""项目交付分页列表查询：支持按任务、发布、环境与故障筛选并批量投影真实运行阶段。"""
 
 from __future__ import annotations
 
@@ -7,14 +7,26 @@ from typing import Any
 
 from sqlalchemy import and_, func, or_, select
 
+from database.json_access import json_path, json_text
 from database.uow import UnitOfWork
 from modules.collaboration.tables import tasks
+from modules.delivery.deployment_queries import project_deployments_batch
+from modules.delivery.deployment_store import (
+    approval_operation_id,
+    plan_binding_id,
+    plan_release_id,
+)
 from modules.delivery.deployment_tables import (
     delivery_config_todos,
     deployment_approvals,
+    deployment_closeouts,
     deployment_plans,
+    environment_bindings,
+    environment_revisions,
 )
+from modules.delivery.remote_tables import remote_closeouts
 from modules.identity.actors import Actor
+from modules.operations.tables import deployment_monitoring_observations
 from modules.projects.queries import get_project
 from modules.projects.tables import project_deliveries
 from modules.queries._helpers import scoped_agent_task_id
@@ -27,6 +39,94 @@ from modules.queries.pagination import (
 from modules.releases.tables import release_validations, releases
 from modules.workflow.tables import autopilot_jobs
 from packages.contracts.queries.pages import DeliveryPage, DeliverySummaryItem
+
+
+def _summarize_release_targets(
+    *,
+    delivery_id: str,
+    release_id: str,
+    bindings: Sequence[str],
+    policy: Mapping[str, Any],
+    djob: Mapping[str, Any] | None,
+    todos_by_key: Mapping[tuple[str | None, str, str], Any],
+    plan_by_rel_binding: Mapping[tuple[str, str], Mapping[str, Any]],
+    projections: Mapping[str, Any],
+    mon_by_op: Mapping[str, Mapping[str, Any]],
+    mon_by_rel_binding: Mapping[tuple[str, str], Mapping[str, Any]],
+) -> tuple[str | None, str | None, str | None]:
+    """按与单次交付进度页一致的优先级汇总多目标环境部署与首轮监测状态。"""
+    if not bindings:
+        return "release", "created", None
+
+    running: tuple[str, str, str | None] | None = None
+    waiting: tuple[str, str, str | None] | None = None
+    failure: tuple[str, str, str | None] | None = None
+    any_missing_target = False
+    monitoring_entries: list[tuple[str | None, str | None]] = []
+
+    for binding_id in bindings:
+        todo_updated = todos_by_key.get((delivery_id, release_id, binding_id)) or todos_by_key.get(
+            (None, release_id, binding_id)
+        )
+        plan_row = plan_by_rel_binding.get((release_id, binding_id))
+        plan_active = bool(plan_row["active"]) if plan_row is not None else False
+
+        if todo_updated is not None and (
+            plan_row is None or (not plan_active and todo_updated >= plan_row["created_at"])
+        ):
+            step = ("deployment_plan", "config_needed", "deployment_configuration_required")
+            waiting = waiting or step
+            continue
+
+        if plan_row is None:
+            any_missing_target = True
+            continue
+
+        proj = projections[plan_row["plan_id"]]
+        kind = "deployment" if proj.operation_id else "deployment_plan"
+        state = proj.effective_status
+        reason = proj.reason_code
+        if state == "approval_pending" and not reason:
+            reason = "deployment_manual_approval_required"
+        step = (kind, state, reason)
+
+        if state in ("stopped", "closed_retained", "failed_known", "partially_applied"):
+            failure = failure or step
+        elif state in ("execution_registered", "awaiting_remote_agent", "cancel_requested"):
+            running = running or step
+        elif state != "succeeded":
+            waiting = waiting or step
+        else:
+            mon_row = mon_by_op.get(proj.operation_id) if proj.operation_id else None
+            if mon_row is None:
+                mon_row = mon_by_rel_binding.get((release_id, binding_id))
+            if mon_row is not None:
+                monitoring_entries.append((mon_row["status"], mon_row["reason_code"]))
+            else:
+                monitoring_entries.append(("pending_first_sample", None))
+
+    if running or waiting or any_missing_target:
+        if running is not None:
+            return running
+        if waiting is not None:
+            return waiting
+        if djob is not None and djob["state"] != "completed":
+            return "autopilot", djob["state"], djob["reason_code"]
+        return "release", "created", None
+
+    if failure is not None:
+        return failure
+
+    if policy.get("monitoring") == "environment":
+        for mon_status, mon_reason in monitoring_entries:
+            if mon_status in ("gap", "failed"):
+                return "monitoring", "waiting_user", mon_reason or f"monitoring_{mon_status}"
+        for mon_status, _ in monitoring_entries:
+            if mon_status != "passed":
+                return "monitoring", "waiting_external", "monitoring_observation_pending"
+        return "monitoring", "passed", None
+
+    return "deployment", "succeeded", None
 
 
 def _batch_delivery_status(
@@ -60,7 +160,11 @@ def _batch_delivery_status(
     resolved_releases: dict[str, str | None] = {}
     for row in rows:
         did = row["delivery_id"]
-        rid = row["release_id"] or rel_by_delivery.get(did) or (rel_by_task.get(row["task_id"]) if row["task_id"] else None)
+        rid = (
+            row["release_id"]
+            or rel_by_delivery.get(did)
+            or (rel_by_task.get(row["task_id"]) if row["task_id"] else None)
+        )
         resolved_releases[did] = rid
 
     # 2. 批量查最新 autopilot_jobs（按 delivery 与 task）
@@ -92,54 +196,117 @@ def _batch_delivery_status(
         ).mappings():
             job_by_task[jrow["subject_id"]] = jrow
 
-    # 3. 批量查开放缺配置待办与最新部署计划
-    todos_by_delivery: set[str] = set()
-    todos_by_release: set[str] = set()
+    # 3. 批量查开放缺配置待办、目标环境最新/活跃部署计划、真实部署终态与首轮监测
     rel_ids = tuple(dict.fromkeys(rid for rid in resolved_releases.values() if rid))
-    if rel_ids or delivery_ids:
+    all_binding_ids = tuple(
+        dict.fromkeys(
+            bid
+            for row in rows
+            if resolved_releases[row["delivery_id"]] is not None
+            for bid in (row["binding_ids"] or ())
+            if isinstance(bid, str) and bid
+        )
+    )
+
+    todos_by_key: dict[tuple[str | None, str, str], Any] = {}
+    if rel_ids and all_binding_ids:
         td = delivery_config_todos.c
-        t_conds = [td.delivery_id.in_(delivery_ids)]
-        if rel_ids:
-            t_conds.append(td.release_id.in_(rel_ids))
         for trow in connection.execute(
-            select(td.delivery_id, td.release_id).where(
+            select(td.delivery_id, td.release_id, td.binding_id, td.updated_at)
+            .where(
                 td.project_id == project_id,
                 td.state == "open",
-                or_(*t_conds),
+                td.release_id.in_(rel_ids),
+                td.binding_id.in_(all_binding_ids),
+                or_(td.delivery_id.in_(delivery_ids), td.delivery_id.is_(None)),
             )
+            .order_by(td.updated_at.desc(), td.todo_id.desc())
         ).mappings():
-            if trow["delivery_id"]:
-                todos_by_delivery.add(trow["delivery_id"])
-            if trow["release_id"]:
-                todos_by_release.add(trow["release_id"])
+            todos_by_key.setdefault(
+                (trow["delivery_id"], trow["release_id"], trow["binding_id"]),
+                trow["updated_at"],
+            )
 
-    plan_by_release: dict[str, Mapping[str, Any]] = {}
-    if rel_ids:
+    plan_by_rel_binding: dict[tuple[str, str], Mapping[str, Any]] = {}
+    projections: dict[str, Any] = {}
+    mon_by_op: dict[str, Mapping[str, Any]] = {}
+    mon_by_rel_binding: dict[tuple[str, str], Mapping[str, Any]] = {}
+
+    if rel_ids and all_binding_ids:
         dp, da = deployment_plans.c, deployment_approvals.c
-        rel_expr = dp.value_json["release_id"].astext
-        for prow in connection.execute(
+        eb, er, dc, rc = (
+            environment_bindings.c,
+            environment_revisions.c,
+            deployment_closeouts.c,
+            remote_closeouts.c,
+        )
+        rel_col = plan_release_id()
+        bid_col = plan_binding_id()
+        op_col = approval_operation_id()
+        active_expr = (op_col == eb.active_operation_id).is_(True)
+
+        plan_rows = connection.execute(
             select(
-                rel_expr.label("release_id"),
                 dp.plan_id,
+                rel_col.label("release_id"),
+                bid_col.label("binding_id"),
+                dp.created_at,
+                json_path(dp.value_json, "steps").label("steps_json"),
                 da.plan_id.label("approved_plan_id"),
+                op_col.label("operation_id"),
+                active_expr.label("active"),
+                eb.active_operation_id.label("active_operation_id"),
+                er.environment_revision.label("env_revision"),
+                dc.created_at.label("closed_at"),
+                rc.id.label("remote_closeout_id"),
             )
             .select_from(
-                deployment_plans.outerjoin(
-                    deployment_approvals,
-                    and_(da.project_id == dp.project_id, da.plan_id == dp.plan_id),
-                )
+                deployment_plans
+                .outerjoin(deployment_approvals, and_(da.project_id == dp.project_id, da.plan_id == dp.plan_id))
+                .outerjoin(environment_bindings, and_(eb.project_id == dp.project_id, eb.binding_id == bid_col))
+                .outerjoin(environment_revisions, and_(er.plan_id == dp.plan_id, er.operation_id == op_col))
+                .outerjoin(deployment_closeouts, and_(dc.project_id == dp.project_id, dc.operation_id == op_col))
+                .outerjoin(remote_closeouts, rc.id == op_col)
             )
-            .where(dp.project_id == project_id, rel_expr.in_(rel_ids))
-            .distinct(rel_expr)
-            .order_by(rel_expr, dp.created_at.desc(), dp.plan_id.desc())
+            .where(
+                dp.project_id == project_id,
+                rel_col.in_(rel_ids),
+                bid_col.in_(all_binding_ids),
+            )
+            .distinct(rel_col, bid_col)
+            .order_by(rel_col, bid_col, active_expr.desc(), dp.created_at.desc(), dp.plan_id.desc())
+        ).mappings().all()
+
+        for prow in plan_rows:
+            plan_by_rel_binding[(prow["release_id"], prow["binding_id"])] = prow
+
+        if plan_rows:
+            projections = project_deployments_batch(connection, project_id, plan_rows)
+
+        mon = deployment_monitoring_observations.c
+        for mrow in connection.execute(
+            select(mon.operation_id, mon.release_id, mon.binding_id, mon.status, mon.reason_code)
+            .where(
+                mon.project_id == project_id,
+                mon.release_id.in_(rel_ids),
+                mon.binding_id.in_(all_binding_ids),
+            )
+            .order_by(mon.confirmed_at.desc(), mon.operation_id.desc())
         ).mappings():
-            plan_by_release[prow["release_id"]] = prow
+            if mrow["operation_id"]:
+                mon_by_op.setdefault(mrow["operation_id"], mrow)
+            mon_by_rel_binding.setdefault((mrow["release_id"], mrow["binding_id"]), mrow)
 
     # 4. 批量查最新 release_validations（无 release 时判断验证状态）
     val_by_delivery: dict[str, Mapping[str, Any]] = {}
     rv = release_validations.c
     for vrow in connection.execute(
-        select(rv.delivery_id, rv.state, rv.revoked_reason, rv.value_json["reason_code"].astext.label("reason_code"))
+        select(
+            rv.delivery_id,
+            rv.state,
+            rv.revoked_reason,
+            json_text(rv.value_json, "reason_code").label("reason_code"),
+        )
         .where(rv.project_id == project_id, rv.delivery_id.in_(delivery_ids))
         .distinct(rv.delivery_id)
         .order_by(rv.delivery_id, rv.created_at.desc(), rv.operation_id.desc())
@@ -178,21 +345,21 @@ def _batch_delivery_status(
             else:
                 result[did] = (None, "build", "accepted", None)
         else:
-            bindings = row["binding_ids"] or []
-            if not bindings:
-                result[did] = (rid, "release", "created", None)
-            elif did in todos_by_delivery or rid in todos_by_release:
-                result[did] = (rid, "deployment_plan", "config_needed", "deployment_configuration_required")
-            elif djob is not None and djob["state"] in {"waiting_user", "waiting_external", "failed"}:
-                result[did] = (rid, "autopilot", djob["state"], djob["reason_code"])
-            elif rid in plan_by_release:
-                prow = plan_by_release[rid]
-                if prow["approved_plan_id"] is None:
-                    result[did] = (rid, "deployment_plan", "approval_pending", "deployment_manual_approval_required")
-                else:
-                    result[did] = (rid, "deployment", "execution_registered", None)
-            else:
-                result[did] = (rid, "release", "created", None)
+            bindings = tuple(str(b) for b in (row["binding_ids"] or ()) if isinstance(b, str) and b)
+            policy = row["policy_json"] if isinstance(row["policy_json"], Mapping) else {}
+            c_kind, c_state, c_reason = _summarize_release_targets(
+                delivery_id=did,
+                release_id=rid,
+                bindings=bindings,
+                policy=policy,
+                djob=djob,
+                todos_by_key=todos_by_key,
+                plan_by_rel_binding=plan_by_rel_binding,
+                projections=projections,
+                mon_by_op=mon_by_op,
+                mon_by_rel_binding=mon_by_rel_binding,
+            )
+            result[did] = (rid, c_kind, c_state, c_reason)
     return result
 
 
@@ -269,6 +436,7 @@ def list_deliveries(
             d.incident_id,
             d.parent_delivery_id,
             d.binding_ids,
+            d.policy_json,
             d.created_at,
             t.state.label("task_state"),
         )

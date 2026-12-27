@@ -9,10 +9,11 @@ import hashlib
 from typing import Literal
 from uuid import uuid4
 
-from sqlalchemy import BigInteger, cast, func, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database.commands import lock_and_get, save_result
+from database.json_access import json_int, json_path, json_text
 from database.uow import UnitOfWork
 from modules.artifacts.locations import resolve_artifact_delivery_routes
 from modules.collaboration.errors import TaskBoundaryError
@@ -20,7 +21,13 @@ from modules.delivery.compose import ComposeParseError
 from modules.delivery.compose_fields import validate_parameter_value
 from modules.delivery.deployment_planning import create_plan
 from modules.delivery.deployment_readiness import inspect_delivery, review_readiness
-from modules.delivery.deployment_store import lock_binding, read_object
+from modules.delivery.deployment_store import (
+    lock_binding,
+    plan_binding_id,
+    plan_config_revision_id,
+    plan_release_id,
+    read_object,
+)
 from modules.delivery.deployment_tables import (
     delivery_config_todos,
     deployment_approvals,
@@ -266,8 +273,8 @@ def adopted_binding_config(
         select(cfg.config_revision_id)
         .where(
             cfg.project_id == project_id,
-            cfg.value_json["binding_id"].astext == binding_id,
-            cast(cfg.value_json["revision"].astext, BigInteger) == adopted_revision,
+            json_text(cfg.value_json, "binding_id") == binding_id,
+            json_int(cfg.value_json, "revision") == adopted_revision,
         )
         .order_by(cfg.created_at.desc(), cfg.config_revision_id.desc())
         .limit(1)
@@ -302,18 +309,17 @@ def _resolve_manifest_for_config(
     if live_release_id and live_config_id == config.configuration.config_revision_id:
         return read_object(connection, project_id, "release", live_release_id).value
     # 优先从使用过该配置修订的部署计划反查其绑定 Release。
-    plan_release_id = connection.scalar(
-        select(deployment_plans.c.value_json["release_id"].astext)
+    plan_release_id_val = connection.scalar(
+        select(plan_release_id())
         .where(
             deployment_plans.c.project_id == project_id,
-            deployment_plans.c.value_json["configuration"]["configuration"]["config_revision_id"].astext
-            == config.configuration.config_revision_id,
+            plan_config_revision_id() == config.configuration.config_revision_id,
         )
         .order_by(deployment_plans.c.created_at.desc())
         .limit(1)
     )
-    if plan_release_id:
-        return read_object(connection, project_id, "release", plan_release_id).value
+    if plan_release_id_val:
+        return read_object(connection, project_id, "release", plan_release_id_val).value
     # 回退在近期 Release 中匹配同一参数契约摘要，用于核对旧配置授权过哪些服务读取密钥。
     release_rows = connection.execute(
         select(releases.c.release_id, releases.c.value_json)
@@ -1087,8 +1093,8 @@ def _find_reusable_plan(
             plans.project_id == project_id,
             approvals.plan_id.is_(None),
             delivery_filter,
-            plans.value_json["binding"]["binding_id"].astext == binding_id,
-            plans.value_json["release_id"].astext == release_id,
+            plan_binding_id() == binding_id,
+            plan_release_id() == release_id,
         )
         .order_by(plans.created_at.desc(), plans.plan_id.desc())
         .limit(8)
@@ -1149,7 +1155,7 @@ def _prepare_envelope(context, binding_id: str, request: PrepareDeploymentReques
 def deployment_resources(connection, project_id, prev_config) -> ResourceVector | None:
     if prev_config is not None:
         return prev_config.resources
-    default = connection.scalar(select(projects.c.delivery_policy["default_resources"]).where(
+    default = connection.scalar(select(json_path(projects.c.delivery_policy, "default_resources")).where(
         projects.c.project_id == project_id,
     ))
     return ResourceVector.model_validate(default) if default is not None else None

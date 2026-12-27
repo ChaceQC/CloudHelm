@@ -1,4 +1,4 @@
-"""Bounded internal command, event, and workflow handoff contracts for P1.1."""
+"""内部命令、事件与工作流交接契约。"""
 
 from __future__ import annotations
 
@@ -77,6 +77,7 @@ class EventEnvelope(Contract):
     aggregate_version: Revision
     event_type: Identifier
     schema_version: Identifier
+    correlation_id: Identifier | None = None
     payload: dict[str, JsonValue]
 
     @field_validator("payload")

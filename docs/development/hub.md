@@ -1,6 +1,6 @@
 # Hub 基础开发与维护
 
-Hub API 与单个 Worker 共用同一个 PostgreSQL 16 数据库：业务表位于 `cloudhelm` schema，DBOS 系统表位于 `dbos` schema。当前软件版本 `0.35.0`，工作流应用 `cloudhelm-hub/0.21.0`，DBOS SDK `3.2.0`，对外接口协议 `hub-api-r36`（207 条路径、253 个操作、511 个 Schema）。客户端说明见[Desktop 客户端说明](desktop.md)，工程与构建说明见[Git、工作区与通用构建](engineering.md)，运行形态与验证覆盖见[支持矩阵](../acceptance/support-matrix.md)。
+Hub API 与单个 Worker 共用同一个 PostgreSQL 16 数据库：业务表位于 `cloudhelm` schema，DBOS 系统表位于 `dbos` schema。当前软件版本 `0.35.0`，工作流应用 `cloudhelm-hub/0.21.0`，DBOS SDK `3.2.0`，对外接口协议 `hub-api-r36`（207 条路径、253 个操作、512 个 Schema）。客户端说明见[Desktop 客户端说明](desktop.md)，工程与构建说明见[Git、工作区与通用构建](engineering.md)，运行形态与验证覆盖见[支持矩阵](../acceptance/support-matrix.md)。
 
 从旧备份还原控制库时，先按[备份与恢复](backup.md)准备新库，再按[Worker 说明](../../services/hub-worker/README.md)核对并恢复派发。排查任务资源占用时，可调用 `GET /api/tasks/{task_id}/resource-reservations`（需 `resource.read`，最多返回 128 条，未释放记录优先），核对资源池、执行器、来源操作、计入额度和磁盘回收状态；执行器失联时按[Runner 资源账本手册](runner-ledger.md)核查。
 
@@ -19,21 +19,21 @@ bash scripts/cloudhelm.sh status
 bash scripts/cloudhelm.sh down --stop-db
 ```
 
-PostgreSQL 与可选 SearXNG 编排模板位于 [`infra/runtime/compose.yaml`](../../infra/runtime/compose.yaml)（SearXNG 配置见 [`infra/runtime/searxng/settings.yml`](../../infra/runtime/searxng/settings.yml)，仅监听 `127.0.0.1:18080`）。在 `.env` 中设置 `CLOUDHELM_SEARXNG_ENABLED=1` 后，`cloudhelm.sh up` 会自动拉起 SearXNG 并注入服务地址。凭据、主密钥与动态 SAN TLS 证书均保存在 `0700`/`0600` 权限的 Linux 私有目录中。
+PostgreSQL 与可选 SearXNG 编排模板位于 [`infra/runtime/compose.yaml`](../../infra/runtime/compose.yaml)（PostgreSQL 默认按 4 核 8G 宿主机配平：`mem_limit: 1024m`、`shared_buffers=256MB`、`max_connections=80`、`work_mem=4MB`；SearXNG 配置见 [`infra/runtime/searxng/settings.yml`](../../infra/runtime/searxng/settings.yml)，仅监听 `127.0.0.1:18080`）。在 `.env` 中设置 `CLOUDHELM_SEARXNG_ENABLED=1` 后，`cloudhelm.sh up` 会自动拉起 SearXNG 并注入服务地址。凭据、主密钥与动态 SAN TLS 证书均保存在 `0700`/`0600` 权限的 Linux 私有目录中。
 
-L3 档位在同一 HTTPS 端口提供 `/runner/v1` 与 `/remote/v1`，两个通道分别认证。手动分终端启动时，先同步依赖并通过独立角色凭据文件（`0600` UTF-8 文本，存放连接 URL）分别连接数据库（每个角色只能在 `*_DATABASE_URL` 与 `*_DATABASE_URL_FILE` 中二选一）：
+L3 档位在同一 HTTPS 端口提供 `/runner/v1` 与 `/remote/v1`，两个通道分别认证并使用独立的 `remote`（4 连接）与 `dbos_client`（2 连接）连接池，不占用控制连接。手动分终端启动时，先同步依赖并通过独立角色凭据文件（`0600` UTF-8 文本，存放连接 URL）分别连接数据库（每个角色只能在 `*_DATABASE_URL` 与 `*_DATABASE_URL_FILE` 中二选一）：
 
 | 用途 | 环境变量 | 数据库角色 / 连接上限 |
 | --- | --- | --- |
-| 初始化、用户与项目引导 | `CLOUDHELM_MIGRATOR_DATABASE_URL_FILE` | `cloudhelm_migrator` / 4 |
-| Hub API | `CLOUDHELM_API_DATABASE_URL_FILE` | `cloudhelm_api` / 6（覆盖普通池 2、控制池 1 与单条共享 PG `LISTEN` 通知连接） |
-| 单 Worker + Remote 通道 | `CLOUDHELM_WORKER_DATABASE_URL_FILE` | `cloudhelm_worker` / 16（覆盖业务池、DBOS 池、监听与独立 `remote_http` 控制池） |
+| 初始化、用户与项目引导 | `CLOUDHELM_MIGRATOR_DATABASE_URL_FILE` | `cloudhelm_migrator` / 4（维护池 2） |
+| Hub API | `CLOUDHELM_API_DATABASE_URL_FILE` | `cloudhelm_api` / 16（普通池 6、控制池 2、DBOSClient 池 2 与单条共享 PG `LISTEN` 通知连接） |
+| 单 Worker + L3 执行通道 | `CLOUDHELM_WORKER_DATABASE_URL_FILE` | `cloudhelm_worker` / 36（Worker 普通池 6、控制池 2、DBOS 引擎池 6 + 监听 1、DBOSClient 池 2，以及 `remote_http`/`runner_http` 各自独立的业务池 4 + DBOSClient 池 2） |
 
 API 与 Worker 均无建库、建角色或 DDL 权限；Runner 与 Remote Agent 不持有任何 Hub 数据库凭据。
 
 ## 2. 数据库初始化与 10 个 DBOS 队列
 
-开发阶段各组件同版配对，从空库安装当前版。初装脚本位于 [`database/migrations/versions/`](../../database/migrations/versions/) 的 `0001_hub_baseline`（对应 `database/migrations/hub_baseline.sql`），共包含 **121 张业务表**（含阶段 6 新增的 `probe_schedules`、`notification_attempts`、`incident_responses`、`incident_investigation_runs`、`incident_remediation_states`）：
+开发阶段各组件同版配对，从空库安装当前版。初装脚本位于 [`database/migrations/versions/`](../../database/migrations/versions/) 的 `0001_hub_baseline`（对应 `database/migrations/hub_baseline.sql`），共包含 **121 张业务表、101 个索引**（为 `event_log`、`commands`、`project_deliveries`、`deployment_plans`、`deployment_approvals`、`environment_bindings`、`evidence_logs`/`evidence_metrics` 及各高频清理表补齐查询与时间索引，并将高频过滤字段提升为显式列）：
 
 ```bash
 uv sync --locked
@@ -52,22 +52,38 @@ uv run --locked python -m database.manage initialize
 | `control` | 1 | `collaboration.task_control.v1`、`delivery.deployment_stage.v1`：任务取消/暂停核对、部署阶段推进 |
 | `engineering` | 默认 2（1～16） | `repositories.sync.v1`、`workspaces.operation.v1`、`workspaces.development_environment.v1`、`workspaces.preview.v1`、`builds.build.v1`、`integration.merge_queue.v1`、`integration.compose.v1`，以及每分钟推送核对任务 `repositories.reconcile_push.v1`（可用 `CLOUDHELM_WORKER_ENGINEERING_CONCURRENCY` 调整） |
 | `external_probes` | 默认 4（1～16） | `operations.external_probe.v1`（定时调度）与无绑定临时工作流 `operations.external_probe_batch.v1`（按环境并发执行机外探针，可用 `CLOUDHELM_WORKER_PROBE_CONCURRENCY` 调整，与通知和维护队列隔离） |
-| `maintenance` | 1 | 每分钟定时巡检：`workspaces.preview.maintenance.v1`（预览撤销与验收清理）、`agent_runtime.reply_timeouts.v1`（回复超时） |
+| `maintenance` | 1 | 定时维护巡检：`workspaces.preview.maintenance.v1`（预览撤销与验收清理）、`agent_runtime.reply_timeouts.v1`（回复超时）、`operations.data_retention.v1`（DBOS 历史工作流与高频业务表按窗口清理） |
 | `model_probe` | 4 | 无绑定临时工作流 `agent_runtime.model_probe.v1`：模型配置在线连通性只读探测 |
 | `models` | 默认 1（实验 2） | `agent_runtime.advance.v1`：开发、审查、验收、协调、部署分析与故障调查 Agent 执行（加 `--experimental-parallel-models` 并发为 2） |
 | `notifications` | 2 | `operations.notifications.v1`：独立处理告警投递、渠道状态回查与超时升级 |
 | `orchestration` | 1 | `collaboration.task_initial.v1`：任务首次启动与编排初始化 |
 | `validation` | 默认 2（1～16） | `integration.final_check.v1`、`releases.validate.v1`：合入最终验收与发布前验证（并发与 `engineering` 一致） |
 
-Worker 启动后注册以下 5 项 DBOS 定时调度：
+Worker 启动后注册以下 6 项 DBOS 定时调度：
 
 | 调度名称 | 工作流 | 所属队列 | 触发周期 |
 | --- | --- | --- | --- |
 | `cloudhelm-preview-maintenance-v1` | `workspaces.preview.maintenance.v1` | `maintenance` | `* * * * *`（每分钟） |
 | `cloudhelm-reply-timeouts-v1` | `agent_runtime.reply_timeouts.v1` | `maintenance` | `* * * * *`（每分钟） |
+| `cloudhelm-data-retention-v1` | `operations.data_retention.v1` | `maintenance` | `*/15 * * * *`（每 15 分钟） |
 | `cloudhelm-external-probe-v1` | `operations.external_probe.v1` | `external_probes` | `*/5 * * * * *`（每 5 秒） |
 | `cloudhelm-notifications-v1` | `operations.notifications.v1` | `notifications` | `*/15 * * * * *`（每 15 秒） |
 | `cloudhelm-push-reconciliation-v1` | `repositories.reconcile_push.v1` | `engineering` | `* * * * *`（每分钟） |
+
+数据保留清理任务支持通过环境变量调整窗口（实现见 [retention.py](../../modules/operations/retention.py)）：
+
+| 环境变量 | 默认值 | 清理对象与保护规则 |
+| --- | --- | --- |
+| `CLOUDHELM_RETENTION_DBOS_SCHEDULED_HOURS` | `24` | 定时及临时 DBOS 终态工作流（走 DBOS 官方接口） |
+| `CLOUDHELM_RETENTION_DBOS_WORKFLOW_DAYS` | `7` | 绑定业务对象的 DBOS 终态工作流（跳过活跃 `autopilot_jobs` / `agent_runs`） |
+| `CLOUDHELM_RETENTION_OBSERVATIONS_DAYS` | `7` | `delivery_target_observations` 与 `drift_records`（保留每环境最新 1 条及活跃故障引用） |
+| `CLOUDHELM_RETENTION_PROBE_SAMPLES_DAYS` | `7` | `probe_samples`（下限 24 小时，每条策略至少保留最新 16 条） |
+| `CLOUDHELM_RETENTION_REMOTE_SAMPLES_HOURS` | `24` | `delivery_remote_samples`（远端时间校对样本） |
+| `CLOUDHELM_RETENTION_STREAM_CHUNKS_DAYS` | `7` | `agent_run_stream_chunks`（仅清已结束 Run，不动排队或运行中的 Run） |
+| `CLOUDHELM_RETENTION_OUTBOX_HOURS` | `24` | 已分发的 `outbox` 记录（不动未分发记录） |
+| `CLOUDHELM_RETENTION_SYNC_EVENTS_DAYS` | `7` | `sync_dispatch_events`（同事务推进 `sync_streams.retained_from`） |
+| `CLOUDHELM_RETENTION_NOTIFICATION_ATTEMPTS_DAYS` | `30` | `notification_attempts`（仅清已终态且无需人工核对的通知） |
+| `CLOUDHELM_RETENTION_BATCH_SIZE` | `500` | 单批清理上限，避免长事务锁表 |
 
 ## 3. 用户、项目与会话管理
 

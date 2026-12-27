@@ -12,12 +12,14 @@ from sqlalchemy import func, insert, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database.commands import commands
-from modules.delivery.autopilot import enqueue_delivery_advance, make_bounded_dedupe_key
+from modules.delivery.autopilot import make_bounded_dedupe_key
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import deployment_approvals, environment_bindings
+from modules.identity.autopilot import source_permission_revision
 from modules.operations.response_tables import incident_remediation_states
 from modules.operations.tables import deployment_monitoring_observations, incidents, probe_policies
 from modules.projects.tables import project_deliveries, projects
+from modules.releases.requests import enqueue_delivery_advance_in_uow
 from modules.releases.tables import releases
 from modules.sync.events import append_event
 from packages.contracts.deployments.records import DeploymentMonitoringObservationView, DeploymentPlan
@@ -515,15 +517,22 @@ def _wake_deliveries_on_monitoring_passed(connection, obs_row, *, client) -> Non
         dedupe_key = make_bounded_dedupe_key(
             "auto-next-env", delivery_id, release_id, next_binding_id, operation_id,
         )
-        enqueue_delivery_advance(
-            SimpleNamespace(connection=connection),
+        uow_proxy = SimpleNamespace(connection=connection)
+        permission_revision = source_permission_revision(uow_proxy, project_id, effective_cmd)
+        enqueue_delivery_advance_in_uow(
+            uow_proxy,
             client,
-            action="release.prepare_deployments",
-            delivery_id=delivery_id,
-            release_id=release_id,
             project_id=project_id,
+            delivery_id=delivery_id,
             source_command_id=effective_cmd,
+            permission_revision=permission_revision,
+            action="release.prepare_deployments",
             dedupe_key=dedupe_key,
+            subject_kind="delivery",
+            subject_id=delivery_id,
+            trigger_kind="monitoring_passed",
+            related_object_kind="deployment_operation",
+            related_object_id=operation_id,
         )
 
 
@@ -602,6 +611,9 @@ def evaluate_monitoring_observation_on_sample(
                     trigger_key=f"mon-failed-{row['operation_id']}-{probe_key}",
                     command_id=None,
                     now=now,
+                    trigger_kind="monitoring_failed",
+                    related_object_kind="deployment_operation",
+                    related_object_id=row["operation_id"],
                 )
     else:
         if probe_key not in passed_keys:

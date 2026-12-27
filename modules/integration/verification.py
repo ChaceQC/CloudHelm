@@ -183,11 +183,16 @@ def _prepare(uow, actor, task_id, request, key):
     return task, authorization, envelope, lock_and_get(uow.connection, envelope)
 
 
-def _append(uow, command_id, task, event_id, event_type, payload):
+def _append(uow, command_id, task, event_id, event_type, payload, *, correlation_id=None):
+    resolved_correlation = correlation_id
+    if resolved_correlation is None and event_type in {"verification.phase_started", "verification.phase_finished"}:
+        resolved_correlation = event_id
+    aggregate_id = resolved_correlation or event_id
     append_event(
         uow.connection, command_id=command_id, project_id=task["project_id"],
-        aggregate_kind="verification", aggregate_id=event_id, aggregate_version=1,
-        event_id=event_id, event_type=event_type, schema_version=VERIFICATION_SCHEMA, payload=payload,
+        aggregate_kind="verification", aggregate_id=aggregate_id, aggregate_version=1,
+        event_id=event_id, event_type=event_type, schema_version=VERIFICATION_SCHEMA,
+        correlation_id=resolved_correlation, payload=payload,
     )
 
 
@@ -327,7 +332,7 @@ class VerificationApplication:
                     or request.phase not in proof.evidence.support_scope or proof.fact_digest != expected_target):
                 raise TaskBoundaryError("verification_setup_evidence_mismatch")
             phase_id = "verification-phase-" + command.command_id
-            _append(uow, command.command_id, task, phase_id + "-intent", "verification.phase_started", request)
+            _append(uow, command.command_id, task, None, "verification.phase_started", request, correlation_id=phase_id)
             save_result(uow.connection, command, request, status_code=202, authorization=authorization.envelope)
 
         if checks is not None:
@@ -357,7 +362,10 @@ class VerificationApplication:
         )
         with UnitOfWork(self.engine) as uow:
             current, _ = lock_task_access(uow, actor, task_id, "fact.archive")
-            _append(uow, command.command_id, current, phase_id, "verification.phase_finished", result)
+            _append(
+                uow, command.command_id, current, phase_id, "verification.phase_finished",
+                result, correlation_id=phase_id,
+            )
         return result
 
     def finalize(self, actor, task_id, request: FinalizeVerificationRequest, *, idempotency_key):

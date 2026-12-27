@@ -5,11 +5,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-import inspect
 from types import SimpleNamespace
 from uuid import uuid4
 
-from sqlalchemy import BigInteger, String, and_, case, column, exists, func, or_, select, true, update, values
+from sqlalchemy import BigInteger, String, and_, case, column, func, or_, select, true, update, values
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from modules.collaboration.errors import TaskBoundaryError
@@ -65,11 +64,7 @@ def _job_expires_at(scheduled_at: datetime, interval_seconds: int, timeout_secon
 def _call_evaluate(connection, binding_id: str, *, client=None, now: datetime | None = None) -> None:
     from modules.operations.incidents import evaluate
 
-    params = inspect.signature(evaluate).parameters
-    if "now" in params:
-        evaluate(connection, binding_id, client=client, now=now)
-    else:
-        evaluate(connection, binding_id, client=client)
+    evaluate(connection, binding_id, client=client, now=now)
 
 
 def _disable_other_schedules(
@@ -206,147 +201,6 @@ def sync_probe_schedule(
     )
 
 
-def _ensure_missing_schedules(
-    connection,
-    *,
-    now: datetime,
-    binding_ids: Sequence[str] | None = None,
-    sources: tuple[str, ...] | None = None,
-    policy_id: str | None = None,
-) -> None:
-    """为历史数据或直接写入 probe_policies 但缺少 probe_schedules 行的最新策略自动补齐调度记录。"""
-    p, ps, s = probe_policies.c, probe_schedules.c, probe_samples.c
-    if policy_id is not None:
-        missing_query = select(
-            p.policy_id,
-            p.binding_id,
-            p.probe_key,
-            p.source,
-            p.settings_json,
-            p.created_at,
-        ).where(
-            p.policy_id == policy_id,
-            ~exists(select(1).where(ps.policy_id == p.policy_id)),
-        )
-    else:
-        latest_sub = (
-            select(
-                p.policy_id,
-                p.binding_id,
-                p.probe_key,
-                p.source,
-                p.settings_json,
-                p.created_at,
-            )
-            .distinct(p.binding_id, p.probe_key)
-            .order_by(p.binding_id, p.probe_key, p.revision.desc())
-        )
-        if binding_ids is not None:
-            ids = tuple(dict.fromkeys(binding_ids))
-            if not ids:
-                return
-            latest_sub = latest_sub.where(p.binding_id.in_(ids))
-        latest = latest_sub.subquery("latest_probe_policies")
-        missing_query = select(latest).where(
-            ~exists(select(1).where(ps.policy_id == latest.c.policy_id))
-        )
-        if sources is not None:
-            missing_query = missing_query.where(latest.c.source.in_(sources))
-
-    missing_rows = list(connection.execute(missing_query))
-    if not missing_rows:
-        return
-
-    for row in missing_rows:
-        settings_dict = dict(row.settings_json)
-        enabled = bool(settings_dict.get("enabled", True))
-        interval = int(settings_dict["interval_seconds"])
-        _disable_other_schedules(
-            connection,
-            binding_id=row.binding_id,
-            probe_key=row.probe_key,
-            keep_policy_id=row.policy_id,
-            now=now,
-        )
-        latest_sample = connection.execute(
-            select(
-                s.sequence,
-                s.executor_instance,
-                s.generation,
-                s.scheduled_at,
-                s.observed_at,
-                s.received_at,
-                s.gap_before,
-                s.gap_reason,
-                s.sampler_error,
-            )
-            .where(s.policy_id == row.policy_id)
-            .order_by(s.sequence.desc())
-            .limit(1)
-        ).one_or_none()
-
-        if latest_sample is not None:
-            anchor = latest_sample.scheduled_at or latest_sample.observed_at
-            next_due = (anchor + timedelta(seconds=interval)) if enabled else None
-            values_dict = dict(
-                policy_id=row.policy_id,
-                binding_id=row.binding_id,
-                probe_key=row.probe_key,
-                source=row.source,
-                enabled=enabled,
-                interval_seconds=interval,
-                executor_instance=latest_sample.executor_instance,
-                generation=latest_sample.generation,
-                last_sequence=int(latest_sample.sequence),
-                next_scheduled_at=next_due,
-                inflight_sequence=None,
-                inflight_scheduled_at=None,
-                inflight_expires_at=None,
-                last_scheduled_at=latest_sample.scheduled_at,
-                last_observed_at=latest_sample.observed_at,
-                last_received_at=latest_sample.received_at,
-                last_gap_at=(
-                    now
-                    if not enabled
-                    else (latest_sample.observed_at if latest_sample.gap_before else None)
-                ),
-                last_gap_reason=("policy_disabled" if not enabled else latest_sample.gap_reason),
-                last_sampler_error=latest_sample.sampler_error,
-                consecutive_gaps=0,
-                updated_at=now,
-            )
-        else:
-            values_dict = dict(
-                policy_id=row.policy_id,
-                binding_id=row.binding_id,
-                probe_key=row.probe_key,
-                source=row.source,
-                enabled=enabled,
-                interval_seconds=interval,
-                executor_instance=None,
-                generation=None,
-                last_sequence=0,
-                next_scheduled_at=now if enabled else None,
-                inflight_sequence=None,
-                inflight_scheduled_at=None,
-                inflight_expires_at=None,
-                last_scheduled_at=None,
-                last_observed_at=None,
-                last_received_at=None,
-                last_gap_at=None if enabled else now,
-                last_gap_reason=None if enabled else "policy_disabled",
-                last_sampler_error=None,
-                consecutive_gaps=0,
-                updated_at=now,
-            )
-
-        connection.execute(
-            pg_insert(probe_schedules)
-            .values(**values_dict)
-            .on_conflict_do_nothing(index_elements=[ps.policy_id])
-        )
-
-
 def _binding_plans(connection, binding_ids: Sequence[str]) -> dict[str, str | None]:
     if not binding_ids:
         return {}
@@ -373,8 +227,8 @@ def _binding_executors(connection, binding_ids: Sequence[str]) -> dict[str, tupl
                 delivery_targets,
                 and_(
                     target.project_id == b.project_id,
-                    target.target_id == b.value_json["target_id"].astext,
-                    target.installation_id == b.value_json["installation_id"].astext,
+                    target.target_id == b.target_id,
+                    target.installation_id == b.installation_id,
                     target.executor_reconciliation["pending"].astext.is_(None),
                 ),
             )
@@ -589,52 +443,27 @@ def _trial_job_matches(job: ProbeJob, expected: ProbeJob | None) -> bool:
     return True
 
 
-def _schedule_view_from_row(row, now: datetime) -> SimpleNamespace:
-    """将联合查询行或回退样本信息统一整理为调度状态视图。"""
-    if row.schedule_policy_id is not None:
-        return SimpleNamespace(
-            enabled=bool(row.schedule_enabled),
-            interval_seconds=int(row.schedule_interval_seconds),
-            executor_instance=row.schedule_executor,
-            generation=row.schedule_generation,
-            last_sequence=int(row.schedule_last_sequence or 0),
-            next_scheduled_at=row.schedule_next_scheduled_at,
-            inflight_sequence=row.schedule_inflight_sequence,
-            inflight_scheduled_at=row.schedule_inflight_scheduled_at,
-            inflight_expires_at=row.schedule_inflight_expires_at,
-            last_scheduled_at=row.schedule_last_scheduled_at,
-            last_observed_at=row.schedule_last_observed_at,
-            last_received_at=row.schedule_last_received_at,
-            last_gap_at=row.schedule_last_gap_at,
-            last_gap_reason=row.schedule_last_gap_reason,
-            last_sampler_error=row.schedule_last_sampler_error,
-            consecutive_gaps=int(row.schedule_consecutive_gaps or 0),
-        )
-    settings_dict = row.settings_json or {}
-    enabled = bool(settings_dict.get("enabled", True))
-    interval = int(settings_dict.get("interval_seconds", 60))
-    if row.sequence:
-        anchor = row.scheduled_at or row.observed_at
-        next_due = (anchor + timedelta(seconds=interval)) if enabled and anchor is not None else None
-    else:
-        next_due = now if enabled else None
+def _schedule_view_from_row(row) -> SimpleNamespace | None:
+    """将联合查询行整理为调度状态视图；缺少调度账本行时返回 None。"""
+    if row.schedule_policy_id is None:
+        return None
     return SimpleNamespace(
-        enabled=enabled,
-        interval_seconds=interval,
-        executor_instance=row.executor_instance,
-        generation=row.generation,
-        last_sequence=int(row.sequence or 0),
-        next_scheduled_at=next_due,
-        inflight_sequence=None,
-        inflight_scheduled_at=None,
-        inflight_expires_at=None,
-        last_scheduled_at=row.scheduled_at,
-        last_observed_at=row.observed_at,
-        last_received_at=row.received_at,
-        last_gap_at=row.observed_at if row.gap_before else None,
-        last_gap_reason=row.gap_reason,
-        last_sampler_error=row.sampler_error,
-        consecutive_gaps=0,
+        enabled=bool(row.schedule_enabled),
+        interval_seconds=int(row.schedule_interval_seconds),
+        executor_instance=row.schedule_executor,
+        generation=row.schedule_generation,
+        last_sequence=int(row.schedule_last_sequence or 0),
+        next_scheduled_at=row.schedule_next_scheduled_at,
+        inflight_sequence=row.schedule_inflight_sequence,
+        inflight_scheduled_at=row.schedule_inflight_scheduled_at,
+        inflight_expires_at=row.schedule_inflight_expires_at,
+        last_scheduled_at=row.schedule_last_scheduled_at,
+        last_observed_at=row.schedule_last_observed_at,
+        last_received_at=row.schedule_last_received_at,
+        last_gap_at=row.schedule_last_gap_at,
+        last_gap_reason=row.schedule_last_gap_reason,
+        last_sampler_error=row.schedule_last_sampler_error,
+        consecutive_gaps=int(row.schedule_consecutive_gaps or 0),
     )
 
 
@@ -771,7 +600,6 @@ def _due_internal_jobs_for_bindings(
     if not active_ids:
         return (), False
 
-    _ensure_missing_schedules(connection, now=now, binding_ids=active_ids, sources=INTERNAL_PROBE_SOURCES)
     pairs = _probe_key_pairs(connection, active_ids)
     if not pairs:
         return (), False
@@ -798,7 +626,9 @@ def _due_internal_jobs_for_bindings(
         if not row.policy_id or row.policy_source not in INTERNAL_PROBE_SOURCES:
             continue
         settings = ProbeSettings.model_validate(row.settings_json)
-        schedule = _schedule_view_from_row(row, now)
+        schedule = _schedule_view_from_row(row)
+        if schedule is None:
+            continue
         planned = _plan_next_dispatch(
             schedule,
             settings,
@@ -889,13 +719,13 @@ def next_remote_probes(
     """按到期时间分批返回指定安装下的机内 HTTP/TCP 探针作业（每批最多 64 条）与是否仍有剩余。"""
     b = environment_bindings.c
     query = select(b.binding_id).where(
-        b.value_json["installation_id"].astext == installation_id,
+        b.installation_id == installation_id,
         b.confirmed_plan_id.is_not(None),
     )
     if project_id is not None:
         query = query.where(b.project_id == project_id)
     if target_id is not None:
-        query = query.where(b.value_json["target_id"].astext == target_id)
+        query = query.where(b.target_id == target_id)
     binding_ids = tuple(connection.scalars(query.order_by(b.binding_id.asc())).all())
     return _due_internal_jobs_for_bindings(
         connection,
@@ -905,26 +735,6 @@ def next_remote_probes(
         executor_instance=executor_instance,
         generation=generation,
     )
-
-
-def internal_jobs(
-    connection,
-    bindings: tuple[EnvironmentBinding, ...],
-    executor_instance: str,
-    generation: int,
-) -> tuple[ProbeJob, ...]:
-    """兼容调用入口，按当前时间返回首批机内探针作业。"""
-    now = connection.scalar(select(func.clock_timestamp()))
-    ids = tuple(item.binding_id for item in bindings)
-    batch, _ = _due_internal_jobs_for_bindings(
-        connection,
-        ids,
-        now,
-        limit=_MAX_PROBE_BATCH_LIMIT,
-        executor_instance=executor_instance,
-        generation=generation,
-    )
-    return batch
 
 
 def claim_due_external_probe_batches(
@@ -937,8 +747,6 @@ def claim_due_external_probe_batches(
     """按到期时间升序分环境领取到期机外探针与试跑作业，使用行锁和在途登记防止重复派发。"""
     max_bindings = max(1, int(max_bindings))
     max_per_binding = max(1, int(max_per_binding))
-
-    _ensure_missing_schedules(connection, now=now, sources=EXTERNAL_PROBE_SOURCES)
 
     batches: dict[str, list[ProbeJob]] = {}
     earliest_due: dict[str, datetime] = {}
@@ -1096,44 +904,6 @@ def release_external_inflight(connection, jobs: Sequence[ProbeJob], now: datetim
         )
 
 
-def external_jobs(connection, binding_id: str, now: datetime) -> tuple[ProbeJob, ...]:
-    """兼容调用入口：按 probe_schedules 秒级到期返回指定环境待试跑或到期的机外探针作业。"""
-    _ensure_missing_schedules(connection, now=now, binding_ids=[binding_id], sources=EXTERNAL_PROBE_SOURCES)
-    pairs = _probe_key_pairs(connection, [binding_id])
-    if not pairs:
-        return ()
-    jobs: list[ProbeJob] = []
-    for row in _rows_for_pairs(connection, pairs):
-        trial_job = _trial_job(row, now=now, allowed_sources=EXTERNAL_PROBE_SOURCES)
-        if trial_job is not None:
-            jobs.append(trial_job)
-            continue
-        if not row.policy_id or row.policy_source not in EXTERNAL_PROBE_SOURCES:
-            continue
-        settings = ProbeSettings.model_validate(row.settings_json)
-        schedule = _schedule_view_from_row(row, now)
-        planned = _plan_next_dispatch(schedule, settings, now, is_internal=False)
-        if planned is None:
-            continue
-        jobs.append(
-            ProbeJob(
-                binding_id=row.binding_id,
-                probe_key=row.probe_key,
-                policy_id=row.policy_id,
-                settings=settings,
-                sequence=planned.sequence,
-                scheduled_at=planned.scheduled_at,
-                expires_at=planned.expires_at,
-            )
-        )
-    return tuple(jobs)
-
-
-def external_job(connection, binding_id: str, now: datetime) -> ProbeJob | None:
-    jobs = external_jobs(connection, binding_id, now)
-    return jobs[0] if jobs else None
-
-
 def record_external_sampler_error(
     connection,
     job: ProbeJob,
@@ -1143,7 +913,6 @@ def record_external_sampler_error(
     """记录机外采样器自身异常（如 SSRF 拦截、参数错误或内部异常），不伪造目标服务探测样本。"""
     if job.policy_id is None:
         return
-    _ensure_missing_schedules(connection, now=now, policy_id=job.policy_id)
     ps = probe_schedules.c
     row = connection.execute(
         select(probe_schedules)
@@ -1213,7 +982,6 @@ def _record_sample(
     if observed_at < row.created_at:
         return False
 
-    _ensure_missing_schedules(connection, now=effective_now, policy_id=row.policy_id)
     ps = probe_schedules.c
     sched_row = connection.execute(
         select(probe_schedules)
@@ -1599,25 +1367,6 @@ def record_async_remote_evidence(
     return RemoteEvidenceReportAck(binding_id=binding.binding_id, accepted=len(valid_samples))
 
 
-def record_internal(
-    connection,
-    observation: TargetObservation,
-    report: ProbeReport,
-    *,
-    client=None,
-    now: datetime | None = None,
-) -> int:
-    """兼容单条机内探针上报入口。"""
-    return record_remote_probes(
-        connection,
-        observation.binding_id,
-        observation,
-        (report,),
-        client=client,
-        now=now,
-    )
-
-
 def record_external(
     connection,
     report: ProbeReport,
@@ -1752,7 +1501,9 @@ def _compute_entry_gap_and_coverage(
 
     settings = policy.settings
     interval = int(settings.interval_seconds)
-    schedule = _schedule_view_from_row(row, now)
+    schedule = _schedule_view_from_row(row)
+    if schedule is None:
+        return "missing", None, None, None, 0, None
     next_scheduled_at = schedule.next_scheduled_at
     last_gap_at = schedule.last_gap_at
     consecutive_gaps = int(schedule.consecutive_gaps or 0)

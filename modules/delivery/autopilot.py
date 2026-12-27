@@ -31,7 +31,16 @@ def make_bounded_dedupe_key(prefix: str, *parts: str) -> str:
 
 
 def enqueue_autopilot(
-    uow: UnitOfWork, client: DBOSClient, action: str, subject_id: str, source_command_id: str, dedupe_key: str,
+    uow: UnitOfWork,
+    client: DBOSClient,
+    action: str,
+    subject_id: str,
+    source_command_id: str,
+    dedupe_key: str,
+    *,
+    trigger_kind: str | None = None,
+    related_object_kind: str | None = None,
+    related_object_id: str | None = None,
 ) -> str:
     if action not in {"release.prepare_deployments", "release.deployment_rework"}:
         raise ValueError("autopilot_action_invalid")
@@ -42,6 +51,9 @@ def enqueue_autopilot(
         uow, client, action, subject_id, source_command_id, dedupe_key,
         subject_kind="release", project_id=project_id,
         permission_revision=source_permission_revision(uow, project_id, source_command_id),
+        trigger_kind=trigger_kind,
+        related_object_kind=related_object_kind,
+        related_object_id=related_object_id,
     )
 
 
@@ -55,6 +67,9 @@ def enqueue_delivery_advance(
     delivery_id: str | None = None,
     release_id: str | None = None,
     project_id: str | None = None,
+    trigger_kind: str | None = None,
+    related_object_kind: str | None = None,
+    related_object_id: str | None = None,
 ) -> str | None:
     """统一通过发布模块的交付推进入口入队，确保同事务去重与唤醒。"""
     from modules.releases.requests import enqueue_delivery_advance_in_uow
@@ -92,6 +107,9 @@ def enqueue_delivery_advance(
         dedupe_key=dedupe_key,
         subject_kind=subject_kind,
         subject_id=subject_id,
+        trigger_kind=trigger_kind,
+        related_object_kind=related_object_kind,
+        related_object_id=related_object_id,
     )
 
 

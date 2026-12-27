@@ -44,19 +44,29 @@ def sanitize_evidence_line(line: EvidenceLine) -> EvidenceLine:
     return line.model_copy(update={"message": redacted})
 
 
-def expire_evidence(connection, now, binding_id=None):
-    # 有上报时按环境清理过期数据；定时任务还要清理长期无上报的离线环境。
+def expire_evidence(connection, now, binding_id=None) -> dict[str, int]:
+    """按窗口清理过期日志与两档聚合指标，拆分语句确保分别命中时间索引。"""
     logs, metrics = evidence_logs.c, evidence_metrics.c
     batches = delete(evidence_logs).where(logs.at < now - LOG_RETENTION)
-    points = delete(evidence_metrics).where(
-        ((metrics.period_seconds == 60) & (metrics.at < now - MINUTE_RETENTION))
-        | ((metrics.period_seconds == 300) & (metrics.at < now - FIVE_MINUTE_RETENTION))
+    minute_points = delete(evidence_metrics).where(
+        metrics.period_seconds == 60,
+        metrics.at < now - MINUTE_RETENTION,
+    )
+    five_minute_points = delete(evidence_metrics).where(
+        metrics.period_seconds == 300,
+        metrics.at < now - FIVE_MINUTE_RETENTION,
     )
     if binding_id is not None:
         batches = batches.where(logs.binding_id == binding_id)
-        points = points.where(metrics.binding_id == binding_id)
-    connection.execute(batches)
-    connection.execute(points)
+        minute_points = minute_points.where(metrics.binding_id == binding_id)
+        five_minute_points = five_minute_points.where(metrics.binding_id == binding_id)
+    deleted_logs = max(0, int(connection.execute(batches).rowcount or 0))
+    deleted_minute = max(0, int(connection.execute(minute_points).rowcount or 0))
+    deleted_five_minute = max(0, int(connection.execute(five_minute_points).rowcount or 0))
+    return {
+        "evidence_logs": deleted_logs,
+        "evidence_metrics": deleted_minute + deleted_five_minute,
+    }
 
 
 def _aggregate(connection, binding_id, observed_at, samples):

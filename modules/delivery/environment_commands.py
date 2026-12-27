@@ -40,6 +40,8 @@ def create_environment(context, request):
             binding_id=binding.binding_id,
             project_id=context.project_id,
             environment_id=binding.environment_id,
+            target_id=binding.target_id,
+            installation_id=binding.installation_id,
             value_json=binding.model_dump(mode="json"),
             digest=delivery_digest(binding),
         ))
@@ -173,20 +175,26 @@ def _resolve_and_wake_config_todos(
             project_id=context.project_id,
             source_command_id=context.envelope.command_id,
             dedupe_key=dedupe_key,
+            trigger_kind="config_updated",
+            related_object_kind="environment_config",
+            related_object_id=new_config_revision_id,
         )
 
     if any(row["delivery_id"] is None for row in matched_rows):
-        from modules.delivery.waking import wake_environment_waiters_in_uow
+        post_commit_wakes = getattr(context, "post_commit_wakes", None)
+        if post_commit_wakes is not None:
+            from modules.delivery.waking import EnvironmentWakeRequest
 
-        wake_environment_waiters_in_uow(
-            context.uow,
-            context.project_id,
-            binding_id,
-            f"cfg-{new_config_revision_id}",
-            client=autopilot_client,
-            wake_deliveries=False,
-            wake_incidents=True,
-        )
+            post_commit_wakes.append(
+                EnvironmentWakeRequest(
+                    project_id=context.project_id,
+                    binding_id=binding_id,
+                    trigger_kind="config_updated",
+                    trigger_id=new_config_revision_id,
+                    wake_deliveries=False,
+                    wake_incidents=True,
+                )
+            )
 
 
 def create_config(context, binding_id, request, *, resume_todos: bool = True):

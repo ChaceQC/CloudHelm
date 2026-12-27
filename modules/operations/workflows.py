@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime, timedelta
-import inspect
 from threading import Lock
 from uuid import uuid4
 
@@ -26,7 +25,6 @@ from modules.workflow.preflight import (
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION
 from packages.contracts.operations.probes import ProbeJob, ProbeReport, ProbeResult, ProbeSettings
 
-from .evidence_store import expire_evidence
 from .http_probe import ProbeSamplerError, run_probe
 from .incidents import evaluate
 from .notifications import dispatch_due
@@ -59,11 +57,7 @@ def _schedule_fresh(
 
 
 def _evaluate_binding(connection, binding_id: str, *, client=None, now: datetime | None = None) -> None:
-    params = inspect.signature(evaluate).parameters
-    if "now" in params:
-        evaluate(connection, binding_id, client=client, now=now)
-    else:
-        evaluate(connection, binding_id, client=client)
+    evaluate(connection, binding_id, client=client, now=now)
 
 
 def _evaluation_binding_ids(connection) -> tuple[str, ...]:
@@ -226,7 +220,6 @@ def run_external_probe(
     with UnitOfWork(engine) as uow:
         if uow.connection.scalar(select(runtime_baseline.c.mode)) != "ready":
             return 0
-        expire_evidence(uow.connection, current_time)
         batches = claim_due_external_probe_batches(uow.connection, current_time)
         eval_bindings = _evaluation_binding_ids(uow.connection)
 

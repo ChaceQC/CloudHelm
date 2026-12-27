@@ -374,12 +374,17 @@ class HumanTestApplication:
             if self.client is not None and context.task["state"] != "completed":
                 from modules.collaboration.autopilot_completion import enqueue_after_human_test_in_uow
 
-                prefix = ("auto-human-test-rework" if request.conclusion == "changes_requested"
-                          else "auto-after-human-test")
+                is_rework = request.conclusion == "changes_requested"
+                prefix = "auto-human-test-rework" if is_rework else "auto-after-human-test"
                 enqueue_after_human_test_in_uow(
-                    uow, self.client, context.task,
+                    uow,
+                    self.client,
+                    context.task,
                     session_command_id=session.command_id,
                     dedupe_key=f"{prefix}-{session.session_id}-{command.command_id}",
+                    trigger_kind="human_test_rework" if is_rework else "human_test_concluded",
+                    related_object_kind="human_test_session",
+                    related_object_id=session.session_id,
                 )
             return saved
 

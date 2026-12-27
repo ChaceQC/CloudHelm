@@ -327,6 +327,8 @@ CREATE TABLE cloudhelm.commands (
     resource_kind character varying(160) NOT NULL,
     resource_id character varying(160) NOT NULL,
     idempotency_key character varying(160) NOT NULL,
+    request_schema_revision character varying(64) NOT NULL,
+    release_id character varying(160),
     request_digest character varying(71) NOT NULL,
     envelope_json jsonb NOT NULL,
     status_code smallint NOT NULL,
@@ -405,6 +407,7 @@ CREATE TABLE cloudhelm.delivery_remote_samples (
     step_id character varying(160),
     digest character varying(71) NOT NULL,
     value_json jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT ck_delivery_remote_samples_bounded_payload CHECK ((octet_length((value_json)::text) <= 262144))
 );
 
@@ -437,6 +440,8 @@ CREATE TABLE cloudhelm.deployment_approvals (
     command_id character varying(160) NOT NULL,
     authorization_decision_id character varying(160) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    operation_id character varying(160) NOT NULL,
+    delivery_id character varying(160),
     CONSTRAINT ck_deployment_approvals_bounded_payload CHECK (((jsonb_typeof(value_json) = 'object'::text) AND (octet_length((value_json)::text) <= 524288))),
     CONSTRAINT ck_deployment_approvals_digest CHECK (((digest)::text ~ '^sha256:[0-9a-f]{64}$'::text))
 );
@@ -462,6 +467,9 @@ CREATE TABLE cloudhelm.deployment_plans (
     authorization_decision_id character varying(160) NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     delivery_id character varying(160),
+    binding_id character varying(160) NOT NULL,
+    release_id character varying(160) NOT NULL,
+    config_revision_id character varying(160) NOT NULL,
     CONSTRAINT ck_deployment_plans_bounded_payload CHECK (((jsonb_typeof(value_json) = 'object'::text) AND (octet_length((value_json)::text) <= 524288))),
     CONSTRAINT ck_deployment_plans_digest CHECK (((digest)::text ~ '^sha256:[0-9a-f]{64}$'::text))
 );
@@ -483,6 +491,8 @@ CREATE TABLE cloudhelm.environment_bindings (
     binding_id character varying(160) NOT NULL,
     project_id character varying(160) NOT NULL,
     environment_id character varying(160) NOT NULL,
+    target_id character varying(160) NOT NULL,
+    installation_id character varying(160) NOT NULL,
     value_json jsonb NOT NULL,
     digest character varying(71) NOT NULL,
     environment_revision bigint DEFAULT 0 NOT NULL,
@@ -574,6 +584,7 @@ CREATE TABLE cloudhelm.event_log (
     aggregate_version bigint NOT NULL,
     event_type character varying(160) NOT NULL,
     schema_version character varying(160) NOT NULL,
+    correlation_id character varying(160),
     payload jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT ck_event_log_aggregate_version CHECK (((aggregate_version >= 0) AND (aggregate_version <= '9007199254740991'::bigint))),
@@ -1006,6 +1017,7 @@ CREATE TABLE cloudhelm.sync_dispatch_events (
     project_id character varying(160) NOT NULL,
     cursor bigint NOT NULL,
     event_id character varying(160) NOT NULL,
+    dispatched_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT ck_sync_dispatch_events_cursor_range CHECK (((cursor > 0) AND (cursor <= '9007199254740991'::bigint)))
 );
 
@@ -2738,6 +2750,7 @@ CREATE TABLE cloudhelm.notification_outbox (
     last_attempt_at TIMESTAMP WITH TIME ZONE,
     last_status_code BIGINT,
     last_detail VARCHAR(512),
+    message_detail VARCHAR(512),
     channel_message_ref VARCHAR(256),
     reconciliation_status VARCHAR(32) DEFAULT 'none' NOT NULL,
     manual_resolved_by VARCHAR(160),
@@ -2745,6 +2758,8 @@ CREATE TABLE cloudhelm.notification_outbox (
     manual_resolution_note VARCHAR(512),
     CONSTRAINT pk_notification_outbox PRIMARY KEY (notification_id),
     CONSTRAINT uq_notification_outbox_incident_change_channel UNIQUE (incident_id, change, channel_id),
+    CONSTRAINT ck_notification_outbox_suppression_reason CHECK (suppression_reason IS NULL OR suppression_reason IN ('silenced', 'cooldown', 'incident_recovered', 'incident_acknowledged', 'channel_disabled')),
+    CONSTRAINT ck_notification_outbox_suppressed_requires_reason CHECK (status <> 'suppressed' OR suppression_reason IS NOT NULL),
     CONSTRAINT fk_notification_outbox_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id),
     CONSTRAINT fk_notification_outbox_policy_id_notification_policies FOREIGN KEY(policy_id) REFERENCES cloudhelm.notification_policies (policy_id),
     CONSTRAINT fk_notification_outbox_escalated_from_id_notification_outbox FOREIGN KEY(escalated_from_id) REFERENCES cloudhelm.notification_outbox (notification_id)
@@ -2767,6 +2782,7 @@ CREATE TABLE cloudhelm.notification_attempts (
     CONSTRAINT fk_notification_attempts_notification_id_notification_outbox FOREIGN KEY(notification_id) REFERENCES cloudhelm.notification_outbox (notification_id) ON DELETE CASCADE
 );
 CREATE INDEX ix_notification_attempts_notification ON cloudhelm.notification_attempts (notification_id, attempt_no);
+CREATE INDEX ix_notification_attempts_started_at ON cloudhelm.notification_attempts (started_at);
 
 
 CREATE INDEX ix_probe_trials_binding ON cloudhelm.probe_trials (binding_id, source, created_at);
@@ -2776,6 +2792,8 @@ CREATE INDEX ix_incidents_previous ON cloudhelm.incidents (previous_id);
 CREATE INDEX ix_notification_due ON cloudhelm.notification_outbox (next_attempt_at);
 CREATE INDEX ix_environment_observations ON cloudhelm.delivery_target_observations
     (binding_id, observed_at DESC, observation_id DESC);
+CREATE INDEX ix_delivery_target_observations_observed_at ON cloudhelm.delivery_target_observations (observed_at);
+CREATE INDEX ix_probe_samples_received_at ON cloudhelm.probe_samples (received_at);
 
 CREATE TABLE cloudhelm.evidence_logs (
     binding_id VARCHAR(160) NOT NULL,
@@ -2787,6 +2805,7 @@ CREATE TABLE cloudhelm.evidence_logs (
     CONSTRAINT pk_evidence_logs PRIMARY KEY (binding_id, service, at),
     CONSTRAINT fk_evidence_logs_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id)
 );
+CREATE INDEX ix_evidence_logs_at ON cloudhelm.evidence_logs (at);
 
 CREATE TABLE cloudhelm.evidence_metrics (
     binding_id VARCHAR(160) NOT NULL,
@@ -2804,6 +2823,7 @@ CREATE TABLE cloudhelm.evidence_metrics (
     CONSTRAINT pk_evidence_metrics PRIMARY KEY (binding_id, period_seconds, at, source),
     CONSTRAINT fk_evidence_metrics_binding_id_environment_bindings FOREIGN KEY(binding_id) REFERENCES cloudhelm.environment_bindings (binding_id)
 );
+CREATE INDEX ix_evidence_metrics_at_period ON cloudhelm.evidence_metrics (at, period_seconds);
 
 CREATE TABLE cloudhelm.incident_investigations (
     incident_id VARCHAR(160) NOT NULL,
@@ -2867,6 +2887,8 @@ CREATE TABLE cloudhelm.project_deliveries (
     created_at timestamptz DEFAULT now() NOT NULL
 );
 CREATE INDEX ix_project_deliveries_incident ON cloudhelm.project_deliveries (incident_id);
+CREATE INDEX ix_project_deliveries_binding_ids ON cloudhelm.project_deliveries USING gin (binding_ids);
+CREATE INDEX ix_project_deliveries_project_created ON cloudhelm.project_deliveries (project_id, created_at DESC, delivery_id DESC);
 
 CREATE TABLE cloudhelm.incident_repairs (
     response_id VARCHAR(160) NOT NULL,
@@ -3056,6 +3078,9 @@ CREATE TABLE cloudhelm.autopilot_jobs (
     workflow_id VARCHAR(160) NOT NULL,
     dedupe_key VARCHAR(160) NOT NULL,
     action VARCHAR(64) NOT NULL,
+    trigger_kind VARCHAR(64),
+    related_object_kind VARCHAR(32),
+    related_object_id VARCHAR(160),
     subject_kind VARCHAR(32) NOT NULL,
     subject_id VARCHAR(160) NOT NULL,
     project_id VARCHAR(160) NOT NULL,
@@ -3078,11 +3103,15 @@ CREATE TABLE cloudhelm.autopilot_jobs (
     CONSTRAINT ck_autopilot_jobs_autopilot_input_revision CHECK (expected_input_validity_revision IS NULL OR expected_input_validity_revision BETWEEN 0 AND 9007199254740991),
     CONSTRAINT ck_autopilot_jobs_autopilot_attempts CHECK (attempts >= 0),
     CONSTRAINT ck_autopilot_jobs_autopilot_request_digest CHECK (request_digest ~ '^sha256:[0-9a-f]{64}$'),
+    CONSTRAINT ck_autopilot_jobs_related_pair CHECK ((related_object_kind IS NULL) = (related_object_id IS NULL)),
+    CONSTRAINT ck_autopilot_jobs_trigger_kind CHECK (trigger_kind IS NULL OR trigger_kind ~ '^[a-z][a-z0-9_]{0,63}$'),
     CONSTRAINT fk_autopilot_jobs_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
     CONSTRAINT fk_autopilot_jobs_source_command_id_commands FOREIGN KEY(source_command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
 );
 
 CREATE INDEX ix_autopilot_jobs_project_subject ON cloudhelm.autopilot_jobs (project_id, subject_id);
+CREATE INDEX ix_autopilot_jobs_waiting ON cloudhelm.autopilot_jobs (project_id, action, state, subject_kind, subject_id)
+    WHERE state IN ('waiting_external', 'waiting_user', 'queued', 'running');
 
 CREATE TABLE cloudhelm.deployment_analyses (
     analysis_id VARCHAR(160) NOT NULL,
@@ -3399,7 +3428,56 @@ CREATE INDEX ix_deployment_plans_project_page
     ON cloudhelm.deployment_plans (project_id, created_at, plan_id);
 
 CREATE INDEX ix_deployment_plans_binding_page
-    ON cloudhelm.deployment_plans (project_id, ((value_json['binding']) ->> 'binding_id'), created_at, plan_id);
+    ON cloudhelm.deployment_plans (project_id, binding_id, created_at, plan_id);
+
+CREATE INDEX ix_deployment_plans_project_config_revision
+    ON cloudhelm.deployment_plans (project_id, config_revision_id, created_at DESC);
+
+CREATE INDEX ix_deployment_plans_project_release_binding
+    ON cloudhelm.deployment_plans (project_id, release_id, binding_id, created_at DESC);
+
+CREATE UNIQUE INDEX uq_deployment_approvals_operation_id
+    ON cloudhelm.deployment_approvals (operation_id);
+
+CREATE INDEX ix_deployment_approvals_delivery
+    ON cloudhelm.deployment_approvals (project_id, delivery_id)
+    WHERE delivery_id IS NOT NULL;
+
+CREATE INDEX ix_environment_bindings_installation
+    ON cloudhelm.environment_bindings (installation_id, project_id, target_id);
+
+CREATE INDEX ix_event_log_project_aggregate_created
+    ON cloudhelm.event_log (project_id, aggregate_kind, aggregate_id, created_at);
+
+CREATE INDEX ix_event_log_project_type_created
+    ON cloudhelm.event_log (project_id, event_type, created_at);
+
+CREATE INDEX ix_event_log_project_correlation
+    ON cloudhelm.event_log (project_id, correlation_id)
+    WHERE correlation_id IS NOT NULL;
+
+CREATE INDEX ix_outbox_dispatched_at
+    ON cloudhelm.outbox (dispatched_at)
+    WHERE dispatched_at IS NOT NULL;
+
+CREATE INDEX ix_sync_dispatch_events_dispatched_at
+    ON cloudhelm.sync_dispatch_events (dispatched_at);
+
+CREATE INDEX ix_commands_project_resource_created
+    ON cloudhelm.commands (project_id, resource_kind, resource_id, created_at);
+
+CREATE INDEX ix_commands_project_release_schema
+    ON cloudhelm.commands (project_id, release_id, request_schema_revision, created_at DESC)
+    WHERE release_id IS NOT NULL;
+
+CREATE INDEX ix_delivery_remote_samples_created_at
+    ON cloudhelm.delivery_remote_samples (created_at);
+
+CREATE INDEX ix_delivery_remote_results_operation_step
+    ON cloudhelm.delivery_remote_results (operation_id, step_id);
+
+CREATE INDEX ix_agent_run_stream_chunks_created_at
+    ON cloudhelm.agent_run_stream_chunks (created_at);
 
 CREATE INDEX ix_tasks_project_page
     ON cloudhelm.tasks (project_id, created_at, task_id)

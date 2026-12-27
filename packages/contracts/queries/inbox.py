@@ -123,11 +123,21 @@ class InboxHumanTest(Contract):
     can_conclude: StrictBool
 
 
+class InboxTruncation(Contract):
+    tasks: StrictBool = False
+    pending_approvals: StrictBool = False
+    config_needed: StrictBool = False
+    incident_actions: StrictBool = False
+    human_tests: StrictBool = False
+
+
 class ProjectInbox(Contract):
     schema_revision: Literal["inbox-r1"] = INBOX_SCHEMA
     project_id: Identifier
     captured_at: UtcTimestamp
     action_required_count: int = Field(strict=True, ge=0)
+    truncated: StrictBool = False
+    truncated_sections: InboxTruncation = Field(default_factory=InboxTruncation)
     running_pipelines: tuple[InboxPipelineItem, ...] = Field(default=(), max_length=100)
     pending_approvals: tuple[InboxPendingApproval, ...] = Field(default=(), max_length=64)
     config_needed: tuple[InboxConfigNeeded, ...] = Field(default=(), max_length=64)

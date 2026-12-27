@@ -72,10 +72,46 @@ def write_object(context, kind, object_id, value, *, task_id=None, delivery_id=N
         "command_id": context.envelope.command_id,
         "authorization_decision_id": context.authorization.envelope.decision_id,
     }
-    if kind == "plan" and delivery_id is not None:
-        values["delivery_id"] = delivery_id
+    if kind == "plan":
+        values["binding_id"] = value.binding.binding_id
+        values["release_id"] = value.release_id
+        values["config_revision_id"] = value.configuration.configuration.config_revision_id
+        if delivery_id is not None:
+            values["delivery_id"] = delivery_id
+    elif kind == "approval":
+        values["operation_id"] = value.operation_id
+        if value.delivery_id is not None:
+            values["delivery_id"] = value.delivery_id
     context.uow.connection.execute(insert(table).values(**values))
     return DeliveryObject(object_id=object_id, digest=digest, value=value)
+
+
+def plan_binding_id():
+    return deployment_plans.c.binding_id
+
+
+def plan_release_id():
+    return deployment_plans.c.release_id
+
+
+def plan_config_revision_id():
+    return deployment_plans.c.config_revision_id
+
+
+def approval_operation_id():
+    return deployment_approvals.c.operation_id
+
+
+def approval_delivery_id():
+    return deployment_approvals.c.delivery_id
+
+
+def binding_target_id():
+    return environment_bindings.c.target_id
+
+
+def binding_installation_id():
+    return environment_bindings.c.installation_id
 
 
 def _parse_binding_row(row, project_id, binding_id):

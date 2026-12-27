@@ -3,7 +3,7 @@
 from sqlalchemy import func, select, update
 
 from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.deployment_store import lock_binding, read_object, write_object
+from modules.delivery.deployment_store import approval_operation_id, lock_binding, read_object, write_object
 from modules.delivery.deployment_tables import (
     deployment_approvals, deployment_closeouts, environment_bindings, environment_revisions,
 )
@@ -21,7 +21,7 @@ from packages.contracts.deployments.closeout import (
 def original_deployment(connection, project_id, operation_id):
     row = connection.execute(select(deployment_approvals).where(
         deployment_approvals.c.project_id == project_id,
-        deployment_approvals.c.value_json["operation_id"].astext == operation_id,
+        approval_operation_id() == operation_id,
     )).mappings().one_or_none()
     if row is None:
         raise TaskBoundaryError("deployment_operation_not_found", status_code=404)
@@ -49,12 +49,12 @@ def operation_closed(connection, operation_id):
             deployment_closeouts.c.operation_id == operation_id)) is not None)
 
 
-def require_open_operation(connection, operation_id):
+def require_open_operation(connection, operation_id, *, project_id=None):
     from modules.delivery.cancel_application import cancellation_status
 
     if operation_closed(connection, operation_id):
         raise TaskBoundaryError("deployment_operation_closed")
-    if cancellation_status(connection, operation_id):
+    if cancellation_status(connection, operation_id, project_id=project_id):
         raise TaskBoundaryError("deployment_cancel_requested")
 
 
@@ -101,7 +101,7 @@ def accept_remote_closeout(uow, credential, receipt):
     if receipt.stopped_before_migration:
         from modules.delivery.cancel_application import stop_receipt
 
-        stopped = stop_receipt(connection, receipt.operation_id)
+        stopped = stop_receipt(connection, receipt.operation_id, project_id=credential["project_id"])
         if not stopped or stopped.state != state:
             raise TaskBoundaryError("remote_closeout_scope_invalid")
     if (receipt.scope != archive_closeout_scope(plan.value)
@@ -216,24 +216,18 @@ def close_deployment(context, plan_id, request):
     ))
     if changed.rowcount != 1:
         raise TaskBoundaryError("deployment_closeout_revision_mismatch")
-    autopilot_client = getattr(context, "autopilot_client", None)
-    if autopilot_client is not None:
-        def _wake_after_closeout() -> None:
-            from modules.delivery.waking import wake_host_capacity_waiters_in_uow
+    if getattr(context, "autopilot_client", None) is not None:
+        from modules.delivery.waking import HostCapacityWakeRequest
 
-            target = read_target(
-                context.uow.connection, context.project_id, binding.target_id, binding.installation_id,
+        target = read_target(
+            connection, context.project_id, binding.target_id, binding.installation_id,
+        )
+        post_commit_wakes = getattr(context, "post_commit_wakes", None)
+        if post_commit_wakes is not None:
+            post_commit_wakes.append(
+                HostCapacityWakeRequest(
+                    host_id=target.physical_host_id,
+                    trigger_id=f"closeout-{approval.operation_id}",
+                )
             )
-            wake_host_capacity_waiters_in_uow(
-                context.uow,
-                target.physical_host_id,
-                f"closeout-{approval.operation_id}",
-                client=autopilot_client,
-            )
-
-        callbacks = getattr(context, "post_save_callbacks", None)
-        if callbacks is not None:
-            callbacks.append(_wake_after_closeout)
-        else:
-            _wake_after_closeout()
     return result

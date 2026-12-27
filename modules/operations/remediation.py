@@ -1,4 +1,4 @@
-"""故障自动处置编排（AUTO-05）：统一管理次数与预算限额、动作决策、降级与超限告警。"""
+"""故障自动处置编排：统一管理次数与预算限额、动作决策、降级与超限告警。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from decimal import Decimal
 import hashlib
 import re
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -21,7 +21,7 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.tables import tasks
 from modules.delivery.cancel_application import cancellation_status
 from modules.delivery.closeout_application import operation_closed
-from modules.delivery.deployment_store import lock_binding, read_object
+from modules.delivery.deployment_store import approval_operation_id, lock_binding, read_object
 from modules.delivery.deployment_tables import (
     deployment_approvals,
     deployment_plans,
@@ -71,7 +71,7 @@ _SOURCE_UNVERIFIED_CODES = frozenset({
     "managed_source_read_only",
     "repair_commit_unavailable",
 })
-_REASON_LABELS: dict[str, str] = {
+REMEDIATION_REASON_LABELS: dict[str, str] = {
     "remediation_budget_exhausted": "自动修复预算已用尽",
     "remediation_cost_unknown": "存在未结算的模型费用，需先完成费用核对",
     "remediation_limit_reached": "已达到单起故障自动处置次数或返工上限",
@@ -88,6 +88,11 @@ _REASON_LABELS: dict[str, str] = {
     "source_unverified": "线上版本来源未核实或存在混合多版本，需人工指定修复范围",
     "engineering_runtime_unavailable": "后台工程运行环境暂不可用，无法自动创建修复任务",
     "permission_denied": "预授权人当前权限不足以发起自动修复任务",
+    "monitoring_disconnected": "监测通道暂未连接，自动处置等待新观测",
+    "rollback_approval_required": "回滚计划等待人工审批",
+    "rollback_target_unavailable": "没有可安全回滚的历史稳定版本",
+    "monitoring_gap": "部署后监测探针存在缺口，需人工核对",
+    "monitoring_failed": "部署后首轮监测未通过，需人工核对",
 }
 _ACTION_LABELS = {
     "investigation": "自动调查",
@@ -195,7 +200,7 @@ def _resolve_remediation_command_id(
             c.project_id == project_id,
             c.status_code >= 200,
             c.status_code < 300,
-            c.envelope_json["scope"]["resource_kind"].astext == "project",
+            c.resource_kind == "project",
         )
         .order_by(c.created_at.desc())
         .limit(1)
@@ -251,6 +256,9 @@ def enqueue_auto_remediation(
     command_id: str | None,
     now: datetime | None = None,
     dedupe_key: str | None = None,
+    trigger_kind: str | None = None,
+    related_object_kind: str | None = None,
+    related_object_id: str | None = None,
 ) -> str | None:
     """在同一事务内以确定性去重键入队 incident.auto_remediate，无 client 时安全跳过。"""
     del now
@@ -276,6 +284,9 @@ def enqueue_auto_remediation(
         incident_id,
         effective_cmd,
         effective_dedupe_key,
+        trigger_kind=trigger_kind,
+        related_object_kind=related_object_kind,
+        related_object_id=related_object_id,
     )
 
 
@@ -311,7 +322,7 @@ def _format_stop_detail(
     *,
     extra: str | None = None,
 ) -> str:
-    reason_text = _REASON_LABELS.get(reason_code, f"自动处置因 {reason_code} 停止")
+    reason_text = REMEDIATION_REASON_LABELS.get(reason_code, f"自动处置因 {reason_code} 停止")
     tried: list[str] = []
     if int(state.get("investigate_count") or 0) > 0:
         tried.append(f"调查 {int(state['investigate_count'])} 次")
@@ -508,6 +519,9 @@ def on_restart_result_in_uow(
             trigger_key=f"after-restart-{operation_id}",
             command_id=command_id,
             now=ts,
+            trigger_kind="restart_finished",
+            related_object_kind="restart_operation",
+            related_object_id=operation_id,
         )
 
 
@@ -625,6 +639,9 @@ def on_deployment_failed_in_uow(
             trigger_key=f"after-deploy-{operation_id}",
             command_id=command_id,
             now=ts,
+            trigger_kind="deployment_failed",
+            related_object_kind="deployment_operation",
+            related_object_id=operation_id,
         )
 
 
@@ -671,7 +688,7 @@ def on_repair_rework_limit_reached_in_uow(
     limit: int,
     command_id: str | None,
     now: datetime | None = None,
-    trigger_prefix: str = "after-repair-limit",
+    trigger_kind: Literal["repair_rework_limit", "repair_blocked"] = "repair_rework_limit",
     detail: str | None = None,
 ) -> None:
     """修复任务达到事故级返工上限或开发受阻时同步计数并唤醒自动处置触发停手告警。"""
@@ -685,7 +702,7 @@ def on_repair_rework_limit_reached_in_uow(
         summary = _append_summary_attempt(
             row["summary_json"],
             kind="repair",
-            outcome="rework_limit_reached" if trigger_prefix == "after-repair-limit" else "repair_blocked",
+            outcome="rework_limit_reached" if trigger_kind == "repair_rework_limit" else "repair_blocked",
             target_id=task_id,
             detail=detail or f"返工 {used}/{limit}",
             now=ts,
@@ -698,14 +715,18 @@ def on_repair_rework_limit_reached_in_uow(
             rework_attempts_used=max(int(row["rework_attempts_used"]), int(used)),
             summary_json=summary,
         )
+    dedupe_prefix = "after-repair-limit" if trigger_kind == "repair_rework_limit" else "after-repair-blocked"
     enqueue_auto_remediation(
         connection,
         client=client,
         project_id=project_id,
         incident_id=incident_id,
-        trigger_key=f"{trigger_prefix}-{task_id}",
+        trigger_key=f"{dedupe_prefix}-{task_id}",
         command_id=command_id,
         now=ts,
+        trigger_kind=trigger_kind,
+        related_object_kind="task",
+        related_object_id=task_id,
     )
 
 
@@ -833,7 +854,7 @@ def _active_rollback_state(
         except TaskBoundaryError:
             continue
         approval_op = connection.scalar(
-            select(deployment_approvals.c.value_json["operation_id"].astext).where(
+            select(approval_operation_id()).where(
                 deployment_approvals.c.project_id == project_id,
                 deployment_approvals.c.plan_id == plan_id,
             )
@@ -862,7 +883,8 @@ def _active_repair_task_id(
     incident_id: str,
     state: Mapping[str, Any],
     *,
-    trigger_dedupe_key: str,
+    trigger_kind: str | None = None,
+    related_object_id: str | None = None,
 ) -> str | None:
     """检查是否仍有在途的修复任务（绝不计入 backmerge 草稿任务）。"""
     rep = incident_repairs.c
@@ -886,8 +908,10 @@ def _active_repair_task_id(
         if task_state in {"draft", "active", "paused", "waiting_input"}:
             if (
                 task_id == exhausted_task
-                or f"after-repair-limit-{task_id}" in trigger_dedupe_key
-                or f"after-repair-blocked-{task_id}" in trigger_dedupe_key
+                or (
+                    trigger_kind in {"repair_rework_limit", "repair_blocked"}
+                    and related_object_id == task_id
+                )
                 or (limit_reached and task_state in {"paused", "waiting_input"})
             ):
                 continue
@@ -1009,19 +1033,67 @@ def _engineering_registration(runtime):
     return None
 
 
-def _extract_job_info(job: AutopilotContext | Mapping[str, Any]) -> tuple[str, str, str, str]:
+def _extract_job_info(
+    job: AutopilotContext | Mapping[str, Any],
+) -> tuple[str, str, str, str | None, str | None, str | None]:
     if isinstance(job, Mapping):
         return (
             str(job["project_id"]),
             str(job["subject_id"]),
             str(job.get("source_command_id") or ""),
-            str(job.get("dedupe_key") or ""),
+            job.get("trigger_kind"),
+            job.get("related_object_kind"),
+            job.get("related_object_id"),
         )
-    return job.project_id, job.subject_id, job.source_command_id, job.dedupe_key
+    return (
+        job.project_id,
+        job.subject_id,
+        job.source_command_id,
+        job.trigger_kind,
+        job.related_object_kind,
+        job.related_object_id,
+    )
 
 
-def _plan_remediation_step(runtime, project_id: str, incident_id: str, dedupe_key: str):
-    """短事务内完成锁定、门禁核对与动作选型，绝不在锁内做重 I/O。"""
+def _record_forbidden_restart_skip(
+    connection,
+    incident_id: str,
+    state: dict[str, Any],
+    now: datetime,
+) -> dict[str, Any]:
+    """记录禁止自动重启数据库或初始化服务的跳过说明（避免重复追加），并立即落库。"""
+    current_summary = dict(state.get("summary_json") or {})
+    attempts = current_summary.get("attempted_actions") or []
+    already_recorded = any(
+        isinstance(item, Mapping)
+        and item.get("kind") == "restart"
+        and item.get("outcome") == "skipped_forbidden_service"
+        for item in attempts
+    )
+    if already_recorded:
+        summary = current_summary
+    else:
+        summary = _append_summary_attempt(
+            current_summary,
+            kind="restart",
+            outcome="skipped_forbidden_service",
+            detail="数据库或初始化服务禁止自动重启",
+            now=now,
+        )
+    state["summary_json"] = summary
+    _update_state(connection, incident_id, now, summary_json=summary)
+    return summary
+
+
+def _plan_remediation_step(
+    runtime,
+    project_id: str,
+    incident_id: str,
+    *,
+    trigger_kind: str | None = None,
+    related_object_id: str | None = None,
+):
+    """短事务内完成锁定、条件核对与动作选型，绝不在锁内做重 I/O。"""
     with UnitOfWork(runtime.engine) as uow:
         db = uow.connection
         inc_row = db.execute(
@@ -1127,7 +1199,14 @@ def _plan_remediation_step(runtime, project_id: str, incident_id: str, dedupe_ke
             )
             return AutopilotOutcome("waiting_user", "rollback_approval_required"), None
 
-        active_repair_task = _active_repair_task_id(db, project_id, incident_id, state, trigger_dedupe_key=dedupe_key)
+        active_repair_task = _active_repair_task_id(
+            db,
+            project_id,
+            incident_id,
+            state,
+            trigger_kind=trigger_kind,
+            related_object_id=related_object_id,
+        )
         if active_repair_task is not None:
             _update_state(db, incident_id, now, status="waiting_action", pending_target_id=active_repair_task)
             return AutopilotOutcome("waiting_external", "repair_task_in_progress"), None
@@ -1165,8 +1244,7 @@ def _plan_remediation_step(runtime, project_id: str, incident_id: str, dedupe_ke
         # 若已有修复触及返工上限，直接停止并告警。
         if int(state["repair_count"]) >= 1 and (
             int(state["rework_attempts_used"]) >= int(state["rework_attempts_limit"])
-            or "after-repair-limit-" in dedupe_key
-            or "after-repair-blocked-" in dedupe_key
+            or trigger_kind in {"repair_rework_limit", "repair_blocked"}
         ):
             return _stop_and_notify(
                 db, incident, state,
@@ -1181,73 +1259,88 @@ def _plan_remediation_step(runtime, project_id: str, incident_id: str, dedupe_ke
             confirmed_obj = confirmed_plan_record(db, binding_row)
             confirmed_plan = confirmed_obj.value if confirmed_obj is not None else None
             restart_services = _selectable_restart_services(db, project_id, incident, runtime_state, confirmed_plan)
-            if not restart_services:
-                # 受影响服务属于数据库或初始化服务，禁止自动重启；检查是否可降级或停手告警。
-                summary = _append_summary_attempt(
-                    state["summary_json"],
-                    kind="restart",
-                    outcome="skipped_forbidden_service",
-                    detail="数据库或初始化服务禁止自动重启",
-                    now=now,
-                )
-                state["summary_json"] = summary
-                return _stop_and_notify(
-                    db, incident, state,
-                    status="waiting_human",
-                    stop_reason="database_or_init_service_restart_forbidden",
-                    pending_todo_kind="manual_intervention_required",
-                    summary=summary,
-                    now=now,
-                ), None
-            # 重启动作在当前短事务内即可原子落地。
-            from modules.maintenance.restarts import create_preauthorized_restart_in_uow
+            restart_forbidden = not restart_services
+            if not restart_forbidden:
+                # 重启动作在当前短事务内即可原子落地。
+                from modules.maintenance.restarts import create_preauthorized_restart_in_uow
 
-            try:
-                restart_op, response_id = create_preauthorized_restart_in_uow(
-                    uow,
-                    project_id,
-                    binding.binding_id,
-                    incident_id=incident_id,
-                    services=restart_services,
-                    idempotency_key=f"auto-remediate-restart-{incident_id}-{int(state['restart_count']) + 1}",
-                )
-            except (TaskBoundaryError, IdentityError) as error:
-                if error.code in {"restart_environment_busy", "target_observation_missing", "target_observation_stale"}:
-                    todo = "monitoring_disconnected" if "observation" in error.code else "environment_busy"
-                    _update_state(db, incident_id, now, status="waiting_observation", pending_todo_kind=todo)
-                    return AutopilotOutcome("waiting_external", error.code), None
-                summary = _append_summary_attempt(
-                    state["summary_json"], kind="restart", outcome="rejected", detail=error.code, now=now,
-                )
-                return _stop_and_notify(
-                    db, incident, state,
-                    status="waiting_human",
-                    stop_reason=error.code,
-                    pending_todo_kind="manual_intervention_required",
-                    summary=summary,
-                    now=now,
-                ), None
+                try:
+                    restart_op, response_id = create_preauthorized_restart_in_uow(
+                        uow,
+                        project_id,
+                        binding.binding_id,
+                        incident_id=incident_id,
+                        services=restart_services,
+                        idempotency_key=f"auto-remediate-restart-{incident_id}-{int(state['restart_count']) + 1}",
+                    )
+                except (TaskBoundaryError, IdentityError) as error:
+                    if error.code == "database_or_init_service_restart_forbidden":
+                        restart_forbidden = True
+                    elif error.code in {"restart_environment_busy", "target_observation_missing", "target_observation_stale"}:
+                        todo = "monitoring_disconnected" if "observation" in error.code else "environment_busy"
+                        _update_state(db, incident_id, now, status="waiting_observation", pending_todo_kind=todo)
+                        return AutopilotOutcome("waiting_external", error.code), None
+                    else:
+                        summary = _append_summary_attempt(
+                            state["summary_json"], kind="restart", outcome="rejected", detail=error.code, now=now,
+                        )
+                        return _stop_and_notify(
+                            db, incident, state,
+                            status="waiting_human",
+                            stop_reason=error.code,
+                            pending_todo_kind="manual_intervention_required",
+                            summary=summary,
+                            now=now,
+                        ), None
+                else:
+                    summary = _append_summary_attempt(
+                        state["summary_json"],
+                        kind="restart",
+                        outcome="queued",
+                        target_id=restart_op.operation_id,
+                        detail="、".join(restart_services),
+                        now=now,
+                    )
+                    _update_state(
+                        db, incident_id, now,
+                        status="waiting_action",
+                        restart_count=int(state["restart_count"]) + 1,
+                        last_action_kind="restart",
+                        last_response_id=response_id,
+                        stop_reason=None,
+                        pending_todo_kind=None,
+                        pending_target_id=restart_op.operation_id,
+                        summary_json=summary,
+                    )
+                    return AutopilotOutcome("waiting_external", "auto_restart_queued"), None
 
-            summary = _append_summary_attempt(
-                state["summary_json"],
-                kind="restart",
-                outcome="queued",
-                target_id=restart_op.operation_id,
-                detail="、".join(restart_services),
-                now=now,
-            )
-            _update_state(
-                db, incident_id, now,
-                status="waiting_action",
-                restart_count=int(state["restart_count"]) + 1,
-                last_action_kind="restart",
-                last_response_id=response_id,
-                stop_reason=None,
-                pending_todo_kind=None,
-                pending_target_id=restart_op.operation_id,
-                summary_json=summary,
-            )
-            return AutopilotOutcome("waiting_external", "auto_restart_queued"), None
+            if restart_forbidden:
+                # 受影响服务属于数据库或初始化服务，禁止自动重启；记录跳过并沿降级链尝试回滚或修复。
+                summary = _record_forbidden_restart_skip(db, incident_id, state, now)
+                chosen, stop_reason = _choose_action(recommendation, allowed - {"restart"}, state, incident)
+                if chosen is None:
+                    if stop_reason == "remediation_limit_reached":
+                        return _stop_and_notify(
+                            db, incident, state,
+                            status="stopped",
+                            stop_reason="remediation_limit_reached",
+                            pending_todo_kind="manual_intervention_required",
+                            summary=summary,
+                            now=now,
+                        ), None
+                    effective_reason = (
+                        "database_or_init_service_restart_forbidden"
+                        if stop_reason == "remediation_not_authorized"
+                        else stop_reason
+                    )
+                    return _stop_and_notify(
+                        db, incident, state,
+                        status="waiting_human",
+                        stop_reason=effective_reason,
+                        pending_todo_kind="manual_intervention_required",
+                        summary=summary,
+                        now=now,
+                    ), None
 
         if chosen is None:
             target_status = "stopped" if stop_reason == "remediation_limit_reached" else "waiting_human"
@@ -1477,8 +1570,14 @@ def _finalize_repair_execution(runtime, project_id: str, incident_id: str, plan:
 
 def execute_auto_remediation(runtime, job: AutopilotContext | Mapping[str, Any]) -> AutopilotOutcome:
     """执行故障自动处置编排：短事务决策并按需在事务外执行回滚预检或修复任务创建。"""
-    project_id, incident_id, _, dedupe_key = _extract_job_info(job)
-    outcome, action_plan = _plan_remediation_step(runtime, project_id, incident_id, dedupe_key)
+    project_id, incident_id, _, trigger_kind, _, related_object_id = _extract_job_info(job)
+    outcome, action_plan = _plan_remediation_step(
+        runtime,
+        project_id,
+        incident_id,
+        trigger_kind=trigger_kind,
+        related_object_id=related_object_id,
+    )
     if outcome is not None:
         return outcome
     assert action_plan is not None

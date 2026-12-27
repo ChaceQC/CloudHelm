@@ -299,6 +299,7 @@ class NotificationView(Contract):
     last_attempt_at: UtcTimestamp | None = None
     last_status_code: int | None = None
     last_detail: str | None = Field(default=None, max_length=512)
+    message_detail: str | None = Field(default=None, max_length=512)
     escalated_from_id: Identifier | None = None
     escalation_reason: NotificationEscalationReason | None = None
     reconciliation_status: NotificationReconciliationStatus = "none"

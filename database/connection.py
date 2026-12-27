@@ -12,15 +12,24 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from database.settings import DatabaseConfigurationError, DatabaseSettings
 
-PoolPurpose = Literal["normal", "control", "dbos", "maintenance"]
-POOL_SIZES: dict[PoolPurpose, int] = {"normal": 2, "control": 1, "dbos": 4, "maintenance": 2}
+PoolPurpose = Literal["normal", "control", "dbos", "dbos_client", "remote", "maintenance"]
+POOL_SIZES: dict[PoolPurpose, int] = {
+    "normal": 6,
+    "control": 2,
+    "dbos": 6,
+    "dbos_client": 2,
+    "remote": 4,
+    "maintenance": 2,
+}
 DBOS_LISTENER_CONNECTIONS = 1
 
 
 def create_engine_from_settings(
     settings: DatabaseSettings, *, purpose: PoolPurpose = "normal"
 ) -> Engine:
-    if purpose not in POOL_SIZES or (purpose == "dbos" and settings.role != "worker"):
+    if purpose not in POOL_SIZES:
+        raise DatabaseConfigurationError("database_pool_purpose_invalid")
+    if purpose in {"dbos", "remote"} and settings.role != "worker":
         raise DatabaseConfigurationError("database_pool_purpose_invalid")
     if (purpose == "maintenance") != (settings.role == "migrator"):
         raise DatabaseConfigurationError("database_pool_role_mismatch")

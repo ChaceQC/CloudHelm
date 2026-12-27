@@ -6,9 +6,14 @@ from datetime import datetime
 
 from sqlalchemy import DateTime, case, func, or_, select
 
+from database.json_access import json_text
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
-from modules.delivery.deployment_store import lock_binding
+from modules.delivery.deployment_store import (
+    binding_installation_id,
+    binding_target_id,
+    lock_binding,
+)
 from modules.delivery.deployment_tables import environment_bindings
 from modules.delivery.preauthorization import current_authorization
 from modules.delivery.remote_permits import verify_mapping
@@ -44,8 +49,8 @@ def _scope(credential):
         .where(
             rows.project_id == credential["project_id"],
             bindings.project_id == credential["project_id"],
-            bindings.value_json["target_id"].astext == credential["target_id"],
-            bindings.value_json["installation_id"].astext == credential["installation_id"],
+            binding_target_id() == credential["target_id"],
+            binding_installation_id() == credential["installation_id"],
         )
     )
 
@@ -68,7 +73,7 @@ def pending_restarts(
             or_(
                 rows.status.in_(("issued", "unknown")),
                 (rows.status == "approved")
-                & (rows.value_json["plan"]["expires_at"].astext.cast(DateTime(timezone=True)) > now_expr),
+                & (json_text(rows.value_json, "plan", "expires_at").cast(DateTime(timezone=True)) > now_expr),
             )
         )
         .order_by(priority.asc(), rows.created_at.asc())
@@ -103,7 +108,7 @@ def _lock_original(db, credential, message) -> RestartOperation:
     return RestartOperation.model_validate(locked["value_json"])
 
 
-def issue_restart(uow, credential, request: RestartPermitRequest, clock, *, client=None) -> RestartPermit:
+def issue_restart(uow, credential, request: RestartPermitRequest, clock, *, client=None, post_commit_wakes=None) -> RestartPermit:
     """在线复核权限、预授权、环境冲突、现场漂移与时钟后签发单次重启许可。"""
     db = uow.connection
     verify_mapping(db, credential, request, clock)
@@ -208,27 +213,29 @@ def issue_restart(uow, credential, request: RestartPermitRequest, clock, *, clie
                 command_id=record.approval_command_id or record.command_id,
                 now=now_inv,
             )
-            if client is not None:
-                from modules.delivery.waking import wake_environment_waiters_in_uow
+            if post_commit_wakes is not None:
+                from modules.delivery.waking import EnvironmentWakeRequest
 
-                wake_environment_waiters_in_uow(
-                    uow,
-                    record.plan.binding.project_id,
-                    record.plan.binding.binding_id,
-                    f"restart-{record.operation_id}-{next_status}",
-                    client=client,
-                    wake_deliveries=True,
-                    wake_incidents=False,
+                post_commit_wakes.append(
+                    EnvironmentWakeRequest(
+                        project_id=record.plan.binding.project_id,
+                        binding_id=record.plan.binding.binding_id,
+                        trigger_kind="restart_finished",
+                        trigger_id=f"{record.operation_id}-{next_status}",
+                        wake_deliveries=True,
+                        wake_incidents=False,
+                    )
                 )
-        elif client is not None:
-            from modules.delivery.waking import wake_environment_waiters_in_uow
+        elif post_commit_wakes is not None:
+            from modules.delivery.waking import EnvironmentWakeRequest
 
-            wake_environment_waiters_in_uow(
-                uow,
-                record.plan.binding.project_id,
-                record.plan.binding.binding_id,
-                f"restart-{record.operation_id}-{next_status}",
-                client=client,
+            post_commit_wakes.append(
+                EnvironmentWakeRequest(
+                    project_id=record.plan.binding.project_id,
+                    binding_id=record.plan.binding.binding_id,
+                    trigger_kind="restart_finished",
+                    trigger_id=f"{record.operation_id}-{next_status}",
+                )
             )
         return RestartPermit(grant=None)
 
@@ -267,7 +274,7 @@ def issue_restart(uow, credential, request: RestartPermitRequest, clock, *, clie
     return permit
 
 
-def report_restart(uow, credential, result: RestartResult, *, client=None) -> dict[str, str]:
+def report_restart(uow, credential, result: RestartResult, *, client=None, post_commit_wakes=None) -> dict[str, str]:
     """核对重启执行回报并写入记录与事件；关联故障时触发恢复评估并在失败或未启动时唤醒自动处置。"""
     db = uow.connection if hasattr(uow, "connection") else uow
     record = _lock_original(db, credential, result)
@@ -334,26 +341,28 @@ def report_restart(uow, credential, result: RestartResult, *, client=None) -> di
             command_id=record.approval_command_id or record.command_id,
             now=now,
         )
-        if result.status in {"succeeded", "not_started"} and client is not None:
-            from modules.delivery.waking import wake_environment_waiters_in_uow
+        if result.status in {"succeeded", "not_started"} and post_commit_wakes is not None:
+            from modules.delivery.waking import EnvironmentWakeRequest
 
-            wake_environment_waiters_in_uow(
-                uow,
-                record.plan.binding.project_id,
-                record.plan.binding.binding_id,
-                f"restart-{record.operation_id}-{result.status}",
-                client=client,
-                wake_deliveries=True,
-                wake_incidents=False,
+            post_commit_wakes.append(
+                EnvironmentWakeRequest(
+                    project_id=record.plan.binding.project_id,
+                    binding_id=record.plan.binding.binding_id,
+                    trigger_kind="restart_finished",
+                    trigger_id=f"{record.operation_id}-{result.status}",
+                    wake_deliveries=True,
+                    wake_incidents=False,
+                )
             )
-    elif result.status in {"succeeded", "not_started"} and client is not None:
-        from modules.delivery.waking import wake_environment_waiters_in_uow
+    elif result.status in {"succeeded", "not_started"} and post_commit_wakes is not None:
+        from modules.delivery.waking import EnvironmentWakeRequest
 
-        wake_environment_waiters_in_uow(
-            uow,
-            record.plan.binding.project_id,
-            record.plan.binding.binding_id,
-            f"restart-{record.operation_id}-{result.status}",
-            client=client,
+        post_commit_wakes.append(
+            EnvironmentWakeRequest(
+                project_id=record.plan.binding.project_id,
+                binding_id=record.plan.binding.binding_id,
+                trigger_kind="restart_finished",
+                trigger_id=f"{record.operation_id}-{result.status}",
+            )
         )
     return response

@@ -75,6 +75,7 @@ probe_samples = Table("probe_samples", metadata,
     Column("gap_reason", String(64), nullable=True),
     Column("sampler_error", String(256), nullable=True),
 )
+Index("ix_probe_samples_received_at", probe_samples.c.received_at)
 
 drift_records = Table("drift_records", metadata,
     Column("drift_id", String(160), primary_key=True),
@@ -167,12 +168,22 @@ notification_outbox = Table("notification_outbox", metadata,
     Column("last_attempt_at", DateTime(timezone=True), nullable=True),
     Column("last_status_code", BigInteger, nullable=True),
     Column("last_detail", String(512), nullable=True),
+    Column("message_detail", String(512), nullable=True),
     Column("channel_message_ref", String(256), nullable=True),
     Column("reconciliation_status", String(32), nullable=False, server_default="none"),
     Column("manual_resolved_by", String(160), nullable=True),
     Column("manual_resolved_at", DateTime(timezone=True), nullable=True),
     Column("manual_resolution_note", String(512), nullable=True),
     UniqueConstraint("incident_id", "change", "channel_id", name="uq_notification_outbox_incident_change_channel"),
+    CheckConstraint(
+        "suppression_reason IS NULL OR suppression_reason IN "
+        "('silenced', 'cooldown', 'incident_recovered', 'incident_acknowledged', 'channel_disabled')",
+        name="suppression_reason",
+    ),
+    CheckConstraint(
+        "status <> 'suppressed' OR suppression_reason IS NOT NULL",
+        name="suppressed_requires_reason",
+    ),
 )
 Index("ix_notification_due", notification_outbox.c.next_attempt_at)
 
@@ -196,6 +207,7 @@ notification_attempts = Table("notification_attempts", metadata,
     UniqueConstraint("notification_id", "attempt_no", name="uq_notification_attempts_no"),
 )
 Index("ix_notification_attempts_notification", notification_attempts.c.notification_id, notification_attempts.c.attempt_no)
+Index("ix_notification_attempts_started_at", notification_attempts.c.started_at)
 
 deployment_monitoring_observations = Table("deployment_monitoring_observations", metadata,
     Column("operation_id", String(160), primary_key=True),

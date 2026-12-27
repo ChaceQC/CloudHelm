@@ -613,8 +613,14 @@ class RemoteBootstrapApplication:
             observed = _run_reconcile_script(session, request.sudo_password, slug, target_id, selection, stopped,
                                              apply_generation=intent.next_generation)
 
+        post_commit_wakes = []
         with UnitOfWork(self.engine) as uow:
             delivery_context(uow, actor, project_id, "project.manage")
-            return complete_target_executor_reconciliation(
-                uow.connection, project_id, target_id, intent, observed, client=self.client,
+            result = complete_target_executor_reconciliation(
+                uow.connection, project_id, target_id, intent, observed, post_commit_wakes=post_commit_wakes,
             )
+        if post_commit_wakes and self.client is not None:
+            from modules.delivery.waking import run_post_commit_wakes
+
+            run_post_commit_wakes(self.engine, post_commit_wakes, client=self.client)
+        return result

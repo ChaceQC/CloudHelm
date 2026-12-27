@@ -6,7 +6,7 @@ from uuid import uuid4
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from database.connection import BusinessPools, create_business_pools
+from database.connection import BusinessPools, create_business_pools, create_engine_from_settings
 from database.notifications import PostgresNotificationHub
 from database.readiness import DatabaseNotReady, assert_runtime_ready
 from database.settings import DatabaseConfigurationError, DatabaseSettings, load_database_settings
@@ -85,15 +85,16 @@ class ApiRuntime:
     sync_epoch: str = field(default_factory=lambda: uuid4().hex)
     queries: QueryApplication | None = None
     notifier: PostgresNotificationHub | None = None
+    dbos_client_engine: object | None = None
 
     def close(self) -> None:
         try:
-            _cleanup(self.pools, self.client, self.notifier)
+            _cleanup(self.pools, self.client, self.notifier, self.dbos_client_engine)
         except Exception:
             raise ApiStartupError("api_shutdown_failed") from None
 
 
-def _cleanup(pools, client, notifier=None) -> None:
+def _cleanup(pools, client, notifier=None, dbos_client_engine=None) -> None:
     try:
         if notifier is not None:
             notifier.close()
@@ -102,13 +103,17 @@ def _cleanup(pools, client, notifier=None) -> None:
             if client is not None:
                 client.destroy()
         finally:
-            if pools is not None:
-                pools.dispose()
+            try:
+                if dbos_client_engine is not None:
+                    dbos_client_engine.dispose()
+            finally:
+                if pools is not None:
+                    pools.dispose()
 
 
 def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: PreviewClock | None = None) -> ApiRuntime:
     """Called by lifespan only; imports and OpenAPI export do not invoke this."""
-    pools, client, notifier = None, None, None
+    pools, client, notifier, dbos_client_engine = None, None, None, None
     try:
         from dbos import DBOSClient, DBOSPortableJSONSerializer
         from modules.collaboration.application import TaskApplication
@@ -133,8 +138,9 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
             assert_runtime_ready(uow.connection, role="api")
         with UnitOfWork(pools.control) as uow:
             assert_runtime_ready(uow.connection, role="api")
+        dbos_client_engine = create_engine_from_settings(selected, purpose="dbos_client")
         client = DBOSClient(
-            system_database_engine=pools.normal, dbos_system_schema=DBOS_SCHEMA,
+            system_database_engine=dbos_client_engine, dbos_system_schema=DBOS_SCHEMA,
             application_name=APPLICATION_NAME, serializer=DBOSPortableJSONSerializer(),
             use_listen_notify=False, retry_connection_errors=False,
             system_database_polling_concurrency=1, observability_query_timeout_sec=5,
@@ -199,11 +205,12 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
             sync_epoch=sync_epoch,
             queries=queries,
             notifier=notifier,
+            dbos_client_engine=dbos_client_engine,
         )
     except Exception as error:
         code = _classify_startup_error(error)
         try:
-            _cleanup(pools, client, notifier)
+            _cleanup(pools, client, notifier, dbos_client_engine)
         except Exception:
             pass
         raise ApiStartupError(code) from None

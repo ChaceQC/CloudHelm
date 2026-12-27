@@ -46,8 +46,8 @@ from modules.releases.validation_recipe import (
     variant_digest,
 )
 from modules.releases.validity import (
-    _check_runtime_evidence,
     check_release_validity,
+    check_runtime_evidence,
     revoke_release,
 )
 from modules.repositories.revisions import read_source_revision
@@ -286,7 +286,7 @@ def create_release(
                     verification_configuration=validation.verification_configuration,
                 )
                 runtime_reasons: list[str] = []
-                _check_runtime_evidence(db, project_id, manifest, build_record, runtime_reasons)
+                check_runtime_evidence(db, project_id, manifest, build_record, runtime_reasons)
                 if runtime_reasons:
                     raise TaskBoundaryError(runtime_reasons[0])
                 manifest_digest = delivery_digest(manifest)
@@ -553,6 +553,9 @@ class ReleaseApplication:
             dedupe_key=f"auto-prepare-deployments-{dedupe_suffix}",
             subject_kind=subject_kind,
             subject_id=subject_id,
+            trigger_kind="release_created",
+            related_object_kind="release",
+            related_object_id=release_id,
         )
 
     def record_source_acceptance(

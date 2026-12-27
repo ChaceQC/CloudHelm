@@ -1217,7 +1217,7 @@ def deployment_baseline(connection, project_id, row, observed, recovery_of, mani
     ))
     plan = read_object(connection, project_id, "plan", original_id)
     original = plan.value
-    stopped = stop_receipt(connection, recovery_of)
+    stopped = stop_receipt(connection, recovery_of, project_id=project_id)
     same_executor = observed.executor_instance == original.executor_instance and observed.generation == original.generation
     replacement = observed.executor_instance != original.executor_instance and observed.generation > original.generation
     if (

@@ -8,7 +8,7 @@ from typing import Any
 
 import rfc8785
 from sqlalchemy import (
-    CheckConstraint, Column, DateTime, ForeignKey, SmallInteger, String, Table,
+    CheckConstraint, Column, DateTime, ForeignKey, Index, SmallInteger, String, Table,
     UniqueConstraint, func, insert, select,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -30,6 +30,8 @@ commands = Table(
     Column("resource_kind", String(160), nullable=False),
     Column("resource_id", String(160), nullable=False),
     Column("idempotency_key", String(160), nullable=False),
+    Column("request_schema_revision", String(64), nullable=False),
+    Column("release_id", String(160)),
     Column("request_digest", String(71), nullable=False),
     Column("envelope_json", JSONB, nullable=False),
     Column("status_code", SmallInteger, nullable=False),
@@ -48,6 +50,29 @@ commands = Table(
     CheckConstraint("jsonb_typeof(envelope_json) = 'object'", name="envelope_object"),
     CheckConstraint("jsonb_typeof(result_json) = 'object'", name="result_object"),
 )
+Index(
+    "ix_commands_project_resource_created",
+    commands.c.project_id,
+    commands.c.resource_kind,
+    commands.c.resource_id,
+    commands.c.created_at,
+)
+Index(
+    "ix_commands_project_release_schema",
+    commands.c.project_id,
+    commands.c.release_id,
+    commands.c.request_schema_revision,
+    commands.c.created_at.desc(),
+    postgresql_where=commands.c.release_id.is_not(None),
+)
+
+
+def command_schema_revision():
+    return commands.c.request_schema_revision
+
+
+def command_release_id():
+    return commands.c.release_id
 
 
 class CommandConflict(ValueError):
@@ -146,8 +171,13 @@ def save_result(
         )
     except ValueError:
         raise ValueError("command_result_invalid") from None
+    release_id = payload.get("release_id")
+    if not isinstance(release_id, str) or not release_id:
+        release_id = None
     connection.execute(insert(commands).values(
         command_id=envelope.command_id, **_scope_values(envelope),
+        request_schema_revision=envelope.request_schema_revision,
+        release_id=release_id,
         request_digest=envelope.request_digest, envelope_json=envelope.model_dump(mode="json"),
         status_code=record.status_code, result_json=record.result,
         audit_session_id=record.audit_session_id,

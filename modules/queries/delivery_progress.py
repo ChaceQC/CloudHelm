@@ -5,13 +5,17 @@ from __future__ import annotations
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.engine import Engine
 
+from database.json_access import json_bool, json_path, json_text
 from database.uow import UnitOfWork
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.builds.tables import build_runs
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import task_resource
 from modules.collaboration.tables import tasks
-from modules.collaboration.task_stage import initial_permission_attention
+from modules.collaboration.task_stage import (
+    classify_agent_run_outcome,
+    initial_permission_attention,
+)
 from modules.identity.actors import Actor, AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.integration.human_test_tables import human_test_sessions
@@ -49,7 +53,7 @@ def _delivery(connection, project_id: str, delivery_id: str):
         select(a.run_id)
         .join(agent_sessions, s.session_id == a.session_id)
         .where(d.task_id.is_not(None), s.task_id == d.task_id, s.deleted_at.is_(None))
-        .order_by(active.desc(), a.created_at.desc())
+        .order_by(active.desc(), a.created_at.desc(), a.run_id.desc())
         .limit(1)
         .correlate(project_deliveries)
         .scalar_subquery()
@@ -88,7 +92,7 @@ def _delivery(connection, project_id: str, delivery_id: str):
     )
     started_ev = event_log.alias("started_ev")
     started_build = (
-        select(started_ev.c.payload["build_operation_id"].astext)
+        select(json_text(started_ev.c.payload, "build_operation_id"))
         .where(
             started_ev.c.project_id == project_id,
             started_ev.c.aggregate_kind == "delivery",
@@ -100,6 +104,7 @@ def _delivery(connection, project_id: str, delivery_id: str):
         .correlate(project_deliveries)
         .scalar_subquery()
     )
+    attempt_expr = json_text(m.record_json, "attempt_id")
     row = connection.execute(
         select(
             project_deliveries,
@@ -113,18 +118,18 @@ def _delivery(connection, project_id: str, delivery_id: str):
             a.run_id,
             a.state.label("run_state"),
             a.created_at.label("run_created_at"),
-            a.result_json["turn"]["reason_code"].astext.label("run_reason"),
+            a.result_json.label("run_result_json"),
             m.entry_id,
             m.state.label("merge_state"),
-            m.record_json["attempt_id"].astext.label("attempt"),
-            event_log.c.payload["snapshot"]["candidate_commit"].astext.label("integration_commit"),
+            attempt_expr.label("attempt"),
+            json_text(event_log.c.payload, "snapshot", "candidate_commit").label("integration_commit"),
             func.coalesce(d.release_id, r.release_id).label("resolved_release_id"),
             func.coalesce(d.source_revision_id, r.source_revision_id).label("resolved_source_revision_id"),
             func.coalesce(
                 r.build_operation_id,
                 val_build,
                 started_build,
-                m.record_json["build_operation_id"].astext,
+                json_text(m.record_json, "build_operation_id"),
             ).label("build_id"),
         )
         .select_from(
@@ -135,7 +140,7 @@ def _delivery(connection, project_id: str, delivery_id: str):
         )
         .outerjoin(agent_runs, a.run_id == run)
         .outerjoin(merge_queue, m.entry_id == entry)
-        .outerjoin(event_log, event_log.c.event_id == m.record_json["attempt_id"].astext)
+        .outerjoin(event_log, event_log.c.event_id == attempt_expr)
         .outerjoin(releases, r.release_id == release)
         .where(d.project_id == project_id, d.delivery_id == delivery_id)
     ).one_or_none()
@@ -153,19 +158,19 @@ def _checks(connection, row):
         e = event_log.c
         check = connection.execute(
             select(
-                e.payload["operation_id"].astext.label("operation_id"),
-                e.payload["state"].astext.label("state"),
-                e.payload["stage"].astext.label("stage"),
-                e.payload["reason_code"].astext.label("code"),
-                e.payload["build_operation_id"].astext.label("build_id"),
-                e.payload["configuration"].label("configuration"),
+                json_text(e.payload, "operation_id").label("operation_id"),
+                json_text(e.payload, "state").label("state"),
+                json_text(e.payload, "stage").label("stage"),
+                json_text(e.payload, "reason_code").label("code"),
+                json_text(e.payload, "build_operation_id").label("build_id"),
+                json_path(e.payload, "configuration").label("configuration"),
             )
             .where(
                 e.project_id == row.project_id,
                 e.aggregate_kind == "product_check",
-                e.payload["task_id"].astext == row.task_id,
-                e.payload["request"]["entry_id"].astext == row.entry_id,
-                e.payload["request"]["attempt_id"].astext == row.attempt,
+                json_text(e.payload, "task_id") == row.task_id,
+                json_text(e.payload, "request", "entry_id") == row.entry_id,
+                json_text(e.payload, "request", "attempt_id") == row.attempt,
             )
             .order_by(e.created_at.desc(), e.aggregate_version.desc())
             .limit(1)
@@ -199,7 +204,7 @@ def _checks(connection, row):
             rv.stage,
             rv.build_operation_id,
             rv.revoked_reason,
-            rv.value_json["reason_code"].astext.label("reason_code"),
+            json_text(rv.value_json, "reason_code").label("reason_code"),
         )
         .where(rv.project_id == row.project_id, or_(*val_filters))
         .order_by((rv.delivery_id == row.delivery_id).desc(), rv.created_at.desc(), rv.operation_id.desc())
@@ -250,16 +255,16 @@ def _lookup_push(connection, row):
         select(
             progress.c.aggregate_id,
             progress.c.event_type,
-            progress.c.payload["code"].astext.label("code"),
+            json_text(progress.c.payload, "code").label("code"),
         )
         .select_from(accepted.join(progress, progress.c.aggregate_id == accepted.c.aggregate_id))
         .where(
             accepted.c.project_id == row.project_id,
             accepted.c.event_type == PUSH_ACCEPTED_EVENT,
-            intent["project_destination"].as_boolean(),
-            intent["source"]["source_id"].astext == row.source_id,
-            intent["source_branch"].astext == row.target_branch,
-            intent["source_commit"].astext == row.integration_commit,
+            json_bool(intent, "project_destination"),
+            json_text(intent, "source", "source_id") == row.source_id,
+            json_text(intent, "source_branch") == row.target_branch,
+            json_text(intent, "source_commit") == row.integration_commit,
         )
         .order_by(accepted.c.created_at.desc(), progress.c.aggregate_version.desc())
         .limit(1)
@@ -336,20 +341,37 @@ def _automatic_step(connection, row, pending_push_step: DeliveryStep | None):
                 resume_by=attention.next_action,
             )
     if row.task_id is not None and row.state == "active" and row.run_id and (not job or row.run_created_at >= job.created_at):
-        if row.run_state in ("failed", "interrupted"):
+        category, resolved_reason = classify_agent_run_outcome(row.run_state, row.run_result_json)
+        if category in ("failed", "interrupted"):
             return DeliveryStep(
                 kind="agent_run",
                 object_id=row.run_id,
                 state=row.run_state,
-                reason_code=row.run_reason,
+                reason_code=resolved_reason,
                 resume_by="开发人员检查本轮记录后继续或接管",
             )
-        if row.run_reason in ("agent_human_decision_required", "agent_no_progress", "agent_rework_suggested"):
+        if category == "budget_exhausted":
             return DeliveryStep(
                 kind="agent_run",
                 object_id=row.run_id,
                 state="waiting_user",
-                reason_code=row.run_reason,
+                reason_code=resolved_reason,
+                resume_by="核对任务预算与模型费用后调整预算或接管继续",
+            )
+        if category == "operation_unknown":
+            return DeliveryStep(
+                kind="agent_run",
+                object_id=row.run_id,
+                state="waiting_user",
+                reason_code=resolved_reason,
+                resume_by="在操作核对中确认原操作结果后再继续",
+            )
+        if category in ("human_decision", "rework_suggested", "manual_attention"):
+            return DeliveryStep(
+                kind="agent_run",
+                object_id=row.run_id,
+                state="waiting_user",
+                reason_code=resolved_reason,
                 resume_by="项目成员在开发会话中回复后继续",
             )
     if (

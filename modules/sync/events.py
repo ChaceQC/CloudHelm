@@ -23,6 +23,7 @@ def append_event(
     schema_version: str,
     payload: Contract,
     event_id: str | None = None,
+    correlation_id: str | None = None,
 ) -> str:
     """事件 ID 只标识提交记录，不代表分发游标；事务提交后触发监听唤醒。"""
     require_transaction(connection)
@@ -33,7 +34,8 @@ def append_event(
             command_id=command_id, project_id=project_id,
             aggregate_kind=aggregate_kind, aggregate_id=aggregate_id,
             aggregate_version=aggregate_version, event_type=event_type,
-            schema_version=schema_version, payload=public_payload,
+            schema_version=schema_version, correlation_id=correlation_id,
+            payload=public_payload,
         )
     except ValueError:
         raise ValueError("event_envelope_invalid") from None

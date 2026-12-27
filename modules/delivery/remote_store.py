@@ -1,13 +1,20 @@
 """Bounded immutable channel projections and original approved operation lookup."""
 
-from sqlalchemy import BigInteger, DateTime, and_, func, or_, select
+from sqlalchemy import DateTime, and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 
 from database.commands import get_by_id
+from database.json_access import json_int, json_path, json_text
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.closeout_application import original_remote_operation
 from modules.delivery.deployment_application import delivery_context
-from modules.delivery.deployment_store import read_object
+from modules.delivery.deployment_store import (
+    approval_operation_id,
+    binding_installation_id,
+    binding_target_id,
+    plan_binding_id,
+    read_object,
+)
 from modules.delivery.deployment_tables import (
     deployment_approvals,
     deployment_closeouts,
@@ -52,15 +59,26 @@ def pending_operations(connection, project_id, target):
         .subquery("latest_env_auth")
     )
     approval, plan = approvals.value_json, plans.value_json
-    operation_id = approval["operation_id"].astext
+    operation_id = approval_operation_id()
     cancelled = select(event_log.c.event_id).where(
-        event_log.c.event_id == "deployment-cancel-" + operation_id).exists()
+        event_log.c.project_id == approvals.project_id,
+        event_log.c.aggregate_kind == "deployment",
+        event_log.c.aggregate_id == operation_id,
+        event_log.c.event_type == "deployment.cancel_requested",
+    ).exists()
     stopped = select(event_log.c.event_id).where(
-        event_log.c.event_id == "deployment-stop-" + operation_id).exists()
+        event_log.c.project_id == approvals.project_id,
+        event_log.c.aggregate_kind == "deployment",
+        event_log.c.aggregate_id == operation_id,
+        event_log.c.event_type == "deployment.stopped",
+    ).exists()
     candidates = (select(operation_id, cancelled)
         .join(deployment_plans, and_(plans.plan_id == approvals.plan_id, plans.project_id == approvals.project_id))
-        .join(environment_bindings, and_(bindings.binding_id == approval["binding_id"].astext,
-            bindings.project_id == approvals.project_id))
+        .join(environment_bindings, and_(
+            bindings.binding_id == plan_binding_id(),
+            bindings.binding_id == json_text(approval, "binding_id"),
+            bindings.project_id == approvals.project_id,
+        ))
         .join(project_policies, project_policies.c.project_id == approvals.project_id)
         .outerjoin(
             latest_auth,
@@ -70,33 +88,33 @@ def pending_operations(connection, project_id, target):
             ),
         )
         .where(approvals.project_id == project_id,
-            bindings.value_json == plan["binding"],
-            bindings.value_json["target_id"].astext == target.target_id,
-            bindings.value_json["installation_id"].astext == target.installation_id,
-            plan["executor_instance"].astext == target.executor_instance,
-            plan["generation"].astext.cast(BigInteger) == target.generation,
+            bindings.value_json == json_path(plan, "binding"),
+            binding_target_id() == target.target_id,
+            binding_installation_id() == target.installation_id,
+            json_text(plan, "executor_instance") == target.executor_instance,
+            json_int(plan, "generation") == target.generation,
             ~select(remote_closeouts.c.id).where(remote_closeouts.c.id == operation_id).exists(),
             ~select(deployment_closeouts.c.operation_id).where(
                 deployment_closeouts.c.operation_id == operation_id).exists()))
-    unstarted = and_(~cancelled, bindings.active_operation_id.is_not_distinct_from(plan["recovery_of"].astext),
-        plan["expected_state"]["environment_revision"].astext.cast(BigInteger) == bindings.environment_revision)
-    preauth_rev = approval["preauthorization_revision"].astext
-    preauth_cmd = approval["preauthorization_command_id"].astext
+    unstarted = and_(~cancelled, bindings.active_operation_id.is_not_distinct_from(json_text(plan, "recovery_of")),
+        json_int(plan, "expected_state", "environment_revision") == bindings.environment_revision)
+    preauth_rev = json_text(approval, "preauthorization_revision")
+    preauth_cmd = json_text(approval, "preauthorization_command_id")
     preauth_live = or_(
         preauth_rev.is_(None),
         and_(
             latest_auth.c.revision.is_not(None),
             latest_auth.c.scope.is_not(None),
-            latest_auth.c.revision == preauth_rev.cast(BigInteger),
-            latest_auth.c.updated_by == approval["approver_user_id"].astext,
+            latest_auth.c.revision == json_int(approval, "preauthorization_revision"),
+            latest_auth.c.updated_by == json_text(approval, "approver_user_id"),
             or_(preauth_cmd.is_(None), latest_auth.c.command_id == preauth_cmd),
-            latest_auth.c.scope["expires_at"].astext.cast(DateTime(timezone=True)) > func.now(),
+            json_text(latest_auth.c.scope, "expires_at").cast(DateTime(timezone=True)) > func.now(),
         ),
     )
-    live = and_(approval["expires_at"].astext.cast(DateTime(timezone=True)) > func.now(),
-        plan["start_before"].astext.cast(DateTime(timezone=True)) > func.now(),
-        approval["authorization_revision"].astext.cast(BigInteger) == project_policies.c.authorization_revision,
-        approval["policy_revision"].astext.cast(BigInteger) == project_policies.c.policy_revision,
+    live = and_(json_text(approval, "expires_at").cast(DateTime(timezone=True)) > func.now(),
+        json_text(plan, "start_before").cast(DateTime(timezone=True)) > func.now(),
+        json_int(approval, "authorization_revision") == project_policies.c.authorization_revision,
+        json_int(approval, "policy_revision") == project_policies.c.policy_revision,
         preauth_live)
     # 许可过期后仍需核对原操作。停止已确认的操作由单独审批的恢复计划接替。
     active = and_(bindings.active_operation_id == operation_id, ~stopped)

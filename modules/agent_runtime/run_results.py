@@ -113,5 +113,8 @@ def finish_readonly(uow, stored, request, history, failure, handoff, checked, ep
                 incident_id=incoming.incident_id,
                 trigger_key=f"after-inv-{incoming.run_id}",
                 command_id=run["source_command_id"],
+                trigger_kind="investigation_finished",
+                related_object_kind="agent_run",
+                related_object_id=incoming.run_id,
             )
     return result

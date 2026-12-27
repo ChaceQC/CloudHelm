@@ -218,9 +218,13 @@ def handle_composition_conflict(ctx: AutopilotContext, latest) -> AutopilotOutco
 
 
 def handle_after_composition(ctx: AutopilotContext) -> AutopilotOutcome:
-    if not ctx.dedupe_key.startswith("auto-after-compose-"):
+    if (
+        ctx.trigger_kind != "composition_finished"
+        or ctx.related_object_kind != "composition"
+        or not ctx.related_object_id
+    ):
         return AutopilotOutcome("failed", "autopilot_composition_key_unrecognized")
-    operation_id = ctx.dedupe_key.removeprefix("auto-after-compose-")
+    operation_id = ctx.related_object_id
     with UnitOfWork(ctx.runtime.control_engine) as uow:
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
@@ -389,9 +393,13 @@ def handle_merge_conflict_for_entry(ctx: AutopilotContext, entry: MergeQueueEntr
 
 
 def handle_after_merge_prepared(ctx: AutopilotContext) -> AutopilotOutcome:
-    if not ctx.dedupe_key.startswith("auto-merge-prepared-"):
+    if (
+        ctx.trigger_kind != "merge_prepared"
+        or ctx.related_object_kind != "merge_attempt"
+        or not ctx.related_object_id
+    ):
         return AutopilotOutcome("failed", "autopilot_merge_key_unrecognized")
-    attempt_id = ctx.dedupe_key.removeprefix("auto-merge-prepared-")
+    attempt_id = ctx.related_object_id
     with UnitOfWork(ctx.runtime.control_engine) as uow:
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
@@ -496,9 +504,13 @@ def process_final_check_outcome(ctx: AutopilotContext, entry: MergeQueueEntry, c
 
 
 def handle_after_final_check(ctx: AutopilotContext) -> AutopilotOutcome:
-    if not ctx.dedupe_key.startswith("auto-after-final-check-"):
+    if (
+        ctx.trigger_kind != "final_check_finished"
+        or ctx.related_object_kind != "product_check"
+        or not ctx.related_object_id
+    ):
         return AutopilotOutcome("failed", "autopilot_check_key_unrecognized")
-    check_command_id = ctx.dedupe_key.removeprefix("auto-after-final-check-")
+    check_command_id = ctx.related_object_id
     with UnitOfWork(ctx.runtime.control_engine) as uow:
         task = uow.connection.execute(select(tasks).where(
             tasks.c.task_id == ctx.subject_id,
@@ -536,8 +548,15 @@ def enqueue_after_dev_env_disposed_in_uow(uow: UnitOfWork, client, operation_id:
     if head is None:
         return None
     return enqueue_autopilot(
-        uow, client, "task.after_dev_env_disposed",
-        task["task_id"], row["command_id"], f"auto-dev-disposed-{operation_id}",
+        uow,
+        client,
+        "task.after_dev_env_disposed",
+        task["task_id"],
+        row["command_id"],
+        f"auto-dev-disposed-{operation_id}",
+        trigger_kind="dev_env_disposed",
+        related_object_kind="dev_environment_operation",
+        related_object_id=operation_id,
     )
 
 

@@ -1,6 +1,6 @@
 """Task control projection from a complete, bounded same-transaction database view."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC
 from typing import Any
@@ -264,3 +264,91 @@ def project_cancellation_facts(
     data.update(operation_set_current=True, operations=operations,
                 run_history_saved_and_fenced=history_fenced, unknown_model_usage_present=usage_unknown)
     return TaskControlFacts.model_validate(data)
+
+
+_SETTLED_OPERATION_CLOSURES = frozenset({"closed_unstarted", "ended_reconciled", "safely_stopped"})
+
+
+def project_merged_stage_blockers(
+    connection: Connection,
+    project_id: str,
+    merged_tasks: Sequence[Mapping[str, Any]],
+) -> dict[str, tuple[TaskBlocker, ...]]:
+    """统一计算已合入活跃任务的阻塞项：阻塞返工、人工测试门禁、预览占用与未结束写操作。"""
+    if not merged_tasks:
+        return {}
+
+    from modules.collaboration.rework_records import unresolved_rework
+
+    declarations_by_id: dict[str, TaskDeclaration] = {}
+    missing_decl_ids: list[str] = []
+    for task in merged_tasks:
+        decl_id = task["declaration_id"]
+        if decl_id in declarations_by_id:
+            continue
+        raw_decl = task.get("declaration_json")
+        if raw_decl is not None:
+            try:
+                declarations_by_id[decl_id] = TaskDeclaration.model_validate(raw_decl)
+                continue
+            except ValidationError:
+                pass
+        missing_decl_ids.append(decl_id)
+
+    if missing_decl_ids:
+        for row in connection.execute(
+            select(task_declarations.c.declaration_id, task_declarations.c.declaration_json).where(
+                task_declarations.c.project_id == project_id,
+                task_declarations.c.declaration_id.in_(tuple(dict.fromkeys(missing_decl_ids))),
+            )
+        ).mappings():
+            try:
+                declarations_by_id[row["declaration_id"]] = TaskDeclaration.model_validate(row["declaration_json"])
+            except ValidationError:
+                continue
+
+    result: dict[str, tuple[TaskBlocker, ...]] = {}
+    for task in merged_tasks:
+        task_id = task["task_id"]
+        blockers: list[TaskBlocker] = []
+
+        # 1. 阻塞返工项（复用 resolution_is_current 校验）
+        try:
+            for issue in unresolved_rework(connection, task):
+                if issue.get("severity") == "blocking":
+                    blockers.append(
+                        TaskBlocker(
+                            code="rework_unresolved",
+                            object_kind="rework_issue",
+                            object_id=issue.get("issue_id"),
+                        )
+                    )
+        except TaskBoundaryError:
+            blockers.append(TaskBlocker(code="rework_unresolved", object_kind="task", object_id=task_id))
+
+        # 2. 人工测试门禁（复用 human_facts 的当前性、返工拒绝、跳过策略与授权校验）
+        declaration = declarations_by_id.get(task["declaration_id"])
+        input_ref: EngineeringRef | None = None
+        if declaration is not None:
+            reader = FactReader(connection, project_id, task_id)
+            inputs = read_completion_inputs(reader, task, declaration)
+            input_ref = inputs.input_set.reference if inputs.input_set else None
+            before_human = len(reader.blockers)
+            read_human_fact(reader, inputs, declaration)
+            blockers.extend(reader.blockers[before_human:])
+
+        # 3. 预览环境占用与未结束/结果未确认的写操作
+        try:
+            operations = _read_task_operation_projection(connection, task, input_ref)
+            for operation in operations:
+                if operation.affects_completion and (
+                    operation.closure not in _SETTLED_OPERATION_CLOSURES
+                    or not operation.effects_recorded
+                    or operation.closure_evidence_ref is None
+                ):
+                    blockers.append(operation_blocker(operation, "writes_unsettled"))
+        except TaskBoundaryError:
+            blockers.append(TaskBlocker(code="writes_unsettled", object_kind="task", object_id=task_id))
+
+        result[task_id] = tuple(dict.fromkeys(blockers))
+    return result

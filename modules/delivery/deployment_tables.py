@@ -31,6 +31,9 @@ deployment_plans = _immutable(
     "deployment_plans",
     "plan_id",
     Column("delivery_id", String(160), ForeignKey("cloudhelm.project_deliveries.delivery_id")),
+    Column("binding_id", String(160), nullable=False),
+    Column("release_id", String(160), nullable=False),
+    Column("config_revision_id", String(160), nullable=False),
 )
 Index(
     "ix_deployment_plans_project_page",
@@ -41,11 +44,36 @@ Index(
 Index(
     "ix_deployment_plans_binding_page",
     deployment_plans.c.project_id,
-    deployment_plans.c.value_json["binding"]["binding_id"].astext,
+    deployment_plans.c.binding_id,
     deployment_plans.c.created_at,
     deployment_plans.c.plan_id,
 )
-deployment_approvals = _immutable("deployment_approvals", "plan_id")
+Index(
+    "ix_deployment_plans_project_config_revision",
+    deployment_plans.c.project_id,
+    deployment_plans.c.config_revision_id,
+    deployment_plans.c.created_at.desc(),
+)
+Index(
+    "ix_deployment_plans_project_release_binding",
+    deployment_plans.c.project_id,
+    deployment_plans.c.release_id,
+    deployment_plans.c.binding_id,
+    deployment_plans.c.created_at.desc(),
+)
+deployment_approvals = _immutable(
+    "deployment_approvals",
+    "plan_id",
+    Column("operation_id", String(160), nullable=False),
+    Column("delivery_id", String(160)),
+)
+Index("uq_deployment_approvals_operation_id", deployment_approvals.c.operation_id, unique=True)
+Index(
+    "ix_deployment_approvals_delivery",
+    deployment_approvals.c.project_id,
+    deployment_approvals.c.delivery_id,
+    postgresql_where=deployment_approvals.c.delivery_id.is_not(None),
+)
 deployment_closeouts = _immutable("deployment_closeouts", "operation_id")
 
 delivery_targets = Table("delivery_targets", metadata,
@@ -84,6 +112,8 @@ environment_bindings = Table("environment_bindings", metadata,
     Column("binding_id", String(160), primary_key=True),
     Column("project_id", String(160), ForeignKey("cloudhelm.projects.project_id"), nullable=False),
     Column("environment_id", String(160), nullable=False),
+    Column("target_id", String(160), nullable=False),
+    Column("installation_id", String(160), nullable=False),
     Column("value_json", JSONB, nullable=False),
     Column("digest", String(71), nullable=False),
     Column("environment_revision", BigInteger, nullable=False, server_default="0"),
@@ -106,6 +136,12 @@ environment_bindings = Table("environment_bindings", metadata,
         "confirmed_state_source IN ('none', 'deployment', 'emergency_handback')",
         name="confirmed_state_source",
     ),
+)
+Index(
+    "ix_environment_bindings_installation",
+    environment_bindings.c.installation_id,
+    environment_bindings.c.project_id,
+    environment_bindings.c.target_id,
 )
 
 environment_authorizations = Table("environment_authorizations", metadata,
@@ -132,6 +168,10 @@ Index(
     target_observations.c.binding_id,
     target_observations.c.observed_at.desc(),
     target_observations.c.observation_id.desc(),
+)
+Index(
+    "ix_delivery_target_observations_observed_at",
+    target_observations.c.observed_at,
 )
 
 environment_revisions = Table("environment_revisions", metadata,

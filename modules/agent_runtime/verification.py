@@ -23,7 +23,6 @@ from modules.integration.verification import (
     VerificationApplication,
     VerificationSpec,
     _assets,
-    _event,
     check_verification_asset_records,
     read_verification_asset_records,
     verification_phases,
@@ -216,6 +215,22 @@ def verification_handoff(output, stop_reason):
     }
 
 
+def _read_finished_phase(connection, project_id: str, phase_id: str | None) -> VerificationPhase | None:
+    if not phase_id:
+        return None
+    payload = connection.scalar(
+        select(event_log.c.payload)
+        .where(
+            event_log.c.project_id == project_id,
+            event_log.c.correlation_id == phase_id,
+            event_log.c.event_type == "verification.phase_finished",
+        )
+        .order_by(event_log.c.created_at.desc(), event_log.c.event_id.desc())
+        .limit(1)
+    )
+    return VerificationPhase.model_validate(payload) if payload is not None else None
+
+
 def load_interrupted_verification_result_in_uow(uow, actor, task, request, call, action: str):
     """中断恢复时核对原有验收工具调用，不自动重跑结果不明的阶段。"""
     binding = request.context.verification
@@ -236,10 +251,7 @@ def load_interrupted_verification_result_in_uow(uow, actor, task, request, call,
             return ToolFailed(
                 f"tool_execution_interrupted: previous verification.run_phase ({phase_name}) did not start; retry if still needed"
             )
-        phase = _event(
-            uow.connection, started["event_id"].removesuffix("-intent"),
-            "verification.phase_finished", VerificationPhase,
-        )
+        phase = _read_finished_phase(uow.connection, task["project_id"], started["correlation_id"])
         if phase is None:
             return {"status": "unknown", "code": "verification_phase_outcome_unknown"}
         return phase.model_dump(mode="json")
@@ -322,9 +334,8 @@ class VerificationGateway:
                         original = VerificationPhaseRequest.model_validate(started[0]["payload"])
                         if original.setup_evidence_ref != setup.setup_evidence_ref:
                             raise TaskBoundaryError("agent_verification_round_requires_new_identity")
-                        phase = _event(
-                            uow.connection, started[0]["event_id"].removesuffix("-intent"),
-                            "verification.phase_finished", VerificationPhase,
+                        phase = _read_finished_phase(
+                            uow.connection, task["project_id"], started[0]["correlation_id"],
                         )
                         if phase is None:
                             raise TaskBoundaryError("verification_phase_outcome_unknown")
@@ -348,7 +359,7 @@ class VerificationGateway:
                         **revisions, phase=query.phase, setup_evidence_ref=setup.setup_evidence_ref,
                     )
                 else:
-                    phase_ids = tuple(sorted({row["event_id"].removesuffix("-intent") for row in events}))
+                    phase_ids = tuple(sorted({row["correlation_id"] for row in events if row["correlation_id"]}))
                     if len(phase_ids) > MAX_VERIFICATION_PHASES:
                         raise TaskBoundaryError("agent_verification_round_requires_new_identity")
                     final_request = FinalizeVerificationRequest(**revisions, phase_ids=phase_ids)

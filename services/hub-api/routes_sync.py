@@ -111,12 +111,15 @@ async def events(
                 now = loop.time()
                 if now >= deadline or await request.is_disconnected():
                     return
-                await _wait_idle(subscription, seen_version, idle_step, deadline - now)
+                notified = await _wait_idle(subscription, seen_version, idle_step, deadline - now)
                 if loop.time() >= deadline or await request.is_disconnected():
                     return
                 if subscription is not None:
                     seen_version = subscription.version
                 try:
+                    # 收到项目通知后先由进程级单飞协调器搬运一次，再让各在线连接并行只读 poll。
+                    if notified:
+                        await run_in_threadpool(application.drain_project, project_id)
                     batch = await run_in_threadpool(
                         application.poll, actor, project_id, stream_id, batch.cursor, permission_revision,
                     )

@@ -32,6 +32,7 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | --- | --- | --- |
 | 数据库 | `tests.integration.database.init_and_roles` | 空库 Alembic 初始化、`api`/`worker` 角色权限隔离、并发互斥与事务回滚 |
 | 实时同步 | `tests.integration.sync.snapshot_and_stream` | 项目首屏概览（`overview-r1`）、增量游标分发（`sync-r1`）、`modules/sync/` 零反向依赖、权限重建与 SSE |
+| 查询一致性与索引 | `tests.integration.queries.consistency` | 交叉验证任务/概览/待办/交付/部署/Release 与单对象详情一致、收件箱截断提示、部署按状态 SQL 游标分页及核心表 `EXPLAIN ANALYZE` 走索引 |
 | 查询与联验 | `tests.integration.queries.phase7_queries_and_auto06` | 大规模分页与双版本配置待办、空闲/活跃日志 SSE 与 1 vs 8 工作区 SQL 实测、全链路 `delivery_id` 反查、7 类等待唤醒及 3 组无人值守端到端场景（含重启 Worker） |
 | 切换与整体验收 | `tests.integration.cutover`（支持 `--with-auto06`、`--groups`、`--json-out`） | 空库与双空账本联合初始化、独立 API/Worker/Runner/Remote 多进程协作与单实例锁验证，以及 `CUT-02` A～J 十组端到端场景（含迁移三态中断核对、本地 Webhook 告警复发链与真实多服务 Docker 换证不重启无关服务） |
 | 研发协作 | `tests.integration.collaboration.autopilot_development` | 单/多 Agent 自动推进、验收、返工、合入完成、发布预检与故障处置 |
@@ -49,6 +50,7 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | 交付与部署 | `tests.integration.delivery.secrets_and_mounts` / `dual_env_static_site` / `node_artifact_handoff` / `archive_closeout` | 托管密钥与只读挂载、单机多环境共存、同机只读归档交接与迁移前清理 |
 | 应用预览 | `tests.integration.previews.preview_modes_and_review` / `preview_containers` | `web_http`/`api_http`/`none` 预览、产物核验与真实容器预览（容器测试需 WSL root 临时 systemd） |
 | 联网工具 | `tests.integration.tool_gateway.web_tools` | URL/SSRF 拦截、302 跳转校验、SearXNG 适配、HTML 提取、配额与防死循环 |
+| 运维与保留清理 | `tests.integration.operations.retention` | DBOS 终态工作流与高频业务表按保留窗口清理（含 `sync_streams.retained_from` 同步推进）、数据库服务禁重启降级链及通知摘要重试不丢失 |
 | 运维与备份 | `tests.integration.operations.phase6_operations` | 秒级探针调度与漏采隔离、事故按服务分组与复发新建、通知尝试留痕与不明状态回查/核对、多轮调查与多次修复及故障自动处置（`AUTO-05`） |
 | 运维与备份 | `tests.integration.operations.incident_investigation` | 独立故障只读调查、自动启动、人工重试与费用对账 |
 | 运维与备份 | `tests.integration.operations.backup_restore` / `oci_backup` / `oci_selection_backup` | 控制库备份演练、OCI 归档选择性备份与恢复校验 |

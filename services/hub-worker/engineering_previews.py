@@ -266,9 +266,14 @@ def _save(runtime, operation_id, observation, reason, *, stopped=False):
                 from modules.collaboration.autopilot_completion import enqueue_after_human_test_in_uow
 
                 enqueue_after_human_test_in_uow(
-                    uow, runtime.client, task,
+                    uow,
+                    runtime.client,
+                    task,
                     session_command_id=session.command_id,
                     dedupe_key=f"auto-after-human-preview-stopped-{record.environment_id}",
+                    trigger_kind="human_preview_stopped",
+                    related_object_kind="preview_environment",
+                    related_object_id=record.environment_id,
                 )
     return {"operation_id": operation_id, "state": observation["state"], "code": reason}
 

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from sqlalchemy import func, select, true
 
+from database.json_access import json_text
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from packages.contracts.common.primitives import delivery_digest
@@ -32,6 +33,8 @@ class MaintenanceState:
     hub_incarnation: str
     generation: int
     version: int
+    decision_event_id: str | None = None
+    receipt_event_id: str | None = None
 
 
 def report_key(project_id, maintenance_id):
@@ -42,8 +45,12 @@ def maintenance_pending(installation_id):
     unlocked = event_log.alias("unlocked")
     return select(event_log.c.event_id).where(
         event_log.c.event_type == "maintenance.reported",
-        event_log.c.payload["report"]["gate"]["installation_id"].astext == installation_id,
-        ~select(unlocked.c.event_id).where(unlocked.c.event_id == event_log.c.event_id + "-unlocked").exists(),
+        json_text(event_log.c.payload, "report", "gate", "installation_id") == installation_id,
+        ~select(unlocked.c.event_id).where(
+            unlocked.c.project_id == event_log.c.project_id,
+            unlocked.c.aggregate_id == event_log.c.aggregate_id,
+            unlocked.c.event_type == "maintenance.unlocked",
+        ).exists(),
     ).exists()
 
 
@@ -53,17 +60,63 @@ def _records(project_id):
         .where(checks.project_id == event_log.c.project_id, checks.aggregate_id == event_log.c.aggregate_id,
             checks.event_type == "maintenance.rechecked")
         .order_by(checks.aggregate_version.desc()).limit(1).lateral("latest"))
-    decision, receipt = event_log.alias("decision"), event_log.alias("receipt")
     evidence = func.coalesce(latest.c.event_id, event_log.c.event_id)
-    version = func.coalesce(receipt.c.aggregate_version, decision.c.aggregate_version,
-        latest.c.aggregate_version, event_log.c.aggregate_version)
-    return (select(event_log.c.payload, latest.c.event_id.label("recheck_id"), latest.c.payload.label("recheck"),
-            decision.c.payload.label("decision"), receipt.c.payload.label("receipt"), version.label("version"))
+    decision_ev = event_log.alias("decision_ev").c
+    decision = (
+        select(
+            decision_ev.event_id.label("decision_event_id"),
+            decision_ev.payload.label("decision"),
+            decision_ev.aggregate_version.label("decision_version"),
+        )
+        .where(
+            decision_ev.project_id == event_log.c.project_id,
+            decision_ev.aggregate_id == event_log.c.aggregate_id,
+            decision_ev.event_type == "maintenance.approved",
+            decision_ev.correlation_id == evidence,
+        )
+        .order_by(decision_ev.aggregate_version.desc(), decision_ev.created_at.desc())
+        .limit(1)
+        .lateral("decision")
+    )
+    receipt_ev = event_log.alias("receipt_ev").c
+    receipt = (
+        select(
+            receipt_ev.event_id.label("receipt_event_id"),
+            receipt_ev.payload.label("receipt"),
+            receipt_ev.aggregate_version.label("receipt_version"),
+        )
+        .where(
+            receipt_ev.project_id == event_log.c.project_id,
+            receipt_ev.aggregate_id == event_log.c.aggregate_id,
+            receipt_ev.event_type == "maintenance.unlocked",
+        )
+        .order_by(receipt_ev.aggregate_version.desc(), receipt_ev.created_at.desc())
+        .limit(1)
+        .lateral("receipt")
+    )
+    version = func.coalesce(
+        receipt.c.receipt_version,
+        decision.c.decision_version,
+        latest.c.aggregate_version,
+        event_log.c.aggregate_version,
+    )
+    return (
+        select(
+            event_log.c.payload,
+            latest.c.event_id.label("recheck_id"),
+            latest.c.payload.label("recheck"),
+            decision.c.decision_event_id,
+            decision.c.decision,
+            receipt.c.receipt_event_id,
+            receipt.c.receipt,
+            version.label("version"),
+        )
         .select_from(event_log)
         .outerjoin(latest, true())
-        .outerjoin(decision, decision.c.event_id == evidence + "-decision")
-        .outerjoin(receipt, receipt.c.event_id == event_log.c.event_id + "-unlocked")
-        .where(event_log.c.project_id == project_id, event_log.c.event_type == "maintenance.reported"))
+        .outerjoin(decision, true())
+        .outerjoin(receipt, true())
+        .where(event_log.c.project_id == project_id, event_log.c.event_type == "maintenance.reported")
+    )
 
 
 def _view(row):
@@ -82,8 +135,13 @@ def _view(row):
         status=status, recovery_result_digest=delivery_digest(report), report=report, decision=row.decision,
         receipt=row.receipt)
     generation = recheck.generation if recheck else report.generation
-    state = MaintenanceState(hub_incarnation=recheck.hub_incarnation if recheck else recorded.hub_incarnation,
-        generation=view.decision.expected_generation if view.decision else generation, version=row.version)
+    state = MaintenanceState(
+        hub_incarnation=recheck.hub_incarnation if recheck else recorded.hub_incarnation,
+        generation=view.decision.expected_generation if view.decision else generation,
+        version=row.version,
+        decision_event_id=row.decision_event_id,
+        receipt_event_id=row.receipt_event_id,
+    )
     return state, view
 
 

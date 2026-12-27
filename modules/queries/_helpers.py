@@ -10,15 +10,12 @@ from sqlalchemy.engine import Connection
 
 from database.uow import UnitOfWork
 from modules.agent_runtime.source_context import safe_context_text
-from modules.delivery.deployment_tables import (
-    deployment_approvals,
-    deployment_plans,
-    environment_revisions,
+from modules.delivery.environment_state import (
+    resolve_plan_delivery_ids_batch as _resolve_plan_delivery_ids_batch,
 )
 from modules.identity.actors import Actor, RecordedCommandActor
 from modules.identity.policy import OWNER_ACTIONS, validate_delegation_actions, validate_role_actions
 from modules.identity.tables import delegations, role_bindings
-from modules.releases.tables import releases
 
 
 def trim_text(text: str | None, limit: int, *, fallback: str | None = None) -> str | None:
@@ -105,101 +102,7 @@ def resolve_plan_delivery_ids_batch(
     entries: Sequence[tuple[str | None, str | None, str | None]],
 ) -> list[str | None]:
     """按 (plan_id, operation_id, release_id) 批量解析交付 ID，避免循环查库。"""
-    if not entries:
-        return []
-
-    op_ids = tuple(dict.fromkeys(op for _, op, _ in entries if op))
-    op_to_plan: dict[str, str] = {}
-    op_to_app_delivery: dict[str, str] = {}
-    if op_ids:
-        da = deployment_approvals.c
-        op_expr = da.value_json["operation_id"].astext
-        for row in connection.execute(
-            select(
-                op_expr.label("operation_id"),
-                da.plan_id,
-                da.value_json["delivery_id"].astext.label("delivery_id"),
-            ).where(da.project_id == project_id, op_expr.in_(op_ids))
-        ).mappings():
-            if row["operation_id"]:
-                op_to_plan[row["operation_id"]] = row["plan_id"]
-                if row["delivery_id"]:
-                    op_to_app_delivery[row["operation_id"]] = row["delivery_id"]
-
-        missing_ops = tuple(op for op in op_ids if op not in op_to_plan)
-        if missing_ops:
-            er = environment_revisions.c
-            for op_id, plan_id in connection.execute(
-                select(er.operation_id, er.plan_id).where(er.operation_id.in_(missing_ops))
-            ):
-                op_to_plan[op_id] = plan_id
-
-    all_plan_ids = tuple(
-        dict.fromkeys(
-            pid
-            for plan_id, op_id, _ in entries
-            if (pid := plan_id or (op_to_plan.get(op_id) if op_id else None))
-        )
-    )
-    plan_delivery: dict[str, str | None] = {}
-    plan_release: dict[str, str | None] = {}
-    plan_app_delivery: dict[str, str | None] = {}
-    if all_plan_ids:
-        dp = deployment_plans.c
-        for row in connection.execute(
-            select(
-                dp.plan_id,
-                dp.delivery_id,
-                dp.value_json["release_id"].astext.label("release_id"),
-            ).where(dp.project_id == project_id, dp.plan_id.in_(all_plan_ids))
-        ).mappings():
-            plan_delivery[row["plan_id"]] = row["delivery_id"]
-            plan_release[row["plan_id"]] = row["release_id"]
-
-        da = deployment_approvals.c
-        for row in connection.execute(
-            select(da.plan_id, da.value_json["delivery_id"].astext.label("delivery_id")).where(
-                da.project_id == project_id, da.plan_id.in_(all_plan_ids),
-            )
-        ).mappings():
-            if row["delivery_id"]:
-                plan_app_delivery[row["plan_id"]] = row["delivery_id"]
-
-    all_release_ids = tuple(
-        dict.fromkeys(
-            rid
-            for plan_id, op_id, release_id in entries
-            if (
-                rid := release_id
-                or plan_release.get(plan_id or (op_to_plan.get(op_id) if op_id else ""))
-            )
-        )
-    )
-    release_delivery: dict[str, str] = {}
-    if all_release_ids:
-        for rel_id, del_id in connection.execute(
-            select(releases.c.release_id, releases.c.delivery_id).where(
-                releases.c.project_id == project_id,
-                releases.c.release_id.in_(all_release_ids),
-                releases.c.delivery_id.is_not(None),
-            )
-        ):
-            release_delivery[rel_id] = del_id
-
-    resolved: list[str | None] = []
-    for plan_id, op_id, release_id in entries:
-        eff_plan = plan_id or (op_to_plan.get(op_id) if op_id else None)
-        delivery_id = plan_delivery.get(eff_plan) if eff_plan else None
-        if not delivery_id and op_id:
-            delivery_id = op_to_app_delivery.get(op_id)
-        if not delivery_id and eff_plan:
-            delivery_id = plan_app_delivery.get(eff_plan)
-        if not delivery_id:
-            eff_release = release_id or (plan_release.get(eff_plan) if eff_plan else None)
-            if eff_release:
-                delivery_id = release_delivery.get(eff_release)
-        resolved.append(delivery_id)
-    return resolved
+    return _resolve_plan_delivery_ids_batch(connection, project_id, entries)
 
 
 def batch_delivery_ids_by_task(connection: Connection, project_id: str, task_ids: Iterable[str]) -> dict[str, str]:
