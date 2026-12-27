@@ -426,7 +426,7 @@ def rework_deployment(
     idempotency_key: IdempotencyKey,
     body: CreateDeploymentReworkRequest = Depends(strict_body(CreateDeploymentReworkRequest)),
 ):
-    from modules.delivery.deployment_rework import create_deployment_rework
+    from modules.orchestration.deployment_rework import create_deployment_rework
 
     return create_deployment_rework(
         get_runtime(request).agents,

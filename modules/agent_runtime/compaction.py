@@ -21,7 +21,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
-from .source_context import safe_context_text
+from modules.common.text_safety import safe_context_text
 
 HISTORY_SOFT_LIMIT_BYTES = 196 * 1024
 HISTORY_HARD_LIMIT_BYTES = 262_144

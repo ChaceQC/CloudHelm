@@ -4,8 +4,8 @@ import json
 from contextlib import closing
 from datetime import UTC, datetime
 
-from modules.agent_runtime.source_context import safe_context_text
-from modules.workspaces.safe_paths import PrivateRoot, write_new_file
+from modules.common.text_safety import safe_context_text
+from modules.common.safe_paths import PrivateRoot, write_new_file
 
 BUILD_LOG_BYTES = 64 * 1024
 

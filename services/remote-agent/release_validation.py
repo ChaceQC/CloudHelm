@@ -7,16 +7,17 @@ import os
 import secrets
 import time
 from datetime import datetime
-from importlib import import_module
 from json import JSONDecodeError
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
 
 from modules.artifacts.content_store import ArtifactStore
-from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.compose import ComposeParseError, bind_environment_config
-from modules.delivery.node_runtime import runtime_recipe
+from modules.common.errors import TaskBoundaryError
+from modules.compose.compose import ComposeParseError, bind_environment_config
+from modules.releases.node_runtime import runtime_recipe
+from modules.execution.resource_envelopes import RUNTIME_BYTES
+from modules.workflow.hooks import register_hook
 
 from . import archive_receipts, archives, containers
 from .backend import Backend
@@ -31,7 +32,7 @@ class _RunnerBudget:
         self.parent = group.unit
         self.mount = storage.admission.directory.parent
         self.initial_free = self._free()
-        self.runtime_bytes = import_module("services.dev-runner.resource_development").RUNTIME_BYTES
+        self.runtime_bytes = RUNTIME_BYTES
 
     def _free(self):
         stat = os.statvfs(self.mount)
@@ -505,3 +506,10 @@ def run(resources, storage, group, operation_id, build, configuration, progress)
                 _cleanup(docker, deployment)
             except RemoteError:
                 raise TaskBoundaryError("release_validation_cleanup_unconfirmed") from None
+
+
+def _execute_local_release_validation(resources, storage, group, operation_id, build, configuration, progress):
+    return run(resources, storage, group, operation_id, build, configuration, progress)
+
+
+register_hook("releases.execute_local_validation", _execute_local_release_validation)

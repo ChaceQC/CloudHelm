@@ -13,13 +13,17 @@ from database.connection import create_engine_from_settings
 from database.readiness import DatabaseNotReady
 from database.settings import DatabaseConfigurationError, load_database_settings
 from database.uow import DatabaseFailure, UnitOfWork
-from modules.execution.cli import read_registration_file
 from modules.identity.cli import SafeArgumentParser
-from modules.workflow.recovery import (
-    authorize_recovery, current_task_inventory, inspect_hub, reconcile_completion, reconcile_handback, recovery_status,
+from modules.recovery.recovery import (
+    authorize_recovery,
+    current_task_inventory,
+    inspect_hub,
+    reconcile_completion,
+    reconcile_handback,
+    recovery_status,
 )
-from modules.workflow.recovery_compare import TargetInventory
-from modules.workflow.recovery_evidence import export_inventory, read_inventory
+from modules.recovery.recovery_compare import TargetInventory
+from modules.recovery.recovery_evidence import export_inventory, read_inventory
 from modules.workflow.version import APPLICATION_NAME, DBOS_SCHEMA
 
 
@@ -52,6 +56,7 @@ def _run(args, engine):
     registrations = []
     if args.command == "authorize" and args.registration_file:
         config = import_module("services.dev-runner.resource_host").HostConfiguration
+        read_registration_file = import_module("services.dev-runner.resource_cli").read_registration_file
         for path in args.registration_file:
             try:
                 registrations.append(read_registration_file(path, config))

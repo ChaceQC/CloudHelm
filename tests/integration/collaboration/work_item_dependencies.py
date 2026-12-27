@@ -7,16 +7,16 @@ from sqlalchemy import select
 
 from database.uow import DatabaseFailure
 from modules.agent_runtime.registration import read_agent_workspace
-from modules.collaboration import work_dependencies
+from modules.tasks import work_dependencies
 from modules.collaboration.application import TaskApplication
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import read_task
-from modules.collaboration.records import reference_key
-from modules.collaboration.tables import work_items
-from modules.collaboration.work_item_mutations import update_work_item
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_task
+from modules.tasks.records import reference_key
+from modules.tasks.tables import work_items
+from modules.tasks.work_item_mutations import update_work_item
 from modules.integration.composition_runtime import execute_composition
 from modules.integration.merge_validity import merge_composition
-from modules.projects.deployment_adoption import create_project_task
+from modules.orchestration.deployment_adoption import create_project_task
 from packages.contracts.agent.sessions import CancelAgentRunRequest, StartTaskAgentRequest
 from packages.contracts.integration.composition import ComposeCandidatesRequest
 from packages.contracts.tasks.work_plan import SetWorkPlanRequest

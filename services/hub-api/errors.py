@@ -11,9 +11,9 @@ from starlette.responses import JSONResponse
 from database.commands import CommandConflict
 from database.readiness import DatabaseNotReady
 from database.uow import DatabaseFailure
-from modules.collaboration.errors import TaskBoundaryError
-from modules.identity.errors import IdentityError
-from modules.execution.errors import ResourceError
+from modules.common.errors import TaskBoundaryError
+from modules.common.errors import IdentityError
+from modules.common.errors import ResourceError
 from modules.repositories.operations import SourceImportError
 from .contracts import ApiErrorResponse
 from .denials import store_identity_denial

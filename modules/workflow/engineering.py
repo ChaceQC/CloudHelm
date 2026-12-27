@@ -5,6 +5,7 @@ from sqlalchemy import insert, select
 from sqlalchemy.engine import Connection
 
 from database.uow import require_transaction
+from modules.workflow.hooks import call_hook
 from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, queue_for
 from packages.contracts.workflow.commands import EngineeringWorkflowDispatch
@@ -44,9 +45,14 @@ def enqueue_engineering(
     }
     inputs = (dispatch.operation_id,)
     if binding["queue_name"] in ("engineering", "validation"):
-        from modules.operations.priority import prioritize
-
-        urgent = dispatch.recovery_runner_id is None and prioritize(connection, client, dispatch, binding["queue_name"])
+        urgent = dispatch.recovery_runner_id is None and bool(call_hook(
+            "operations.prioritize_engineering",
+            connection,
+            client,
+            dispatch,
+            binding["queue_name"],
+            default=False,
+        ))
         options["priority"] = 1 if urgent else 9
         options["attributes"] = {"class": "emergency" if urgent else "normal"}
     if dispatch.recovery_runner_id is not None:

@@ -54,19 +54,19 @@ from modules.agent_runtime.billing import RuntimeBilling
 from modules.agent_runtime.model_config_application import ModelConfigApplication
 from modules.agent_runtime.tables import agent_model_requests, agent_runs, agent_sessions
 from modules.collaboration.application import TaskApplication
-from modules.collaboration.development_rework import _resolve_rework_budget
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import read_task
-from modules.collaboration.tables import tasks
+from modules.orchestration.development_rework import _resolve_rework_budget
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_task
+from modules.tasks.tables import tasks
 from modules.delivery.deployment_application import DeliveryApplication
-from modules.delivery.deployment_planning import SUPPORTED_STEPS
+from modules.compose.step_planning import SUPPORTED_STEPS
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import environment_bindings
 from modules.delivery.emergency_store import RecordedMaintenance
 from modules.delivery.preauthorization import covers_plan, current_authorization, environment_authorization
-from modules.delivery.remote_application import RemoteApplication
+from modules.orchestration.remote_application import RemoteApplication
 from modules.delivery.remote_auth import enroll_remote
-from modules.delivery.remote_http import create_app as create_remote_http_app
+from modules.orchestration.remote_http import create_app as create_remote_http_app
 from modules.delivery.target_facts import (
     collect_target_observation,
     collect_target_registration,
@@ -86,7 +86,7 @@ from modules.operations.application import (
     respond as incident_respond,
     save_policy,
 )
-from modules.operations.autopilot_handlers import register_operations_autopilot_handlers
+from modules.orchestration.operations_handlers import register_operations_autopilot_handlers
 from modules.operations.backmerge import BackmergeSource, create_backmerge
 from modules.operations.http_probe import ProbeSamplerError
 from modules.operations.incidents import evaluate as evaluate_incidents
@@ -119,8 +119,8 @@ from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from modules.workflow.autopilot import AutopilotRuntime, run_autopilot_job
 from modules.workflow.tables import autopilot_jobs
-from modules.workspaces.git_objects import GitObjectStore, managed_repository_slot
-from modules.workspaces.git_url_import import ExternalGitSourceImporter
+from modules.common.git_objects import GitObjectStore, managed_repository_slot
+from modules.repositories.git_url_import import ExternalGitSourceImporter
 from packages.contracts.agent.model_configs import UpsertModelConfigRequest
 from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.common.references import EngineeringRef
@@ -194,9 +194,9 @@ from tests.fixtures.hub import isolated_hub, seed_release_in_uow, services
 from tests.fixtures.workspace import engineering
 
 API_SCHEMA = import_module("services.hub-api.contracts").API_SCHEMA_REVISION
-DEFINITION_MOD = import_module("services.dev-runner.engineering_definition")
+DEFINITION_MOD = import_module("modules.builds.definition")
 REMOTE_PROBES_MOD = import_module("services.remote-agent.probes")
-ENG_REGISTRY_MOD = import_module("services.dev-runner.engineering_registry")
+ENG_REGISTRY_MOD = import_module("modules.execution.engineering_registry")
 
 DEFAULT_QUOTA = ResourceVector(memory_mib=256, cpu_millicores=500, disk_bytes=512 * 1024**2, pids=64)
 HOST_CAPACITY = ResourceVector(memory_mib=4096, cpu_millicores=8000, disk_bytes=16 * 1024**3, pids=1024)
@@ -3778,7 +3778,7 @@ def run_group5_auto05(hub, fixture) -> dict:
             # ---- 场景 4d：费用未知（unknown_request_count > 0）与预算触及上限 -> 立即停手 stopped 并发 remediation_stopped ----
             # 1) 在调查运行下挂一笔未结算模型请求 -> remediation_cost_unknown
             from modules.agent_runtime.billing_tables import agent_model_request_results
-            from modules.collaboration.tables import work_items as work_items_tbl
+            from modules.tasks.tables import work_items as work_items_tbl
 
             with UnitOfWork(hub.worker.normal) as uow:
                 db = uow.connection

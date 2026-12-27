@@ -5,10 +5,10 @@ from sqlalchemy import select
 
 from database.commands import get_by_id
 from database.uow import require_transaction
-from modules.builds.errors import BuildBoundaryError
+from modules.common.errors import BuildBoundaryError
 from modules.builds.tables import build_runs
-from modules.collaboration.records import reference_key
-from modules.collaboration.tables import tasks
+from modules.tasks.records import reference_key
+from modules.tasks.tables import tasks
 from modules.execution.operation_index import engineering_operations
 from modules.execution.tables import resource_reservations
 from modules.sync.tables import event_log
@@ -45,7 +45,7 @@ def build_operation_digest(operation_id: str, build_run_id: str, input_digest: s
     }))
 
 
-def _verify_intent_binding(row, record: BuildRunRecord, request: RequestBuildRequest, command) -> bool:
+def verify_build_intent_binding(row, record: BuildRunRecord, request: RequestBuildRequest, command) -> bool:
     result = BuildCommandResult.model_validate(command.result) if command else None
     if (
         command is None
@@ -147,14 +147,14 @@ def read_build_intent(connection, operation_id: str):
         )
         request = RequestBuildRequest.model_validate(row["request_json"])
         command = get_by_id(connection, row["command_id"])
-        if not _verify_intent_binding(row, record, request, command):
+        if not verify_build_intent_binding(row, record, request, command):
             raise ValueError
     except (ValueError, TypeError, KeyError):
         raise BuildBoundaryError("build_intent_invalid") from None
     return row, record
 
 
-def _event_matches(event, record, event_type, schema):
+def build_event_matches(event, record, event_type, schema):
     return (
         event["command_id"] == record.command_id
         and event["project_id"] == record.project_id
@@ -175,7 +175,7 @@ def read_build_content(connection, record: BuildRunRecord):
     try:
         content = BuildContentRegistration.model_validate(event["payload"])
         if (
-            not _event_matches(event, record, "build.content_verified", BUILD_CONTENT_EVENT_SCHEMA)
+            not build_event_matches(event, record, "build.content_verified", BUILD_CONTENT_EVENT_SCHEMA)
             or content.operation_id != record.operation_id
             or content.build_input_digest != record.build_input_digest
             or not record.fixed_inputs.definition.matches_services(content.artifacts)
@@ -204,7 +204,7 @@ def read_build_execution(connection, record: BuildRunRecord):
             entry = BuildObservationRegistration.model_validate(event["payload"])
             receipt = entry.observation
             if (
-                not _event_matches(event, record, "build.execution_observed", BUILD_OBSERVATION_EVENT_SCHEMA)
+                not build_event_matches(event, record, "build.execution_observed", BUILD_OBSERVATION_EVENT_SCHEMA)
                 or receipt.operation_id != record.operation_id
                 or receipt.request_digest != record.request_digest
                 or receipt.build_input_digest != record.build_input_digest

@@ -2,14 +2,13 @@
 
 from dataclasses import dataclass, field
 import hashlib
-from importlib import import_module
 
 import rfc8785
 from sqlalchemy import func, select, update
 
 from database.commands import get_by_id
 from database.uow import UnitOfWork, require_transaction
-from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
+from modules.tasks.command_support import TaskCommandContext, lock_task_access, update_task
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.sync.events import append_event
@@ -28,6 +27,14 @@ from packages.contracts.workspaces.records import workspace_metadata_digest
 
 OBSERVATION_SCHEMA = "workspace-development-observation-event-r1"
 _VERIFIED = object()
+_TRUSTED_CONTROLLER_TYPES: set[type] = set()
+
+
+def register_trusted_controller_type(controller_type: type) -> None:
+    """登记可信的开发环境控制器类，供观测核验比对实例类型。"""
+    if not isinstance(controller_type, type) or not callable(getattr(controller_type, "query", None)):
+        raise WorkspaceDevelopmentError("workspace_development_controller_required")
+    _TRUSTED_CONTROLLER_TYPES.add(controller_type)
 
 
 def observation_digest(observation):
@@ -47,13 +54,8 @@ class _VerifiedDevelopmentObservation:
 
 
 def verify_development_observation(operation_id, runtime):
-    """Read only through the concrete C5 Controller; never wrap an arbitrary object."""
-    try:
-        controller_module = import_module("services.dev-runner.workspace_development_lifecycle")
-        WorkspaceDevelopmentController = controller_module.WorkspaceDevelopmentController
-    except ImportError:
-        raise WorkspaceDevelopmentError("workspace_development_controller_unavailable") from None
-    if type(runtime) is not WorkspaceDevelopmentController:
+    """仅通过已登记的可信开发环境控制器读取观测结果，不接受任意替身对象。"""
+    if type(runtime) not in _TRUSTED_CONTROLLER_TYPES:
         raise WorkspaceDevelopmentError("workspace_development_controller_required")
     try:
         raw = runtime.query(operation_id)

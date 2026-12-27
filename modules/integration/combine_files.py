@@ -3,10 +3,10 @@
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from modules.collaboration.writable_paths import DEFAULT_PROTECTED_GLOBS, is_path_allowed
+from modules.tasks.writable_paths import DEFAULT_PROTECTED_GLOBS, is_path_allowed
 from modules.workspaces.candidate_view import open_candidate_view
-from modules.workspaces.git_objects import GitObjectStore, GitTreeEntry
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.git_objects import GitObjectStore, GitTreeEntry
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.workspaces.git import (
     CandidateSnapshot,
     GitFile,

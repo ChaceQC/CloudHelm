@@ -16,6 +16,8 @@ COMPOSE_CONTRACT = "cloudhelm.compose-r3"
 ParameterKind = Literal["enum", "string", "integer", "boolean", "url"]
 SecretSlotKind = Literal["env", "file"]
 NetworkEgressMode = Literal["restricted", "allowed"]
+WorkloadKind = Literal["http", "worker", "queue", "database", "init"]
+WorkerHandoverMode = Literal["stop_before_start"]
 ComposeContractVersion = Literal["cloudhelm.compose-r3"]
 ComposeParserRevision = Literal["compose-parser-r3"]
 ConfigRequirementScope = Literal[
@@ -409,6 +411,46 @@ class ComposeBuildSpec(Contract):
     args: dict[str, str] = Field(default_factory=dict)
 
 
+class ComposeWorkloadSpec(Contract):
+    """单个服务的工作负载角色、非 HTTP 探针与排空交接策略。"""
+
+    kind: WorkloadKind = "http"
+    readiness_command: tuple[str, ...] | None = Field(
+        default=None, min_length=1, max_length=32, exclude_if=_is_none,
+    )
+    heartbeat_file: str | None = Field(
+        default=None, min_length=2, max_length=256, exclude_if=_is_none,
+    )
+    heartbeat_max_age_seconds: int = Field(default=30, strict=True, ge=5, le=600)
+    drain_command: tuple[str, ...] | None = Field(
+        default=None, min_length=1, max_length=32, exclude_if=_is_none,
+    )
+    drain_timeout_seconds: int = Field(default=30, strict=True, ge=5, le=300)
+    handover_mode: WorkerHandoverMode = "stop_before_start"
+    fail_on_drain_timeout: bool = Field(default=False, strict=True)
+
+    @field_validator("readiness_command", "drain_command")
+    @classmethod
+    def check_command_args(cls, value: tuple[str, ...] | None) -> tuple[str, ...] | None:
+        if value is None:
+            return None
+        for item in value:
+            if not isinstance(item, str) or not item or "\x00" in item:
+                raise ValueError("compose_workload_command_invalid")
+            lowered = item.lower()
+            if "docker.sock" in lowered or "/var/run/docker" in lowered:
+                raise ValueError("compose_workload_command_forbidden")
+        return value
+
+    @field_validator("heartbeat_file")
+    @classmethod
+    def check_heartbeat_file(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        _check_safe_target_path(value)
+        return value
+
+
 class ComposeRuntimeInput(Contract):
     """服务运行时要读取的参数和文件。清单中不含配置值。"""
     name: str
@@ -550,6 +592,7 @@ class ComposeReleaseSpec(Contract):
     parameter_contract: dict[str, ComposeParameterSlot] = Field(max_length=64)
     secret_reference_contract: dict[str, ComposeSecretSlot] = Field(max_length=64)
     config_file_contract: dict[str, ComposeEnvConfigFileSlot] = Field(default_factory=dict, max_length=64)
+    workloads: dict[str, ComposeWorkloadSpec] = Field(default_factory=dict, max_length=16, exclude_if=_is_empty)
     build_targets: tuple[ComposeBuildSpec, ...] = Field(default=(), exclude_if=_is_empty)
 
     def runtime_inputs(self) -> tuple[ComposeRuntimeInput, ...]:
@@ -751,6 +794,9 @@ class ComposeReleaseSpec(Contract):
                 if slot.target in mount_targets[service_name]:
                     raise ValueError("compose_mount_target_conflict")
                 mount_targets[service_name].add(slot.target)
+        for service_name in self.workloads:
+            if service_name not in service_names:
+                raise ValueError("compose_workload_service_not_found")
         return self
 
 
@@ -777,6 +823,15 @@ class ComposeDeploymentPlan(Contract):
     configs: dict[str, ComposeConfigObject] | None = Field(default=None, max_length=32, exclude_if=_is_none)
     secret_file_mounts: dict[str, tuple[ComposeSecretFileMount, ...]] = Field(default_factory=dict, max_length=16)
     config_file_mounts: dict[str, tuple[ComposeEnvConfigFileMount, ...]] = Field(default_factory=dict, max_length=16)
+    workloads: dict[str, ComposeWorkloadSpec] = Field(default_factory=dict, max_length=16, exclude_if=_is_empty)
+
+    @model_validator(mode="after")
+    def validate_workloads(self) -> "ComposeDeploymentPlan":
+        service_names = set(self.services)
+        for service_name in self.workloads:
+            if service_name not in service_names:
+                raise ValueError("compose_workload_service_not_found")
+        return self
 
 
 class ComposeDiagnostic(Contract):

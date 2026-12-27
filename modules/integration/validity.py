@@ -5,15 +5,15 @@ from uuid import uuid4
 from sqlalchemy import select, tuple_, update
 
 from database.commands import lock_and_get, save_result
-from database.uow import UnitOfWork
-from modules.collaboration.command_support import TaskCommandContext, lock_task_access
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.input_commands import _advance_input_validity
-from modules.collaboration.records import read_registered_reference, reference_key
+from database.uow import UnitOfWork, require_transaction
+from modules.tasks.command_support import TaskCommandContext, lock_task_access
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.input_commands import advance_input_validity_in_uow
+from modules.tasks.records import read_registered_reference, reference_key
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.identity.locking import lock_current_subject, lock_project_policy
-from modules.integration.candidates import _current_input, _read
+from modules.integration.candidates import current_candidate_input, read_candidate_record
 from modules.integration.tables import verification_dependencies
 from modules.integration.verification import _append, _event, report_evidence_ref
 from modules.sync.tables import event_log
@@ -34,7 +34,7 @@ def verification_view(connection, task, report_id):
     report = _event(connection, report_id, "verification.reported", VerificationReport)
     if report is None or report.task_id != task["task_id"] or report.project_id != task["project_id"]:
         raise TaskBoundaryError("verification_report_not_found", status_code=404)
-    candidate = _read(connection, task, report.candidate_id)
+    candidate = read_candidate_record(connection, task, report.candidate_id)
     rows = connection.execute(select(verification_dependencies).where(
         verification_dependencies.c.report_id == report_id,
     )).mappings().all()
@@ -44,7 +44,7 @@ def verification_view(connection, task, report_id):
     read_registered_reference(connection, task["project_id"], report.evidence.method_ref)
     control_current = task["control_revision"] == report.control_revision
     if task["state"] == "completed":
-        from modules.collaboration.facts import read_completion_report
+        from modules.tasks.guards import read_completion_report
 
         completion = read_completion_report(connection, task)
         control_current = bool(completion and registered.reference in completion.basis.required_evidence_refs)
@@ -52,7 +52,7 @@ def verification_view(connection, task, report_id):
         and task["input_status"] == "valid" and task["cancel_requested_at"] is None
         and control_current
         and task["input_validity_revision"] == report.input_validity_revision
-        and _current_input(connection, task) == reference_key(task["project_id"], report.source_input_set_ref)
+        and current_candidate_input(connection, task) == reference_key(task["project_id"], report.source_input_set_ref)
         and candidate.source_input_set_ref == report.source_input_set_ref
         and candidate.build_operation_id == report.build_operation_id
         and candidate.environment_ref == report.evidence.environment_ref
@@ -105,6 +105,16 @@ def require_verification_evidence(connection, task, reference, data, *, build_op
     if data.evidence != view.report.evidence:
         raise TaskBoundaryError("verification_evidence_mismatch")
     return view
+
+
+def mark_verification_dependencies_stale_in_uow(connection, *, task_id: str) -> None:
+    """工作区交还后，在同一事务内将任务关联的验证依赖标记为需要重新核对。"""
+    require_transaction(connection)
+    connection.execute(
+        update(verification_dependencies)
+        .where(verification_dependencies.c.task_id == task_id)
+        .values(applicability="needs_review")
+    )
 
 
 class VerificationImpactApplication:
@@ -188,7 +198,7 @@ class VerificationImpactApplication:
                         report = _event(uow.connection, report_id, "verification.reported", VerificationReport)
                         if report is not None and report.input_validity_revision == current_task["input_validity_revision"]:
                             context = TaskCommandContext(uow, actor, current_task, current_task_auth, command)
-                            _advance_input_validity(context)
+                            advance_input_validity_in_uow(context)
                             current_task = context.task
                             current_task_advanced = True
 

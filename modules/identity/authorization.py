@@ -11,18 +11,18 @@ from modules.identity.actors import (
     check_recorded_scope,
 )
 from modules.identity.audit import record_authorization
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.identity.locking import lock_current_subject, lock_project_policy
 from modules.identity.policy import (
     AGENT_ACTIONS, OWNER_ACTIONS, SUPPORTED_ACTIONS,
     validate_delegation_actions, validate_role_actions,
 )
+from modules.common.hooks import require_hook
 from modules.identity.tables import delegations, role_bindings
-from modules.projects.tables import projects
 from packages.contracts.identity.auth import Action, AuthorizationEnvelope, Role
 
 
-def _current_role(
+def current_project_role(
     uow: UnitOfWork, user_id: str, project: Mapping[str, object], action: Action,
 ) -> tuple[Role, str | None]:
     if project["owner_user_id"] == user_id and action in OWNER_ACTIONS:
@@ -92,13 +92,11 @@ def authorize_current(
     projects_cache: dict[str, Mapping[str, object]] = uow.auth_cache.setdefault("projects", {})
     project = projects_cache.get(resource.project_id)
     if project is None:
-        project = uow.connection.execute(select(projects).where(
-            projects.c.project_id == resource.project_id,
-        )).mappings().one_or_none()
+        project = require_hook("projects.read_project_for_auth")(uow.connection, resource.project_id)
         if project is None:
             raise IdentityError("permission_denied")
         projects_cache[resource.project_id] = project
-    role, binding_id = _current_role(uow, user_id, project, action)
+    role, binding_id = current_project_role(uow, user_id, project, action)
     delegation_id = None
     if actor.principal.kind == "agent":
         if not isinstance(actor, RecordedCommandActor):

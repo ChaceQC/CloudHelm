@@ -4,7 +4,7 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 
 from modules.agent_runtime.deployment import DeploymentMaterials
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from packages.contracts.agent.deployment_agent import DeploymentCheckSpec, DeploymentHandoff, DeploymentReadSource
 from packages.contracts.workspaces.git import GitFile, RegisteredGitSource, content_digest, manifest_bytes
 

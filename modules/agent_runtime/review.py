@@ -2,17 +2,18 @@
 
 
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.errors import TaskBoundaryError
+from modules.tasks.command_support import lock_task_access
+from modules.common.errors import TaskBoundaryError
 from modules.builds.queries import build_view
 from modules.identity.actors import actor_for_command
-from modules.identity.errors import IdentityError
-from modules.integration.candidates import _ref
+from modules.common.errors import IdentityError
+from modules.integration.candidates import candidate_reference
 from modules.integration.validity import verification_view
-from modules.workspaces.safe_paths import WorkspaceFileError
-from .admission import RunDisqualified, current_run
-from .context import safe_context_value
-from .source_context import secret_context_path
+from modules.common.errors import WorkspaceFileError
+from modules.common.errors import RunDisqualified
+from modules.agent_runtime.admission import current_run
+from modules.common.text_safety import safe_context_value
+from modules.common.text_safety import secret_context_path
 from .verification import read_bound_candidate_page, read_verification_candidate_in_uow, verification_summary
 
 
@@ -34,7 +35,7 @@ def read_review_evidence_in_uow(uow, actor, task, request):
     return candidate, build, {
         "candidate_id": candidate.candidate_id,
         "candidate_commit": snapshot.candidate_commit, "baseline_commit": snapshot.parent_commit,
-        "input_set_ref": _ref("input_set", candidate.input_set.input_set_id,
+        "input_set_ref": candidate_reference("input_set", candidate.input_set.input_set_id,
                               candidate.schema_revision, "integration", candidate.input_set).model_dump(mode="json"),
         "source_input_set_ref": candidate.source_input_set_ref.model_dump(mode="json"),
         "environment_ref": candidate.environment_ref.model_dump(mode="json"),

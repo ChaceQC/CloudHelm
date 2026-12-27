@@ -9,8 +9,8 @@ from modules.agent_runtime.task_files import read_returned_diff
 from modules.identity.actors import AuthenticatedActor
 from modules.integration.verification_readable import publish_verification
 from modules.integration.product_checks import query_checks, start_check
-from modules.projects.deployment_analysis import analyses, analysis_detail, cancel_analysis, start_analysis
-from modules.projects.deployment_adoption import adopt_analysis, create_project_task
+from modules.orchestration.deployment_analysis import analyses, analysis_detail, cancel_analysis, start_analysis
+from modules.orchestration.deployment_adoption import adopt_analysis, create_project_task
 from packages.contracts.integration.product_checks import (
     CheckStatus,
     FinalCheckRequest,

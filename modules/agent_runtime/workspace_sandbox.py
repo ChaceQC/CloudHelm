@@ -5,17 +5,17 @@ from __future__ import annotations
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.tables import work_items
+from modules.tasks.command_support import lock_task_access
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.tables import work_items
 from modules.identity.actors import actor_for_command
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.sandboxes.development_queries import WorkspaceDevelopmentError, read_development_environment
 from modules.sandboxes.development_receipts import apply_synced_observation_in_uow
 from modules.sandboxes.development_tables import workspace_development_environment_operations as environment_operations
 from modules.workspaces.operations import pending_workspace_operations, read_workspace_operation, read_workspace_row
 from modules.workspaces.queries import workspace_read_spec_in_uow
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.agent.workspace_sandbox import SandboxCommandError, validate_sandbox_argv
 from packages.contracts.agent.workspace_tools import WorkspaceReadFile
 from packages.contracts.projects.descriptor import (
@@ -26,7 +26,8 @@ from packages.contracts.projects.descriptor import (
     parse_project_descriptor_bytes,
 )
 
-from .admission import RunDisqualified, current_run
+from modules.common.errors import RunDisqualified
+from modules.agent_runtime.admission import current_run
 from .tool_errors import rejected_response
 
 _NOT_READY_HINTS: dict[str, str] = {

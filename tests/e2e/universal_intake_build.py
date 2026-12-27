@@ -45,23 +45,23 @@ from modules.agent_runtime.model_config_application import ModelConfigApplicatio
 from modules.agent_runtime.tables import agent_runs
 from modules.artifacts.content_store import ArtifactStore
 from modules.artifacts.oci_archive import inspect_oci_archive
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import read_task
-from modules.collaboration.records import read_registered_reference
-from modules.collaboration.writable_paths import read_writable_policy
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import read_task
+from modules.tasks.records import read_registered_reference
+from modules.tasks.writable_paths import read_writable_policy
 from modules.builds.commands import BuildApplication
 from modules.builds.queries import read_build_intent
 from modules.execution.docker_endpoint import use_socket
 from modules.projects.commands import ProjectApplication
-from modules.projects.deployment_adoption import create_project_task
-from modules.projects.deployment_analysis import analysis_detail, start_analysis
-from modules.projects.deployment_requirements import read_deployment_requirements
+from modules.orchestration.deployment_adoption import create_project_task
+from modules.orchestration.deployment_analysis import analysis_detail, start_analysis
+from modules.orchestration.deployment_requirements import read_deployment_requirements
 from modules.repositories.commands import RepositoryApplication as SourceImportApplication
 from modules.projects.tables import projects
 from modules.workspaces.application import WorkspaceApplication
 from modules.sandboxes.development_application import WorkspaceDevelopmentApplication
 from modules.workspaces.file_operations import WorkspaceFileService
-from modules.workspaces.git_url_import import ExternalGitSourceImporter
+from modules.repositories.git_url_import import ExternalGitSourceImporter
 from modules.workspaces.operations import pending_workspace_operations
 from modules.workspaces.tables import workspaces
 from packages.contracts.agent.model_configs import UpsertModelConfigRequest
@@ -92,10 +92,10 @@ from packages.contracts.workspaces.git import content_digest
 from tests.fixtures.hub import guard, isolated_hub, services
 from tests.fixtures.agent_mock import _sse_tool_call
 
-_ENG_REGISTRY_MOD = importlib.import_module("services.dev-runner.engineering_registry")
+_ENG_REGISTRY_MOD = importlib.import_module("modules.execution.engineering_registry")
 _ENG_RUNTIME_MOD = importlib.import_module("services.hub-worker.engineering_runtime")
 _ENG_BUILD_MOD = importlib.import_module("services.hub-worker.engineering_build")
-_ENG_DEF_MOD = importlib.import_module("services.dev-runner.engineering_definition")
+_ENG_DEF_MOD = importlib.import_module("modules.builds.definition")
 _BUILDKIT_MOD = importlib.import_module("services.dev-runner.buildkit_container")
 _BUILD_RUNNER_MOD = importlib.import_module("services.dev-runner.engineering_build_runner")
 _BUILD_ATTEMPT_MOD = importlib.import_module("services.dev-runner.engineering_build_attempt")
@@ -107,7 +107,7 @@ _DEV_DOCKER_MOD = importlib.import_module("services.dev-runner.workspace_develop
 _DEV_REGISTRY_MOD = importlib.import_module("services.dev-runner.workspace_development_registry")
 _SANDBOX_MOD = importlib.import_module("services.dev-runner.workspace_sandbox")
 _RES_CTX_MOD = importlib.import_module("services.dev-runner.resource_context")
-_TOOLCHAIN_MOD = importlib.import_module("services.dev-runner.toolchain")
+_TOOLCHAIN_MOD = importlib.import_module("modules.builds.toolchain")
 
 PROJECT_ID = "pulseboard"
 REDIS_IMAGE = "redis@sha256:02f2cc4882f8bf87c79a220ac958f58c700bdec0dfb9b9ea61b62fb0e8f1bfcf"
@@ -1193,11 +1193,10 @@ def _stage3_real_dev_containers_and_sandbox(
             patch.object(_DEV_RUNTIME_MOD.DevelopmentStorage, "pin_admission", side_effect=_fake_pin),
         ):
             # 3a. 受理并启动多服务开发环境
+            t_view = hub.tasks.query(hub.actor, task_id)
             prep_req = PrepareWorkspaceDevelopmentRequest(
-                **guard(hub.tasks.query(hub.actor, task_id)),
-                input_set_ref=input_set_ref,
-                expected_workspace_revision=binding.workspace_revision,
-                expected_write_generation=binding.write_generation,
+                expected_version=t_view.version,
+                expected_control_revision=t_view.control_revision,
             )
             prep_http = dev_app.prepare(hub.actor, workspace_id, prep_req, "intake-dev-prepare")
             assert prep_http.status_code == 202, prep_http.body
@@ -1331,11 +1330,10 @@ def _stage3_real_dev_containers_and_sandbox(
 
             # 3e. 销毁开发环境，确保容器/网络彻底释放以便 Stage 4 冻结候选
             env_view = dev_app.query(hub.actor, env_id)
+            t_view = hub.tasks.query(hub.actor, task_id)
             disp_req = DisposeWorkspaceDevelopmentRequest(
-                **guard(hub.tasks.query(hub.actor, task_id)),
-                input_set_ref=input_set_ref,
-                expected_workspace_revision=binding.workspace_revision,
-                expected_write_generation=binding.write_generation,
+                expected_version=t_view.version,
+                expected_control_revision=t_view.control_revision,
                 expected_environment_revision=env_view.environment_revision,
             )
             disp_http = dev_app.control(hub.actor, env_id, disp_req, "intake-dev-dispose")
@@ -1525,12 +1523,7 @@ def _stage4_agent_anthropic_develop_and_freeze(
             # 6) 冻结不可变候选提交
             return _anthropic_sse_tool_call(
                 model, "call_submit_cand", "workspace_submit_candidate",
-                {
-                    "workspace_id": workspace_id,
-                    "expected_workspace_revision": state["binding"]["workspace_revision"],
-                    "expected_write_generation": state["binding"]["write_generation"],
-                    "expected_manifest_digest": state["manifest"],
-                },
+                {"workspace_id": workspace_id},
             )
         if step == 7:
             assert last["status"] == "accepted", last

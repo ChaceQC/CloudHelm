@@ -2,9 +2,9 @@
 
 from sqlalchemy import and_, func, select
 
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.tables import task_wait_conditions
-from modules.tool_gateway.url_safety import sanitize_url_for_display
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.tables import task_wait_conditions
+from modules.common.url_safety import sanitize_url_for_display
 from packages.contracts.agent.sessions import (
     ReadonlyAgentRunDetail,
     TaskAgentHandoffFinding,
@@ -14,7 +14,7 @@ from packages.contracts.agent.sessions import (
 from .billing_tables import agent_model_request_results
 from .billing_totals import budget_summary, readonly_totals
 from .operation_tables import agent_operation_waits
-from .source_context import safe_context_text
+from modules.common.text_safety import safe_context_text
 from .sse_parser import safe_identifier
 from .tables import agent_histories, agent_model_requests, agent_run_stream_chunks, agent_runs, agent_sessions
 from .task_queries import (

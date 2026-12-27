@@ -6,21 +6,21 @@ from sqlalchemy import select
 
 from database.commands import commands, get_by_id
 from database.uow import UnitOfWork
-from modules.collaboration.autopilot import enqueue_autopilot
-from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import check_ordinary_progress, read_task, task_resource
-from modules.collaboration.records import contract_digest
-from modules.collaboration.work_dependencies import block_composition
+from modules.tasks.autopilot import enqueue_autopilot
+from modules.tasks.command_support import TaskCommandContext, lock_task_access, update_task
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import check_ordinary_progress, read_task, task_resource
+from modules.tasks.records import contract_digest
+from modules.tasks.work_dependencies import block_composition
 from modules.identity.actors import actor_for_command
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.sync.tables import event_log
 from modules.workflow.engineering import engineering_binding_matches
 from modules.workspaces.commands import accept_workspace_command_in_uow
 from modules.workspaces.operations import read_workspace_operation, read_workspace_row
 from modules.workspaces.receipts import read_workspace_registration
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.integration.composition import CompositionView
 from packages.contracts.workflow.commands import EngineeringWorkflowDispatch
 from packages.contracts.workspaces.candidates import workspace_runtime_scope_id
@@ -61,6 +61,18 @@ def _inputs(uow, plan):
     return source, selections, row
 
 
+def _workspace_guard_for_plan(task, plan, workspace) -> dict[str, object]:
+    """按锁定的任务、组合计划与工作区行构造内部工作区命令前置条件。"""
+    return {
+        "expected_version": task["version"],
+        "expected_control_revision": plan.control_revision,
+        "expected_input_validity_revision": plan.input_validity_revision,
+        "input_set_ref": plan.input_set_ref,
+        "expected_workspace_revision": workspace["workspace_revision"],
+        "expected_write_generation": workspace["write_generation"],
+    }
+
+
 def _submit(engineering, plan, step, request_type, **fields):
     """子操作和原工作流共享恢复入口。即使上次结果未返回，也始终先查原编号。"""
     key = plan.operation_id + "-" + step
@@ -81,11 +93,8 @@ def _submit(engineering, plan, step, request_type, **fields):
                     raise TaskBoundaryError("composition_inputs_changed")
                 return registered
         else:
-            workspace = read_workspace_row(uow.connection, plan.workspace_id)
-            request = request_type(expected_version=task["version"], expected_control_revision=plan.control_revision,
-                expected_input_validity_revision=plan.input_validity_revision, input_set_ref=plan.input_set_ref,
-                expected_workspace_revision=workspace["workspace_revision"],
-                expected_write_generation=workspace["write_generation"], **fields)
+            workspace = read_workspace_row(uow.connection, plan.workspace_id, for_update=True)
+            request = request_type(**_workspace_guard_for_plan(task, plan, workspace), **fields)
             accepted = accept_workspace_command_in_uow(uow, actor, plan.task_id, request, idempotency_key=key,
                 workspace_id=plan.workspace_id, runtime_scope_for=workspace_runtime_scope_id)
             if accepted.status_code != 202:

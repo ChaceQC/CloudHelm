@@ -8,9 +8,11 @@ from sqlalchemy.engine import Connection
 
 from database.commands import get_by_id
 from database.uow import UnitOfWork, require_transaction
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import require_ordinary_progress
+from modules.tasks.command_support import lock_task_access
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import require_ordinary_progress
+from modules.tasks.records import read_registered_reference
+from modules.tasks.tables import task_inputs
 from modules.execution.operation_index import engineering_operations
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
@@ -99,6 +101,18 @@ def _parse_request(action: str, raw: Mapping[str, Any], request_types):
     if model is None:
         raise ValueError
     return model.model_validate(raw)
+
+
+def current_task_input_set_ref(connection: Connection, task: Mapping[str, Any]) -> EngineeringRef:
+    """在当前任务行锁内读取该任务最新有效输入集引用。"""
+    require_transaction(connection)
+    key = connection.scalar(select(task_inputs.c.input_set_key).where(
+        task_inputs.c.task_id == task["task_id"],
+        task_inputs.c.input_validity_revision == task["input_validity_revision"],
+    ))
+    if key is None:
+        raise WorkspaceDevelopmentError("workspace_input_not_current")
+    return read_registered_reference(connection, task["project_id"], key).reference
 
 
 def development_command_digest(envelope, request, *, workspace_id=None, environment_id=None):
@@ -192,7 +206,6 @@ def read_development_operation_record(connection: Connection, operation_id: str)
             result.environment_revision == intent.accepted_environment_revision,
             result.version == client_request.expected_version + 1,
             result.control_revision == client_request.expected_control_revision,
-            result.input_validity_revision == client_request.expected_input_validity_revision,
             envelope.request_schema_revision == workspace_development_request_schema(row["action"]),
             envelope.expected_resource_revision == client_request.expected_version,
             envelope.request_digest == row["command_request_digest"] == development_command_digest(
@@ -207,11 +220,7 @@ def read_development_operation_record(connection: Connection, operation_id: str)
             event["aggregate_version"] == intent.accepted_environment_revision,
             event["event_type"] == DEVELOPMENT_OPERATION_EVENT
             and event["schema_version"] == DEVELOPMENT_OPERATION_SCHEMA,
-            client_request.expected_workspace_revision == binding.workspace_revision,
-            client_request.expected_write_generation == binding.write_generation,
             is_prepare or client_request.expected_environment_revision == request.expected_environment_revision,
-            is_prepare or client_request.expected_data_revision == request.expected_data_revision,
-            is_prepare or client_request.expected_data_generation == request.expected_data_generation,
             type(request) is not ResetWorkspaceDevelopmentData
             or client_request.target_data_revision == request.target_data_revision,
         )):
@@ -235,7 +244,7 @@ def read_development_operation_record(connection: Connection, operation_id: str)
 def read_development_operation(uow: UnitOfWork, operation_id: str, *, reconciliation=False):
     """Recheck live authority and Workspace binding before any new Runner effect."""
     require_transaction(uow.connection)
-    intent, client_request, row, _, _ = read_development_operation_record(uow.connection, operation_id)
+    intent, client_request, row, result, _ = read_development_operation_record(uow.connection, operation_id)
     actor = actor_for_command(uow, row["command_id"])
     task, authorization = lock_task_access(uow, actor, row["task_id"], DEVELOPMENT_OPERATION_ACTION)
     authorize_current(uow, actor, AuthoritativeResource(
@@ -257,10 +266,12 @@ def read_development_operation(uow: UnitOfWork, operation_id: str, *, reconcilia
         task = require_ordinary_progress(
             uow.connection, row["task_id"], expected_version=task["version"],
             expected_control_revision=client_request.expected_control_revision,
-            expected_input_validity_revision=client_request.expected_input_validity_revision,
+            expected_input_validity_revision=result.input_validity_revision,
             allowed_states=("draft", "active"),
         )
-        current_engineering_input(uow.connection, task, client_request.input_set_ref)
+        current_engineering_input(
+            uow.connection, task, current_task_input_set_ref(uow.connection, task),
+        )
         current_binding = WorkspaceBinding.model_validate(workspace["binding_json"])
         if current_binding != intent.request.binding:
             raise WorkspaceDevelopmentError("workspace_development_binding_stale")

@@ -8,10 +8,10 @@ from sqlalchemy import insert, select, update
 
 from database.readiness import assert_schema_ready
 from database.uow import require_transaction
-from modules.collaboration.command_support import TaskCommandContext, update_task
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import MAX_REVISION
-from modules.collaboration.work_item_mutations import finish_workspace_operation
+from modules.tasks.command_support import TaskCommandContext, update_task
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import MAX_REVISION
+from modules.tasks.work_item_mutations import finish_workspace_operation
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from modules.workspaces.file_operations import WorkspaceFileService
@@ -173,9 +173,11 @@ def _applicable(connection, task, intent):
     try:
         current_engineering_input(connection, task, intent.request.input_set_ref)
         if intent.composition_command_id:
-            from modules.integration.composition import require_composition_workspace
+            from modules.workflow.hooks import require_hook
 
-            require_composition_workspace(connection, task, intent.result.binding, intent.composition_command_id)
+            require_hook("integration.require_composition_workspace")(
+                connection, task, intent.result.binding, intent.composition_command_id,
+            )
     except TaskBoundaryError:
         return False
     return True

@@ -4,8 +4,8 @@ from sqlalchemy import exists, func, select, update
 from sqlalchemy.engine import Engine
 
 from database.uow import UnitOfWork
-from modules.collaboration.message_tables import agent_messages
-from modules.collaboration.tables import task_wait_conditions, tasks
+from modules.tasks.message_tables import agent_messages
+from modules.tasks.tables import task_wait_conditions, tasks
 from .operation_tables import agent_operation_waits
 
 

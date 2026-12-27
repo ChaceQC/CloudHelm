@@ -7,16 +7,20 @@ from sqlalchemy import func, select
 
 from database.commands import get_by_id, lock_and_get, save_result
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import require_ordinary_progress, task_resource
-from modules.collaboration.rework_records import read_rework_issues, rework_needs_decision, rework_view
-from modules.collaboration.tables import work_items
-from modules.collaboration.work_dependencies import refresh_work_dependencies
-from modules.collaboration.work_item_mutations import update_work_item
+from modules.tasks.command_support import TaskCommandContext, lock_task_access, update_task
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import require_ordinary_progress, task_resource
+from modules.tasks.rework_records import read_rework_issues, rework_needs_decision, rework_view
+from modules.tasks.tables import work_items
+from modules.tasks.work_dependencies import refresh_work_dependencies
+from modules.tasks.work_item_mutations import update_work_item
 from modules.identity.actors import actor_for_command
-from modules.integration.rework_resolution import verify_rework_resolution_in_uow
-from modules.integration.rework_sources import human_rework_composition, load_feedback_source, load_human_feedback_source
+from modules.collaboration.rework_resolution import verify_rework_resolution_in_uow
+from modules.collaboration.rework_sources import (
+    human_rework_composition,
+    load_feedback_source,
+    load_human_feedback_source,
+)
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest

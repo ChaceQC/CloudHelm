@@ -13,13 +13,13 @@ from datetime import datetime, timezone
 from importlib import import_module
 from pathlib import Path
 
+from modules.execution import development_storage as storage
 from packages.contracts.execution.storage import DevelopmentStorageRef
 
-storage = import_module("services.dev-runner.development_storage")
 policy = import_module("services.dev-runner.policy")
 PAYLOAD = b"CloudHelm dedicated persistent storage retained after writer exit\n" * 64
 METHOD_FILES = ("packages/contracts/execution/storage.py",
-    "services/dev-runner/development_storage.py", "services/dev-runner/development_storage_pin.py",
+    "modules/execution/development_storage.py", "modules/execution/development_storage_pin.py",
     "services/dev-runner/development_storage_maintenance.py",
     "services/dev-runner/development_storage_probe.py")
 WRITER = '''import errno,json,os,sys

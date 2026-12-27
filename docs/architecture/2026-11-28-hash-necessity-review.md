@@ -54,7 +54,7 @@ Desktop 端不计算任何摘要：Rust 侧的命令日志直接比较原请求�
 
 写入时由同一个值算出，读取时再算一遍比对。
 
-- 典型写法见 [deployment_store.py:33](../../modules/delivery/deployment_store.py#L33)（读）和 [deployment_store.py:45](../../modules/delivery/deployment_store.py#L45)（写）。Task 声明与完成报告（[facts.py:60](../../modules/collaboration/facts.py#L60)、[facts.py:82](../../modules/collaboration/facts.py#L82)）、登记引用（[records.py:258](../../modules/collaboration/records.py#L258)）、目标观测与远端投影（[closeout_application.py:91](../../modules/delivery/closeout_application.py#L91)）都是同一模式。
+- 典型写法见 [deployment_store.py:33](../../modules/delivery/deployment_store.py#L33)（读）和 [deployment_store.py:45](../../modules/delivery/deployment_store.py#L45)（写）。Task 声明与完成报告（[facts.py:60](../../modules/collaboration/facts.py#L60)、[facts.py:82](../../modules/collaboration/facts.py#L82)）、登记引用（[records.py:258](../../modules/tasks/records.py#L258)）、目标观测与远端投影（[closeout_application.py:91](../../modules/delivery/closeout_application.py#L91)）都是同一模式。
 - 它防不了篡改。worker 对 `workspaces.binding_json` 和 `binding_digest` 的 UPDATE 权限是一起授予的（[permissions.py:20](../../database/permissions.py#L20)）；其余多数表对运行角色只开放 INSERT（[permissions.py:8](../../database/permissions.py#L8)），本来就改不了。
 - `workspaces` 最明显：`binding_json` 的 10 个字段已被 CHECK 约束逐一钉在同名列上（[tables.py:56](../../modules/workspaces/tables.py#L56)），再存一个 `binding_digest` 没有可发现的失配。
 - `resource_adjustments.request_digest` 连比较都没有参与：重复请求的判定直接比 `request_json`（`modules/execution/adjustments.py:33`，历史基线文件已移除）。
@@ -71,7 +71,7 @@ Desktop 端不计算任何摘要：Rust 侧的命令日志直接比较原请求�
 - `DeploymentPlan` 同时带 `expected_state` 和 `expected_state_digest`。预检先比较状态本身，紧接着比较状态的摘要（[deployment_control.py:28](../../modules/delivery/deployment_control.py#L28)）；发放许可时一样（[remote_permits.py:66](../../modules/delivery/remote_permits.py#L66)）。
 - `PermitBinding.input_digest` 和 `RemoteStepResult.input_digest`：许可与结果已绑定 `plan_digest` 和 `step_id`，步骤输入由这两者唯一确定。
 - `RemoteCloseoutReceipt.fence_digest`：回执已带全部围栏字段，Hub 逐字段比较后又比较这些字段的摘要（[closeout_application.py:52](../../modules/delivery/closeout_application.py#L52)）。
-- `InputSet.set_digest`、`OperationObservation.effect_scope_digest`、Compose 计划的 `plan_digest`：对象带着自己字段的摘要，校验器再用同一批字段重算（[references.py:85](../../packages/contracts/common/references.py#L85)、[compose.py:499](../../modules/delivery/compose.py#L499)）。用这些摘要派生 ID 属于命名，是正当用途；自我核对不是。
+- `InputSet.set_digest`、`OperationObservation.effect_scope_digest`、Compose 计划的 `plan_digest`：对象带着自己字段的摘要，校验器再用同一批字段重算（[references.py:85](../../packages/contracts/common/references.py#L85)、[compose.py](../../modules/compose/compose.py)）。用这些摘要派生 ID 属于命名，是正当用途；自我核对不是。
 - `variant_digest`：改前创建 Release 时由调用方提交，Hub 再从自己的构建记录完整重算并比较（[commands.py](../../modules/releases/commands.py)，原 `modules/delivery/release_commands.py`，阶段 4 已改为仅传验证记录 ID）。调用方不可能提供 Hub 没有的信息。
 
 ### 4.4 对常量或对摘要再取摘要

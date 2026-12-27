@@ -5,13 +5,14 @@ from sqlalchemy import select, update
 from modules.agent_runtime.operation_tables import agent_operation_waits
 from modules.agent_runtime.registration import active_work_item_run, read_agent_workspace
 from modules.agent_runtime.tables import agent_runs
-from modules.collaboration.command_support import TaskCommandContext, command_result, record_event, update_task
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import MAX_REVISION, check_ordinary_progress
-from modules.collaboration.tables import task_wait_conditions, work_items
-from modules.collaboration.work_dependencies import refresh_work_dependencies
-from modules.collaboration.writable_paths import glob_covered_by, is_glob_allowed, read_writable_policy
+from modules.tasks.command_support import TaskCommandContext, command_result, record_event, update_task
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import MAX_REVISION, check_ordinary_progress
+from modules.tasks.store import update_work_item_by_id_in_uow
+from modules.tasks.tables import task_wait_conditions, work_items
+from modules.tasks.work_dependencies import refresh_work_dependencies
+from modules.tasks.writable_paths import glob_covered_by, is_glob_allowed, read_writable_policy
 from modules.sandboxes.development_tables import workspace_development_environment_operations as development_operations
 from modules.workspaces.operations import pending_workspace_operations, read_workspace_operation
 from packages.contracts.tasks.work_items import WorkItemRequirements
@@ -96,9 +97,11 @@ def transfer_path(context: TaskCommandContext, request: TransferPathRequest):
         globs = new_source_globs if key == request.from_key else new_target_globs
         assignment = assignment.model_copy(update={"writable_globs": globs, "plan_revision": context.task["version"]})
         updated = requirements.model_copy(update={"assignment": assignment, "submitted_candidate_id": None})
-        connection.execute(update(work_items).where(work_items.c.work_item_id == row.work_item_id).values(
-            revision=row.revision + 1, state="ready" if row.state in {"running", "submitted"} else row.state,
-            run_requirements_json=updated.model_dump(mode="json")))
+        update_work_item_by_id_in_uow(connection, row.work_item_id, {
+            "revision": row.revision + 1,
+            "state": "ready" if row.state in {"running", "submitted"} else row.state,
+            "run_requirements_json": updated.model_dump(mode="json"),
+        })
     refresh_work_dependencies(connection, task["task_id"])
     result = command_result(context, "planned", "work_plan_path_transferred")
     record_event(context, result, "task.work_plan_path_transferred", path_transfer=request)

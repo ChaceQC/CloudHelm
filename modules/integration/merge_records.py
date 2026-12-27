@@ -2,7 +2,7 @@
 
 from sqlalchemy import func, select, update
 
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.integration.merge_tables import merge_queue
 from modules.sync.tables import event_log
 from packages.contracts.integration.merge_queue import (

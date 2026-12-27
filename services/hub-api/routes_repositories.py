@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request
 from starlette.responses import JSONResponse
 
 from modules.identity.actors import AuthenticatedActor
-from modules.projects.deployment_requirements import read_deployment_requirements
+from modules.orchestration.deployment_requirements import read_deployment_requirements
 from packages.contracts.common.primitives import Identifier
 from packages.contracts.projects.deployment_requirements import (
     DeploymentRequirements,

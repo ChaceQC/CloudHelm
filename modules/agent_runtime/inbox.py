@@ -7,10 +7,10 @@ from sqlalchemy import select
 from sqlalchemy.engine import Connection
 
 from database.uow import UnitOfWork
-from modules.collaboration import messages
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.message_tables import agent_messages
-from modules.collaboration.tables import task_wait_conditions, tasks, work_items
+from modules.tasks import messages
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.message_tables import agent_messages
+from modules.tasks.tables import task_wait_conditions, tasks, work_items
 from packages.contracts.agent.runtime import RuntimeStartRequest
 from packages.contracts.tasks.messages import SendMessage
 from .admission import current_run
@@ -69,7 +69,7 @@ class InboxGateway:
         self.preview_installation = preview_installation
 
     def send_message(self, run_id, query: SendMessage):
-        from modules.collaboration.agent_waits import notify_operation_in_uow
+        from modules.agent_runtime.agent_waits import notify_operation_in_uow
 
         with UnitOfWork(self.engine) as uow:
             # 已经开始处理的回复在暂停期间也可以入库，续接仍需任务恢复。

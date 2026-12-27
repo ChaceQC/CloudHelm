@@ -10,12 +10,12 @@ from starlette.responses import StreamingResponse
 
 from database.notifications import SYNC_EVENTS_CHANNEL
 from database.uow import DatabaseFailure
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.identity.actors import AuthenticatedActor
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.queries.application import QueryApplication
 from modules.sync.application import SyncApplication
-from modules.sync.errors import SyncBoundaryError
+from modules.common.errors import SyncBoundaryError
 from packages.contracts.common.primitives import Identifier
 from packages.contracts.queries.inbox import ProjectInbox
 from packages.contracts.queries.overview import ProjectOverview

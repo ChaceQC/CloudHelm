@@ -12,9 +12,9 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, StreamingResponse
 
 from database.uow import DatabaseFailure, UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.operations.evidence import read_service_logs_batch, read_window, tail_service_logs
 from packages.contracts.common.primitives import Identifier
 from packages.contracts.operations.evidence import (

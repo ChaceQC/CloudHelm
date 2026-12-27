@@ -14,6 +14,7 @@ from database.connection import create_business_pools, create_engine_from_settin
 from database.readiness import assert_runtime_ready
 from database.settings import load_database_settings
 from database.uow import UnitOfWork
+from modules.bootstrap_hooks import register_all_hooks
 from modules.workflow.preflight import (
     EXTERNAL_PROBE_QUEUE,
     EXTERNAL_PROBE_WORKFLOW,
@@ -96,9 +97,9 @@ def _local_environment() -> None:
 def _start_dbos(application, engine, installation_id: str, engineering, agent_runtime, *,
                 experimental_parallel_models: bool, enable_autopilot: bool = True) -> None:
     from modules.builds.workflows import register_build_workflows
-    from modules.collaboration.development_workflow import register_development_autopilot_handlers
+    from modules.orchestration.development_workflow import register_development_autopilot_handlers
     from modules.collaboration.workflows import register_task_workflows
-    from modules.delivery.autopilot_handlers import register_delivery_autopilot_handlers
+    from modules.orchestration.delivery_handlers import register_delivery_autopilot_handlers
     from modules.delivery.deployment_workflows import register_deployment_workflows
     from modules.releases.workflows import register_release_workflows
     from modules.repositories.workflows import (
@@ -111,13 +112,16 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     from modules.agent_runtime.workflows import (
         MODEL_PROBE_WORKFLOW, REPLY_TIMEOUT_WORKFLOW, model_probe, register_agent_workflows, reply_timeouts,
     )
-    from modules.integration.autopilot_handlers import register_integration_autopilot_handlers
+    from modules.orchestration.integration_handlers import register_integration_autopilot_handlers
     from modules.integration.workflows import register_merge_workflows
-    from modules.operations.autopilot_handlers import register_operations_autopilot_handlers
+    from modules.orchestration.operations_handlers import register_operations_autopilot_handlers
     from modules.operations.retention import DATA_RETENTION_WORKFLOW, data_retention, register_retention_workflow
     from modules.operations.workflows import external_probe, notifications, register_operations_workflows
+    from modules.common.outcomes import AutopilotOutcome
     from modules.workflow.autopilot import (
-        AutopilotOutcome, AutopilotRuntime, clear_autopilot_handlers, register_autopilot_workflows,
+        AutopilotRuntime,
+        clear_autopilot_handlers,
+        register_autopilot_workflows,
     )
     from modules.sandboxes.preview_workflows import preview_maintenance, register_preview_workflows
 
@@ -140,6 +144,10 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     from functools import partial
     from modules.integration.check_execution import execute_check
     from modules.releases.validation import execute_release_validation
+    from .engineering_runtime import register_engineering_hooks
+
+    register_all_hooks()
+    register_engineering_hooks()
 
     def compose(operation_id: str):
         from modules.integration.composition_runtime import execute_composition
@@ -221,6 +229,7 @@ def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10,
     """Process entry only. No API imports, schema migration, lease or forced takeover."""
     if not 0 <= shutdown_grace_seconds <= 30:
         raise WorkerRuntimeError("worker_shutdown_grace_invalid")
+    register_all_hooks()
     logging.disable(logging.CRITICAL)
     _local_environment()
     settings = load_database_settings("worker")

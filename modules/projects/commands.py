@@ -8,19 +8,19 @@ from sqlalchemy.engine import Engine
 from database.commands import lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
-from modules.delivery.deployment_tables import environment_bindings
 from modules.identity.actors import Actor, AuthenticatedActor, AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError, ManagementRejection
+from modules.common.errors import IdentityError, ManagementRejection
 from modules.identity.grants import (
     MAX_REVISION, binding_target_user, grant_project_role, revoke_project_role,
 )
 from modules.identity.locking import lock_current_subject
-from modules.identity.policy import POLICY_REVISION, ROLE_ACTIONS
+from modules.identity.policy import POLICY_REVISION, ROLE_ACTIONS, insert_project_policy_in_uow
 from modules.identity.tables import project_policies
 from modules.projects.queries import project_automation_from_row, project_view_from_row
 from modules.projects.tables import projects
 from modules.sync.events import append_event
+from modules.workflow.hooks import require_hook
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, ResourceScope, request_digest
 from packages.contracts.identity.sessions import GrantProjectRoleRequest, RevokeProjectRoleRequest
 from packages.contracts.projects.settings import (
@@ -69,11 +69,7 @@ def _automation_columns(settings: ProjectAutomationSettings) -> dict[str, object
 def _check_deployment_bindings(uow: UnitOfWork, project_id: str, binding_ids: tuple[str, ...]) -> None:
     if not binding_ids:
         return
-    found = set(uow.connection.scalars(select(environment_bindings.c.binding_id).where(
-        environment_bindings.c.project_id == project_id,
-        environment_bindings.c.binding_id.in_(binding_ids),
-    )).all())
-    if found != set(binding_ids):
+    if not require_hook("delivery.check_deployment_bindings")(uow.connection, project_id, binding_ids):
         raise ManagementRejection("deployment_binding_not_found")
 
 
@@ -186,12 +182,12 @@ class ProjectApplication:
                 projects.c.project_id == request.project_id,
             ).with_for_update()).mappings().one_or_none()
             if existing is not None:
-                from modules.collaboration.errors import TaskBoundaryError
+                from modules.common.errors import TaskBoundaryError
 
                 raise TaskBoundaryError("project_already_exists", status_code=409)
             automation = request.automation or ProjectAutomationSettings()
             if automation.default_deployment_binding_ids:
-                from modules.collaboration.errors import TaskBoundaryError
+                from modules.common.errors import TaskBoundaryError
 
                 raise TaskBoundaryError("deployment_binding_not_found", status_code=409)
             owner_user_id = actor.principal.subject_id
@@ -199,9 +195,12 @@ class ProjectApplication:
                 project_id=request.project_id, owner_user_id=owner_user_id, name=request.name, revision=1,
                 **_automation_columns(automation),
             ))
-            uow.connection.execute(insert(project_policies).values(
-                project_id=request.project_id, authorization_revision=1, policy_revision=POLICY_REVISION,
-            ))
+            insert_project_policy_in_uow(
+                uow.connection,
+                project_id=request.project_id,
+                authorization_revision=1,
+                policy_revision=POLICY_REVISION,
+            )
             resource = AuthoritativeResource(request.project_id, "project", request.project_id)
             authorization = authorize_current(uow, actor, resource, "project.manage")
             authorize_current(uow, actor, resource, "resource.read")

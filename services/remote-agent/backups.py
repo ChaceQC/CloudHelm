@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 from uuid import uuid4
 
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.secret_box import open_envelope, seal_envelope
 from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.deployments.permits import accept_grant, check_start

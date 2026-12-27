@@ -5,7 +5,10 @@ from importlib import import_module
 from shutil import disk_usage
 from types import SimpleNamespace
 
+from modules.bootstrap_hooks import register_all_hooks
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
+
+register_all_hooks()
 from modules.workspaces.application import WorkspaceApplication
 from modules.workspaces.file_operations import WorkspaceFileService
 from modules.workspaces.handoffs import WorkspaceHandoffApplication

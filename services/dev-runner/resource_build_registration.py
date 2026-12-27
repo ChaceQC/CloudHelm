@@ -22,9 +22,11 @@ from packages.contracts.execution.protocol import (
 )
 from packages.contracts.execution.resources import ResourceAllocation, ResourceVector, vector_sum
 
-from . import development_storage as storage, resource_ledger
-from .development_storage_pin import backing_pin
-from .resource_development import ENVELOPE, development_recipe
+from modules.execution import development_storage as storage
+from modules.execution.development_storage_pin import backing_pin
+from modules.execution.resource_envelopes import ENVELOPE
+from . import resource_ledger
+from .resource_development import development_recipe
 from .resource_preview_registration import _local_allocations
 from .resource_storage import observe_backing, storage_recipe
 

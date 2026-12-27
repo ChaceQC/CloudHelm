@@ -10,13 +10,17 @@ from typing import Literal
 import rfc8785
 from sqlalchemy import select
 
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.input_commands import bind_initial_input_in_uow
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.input_commands import bind_initial_input_in_uow
 from modules.collaboration.lifecycle_commands import create_task, start_task_in_uow
-from modules.collaboration.records import (
-    contract_digest, read_registered_reference, reference_key, register_fact_source, register_reference,
+from modules.tasks.records import (
+    contract_digest,
+    read_registered_reference,
+    reference_key,
+    register_fact_source,
+    register_reference,
 )
-from modules.collaboration.tables import task_reference_records
+from modules.tasks.tables import task_reference_records
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.integration.verification import acceptance_bundle_digest

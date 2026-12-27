@@ -9,13 +9,17 @@ from sqlalchemy import select
 
 from database.commands import lock_and_get, save_result
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import read_task, require_ordinary_progress, task_resource
-from modules.collaboration.records import (
-    contract_digest, read_registered_reference, reference_key, register_fact_source, register_reference,
+from modules.tasks.command_support import TaskCommandContext, lock_task_access, update_task
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_task, require_ordinary_progress, task_resource
+from modules.tasks.records import (
+    contract_digest,
+    read_registered_reference,
+    reference_key,
+    register_fact_source,
+    register_reference,
 )
-from modules.collaboration.tables import task_fact_sources, task_inputs, task_reference_records
+from modules.tasks.tables import task_fact_sources, task_inputs, task_reference_records
 from modules.builds.queries import build_view, read_build_intent
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
@@ -40,7 +44,7 @@ from packages.contracts.releases.build_records import build_digest
 from packages.contracts.tasks.facts import EnvironmentMetadata, MethodMetadata, RegisteredReference, TaskFactSource
 
 
-def _ref(kind, object_id, revision, authority, value):
+def candidate_reference(kind, object_id, revision, authority, value):
     return EngineeringRef(kind=kind, object_id=object_id, revision=revision, authority=authority,
                           digest=build_digest(value), digest_algorithm="sha256")
 
@@ -66,13 +70,13 @@ def archive_reference(uow, project_id, source_id, reference, metadata, source_re
                        authorization=authorization.envelope)
 
 
-def _operation_access(uow, actor, task, operation_id):
+def candidate_operation_access(uow, actor, task, operation_id):
     authorize_current(uow, actor, AuthoritativeResource(
         task["project_id"], "operation", operation_id, task_id=task["task_id"],
     ), "operation.query")
 
 
-def _current_input(connection, task):
+def current_candidate_input(connection, task):
     return connection.scalar(select(task_inputs.c.input_set_key).where(
         task_inputs.c.task_id == task["task_id"],
         task_inputs.c.input_validity_revision == task["input_validity_revision"],
@@ -89,10 +93,10 @@ def _fix(context, request):
     row, build = read_build_intent(uow.connection, request.build_operation_id)
     if build.task_id != task["task_id"] or build.project_id != task["project_id"]:
         raise TaskBoundaryError("candidate_build_not_found", status_code=404)
-    _operation_access(uow, context.actor, task, build.operation_id)
+    candidate_operation_access(uow, context.actor, task, build.operation_id)
     if (build.control_revision != task["control_revision"]
             or build.input_validity_revision != task["input_validity_revision"]
-            or row["input_set_key"] != _current_input(uow.connection, task)):
+            or row["input_set_key"] != current_candidate_input(uow.connection, task)):
         raise TaskBoundaryError("candidate_build_input_stale")
     view = build_view(uow.connection, build)
     if (view.state != "succeeded" or not view.content.applicable or not view.execution.applicable):
@@ -107,7 +111,7 @@ def _fix(context, request):
         raise TaskBoundaryError("candidate_registered_environment_required")
     source_ref = next(ref for ref in build.fixed_inputs.input_set.references
                       if ref.kind == "candidate" and ref.object_id == snapshot.candidate_id)
-    build_ref = _ref("build", build.build_run_id, "1", "builds", build)
+    build_ref = candidate_reference("build", build.build_run_id, "1", "builds", build)
     references = (*build.fixed_inputs.input_set.references, build_ref, view.execution.observation.method_ref,
                   *(item.content_ref for item in view.content.artifacts), environment.reference)
     references = tuple({ref.model_dump_json(): ref for ref in references}.values())
@@ -117,7 +121,7 @@ def _fix(context, request):
     except ValueError:
         raise TaskBoundaryError("candidate_input_set_invalid", status_code=422) from None
     evidence = tuple(CandidateEvidenceLink(
-        scope=scope, evidence_ref=_ref("evidence", scope + "-" + build_digest(fact)[7:],
+        scope=scope, evidence_ref=candidate_reference("evidence", scope + "-" + build_digest(fact)[7:],
                                       "1", authority, fact), subject_ref=subject,
     ) for scope, subject, authority, fact in (
         ("source_snapshot", source_ref, source_authority, source),
@@ -139,7 +143,7 @@ def _fix(context, request):
     return record
 
 
-def _read(connection, task, candidate_id):
+def read_candidate_record(connection, task, candidate_id):
     event = connection.execute(select(event_log).where(
         event_log.c.event_id == candidate_id, event_log.c.project_id == task["project_id"],
         event_log.c.event_type == "candidate.fixed",
@@ -173,8 +177,8 @@ class FixedCandidateApplication:
             if existing is not None:
                 result = FixCandidateCommandResult.model_validate(existing.result)
                 if result.candidate_id is not None:
-                    record = _read(uow.connection, task, result.candidate_id)
-                    _operation_access(uow, actor, task, record.build_operation_id)
+                    record = read_candidate_record(uow.connection, task, result.candidate_id)
+                    candidate_operation_access(uow, actor, task, record.build_operation_id)
                 return FixCandidateHttpResult(status_code=existing.status_code, body=result)
             context = TaskCommandContext(uow, actor, task, authorization, envelope)
             candidate_id = None
@@ -199,16 +203,16 @@ class FixedCandidateApplication:
     def query(self, actor, task_id, candidate_id):
         with UnitOfWork(self.control_engine) as uow:
             task, _ = lock_task_access(uow, actor, task_id, "resource.read")
-            record = _read(uow.connection, task, candidate_id)
-            _operation_access(uow, actor, task, record.build_operation_id)
+            record = read_candidate_record(uow.connection, task, candidate_id)
+            candidate_operation_access(uow, actor, task, record.build_operation_id)
             current = (task["state"] == "active" and not task["ordinary_progress_closed"]
                        and task["cancel_requested_at"] is None and task["input_status"] == "valid"
                        and task["control_revision"] == record.control_revision
                        and task["input_validity_revision"] == record.input_validity_revision
-                       and _current_input(uow.connection, task) == reference_key(
+                       and current_candidate_input(uow.connection, task) == reference_key(
                            task["project_id"], record.source_input_set_ref))
-            candidate_ref = _ref("candidate", candidate_id, CANDIDATE_SCHEMA, "integration", record)
-            input_ref = _ref("input_set", record.input_set.input_set_id, CANDIDATE_SCHEMA,
+            candidate_ref = candidate_reference("candidate", candidate_id, CANDIDATE_SCHEMA, "integration", record)
+            input_ref = candidate_reference("input_set", record.input_set.input_set_id, CANDIDATE_SCHEMA,
                              "integration", record.input_set)
             applicability = tuple(EvidenceApplicability(
                 evidence_ref=item.evidence_ref, consumer_ref=candidate_ref, input_set_ref=input_ref,

@@ -1,4 +1,4 @@
-"""Narrow real-database checks for P1 initialization, roles, and transaction ownership."""
+"""真实 PostgreSQL 数据库初始化、角色权限隔离与事务边界集成验证。"""
 
 from __future__ import annotations
 
@@ -11,11 +11,17 @@ from sqlalchemy import inspect, select, update
 from sqlalchemy.exc import DBAPIError
 
 from database.connection import create_business_pools, create_engine_from_settings
-from database.maintenance import MaintenanceError, initialize_database, maintenance_lock
+from database.maintenance import (
+    MaintenanceError,
+    initialize_database,
+    maintenance_lock,
+    migration_history,
+    upgrade_database,
+)
 from database.metadata import metadata
 from database.models import load_business_metadata
 from database.readiness import assert_runtime_ready, assert_schema_ready, require_maintenance_role
-from database.tables import runtime_baseline
+from database.tables import BUSINESS_REVISION, runtime_baseline
 from database.uow import UnitOfWork
 from modules.workflow.version import APPLICATION_NAME, DBOS_SCHEMA
 from tests.fixtures.database import DatabaseFixture, database_fixture
@@ -52,6 +58,12 @@ def _runtime_role(fixture: DatabaseFixture, role: str) -> dict[str, object]:
             "DELETE FROM cloudhelm.audit_records WHERE false",
             "TRUNCATE TABLE cloudhelm.task_completion_reports CASCADE",
             "UPDATE cloudhelm.runtime_baseline SET mode = mode WHERE false",
+            "INSERT INTO cloudhelm.schema_migration_history "
+            "(migration_id, operation_id, to_revision, application_version, status) "
+            "VALUES ('denied', 'denied', '0002_schema_migration_history', '0.0.0', 'running')",
+            "UPDATE cloudhelm.schema_migration_history SET status = status WHERE false",
+            "DELETE FROM cloudhelm.schema_migration_history WHERE false",
+            "TRUNCATE TABLE cloudhelm.schema_migration_history",
             "UPDATE cloudhelm.task_reference_records SET record_digest = record_digest WHERE false",
             "UPDATE cloudhelm.task_fact_sources SET source_digest = source_digest WHERE false",
             "UPDATE cloudhelm.source_revisions SET commit_sha = commit_sha WHERE false",
@@ -65,6 +77,13 @@ def _runtime_role(fixture: DatabaseFixture, role: str) -> dict[str, object]:
             forbidden.append("SELECT ciphertext FROM cloudhelm.notification_channel_secret_payloads LIMIT 1")
         for statement in forbidden:
             _expect_denied(pools.normal, statement)
+        with UnitOfWork(pools.normal) as uow:
+            history_rows = uow.connection.exec_driver_sql(
+                "SELECT migration_id, from_revision, to_revision, status "
+                "FROM cloudhelm.schema_migration_history"
+            ).all()
+            if len(history_rows) != 1 or history_rows[0][1] is not None or history_rows[0][2] != BUSINESS_REVISION or history_rows[0][3] != "succeeded":
+                raise DatabaseCheckFailure("migration_history_select_mismatch")
         if role == "worker":
             with UnitOfWork(pools.normal) as uow:
                 uow.connection.exec_driver_sql("SELECT secret_version_id, ciphertext FROM cloudhelm.environment_secret_payloads LIMIT 1").all()
@@ -94,6 +113,17 @@ def _maintenance(fixture: DatabaseFixture) -> dict[str, object]:
     repeated = initialize_database(settings)
     if first != repeated:
         raise DatabaseCheckFailure("initialization_replay_changed_baseline")
+    upgraded = upgrade_database(settings)
+    if upgraded != first:
+        raise DatabaseCheckFailure("idempotent_upgrade_changed_baseline")
+    history = migration_history(settings)
+    if (
+        len(history) != 1
+        or history[0]["from_revision"] is not None
+        or history[0]["to_revision"] != BUSINESS_REVISION
+        or history[0]["status"] != "succeeded"
+    ):
+        raise DatabaseCheckFailure("initial_migration_history_invalid")
     engine = create_engine_from_settings(settings, purpose="maintenance")
     try:
         with maintenance_lock(engine):

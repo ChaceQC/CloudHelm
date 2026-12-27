@@ -9,7 +9,7 @@ from database.notifications import AGENT_STREAM_CHANNEL, SYNC_EVENTS_CHANNEL, no
 from database.uow import UnitOfWork
 from modules.identity.actors import Actor, AuthoritativeResource
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError, ManagementRejection
+from modules.common.errors import IdentityError, ManagementRejection
 from modules.identity.locking import lock_project_policy
 from modules.identity.policy import validate_role_actions
 from modules.identity.tables import project_policies, role_bindings, users

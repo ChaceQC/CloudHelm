@@ -27,7 +27,7 @@ import zlib
 from pydantic import SecretStr, ValidationError
 
 from modules.artifacts.content_store import ArtifactStore
-from modules.artifacts.errors import ArtifactContentError
+from modules.common.errors import ArtifactContentError
 from modules.artifacts.oci_archive import inspect_oci_archive
 from packages.contracts.nodes.remote_channel import RemoteRegistryCredentialItem
 from packages.contracts.releases.artifacts import (

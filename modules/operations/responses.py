@@ -12,8 +12,8 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from modules.agent_runtime.tables import agent_runs
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.tables import task_completion_reports, task_declarations, tasks
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.tables import task_completion_reports, task_declarations, tasks
 from modules.delivery.deployment_store import approval_operation_id, plan_release_id
 from modules.delivery.deployment_tables import (
     deployment_approvals,

@@ -31,13 +31,13 @@ from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
 from modules.agent_runtime import application as runtime_app_module
 from modules.agent_runtime.application import AgentRuntimeApplication
-from modules.collaboration.development_workflow import register_development_autopilot_handlers
+from modules.orchestration.development_workflow import register_development_autopilot_handlers
 from modules.agent_runtime.model_config_application import ModelConfigApplication
 from modules.agent_runtime.workflows import register_agent_workflows
 from modules.collaboration.application import TaskApplication
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.records import read_fact_source, read_registered_reference, register_fact_source
-from modules.collaboration.tables import task_completion_reports, tasks as tasks_table
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.records import read_fact_source, read_registered_reference, register_fact_source
+from modules.tasks.tables import task_completion_reports, tasks as tasks_table
 from modules.collaboration.workflows import register_task_workflows
 from modules.builds.queries import build_view, read_build_intent
 from modules.builds.receipts import (
@@ -48,8 +48,8 @@ from modules.builds.workflows import register_build_workflows
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.integration import check_execution, final_verification
-from modules.integration.autopilot_handlers import register_integration_autopilot_handlers
-from modules.integration.candidates import FixedCandidateApplication, _ref, archive_reference
+from modules.orchestration.integration_handlers import register_integration_autopilot_handlers
+from modules.integration.candidates import FixedCandidateApplication, candidate_reference, archive_reference
 from modules.integration.human_tests import HumanTestApplication
 from modules.integration.merge_tables import merge_queue
 from modules.integration.verification import (
@@ -62,10 +62,10 @@ from modules.repositories.commands import RepositoryApplication as SourceImportA
 from modules.workflow.autopilot import AutopilotRuntime, clear_autopilot_handlers, register_autopilot_workflows
 from modules.workflow.tables import autopilot_jobs
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, DBOS_SCHEMA
-from modules.workspaces.git_url_import import ExternalGitSourceImporter
+from modules.repositories.git_url_import import ExternalGitSourceImporter
 from modules.sandboxes.preview_access import PreviewAccessApplication
 from modules.sandboxes.preview_environments import PreviewEnvironmentApplication
-from modules.sandboxes.preview_profiles import describe_preview_profile, resolve_preview_profile
+from modules.builds.preview_profiles import describe_preview_profile, resolve_preview_profile
 from modules.sandboxes.preview_timing import PreviewClock
 from modules.workspaces.workflows import register_workspace_workflows
 from packages.contracts.agent.model_configs import UpsertModelConfigRequest
@@ -188,9 +188,6 @@ class _FastDevRouter:
             assert last_patch.get("status") == "applied", last_patch
             return _sse_tool_call(model, self._next_id("submit"), "workspace_submit_candidate", {
                 "workspace_id": workspace_id,
-                "expected_workspace_revision": last_patch["workspace_revision"],
-                "expected_write_generation": last_patch["write_generation"],
-                "expected_manifest_digest": last_patch["manifest_digest"],
             })
 
         last_read = next((c for n, c in reversed(returns) if n == "workspace_read_file"), None)
@@ -671,7 +668,7 @@ def check_a4_preview_profiles() -> dict[str, object]:
         (node_rec, "web_http", "web", 8080, None, 2),
         (api_rec, "api_http", "api", 8000, "/docs", 1),
     ):
-        with patch("modules.sandboxes.preview_profiles.read_build_intent", return_value=(None, rec)):
+        with patch("modules.builds.preview_profiles.read_build_intent", return_value=(None, rec)):
             profile = resolve_preview_profile(None, cand)
             assert profile.mode == expected_mode
             assert profile.entry_service == expected_entry
@@ -681,7 +678,7 @@ def check_a4_preview_profiles() -> dict[str, object]:
             assert profile.test_config_ref.object_id == "candidate-preview-config-r2"
             assert profile.dataset_ref.object_id == "candidate-preview-dataset-r2"
 
-    with patch("modules.sandboxes.preview_profiles.read_build_intent", return_value=(None, none_rec)):
+    with patch("modules.builds.preview_profiles.read_build_intent", return_value=(None, none_rec)):
         desc = describe_preview_profile(None, cand)
         assert desc.mode == "none"
         assert desc.entries == ()
@@ -701,7 +698,7 @@ def check_a4_preview_profiles() -> dict[str, object]:
         ),
         preview=ProjectPreviewConfig(mode="web_http", entry_service="web", container_port=80, health_path="/"),
     )
-    with patch("modules.sandboxes.preview_profiles.read_build_intent", return_value=(None, db_rec)):
+    with patch("modules.builds.preview_profiles.read_build_intent", return_value=(None, db_rec)):
         db_profile = resolve_preview_profile(None, cand)
         assert db_profile.mode == "web_http" and db_profile.entry_service == "web" and db_profile.container_port == 80
         assert db_profile.has_migrations is True
@@ -781,7 +778,7 @@ def _fast_final_verification(
     if spec.acceptance_mode == "none":
         return None
     setup = MethodMetadata(description="Fast in-process formal verification harness for Stage A.")
-    method_ref = _ref("method", f"{run_id}-setup", "1", "execution", setup)
+    method_ref = candidate_reference("method", f"{run_id}-setup", "1", "execution", setup)
     execution = TaskFactSource(
         project_id=project_id, source_id=f"{run_id}-execution",
         producer_domain="execution", authority="execution", purpose="product",
@@ -791,13 +788,13 @@ def _fast_final_verification(
         support_scope=verification_scope(spec),
         description=f"Fast isolated verifier for {record.operation_id}.",
     )
-    env_ref = _ref("environment", f"{run_id}-environment", "1", "execution", environment)
+    env_ref = candidate_reference("environment", f"{run_id}-environment", "1", "execution", environment)
 
     with UnitOfWork(pools.normal) as uow:
         resource = AuthoritativeResource(project_id, "project", project_id)
         manage = authorize_current(uow, project_actor, resource, "project.manage")
         archive = authorize_current(uow, project_actor, resource, "fact.archive")
-        _, versions = final_verification._head_revisions(uow.connection, record, entry_id)
+        _, versions = final_verification.merge_head_revisions(uow.connection, record, entry_id)
         acceptance = read_registered_reference(
             uow.connection, project_id, record.fixed_inputs.definition.acceptance_assets_ref,
         )
@@ -915,7 +912,7 @@ def _create_gated_task(hub, http, project: str, mode: str, *, skip_allowed: bool
         resource_policy="project-development", human_test="required")
     if skip_allowed:
         body["skip_allowed"] = True
-    registry = importlib.import_module("services.dev-runner.engineering_registry")
+    registry = importlib.import_module("modules.execution.engineering_registry")
     with patch.object(registry, "EngineeringRegistry", return_value=hub.eng.registry):
         created = http.post(f"/api/projects/{project}/project-tasks",
                             headers={"Idempotency-Key": project + "-create"}, json=body)
@@ -1095,7 +1092,7 @@ def check_a5_artifact_review_e2e() -> dict[str, object]:
                 with (
                     patch.object(runtime_app_module, "run_turn", partial(runtime_app_module.run_turn, transport=transport)),
                     patch.object(final_verification, "run_final_verification", side_effect=_fast_final_verification),
-                    patch("modules.workspaces.candidate_freeze._container_ids", lambda: ()),
+                    patch("modules.execution.process_inventory._container_ids", lambda: ()),
                 ):
                     DBOS(config=DBOSConfig(
                         name=APPLICATION_NAME, application_version=APPLICATION_VERSION,

@@ -11,9 +11,9 @@ from database.commands import lock_and_get, save_result
 from database.uow import UnitOfWork
 from modules.agent_runtime.billing_totals import fee_totals
 from modules.agent_runtime.tables import agent_model_requests
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import read_task
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import read_task
 from modules.delivery.deployment_application import delivery_context
 from modules.identity.actors import AuthenticatedActor
 from modules.identity.tables import role_bindings

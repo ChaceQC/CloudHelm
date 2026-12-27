@@ -5,10 +5,10 @@ import json
 import rfc8785
 
 from modules.agent_runtime.code_reading import _FILE_LIMIT, _PAGE_LIMIT, _TEXT_LIMIT, _append_page, _text_range
-from modules.agent_runtime.source_context import safe_context_text, secret_context_path
+from modules.common.text_safety import safe_context_text, secret_context_path
 from modules.integration.candidate_read import CandidateReadSpec
 from modules.workspaces.candidate_view import open_candidate_view
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.errors import WorkspaceFileError
 from modules.workspaces.workspace_views import diff_result
 from packages.contracts.workspaces.git import content_digest
 from packages.contracts.workspaces.records import workspace_metadata_digest

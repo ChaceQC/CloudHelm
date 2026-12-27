@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from modules.artifacts.content_store import ArtifactStore
-    from modules.artifacts.errors import ArtifactContentError
+    from modules.common.errors import ArtifactContentError
     from modules.artifacts.locations import (
         check_planned_artifact_routes,
         list_artifact_locations,
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from modules.artifacts.tables import artifact_contents, artifact_locations
 
 _EXPORTS: dict[str, tuple[str, str]] = {
-    "ArtifactContentError": ("modules.artifacts.errors", "ArtifactContentError"),
+    "ArtifactContentError": ("modules.common.errors", "ArtifactContentError"),
     "ArtifactError": ("modules.artifacts.registry_store", "ArtifactError"),
     "ArtifactStore": ("modules.artifacts.content_store", "ArtifactStore"),
     "artifact_contents": ("modules.artifacts.tables", "artifact_contents"),

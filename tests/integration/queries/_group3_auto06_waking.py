@@ -31,18 +31,18 @@ from modules.builds.receipts import (
 from modules.builds.tables import build_runs
 from modules.collaboration.project_inputs import project_checks, register_project_inputs
 from modules.delivery.autopilot import enqueue_delivery_advance
-from modules.delivery.autopilot_handlers import register_delivery_autopilot_handlers
+from modules.orchestration.delivery_handlers import register_delivery_autopilot_handlers
 from modules.delivery.deployment_application import DeliveryApplication
 from modules.delivery.deployment_tables import delivery_config_todos
-from modules.delivery.remote_application import RemoteApplication
-from modules.execution.application import ResourceApplication
+from modules.orchestration.remote_application import RemoteApplication
+from modules.runner_gateway.application import ResourceApplication
 from modules.execution.commands import _reserve_group
 from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.operation_index import register_operation
 from modules.execution.registry import register_pool_in_uow, register_runner_in_uow
 from modules.maintenance.tables import environment_restarts
 from modules.maintenance.restarts import approve_restart, create_restart
-from modules.operations.autopilot_handlers import register_operations_autopilot_handlers
+from modules.orchestration.operations_handlers import register_operations_autopilot_handlers
 from modules.operations.incident_store import persist_incident
 from modules.operations.incidents import evaluate as evaluate_incidents
 from modules.operations.response_tables import incident_remediation_states
@@ -123,7 +123,7 @@ from tests.integration.queries._support import (
     register_synthetic_source,
 )
 
-ENG_REGISTRY_MOD = importlib.import_module("services.dev-runner.engineering_registry")
+ENG_REGISTRY_MOD = importlib.import_module("modules.execution.engineering_registry")
 
 
 def _autopilot_rows(engine, project_id: str, action: str) -> list[dict]:

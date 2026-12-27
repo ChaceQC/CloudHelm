@@ -8,16 +8,16 @@ from sqlalchemy import select
 
 from database.commands import get_by_id
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import TaskCommandContext, lock_task_access
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import read_task
+from modules.tasks.command_support import TaskCommandContext, lock_task_access
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_task
 from modules.collaboration.project_inputs import ProjectChecks, create_bound_task, project_checks
-from modules.collaboration.records import read_registered_reference
+from modules.tasks.records import read_registered_reference
 from modules.collaboration.rework import ReworkApplication, record_feedback_in_uow
-from modules.collaboration.task_source import matches_task_source
-from modules.integration import human_test_repairs, rework_resolution
-from modules.integration.autopilot_resolution import resolve_after_merge
-from modules.integration.candidates import _ref
+from modules.repositories.task_source import matches_task_source
+from modules.collaboration import human_test_repairs, rework_resolution
+from modules.orchestration.integration_resolution import resolve_after_merge
+from modules.integration.candidates import candidate_reference
 from modules.projects.tables import projects
 from packages.contracts.integration.human_tests import HumanTestFeedback
 from packages.contracts.tasks.facts import MethodMetadata, SourceMetadata
@@ -36,7 +36,7 @@ def check_retest(hub, created, commit, *, build_only):
     entry = SimpleNamespace(state="merged", candidate=developer, verification_report_id=None if build_only else "report-new",
         build_operation_id="build-new", control_revision=task.control_revision, acceptance_mode="none" if build_only else "http_checks",
         input_validity_revision=task.input_validity_revision, source_input_set_ref=created.input_set_ref)
-    ref = _ref("evidence", "report-new", "1", "integration", SourceMetadata(commit=commit))
+    ref = candidate_reference("evidence", "report-new", "1", "integration", SourceMetadata(commit=commit))
     environment = ref.model_copy(update={"kind": "environment", "object_id": "test-environment"})
     report = SimpleNamespace(candidate_id="fixed-candidate-new", build_operation_id="build-new",
         acceptance_assets_ref=task.declaration.acceptance_assets_ref,
@@ -104,7 +104,7 @@ def check(hub):
             title="检查页面", goal="核对页面内容", budget={"amount": "1", "currency": "USD"}, paths=("site/**",),
             human_test="required", skip_allowed=mode.acceptance_mode == "none", client=hub.client)
             for mode in (checks, project_checks())]
-    tested = _ref("source", "build-source-old", commit, "integration", SourceMetadata(commit=commit))
+    tested = candidate_reference("source", "build-source-old", commit, "integration", SourceMetadata(commit=commit))
     evidence = tested.model_copy(update={"kind": "evidence", "object_id": "build-verified-old"})
     for created, build_only in zip(tasks, (False, True)):
         task_id = created.task.task_id

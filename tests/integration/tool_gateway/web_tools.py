@@ -28,19 +28,19 @@ from modules.agent_runtime.admission import RuntimeAdmission
 from modules.agent_runtime.application import AgentRuntimeApplication
 from modules.agent_runtime.development import DevelopmentLoop
 from modules.agent_runtime.tables import agent_runs
-from modules.agent_runtime.task_entry import TaskAgentApplication
+from modules.collaboration.task_entry import TaskAgentApplication
 from modules.agent_runtime.task_run_detail import query_agent_run_in_uow
 from modules.agent_runtime.workflows import register_agent_workflows
 from modules.collaboration.application import TaskApplication
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.tables import tasks as tasks_table
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.tables import tasks as tasks_table
 from modules.collaboration.workflows import register_task_workflows
 from modules.projects.commands import ProjectApplication
-from modules.projects.deployment_adoption import create_project_task
+from modules.orchestration.deployment_adoption import create_project_task
 from modules.projects.queries import get_project_automation
 from modules.repositories.commands import RepositoryApplication as SourceImportApplication
 from modules.repositories.workflows import register_repository_workflows as register_source_workflows
-from modules.tool_gateway.url_safety import (
+from modules.common.url_safety import (
     UrlSafetyError,
     safe_http_get,
     sanitize_url_for_display,
@@ -53,7 +53,7 @@ from modules.tool_gateway.web_search_providers import (
 from modules.tool_gateway.web_tools import WebToolGateway, extract_readable_text
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, DBOS_SCHEMA
-from modules.workspaces.git_url_import import ExternalGitSourceImporter
+from modules.repositories.git_url_import import ExternalGitSourceImporter
 from modules.workspaces.workflows import register_workspace_workflows
 from packages.contracts.agent.model_configs import TestModelConfigRequest, UpsertModelConfigRequest
 from packages.contracts.agent.sessions import CancelAgentRunRequest, StartTaskAgentRequest
@@ -432,9 +432,6 @@ class WebWorkflowRouter:
             assert last_patch.get("status") == "applied", last_patch
             return _sse_tool_call(model, self._next_id("submit"), "workspace_submit_candidate", {
                 "workspace_id": workspace_id,
-                "expected_workspace_revision": last_patch["workspace_revision"],
-                "expected_write_generation": last_patch["write_generation"],
-                "expected_manifest_digest": last_patch["manifest_digest"],
             })
 
         last_read = next((c for n, c in reversed(tool_results) if n == "workspace_read_file"), None)
@@ -615,14 +612,14 @@ def check_b4_b5_b6_offline_e2e() -> dict[str, object]:
                     cwd=cwd, capture_output=True, encoding="utf-8", umask=0o077, timeout=timeout,
                 )
 
-            registry_mod = importlib.import_module("services.dev-runner.engineering_registry")
+            registry_mod = importlib.import_module("modules.execution.engineering_registry")
 
             try:
                 with (
                     patch.dict(os.environ, {"CLOUDHELM_SEARXNG_ENABLED": "1", "CLOUDHELM_SEARXNG_BASE_URL": "http://127.0.0.1:18080"}),
                     patch.object(ExternalGitSourceImporter, "_run_git", local_git),
                     patch.object(runtime_app_module, "run_turn", partial(runtime_app_module.run_turn, transport=llm_transport)),
-                    patch("modules.workspaces.candidate_freeze._container_ids", lambda: ()),
+                    patch("modules.execution.process_inventory._container_ids", lambda: ()),
                 ):
                     with UnitOfWork(hub.api.control) as uow:
                         auto0 = get_project_automation(uow, hub.actor, PROJECT)
@@ -918,7 +915,7 @@ def _wait_source_ready(hub, operation_id: str) -> None:
 
 
 def _first_work_item(hub, task_id: str) -> str:
-    from modules.collaboration.tables import work_items
+    from modules.tasks.tables import work_items
 
     with UnitOfWork(hub.api.control) as uow:
         return uow.connection.scalar(

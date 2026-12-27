@@ -13,9 +13,9 @@ from sqlalchemy import func, select
 
 from database.uow import UnitOfWork
 from modules.artifacts.content_store import ArtifactStore
-from modules.artifacts.errors import ArtifactContentError
+from modules.common.errors import ArtifactContentError
 from modules.builds.commands import resolve_build_operation_in_uow
-from modules.builds.errors import BuildBoundaryError
+from modules.common.errors import BuildBoundaryError
 from modules.builds.queries import SETTLED_BUILD_CLOSURES, build_view
 from modules.builds.receipts import (
     register_verified_build_content, register_verified_build_observation, verify_build_content,
@@ -24,16 +24,22 @@ from modules.builds.receipts import (
 from modules.builds.runner_dispatch import (
     close_dispatch, dispatch_submission, latest_inspection, offer_dispatch, read_dispatch, request_dispatch_stop,
 )
+from modules.builds.toolchain import ProbeFailure
 from modules.builds.workflows import build_recovery_dispatch
-from modules.collaboration.guards import read_task
+from modules.tasks.guards import read_task
 from modules.delivery.target_build import required_build_runner, resolve_build_runner
+from modules.execution.development_storage import DevelopmentStorageError
 from modules.execution.dispatch import ResourceDispatcher
+from modules.execution.engineering_registry import EngineeringRegistryError
 from modules.execution.registry import read_runner
-from modules.execution.runner_auth import RegisteredRunner
+from modules.execution.reservations import engineering_storage_reservation_id
+from modules.execution.resource_envelopes import ENVELOPE
+from modules.runner_gateway.runner_auth import RegisteredRunner
+from modules.runner_gateway.runner_spool import RunnerSpool
 from modules.execution.tables import resource_reservations, resource_runners
 from modules.operations.priority import build_deadline
 from modules.workflow.engineering import engineering_binding_matches
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.errors import WorkspaceFileError
 from modules.workspaces.workspace_views import observe
 from packages.contracts.execution.protocol import (
     DEVELOPMENT_BACKEND,
@@ -47,8 +53,7 @@ from packages.contracts.releases.build_records import BuildArtifactLocator
 from packages.contracts.workspaces.git import content_digest, manifest_bytes
 
 from .engineering_build import _source_bytes, _source_revision_files_and_bytes
-from .engineering_resources import _reservation_id, _scoped_conflict_key
-from .runner_spool import RunnerSpool
+from .engineering_resources import _scoped_conflict_key
 
 WAIT_GRACE = timedelta(minutes=5)
 POLL_SECONDS, STOP_WAIT_SECONDS = 2, 20
@@ -100,13 +105,13 @@ def _manifest_files(runtime, storage, record):
 
     candidate = record.fixed_inputs.candidate
     if is_integration_build(record):
-        from modules.workspaces.git_objects import _OPERATION_SECONDS, read_commit_files
+        from modules.common.git_objects import GIT_OPERATION_SECONDS, read_commit_files
 
         with UnitOfWork(runtime.control_engine) as uow:
             _, entry = verify_integration_snapshot(uow.connection, read_task(uow.connection, record.task_id), candidate)
         with (runtime._git(storage, record.project_id, record.task_id) as git,
               git.integration_repository(entry.source) as metadata):
-            return read_commit_files(metadata, candidate.candidate_commit, "", time.monotonic() + _OPERATION_SECONDS)[1]
+            return read_commit_files(metadata, candidate.candidate_commit, "", time.monotonic() + GIT_OPERATION_SECONDS)[1]
     intent = runtime._intent(candidate.freeze_operation_id)
     with runtime._git(storage, candidate.binding.project_id, candidate.binding.task_id) as git:
         store = runtime._candidate_store(storage, git, intent, reconciliation=True)
@@ -133,9 +138,8 @@ def _stage_source(runtime, record):
 
 def _reserve(runtime, record, process, backing, deadline):
     """在构建节点所属资源池内一起申请工作盘和构建资源。"""
-    envelope = import_module(runner_module + "resource_development").ENVELOPE
     runtime.resources._reserve(
-        process, backing, record.operation_id, envelope, deadline,
+        process, backing, record.operation_id, ENVELOPE, deadline,
         (_scoped_conflict_key("build-op", record.operation_id),), backing.maximum.disk_bytes)
 
 
@@ -152,11 +156,10 @@ def _offer_stored(runtime, record, *, stop=None):
         identity = request.resources.identity
         if (owner is None or request.operation_request_digest != record.request_digest
                 or identity.operation_id != record.operation_id
-                or identity.reservation_id != _reservation_id(record.operation_id, process.storage)):
+                or identity.reservation_id != engineering_storage_reservation_id(record.operation_id, process.storage)):
             raise ValueError("engineering_build_resource_binding_mismatch")
         if stop is not None and identity.resource_generation != stop.executor_generation:
-            failure = import_module(runner_module + "toolchain").ProbeFailure
-            raise failure("engineering_build_resource_binding_mismatch")
+            raise ProbeFailure("engineering_build_resource_binding_mismatch")
         row = read_dispatch(uow.connection, record.operation_id)
         if row is not None:
             original = dispatch_submission(row)
@@ -341,7 +344,7 @@ def _register(runtime, record, predecessor, content, physical, settled, actor):
             register_verified_build_content(uow, operation_id, content, actor=actor)
         register_verified_build_observation(uow, operation_id, physical, actor=actor)
         if runtime.client is not None and record.task_id is not None:
-            from modules.collaboration.agent_waits import notify_operation_in_uow
+            from modules.agent_runtime.agent_waits import notify_operation_in_uow
 
             notify_operation_in_uow(uow, runtime.client, operation_id,
                 engineering_registration=runtime.registry.registration,
@@ -390,8 +393,7 @@ def request_build_stop(runtime, record, actor, executor_generation):
             _reservation(uow.connection, record.operation_id)["allocation_json"]).state
     if state not in {"releasing", "released"}:
         ResourceDispatcher(runtime.resources.application, RegisteredRunner(process))._hold(reservation_id, "releasing")
-    storage_errors = (import_module(runner_module + "development_storage").DevelopmentStorageError,
-                      import_module(runner_module + "engineering_registry").EngineeringRegistryError)
+    storage_errors = (DevelopmentStorageError, EngineeringRegistryError)
     until = time.monotonic() + STOP_WAIT_SECONDS
     while True:
         try:

@@ -12,7 +12,7 @@ from packages.contracts.execution.protocol import (
     allocation_from_receipt,
 )
 from packages.contracts.execution.resources import ResourceAllocation
-from .application import read_reservation
+from modules.execution.reservations import read_reservation
 from .operation_index import engineering_operations
 from .registry import lock_pool, read_runner
 from .tables import resource_pools, resource_reservations
@@ -130,7 +130,7 @@ class ResourceDispatcher:
                 )
                 wake_trigger_id = f"res-{reservation_id}-{changed.allocation_revision}"
         if wake_host_id is not None and wake_trigger_id is not None and self.autopilot_client is not None:
-            from modules.delivery.waking import wake_host_capacity_waiters
+            from modules.workflow.waking import wake_host_capacity_waiters
 
             wake_host_capacity_waiters(
                 self.application.control_engine,
@@ -165,7 +165,7 @@ class ResourceDispatcher:
                 )
                 wake_trigger_id = f"res-{reservation_id}-{changed.allocation_revision}"
         if wake_host_id is not None and wake_trigger_id is not None and self.autopilot_client is not None:
-            from modules.delivery.waking import wake_host_capacity_waiters
+            from modules.workflow.waking import wake_host_capacity_waiters
 
             wake_host_capacity_waiters(
                 self.application.control_engine,

@@ -4,7 +4,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.engine import Connection
 
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.workspaces.operations import WorkspaceError
 from packages.contracts.common.references import EngineeringRef
@@ -27,6 +27,14 @@ def active_handoff(connection, workspace_id):
     raw = connection.scalar(select(workspace_handoffs.c.record_json).where(
         workspace_handoffs.c.workspace_id == workspace_id, workspace_handoffs.c.state != "agent_owned"))
     return WorkspaceHandoffRecord.model_validate(raw) if raw is not None else None
+
+
+def has_active_handoff(connection: Connection, task_id: str) -> bool:
+    """判断指定任务下是否存在尚未交还给 Agent 的人工接管记录。"""
+    return connection.scalar(select(workspace_handoffs.c.handoff_id).where(
+        workspace_handoffs.c.task_id == task_id,
+        workspace_handoffs.c.state != "agent_owned",
+    ).limit(1)) is not None
 
 
 def require_workspace_writer(connection, workspace, actor, kind, *, executing=False):

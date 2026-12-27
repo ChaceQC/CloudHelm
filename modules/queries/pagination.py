@@ -10,7 +10,7 @@ from typing import Any
 
 from sqlalchemy import tuple_
 
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 
 _CURSOR_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{1,180}$")
 _CURSOR_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$")

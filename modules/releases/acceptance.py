@@ -11,15 +11,15 @@ from sqlalchemy import func, insert, select, update
 from database.commands import CommandConflict, lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import require_transaction
-from modules.agent_runtime.source_context import safe_context_text
-from modules.builds.errors import BuildBoundaryError
+from modules.common.text_safety import safe_context_text
+from modules.common.errors import BuildBoundaryError
 from modules.builds.queries import build_view, read_build_intent
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.identity.actors import AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
 from modules.projects.tables import projects
 from modules.releases.tables import source_acceptances
-from modules.releases.validation_recipe import delivery_digest
+from modules.compose.validation_recipe import delivery_digest
 from modules.repositories.revisions import read_source_revision
 from modules.sync.events import append_event
 from packages.contracts.common.primitives import Contract, Identifier

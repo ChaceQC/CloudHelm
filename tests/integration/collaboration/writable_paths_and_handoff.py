@@ -9,8 +9,8 @@ from modules.agent_runtime.coordinator import read_work_plan
 from modules.agent_runtime.model_config_application import ModelConfigApplication
 from modules.agent_runtime.tables import agent_runs
 from modules.agent_runtime.workspace_edits import WorkspaceEditGateway
-from modules.collaboration.guards import read_task
-from modules.collaboration.writable_paths import (
+from modules.tasks.guards import read_task
+from modules.tasks.writable_paths import (
     DEFAULT_PROTECTED_GLOBS,
     glob_covered_by,
     globs_overlap,
@@ -21,7 +21,7 @@ from modules.collaboration.writable_paths import (
     validate_writable_glob,
 )
 from modules.integration.composition_runtime import execute_composition
-from modules.projects.deployment_adoption import create_project_task
+from modules.orchestration.deployment_adoption import create_project_task
 from modules.projects.tables import projects
 from packages.contracts.agent.model_configs import UpsertModelConfigRequest
 from packages.contracts.agent.runtime import RuntimeStartRequest
@@ -151,7 +151,7 @@ def create_task(hub, worker):
     body = CreateProjectTask(title="观星手册", goal="补齐部署文件", budget={"amount": "1", "currency": "USD"},
         expected_project_revision=revision, source_ref=source.source_ref, writable_globs=PROJECT_GLOBS,
         resource_policy="project-development", human_test="disabled")
-    registry = import_module("services.dev-runner.engineering_registry")
+    registry = import_module("modules.execution.engineering_registry")
     with patch.object(registry, "EngineeringRegistry", return_value=worker.registry):
         return create_project_task(hub.agents, hub.actor, "handbook", body, "create")
 

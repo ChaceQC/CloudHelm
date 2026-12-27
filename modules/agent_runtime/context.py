@@ -13,17 +13,17 @@ from pydantic_ai.messages import (
 )
 from sqlalchemy import select
 
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.records import read_registered_reference
-from modules.collaboration.tables import work_items
-from modules.collaboration.task_source import task_source
-from modules.collaboration.writable_paths import is_path_allowed
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_declaration
+from modules.tasks.records import read_registered_reference
+from modules.tasks.tables import work_items
+from modules.repositories.task_source import task_source
+from modules.tasks.writable_paths import is_path_allowed
 from modules.identity.actors import actor_for_command
 from modules.integration.candidate_read import CandidateReadSpec, read_current_candidate_spec
 from modules.repositories.tables import repositories
 from modules.workspaces.handoff_gates import read_returned_handoff_spec
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.errors import WorkspaceFileError
 from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.agent.runtime import ContextSourceRead, RuntimeStartRequest
 from packages.contracts.agent.tool_protocol import NAMED_FULL_DEVELOPER_TOOLS, NAMED_TOOL_PROTOCOLS
@@ -41,7 +41,7 @@ from packages.contracts.tasks.work_items import WorkItemRunHandoff
 from packages.contracts.workspaces.git import RegisteredGitSource, WorkspaceBinding
 from packages.contracts.workspaces.records import workspace_metadata_digest
 from .coordinator import COORDINATOR_INSTRUCTIONS, read_coordinator_source, read_work_plan
-from .source_context import safe_context_text
+from modules.common.text_safety import safe_context_text, safe_context_value
 
 if TYPE_CHECKING:
     from .verification import VerificationContextSpec
@@ -80,16 +80,6 @@ REVIEW_INSTRUCTIONS = (
     "返回 ReviewHandoff(reason='feedback_ready')，每条 finding 写清相对路径、行号、级别（blocking/advisory）、"
     "原因及 evidence_refs，未覆盖范围写入 uncovered，总长度不超过 8 KiB。"
 )
-
-
-def safe_context_value(value):
-    if isinstance(value, str):
-        return safe_context_text(value)
-    if isinstance(value, dict):
-        return {key: safe_context_value(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [safe_context_value(item) for item in value]
-    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,12 +171,12 @@ def read_context_spec_in_uow(uow, task, run, request):
     contacts = None
     interface_notices: tuple[dict[str, Any], ...] = ()
     if request.policy.role == "developer":
-        from modules.collaboration.rework_records import unresolved_rework
+        from modules.tasks.rework_records import unresolved_rework
 
         issues = unresolved_rework(connection, task, work_item_id=context.work_item_id)
         if work_item.assignment:
-            from modules.collaboration.interface_proposals import pending_notices_for_work_item_in_uow
-            from modules.integration.rework_sources import human_rework_composition
+            from modules.tasks.interface_proposals import pending_notices_for_work_item_in_uow
+            from modules.workflow.hooks import require_hook
             from .peer_diff import developer_collaboration
 
             contacts = developer_collaboration(uow, task, run, request)
@@ -202,7 +192,9 @@ def read_context_spec_in_uow(uow, task, run, request):
                 for issue in unresolved_rework(connection, task, work_item_id=integration_id):
                     if issue["source_kind"] != "human_test":
                         continue
-                    composition = human_rework_composition(connection, task, issue["source_id"])
+                    composition = require_hook("collaboration.human_rework_composition")(
+                        connection, task, issue["source_id"],
+                    )
                     if composition and any(src.work_item_id == context.work_item_id and
                             src.owner_session_id == request.runtime_input.session_id for src in composition.sources):
                         issues.append(issue)

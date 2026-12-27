@@ -13,24 +13,24 @@ from sqlalchemy import and_, func, or_, select, update
 
 from database.uow import UnitOfWork
 from modules.artifacts.content_store import ArtifactStore
-from modules.collaboration.guards import check_ordinary_progress, read_task
+from modules.tasks.guards import check_ordinary_progress, read_task
 from modules.builds.queries import build_view, read_build_intent
-from modules.releases.validation_recipe import build_runtime
-from modules.execution.node_checks import verification_stopped
-from modules.execution.operation_access import authorize_operation
+from modules.compose.validation_recipe import build_runtime
+from modules.runner_gateway.node_checks import verification_stopped
+from modules.runner_gateway.operation_access import authorize_operation
 from modules.execution.operation_index import read_operation
 from modules.identity.actors import actor_for_command
-from modules.integration.candidates import _read, _ref
+from modules.integration.candidates import read_candidate_record, candidate_reference
 from modules.integration.human_test_records import current_verification, read_session
 from modules.sandboxes.development_queries import read_development_operation_record
-from modules.sandboxes.preview_access import _environment, revoke_environment_in_uow
+from modules.sandboxes.preview_access import read_preview_environment_row, revoke_environment_in_uow
 from modules.sandboxes.preview_access_tables import preview_authorizations, preview_environments
 from modules.sandboxes.preview_environment_tables import preview_environment_intents as intents
 from modules.sandboxes.preview_environments import (
     PreviewEnvironmentApplication, _intent, preview_candidate, preview_request_digest, save_environment,
 )
 from modules.sandboxes.preview_inputs import preview_runtime_inputs
-from modules.sandboxes.preview_profiles import resolve_preview_profile
+from modules.builds.preview_profiles import resolve_preview_profile
 from modules.workflow.engineering_enqueuers import preview_environment_enqueuer
 from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION
@@ -43,7 +43,7 @@ from packages.contracts.sandboxes.previews import PreviewEnvironmentRecord, Prev
 def _load(runtime, operation_id):
     with UnitOfWork(runtime.control_engine) as uow:
         intent = _intent(uow.connection, operation_id)
-        record = _environment(uow.connection, intent["environment_id"])
+        record = read_preview_environment_row(uow.connection, intent["environment_id"])
         binding = uow.connection.execute(select(workflow_bindings).where(
             workflow_bindings.c.workflow_id == "engineering-" + operation_id)).mappings().one()
         payload = intent["request_json"]
@@ -82,7 +82,7 @@ def _gate(runtime, intent, record, *, starting=True):
         actor = actor_for_command(uow, intent["command_id"])
         operation = intent["operation"]
         owner, _ = authorize_operation(uow, actor, operation, "operation.request" if starting else "resource.read")
-        current = _environment(uow.connection, record.environment_id, lock=True)
+        current = read_preview_environment_row(uow.connection, record.environment_id, lock=True)
         payload = _intent(uow.connection, intent["operation_id"])["request_json"]
         now = uow.connection.scalar(select(func.clock_timestamp()))
         if (current.state not in ({"preparing"} if starting else {"preparing", "ready"})
@@ -116,8 +116,8 @@ def _gate(runtime, intent, record, *, starting=True):
                 raise ValueError("preview_development_binding_changed")
             current_engineering_input(uow.connection, task, request.input_set_ref)
             return
-        candidate = _read(uow.connection, task, current.candidate_id)
-        if (_ref("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate)
+        candidate = read_candidate_record(uow.connection, task, current.candidate_id)
+        if (candidate_reference("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate)
                 != current.candidate_ref or candidate.source_input_set_ref != current.input_set_ref
                 or candidate.control_revision != task["control_revision"]
                 or candidate.input_validity_revision != task["input_validity_revision"]):
@@ -218,8 +218,8 @@ def _build_upstreams(observed_targets: dict, observed_entries: dict) -> tuple[di
 def _save(runtime, operation_id, observation, reason, *, stopped=False):
     with UnitOfWork(runtime.engine) as uow:
         initial = _intent(uow.connection, operation_id)
-        task = read_task(uow.connection, _environment(uow.connection, initial["environment_id"]).task_id, for_update=True)
-        record = _environment(uow.connection, initial["environment_id"], lock=True)
+        task = read_task(uow.connection, read_preview_environment_row(uow.connection, initial["environment_id"]).task_id, for_update=True)
+        record = read_preview_environment_row(uow.connection, initial["environment_id"], lock=True)
         row = uow.connection.execute(select(intents).where(intents.c.operation_id == operation_id).with_for_update()).mappings().one()
         payload = dict(row["request_json"])
         payload["observation"] = observation
@@ -253,7 +253,7 @@ def _save(runtime, operation_id, observation, reason, *, stopped=False):
                 record.model_dump() | changes))
         if changes.get("state") == "stopped" and (
                 task["cancel_requested_at"] is not None or record.purpose != "human_test"):
-            from modules.collaboration.autopilot_completion import enqueue_after_cleanup_in_uow
+            from modules.orchestration.autopilot_completion import enqueue_after_cleanup_in_uow
 
             enqueue_after_cleanup_in_uow(uow, runtime.client, task, operation_id)
         elif changes.get("state") == "stopped" and runtime.client is not None:
@@ -263,7 +263,7 @@ def _save(runtime, operation_id, observation, reason, *, stopped=False):
                 and session.conclusion
                 and session.conclusion.conclusion in {"passed", "skipped", "changes_requested"}
             ):
-                from modules.collaboration.autopilot_completion import enqueue_after_human_test_in_uow
+                from modules.orchestration.autopilot_completion import enqueue_after_human_test_in_uow
 
                 enqueue_after_human_test_in_uow(
                     uow,
@@ -345,7 +345,7 @@ def _candidate_operation(runtime, intent, record, *, stopping):
             if binding is None:
                 with UnitOfWork(runtime.engine) as uow:
                     read_task(uow.connection, record.task_id, for_update=True)
-                    current_record = _environment(uow.connection, record.environment_id, lock=True)
+                    current_record = read_preview_environment_row(uow.connection, record.environment_id, lock=True)
                     if current_record.state != "preparing" or current_record.revision != record.revision:
                         raise ValueError("preview_preparation_no_longer_current")
                     current = _intent(uow.connection, intent["operation_id"])
@@ -483,7 +483,7 @@ def execute_preview(runtime, operation_id):
 
 
 def maintain_previews(runtime):
-    from modules.integration.human_test_wiring import human_test_application
+    from modules.collaboration.human_test_wiring import human_test_application
 
     previews = PreviewEnvironmentApplication(runtime.engine, runtime.control_engine,
         enqueue=preview_environment_enqueuer(runtime.client), load_installation=False)
@@ -499,9 +499,9 @@ def maintain_previews(runtime):
         previous = snapshot.get("retry_workflow_id", "engineering-" + operation_id)
         status = DBOS.get_workflow_status(previous)
         with UnitOfWork(runtime.engine) as uow:
-            initial = _environment(uow.connection, environment_id)
+            initial = read_preview_environment_row(uow.connection, environment_id)
             task = read_task(uow.connection, initial.task_id, for_update=True)
-            record = _environment(uow.connection, environment_id, lock=True)
+            record = read_preview_environment_row(uow.connection, environment_id, lock=True)
             row = uow.connection.execute(select(intents).where(intents.c.operation_id == operation_id).with_for_update()).mappings().one()
             at = uow.connection.scalar(select(func.clock_timestamp()))
             if record.state in {"preparing", "ready"} and at >= record.expires_at:

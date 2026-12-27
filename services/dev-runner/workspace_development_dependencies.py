@@ -9,7 +9,7 @@ from pathlib import Path
 
 from packages.contracts.workspaces.git import WorkspaceBinding
 
-from .toolchain import DockerClient, ProbeFailure, private_directory
+from modules.builds.toolchain import DockerClient, ProbeFailure, private_directory
 from .workspace_development_inputs import WorkspaceDevelopmentPlan
 from .workspace_development_recipe import cache_config_for_ecosystem
 

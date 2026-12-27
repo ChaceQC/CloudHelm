@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 from modules.artifacts.content_store import ArtifactStore
-from modules.releases.validation_recipe import build_runtime
+from modules.compose.validation_recipe import build_runtime
 from packages.contracts.integration.candidates import FixedCandidateRecord
 from packages.contracts.integration.human_tests import HumanTestSession
 from packages.contracts.projects.descriptor import ProjectPreviewEntry
 from packages.contracts.releases.build_records import BuildView
 
+from modules.builds.toolchain import ProbeFailure
+from modules.execution.development_storage import StorageAdmission
+from modules.execution.resource_envelopes import PREVIEW_ENVELOPE
 from .candidate_preview_docker import CandidatePreviewDocker
 from .candidate_stack import CandidateStackLifecycle
-from .development_storage import StorageAdmission
-from .resource_development import PREVIEW_ENVELOPE
-from .toolchain import ProbeFailure
 
 
 def _merge_inline_configs(

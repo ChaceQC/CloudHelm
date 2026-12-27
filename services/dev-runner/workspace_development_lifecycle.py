@@ -14,8 +14,12 @@ from pathlib import Path
 from typing import Callable
 from uuid import uuid4
 
-from modules.workspaces.candidate_writers import overlaps
-from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError
+from modules.builds.toolchain import ProbeFailure
+from modules.execution.engineering_registry import EngineeringRegistry, EngineeringRegistryError
+from modules.sandboxes.development_receipts import register_trusted_controller_type
+from modules.common.safe_paths import overlaps
+from modules.common.safe_paths import PrivateRoot
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.execution.protocol import canonical_digest
 from packages.contracts.sandboxes.development import (
     PrepareWorkspaceDevelopmentEnvironment,
@@ -31,8 +35,6 @@ from packages.contracts.sandboxes.development import (
 from packages.contracts.workspaces.candidates import RegisteredWorkspaceReader, workspace_runtime_scope_id
 from packages.contracts.workspaces.git import WorkspaceBinding
 
-from .engineering_registry import EngineeringRegistry, EngineeringRegistryError
-from .toolchain import ProbeFailure
 from .workspace_development_inputs import workspace_storage_id
 from .workspace_development_journal import (
     JOURNAL_SCHEMA, MAX_ENVIRONMENT_OPERATIONS, WorkspaceDevelopmentJournal,
@@ -191,8 +193,8 @@ def _open_child(parent: int, name: str, device: int):
 def _runtime_mounts_absent(storage, environment_path: Path) -> None:
     """Reject deletion while any local Docker container still mounts this environment."""
     try:
-        from modules.workspaces.candidate_freeze import _inventory
-        for container in _inventory():
+        from modules.execution.process_inventory import collect_process_inventory
+        for container in collect_process_inventory():
             for mount in container["mounts"]:
                 source = mount.get("Source", "")
                 if source.startswith("/") and overlaps(os.path.realpath(source), str(environment_path)):
@@ -1228,3 +1230,4 @@ class WorkspaceDevelopmentController:
 
 
 _OPERATION_RE = re.compile(r"^workspace-dev-env-(prepare|suspend|resume|reset_data|dispose)-[0-9a-f]{32}$")
+register_trusted_controller_type(WorkspaceDevelopmentController)

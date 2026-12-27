@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 from database.uow import UnitOfWork
-from modules.agent_runtime.source_context import secret_context_path
-from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.compose_compiler import validate_compose_source
+from modules.common.text_safety import secret_context_path
+from modules.common.errors import TaskBoundaryError
+from modules.compose.compose_compiler import validate_compose_source
 from modules.identity.actors import actor_for_command
-from modules.identity.errors import IdentityError
-from modules.projects.deployment_inventory import is_env_template_path, parse_env_template_text
+from modules.common.errors import IdentityError
+from modules.compose.deployment_inventory import is_env_template_path, parse_env_template_text
 from modules.workspaces.operations import read_workspace_row
 from modules.workspaces.queries import workspace_read_spec_in_uow
-from modules.workspaces.safe_paths import WorkspaceFileError, read_regular
+from modules.common.errors import WorkspaceFileError
+from modules.common.safe_paths import read_regular
 from modules.workspaces.workspace_views import file_parent, observe
 from packages.contracts.agent.workspace_sandbox import ComposeValidate, WorkspaceDependencyPlan
 from packages.contracts.projects.descriptor import (
@@ -21,7 +22,8 @@ from packages.contracts.projects.descriptor import (
     parse_project_descriptor_bytes,
 )
 from packages.contracts.workspaces.git import WorkspaceBinding, content_digest
-from .admission import RunDisqualified, current_run
+from modules.common.errors import RunDisqualified
+from modules.agent_runtime.admission import current_run
 
 
 def _read_optional_file(files: int, observed, path: str, limit: int = 65536) -> tuple[bytes | None, str | None]:

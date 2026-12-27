@@ -2,7 +2,7 @@
 
 from sqlalchemy import select
 
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.collaboration.operation_projection import MAX_OPERATION_FACTS, merge_operation_facts
 from modules.execution.operation_index import engineering_operations
 from modules.execution.tables import resource_reservations, resource_runners

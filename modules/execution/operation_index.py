@@ -9,7 +9,7 @@ from sqlalchemy.engine import Connection, RowMapping
 
 from database.metadata import metadata
 from database.uow import require_transaction
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 
 engineering_operations = Table(
     "engineering_operations", metadata,

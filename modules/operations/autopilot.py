@@ -11,7 +11,8 @@ from modules.identity.actors import AuthoritativeResource, RecordedCommandActor
 from modules.identity.autopilot import authorize_autopilot, lock_autopilot_actor, source_permission_revision
 from modules.operations.response_tables import incident_remediation_states
 from modules.operations.tables import incidents
-from modules.workflow.autopilot import AutopilotOutcome, bind_autopilot_job
+from modules.common.outcomes import AutopilotOutcome
+from modules.workflow.autopilot import bind_autopilot_job
 
 _SUPPORTED_ACTIONS = frozenset({"incident.auto_investigate", "incident.auto_remediate"})
 

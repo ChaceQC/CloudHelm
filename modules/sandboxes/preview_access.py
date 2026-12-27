@@ -17,19 +17,19 @@ from sqlalchemy import event, func, insert, select, update
 from database.commands import lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import check_task_revisions, read_task, task_resource
-from modules.collaboration.records import reference_key
+from modules.tasks.command_support import lock_task_access
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import check_task_revisions, read_task, task_resource
+from modules.tasks.records import reference_key
 from modules.identity.actors import (
     AuthoritativeResource, RecordedCommandActor, actor_for_command, check_recorded_scope, validate_actor,
 )
-from modules.identity.authorization import _current_role, authorize_current
-from modules.identity.errors import IdentityError
+from modules.identity.authorization import current_project_role, authorize_current
+from modules.common.errors import IdentityError
 from modules.identity.locking import check_request_session
 from modules.identity.policy import POLICY_REVISION
 from modules.identity.tables import device_sessions, project_policies, users
-from modules.integration.candidates import _current_input, _read, _ref
+from modules.integration.candidates import current_candidate_input, read_candidate_record, candidate_reference
 from modules.integration.human_test_records import now_utc, read_session, save_session
 from modules.integration.human_test_tables import human_test_sessions
 from modules.projects.tables import projects
@@ -153,7 +153,7 @@ def _secret_digest(value: SecretStr):
     return hashlib.sha256(value.get_secret_value().encode("utf-8")).hexdigest()
 
 
-def _environment(connection, environment_id, *, lock=False):
+def read_preview_environment_row(connection, environment_id, *, lock=False):
     query = select(preview_environments).where(preview_environments.c.environment_id == environment_id)
     if lock:
         query = query.with_for_update()
@@ -193,7 +193,7 @@ def _request_revocation(record, at, clock: PreviewClock):
 
 def revoke_environment_in_uow(uow, environment_id, now=None, *, clock: PreviewClock = preview_clock):
     """在当前事务中撤销环境名下全部活动授权，并在提交后立即通知本进程代理失效。"""
-    _environment(uow.connection, environment_id, lock=True)
+    read_preview_environment_row(uow.connection, environment_id, lock=True)
     rows = uow.connection.execute(select(preview_authorizations).where(
         preview_authorizations.c.environment_id == environment_id,
         preview_authorizations.c.state.in_(("active", "revoking")),
@@ -259,7 +259,7 @@ def _check_actor_permission_readonly(
     )).mappings().one_or_none()
     if project is None:
         raise IdentityError("permission_denied")
-    _current_role(uow, user_id, project, action)
+    current_project_role(uow, user_id, project, action)
     check_request_session(uow, actor, lock=False)
     if isinstance(actor, RecordedCommandActor):
         session_row = uow.connection.execute(select(
@@ -306,11 +306,11 @@ def require_current_preview_access(uow, actor, task, environment, *, record=None
         if (workspace["project_id"], workspace["task_id"]) != (environment.project_id, environment.task_id):
             raise WorkspaceError("preview_workspace_stale")
         return now
-    if _current_input(connection, task) != reference_key(task["project_id"], environment.input_set_ref):
+    if current_candidate_input(connection, task) != reference_key(task["project_id"], environment.input_set_ref):
         raise WorkspaceError("preview_candidate_stale")
     if environment.purpose == "candidate":
-        candidate = _read(connection, task, environment.candidate_id)
-        candidate_ref = _ref("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate)
+        candidate = read_candidate_record(connection, task, environment.candidate_id)
+        candidate_ref = candidate_reference("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate)
         if (candidate_ref != environment.candidate_ref or candidate.source_input_set_ref != environment.input_set_ref
                 or environment.artifact_ref not in candidate.input_set.references
                 or task["control_revision"] != candidate.control_revision
@@ -444,7 +444,7 @@ class PreviewAccessApplication:
             environment_id = uow.connection.scalar(select(preview_environments.c.environment_id).where(
                 preview_environments.c.entry_origin == target_origin))
             if environment_id is not None:
-                return _environment(uow.connection, environment_id)
+                return read_preview_environment_row(uow.connection, environment_id)
             for candidate_env_id in _extract_entry_env_ids(target_origin):
                 row = uow.connection.execute(select(preview_environments.c.record_json).where(
                     preview_environments.c.environment_id == candidate_env_id,
@@ -459,9 +459,9 @@ class PreviewAccessApplication:
     def issue(self, actor, environment_id, request: PreviewAccessRequest, key, source_origin):
         require_preview_device(actor)
         with UnitOfWork(self.engine) as uow:
-            initial = _environment(uow.connection, environment_id)
+            initial = read_preview_environment_row(uow.connection, environment_id)
             task, authorization = lock_task_access(uow, actor, initial.task_id, "resource.read")
-            environment = _environment(uow.connection, environment_id, lock=True)
+            environment = read_preview_environment_row(uow.connection, environment_id, lock=True)
             resource = task_resource(task)
             intent = CommandIntent(request_schema_revision="preview-issue-r1", caller=actor.principal,
                 scope=resource.scope, target=resource.target_scope, action="resource.read",
@@ -515,10 +515,10 @@ class PreviewAccessApplication:
             if authorization_id is None:
                 raise WorkspaceError("preview_access_denied", status_code=403)
             _, initial = _authorization(uow.connection, authorization_id)
-            environment = _environment(uow.connection, initial.environment_id)
+            environment = read_preview_environment_row(uow.connection, initial.environment_id)
             actor = actor_for_command(uow, initial.command_id)
             task, _ = lock_task_access(uow, actor, environment.task_id, "resource.read")
-            environment = _environment(uow.connection, initial.environment_id, lock=True)
+            environment = read_preview_environment_row(uow.connection, initial.environment_id, lock=True)
             _, record = _authorization(uow.connection, authorization_id, lock=True)
             now = require_current_preview_access(uow, actor, task, environment, record=record, lock=True)
             if (origin != environment.management_origin or environment.entry_for_origin(target_origin) is None
@@ -545,7 +545,7 @@ class PreviewAccessApplication:
             if (record.state != "active" or record.ticket_state != "consumed"
                     or record.environment_id != environment_id):
                 raise WorkspaceError("preview_access_denied", status_code=403)
-            environment = _environment(uow.connection, record.environment_id, lock=False)
+            environment = read_preview_environment_row(uow.connection, record.environment_id, lock=False)
             actor = actor_for_command(uow, record.command_id)
             task = read_task(uow.connection, environment.task_id, for_update=False)
             _check_actor_permission_readonly(uow, actor, task_resource(task), "resource.read")
@@ -561,7 +561,7 @@ class PreviewAccessApplication:
     def query(self, actor, authorization_id):
         with UnitOfWork(self.control_engine) as uow:
             _, initial = _authorization(uow.connection, authorization_id)
-            environment = _environment(uow.connection, initial.environment_id)
+            environment = read_preview_environment_row(uow.connection, initial.environment_id)
             lock_task_access(uow, actor, environment.task_id, "resource.read")
             if actor.principal.kind != "human" or actor.principal.subject_id != initial.binding.subject_id:
                 raise WorkspaceError("preview_authorization_not_found", status_code=404)
@@ -572,9 +572,9 @@ class PreviewAccessApplication:
         should_notify = False
         with UnitOfWork(self.engine) as uow:
             _, initial = _authorization(uow.connection, authorization_id)
-            environment = _environment(uow.connection, initial.environment_id)
+            environment = read_preview_environment_row(uow.connection, initial.environment_id)
             task, authorization = lock_task_access(uow, actor, environment.task_id, "resource.read")
-            environment = _environment(uow.connection, initial.environment_id, lock=True)
+            environment = read_preview_environment_row(uow.connection, initial.environment_id, lock=True)
             _, record = _authorization(uow.connection, authorization_id, lock=True)
             if record.binding.subject_id != actor.principal.subject_id:
                 raise WorkspaceError("preview_authorization_not_found", status_code=404)
@@ -639,7 +639,7 @@ class PreviewAccessApplication:
             separators=(",", ":")).encode("utf-8")).hexdigest()
         with UnitOfWork(self.engine) as uow:
             _, record = _authorization(uow.connection, authorization_id, lock=True)
-            environment = _environment(uow.connection, record.environment_id)
+            environment = read_preview_environment_row(uow.connection, record.environment_id)
             require_tls = _requires_external_tls(environment.entry_origin)
             if require_tls and not owner["external_tls"]:
                 raise WorkspaceError("preview_transport_closure_invalid")

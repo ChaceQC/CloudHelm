@@ -5,21 +5,21 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-from importlib import import_module
 from pathlib import Path
 import platform
 
 from database.uow import DatabaseFailure, UnitOfWork
 from modules.artifacts.content_store import ArtifactStore
 from modules.builds.commands import BuildApplication
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import read_task
-from modules.collaboration.records import read_fact_source, read_registered_reference, register_fact_source
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_task
+from modules.tasks.records import read_fact_source, read_registered_reference, register_fact_source
 from packages.contracts.common.primitives import delivery_digest
-from modules.execution.node_checks import NodeChecks, node_runner, verification_stopped
+from modules.execution.reservations import engineering_storage_reservation_id
+from modules.workflow.hooks import require_hook
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
-from modules.integration.candidates import FixedCandidateApplication, _ref, archive_reference as _archive
+from modules.integration.candidates import FixedCandidateApplication, candidate_reference, archive_reference as _archive
 from modules.integration.merge_builds import read_snapshot_bytes, verify_integration_snapshot
 from modules.integration.merge_records import queue_head
 from modules.integration.verification import (
@@ -42,7 +42,7 @@ from packages.contracts.tasks.facts import EnvironmentMetadata, EvidenceMetadata
 _REPOSITORY = Path(__file__).resolve().parents[2]
 
 
-def _head_revisions(connection, record, entry_id):
+def merge_head_revisions(connection, record, entry_id):
     task = read_task(connection, record.task_id)
     _, entry = verify_integration_snapshot(connection, task, record.fixed_inputs.candidate)
     if (entry.entry_id != entry_id or entry.state != "awaiting_evidence"
@@ -104,7 +104,7 @@ def _fix_candidate(pools, actor, project_actor, build, entry_id, run_id, resourc
         platform_detail = f"独立节点 {node.platform}，资源版本 {node.resource_generation}"
 
     setup = MethodMetadata(description=(procedure + method_detail)[:512])
-    method_ref = _ref("method", f"{run_id}-setup", "1", "execution", setup)
+    method_ref = candidate_reference("method", f"{run_id}-setup", "1", "execution", setup)
     execution = TaskFactSource(
         project_id=project_id, source_id=f"{run_id}-execution", producer_domain="execution",
         authority="execution", purpose="product", principal=actor.principal, method_ref=method_ref,
@@ -118,11 +118,11 @@ def _fix_candidate(pools, actor, project_actor, build, entry_id, run_id, resourc
             f"集成提交 {record.fixed_inputs.candidate.candidate_commit}。"
         )[:512],
     )
-    env_ref = _ref("environment", f"{run_id}-environment", "1", "execution", environment)
+    env_ref = candidate_reference("environment", f"{run_id}-environment", "1", "execution", environment)
     with UnitOfWork(pools.normal) as uow:
         manage = authorize_current(uow, project_actor, resource, "project.manage")
         archive = authorize_current(uow, project_actor, resource, "fact.archive")
-        entry, versions = _head_revisions(uow.connection, record, entry_id)
+        entry, versions = merge_head_revisions(uow.connection, record, entry_id)
         acceptance = read_registered_reference(
             uow.connection, project_id, definition.acceptance_assets_ref,
         )
@@ -172,18 +172,16 @@ def finish_verification_group(resources, binding, reservation_id, group=None):
             group.stop()
             receipt = dispatcher.runner.query(reservation_id)
         if receipt is None or (receipt.state != "closed_unstarted" and (
-                not verification_stopped(receipt) or receipt.process_binding != group.binding)):
+                not require_hook("runner_gateway.verification_stopped")(receipt) or receipt.process_binding != group.binding)):
             raise TaskBoundaryError("verification_resource_stop_unconfirmed")
         if dispatcher.reconcile(reservation_id, receipt=receipt).state != "released":
             raise TaskBoundaryError("verification_resource_stop_unconfirmed")
     except (OSError, ValueError, DatabaseFailure):
         raise TaskBoundaryError("verification_resource_stop_unconfirmed") from None
     if recovering and receipt.state == "stopped":
-        runner = import_module("services.dev-runner.candidate_verification")
-        stack = import_module("services.dev-runner.candidate_stack")
+        reclaim_data = require_hook("verification.reclaim_stopped_candidate_data")
         with resources.admitted() as storage:
-            stack.reclaim_stopped_data(storage.admission, runner.CandidateVerification.operation_prefix,
-                                       binding["operation_id"], group.binding)
+            reclaim_data(storage.admission, binding["operation_id"], group.binding)
 
 
 @contextmanager
@@ -198,8 +196,8 @@ def _instance(engineering, resources, build, entry, candidate, entry_id, operati
             checks.send("close")
         return
 
-    runner = import_module("services.dev-runner.candidate_verification")
-    reservation_id = import_module("services.hub-worker.engineering_resources")._reservation_id(
+    create_verifier = require_hook("verification.create_candidate_verifier")
+    reservation_id = engineering_storage_reservation_id(
         operation_id, resources.registry.registration.storage,
     )
     progress("preparing", reservation_id=reservation_id)
@@ -220,12 +218,12 @@ def _instance(engineering, resources, build, entry, candidate, entry_id, operati
         def gate():
             resources.application.check_start(group.request.resources.identity.reservation_id)
             with UnitOfWork(resources.application.control_engine) as uow:
-                _head_revisions(uow.connection, build.record, entry_id)
+                merge_head_revisions(uow.connection, build.record, entry_id)
 
         try:
             group = resources.binding(**binding, start=True)
             with group.context(), ArtifactStore(storage.archive_root / "artifacts") as store:
-                instance = runner.CandidateVerification(
+                instance = create_verifier(
                     operation_id=operation_id, candidate=candidate, build=build,
                     store=store, admission=storage.admission, start_gate=gate,
                     candidate_files=candidate_files,
@@ -257,7 +255,7 @@ def run_final_verification(
 
     if spec.acceptance_mode == "none":
         with UnitOfWork(pools.control) as uow:
-            _head_revisions(uow.connection, record, entry_id)
+            merge_head_revisions(uow.connection, record, entry_id)
             acceptance = read_registered_reference(
                 uow.connection, record.project_id, definition.acceptance_assets_ref,
             )
@@ -269,13 +267,13 @@ def run_final_verification(
     progress("fixing")
     resources = engineering.resources
     with UnitOfWork(pools.control) as uow:
-        node = node_runner(uow.connection, build)
+        node = require_hook("runner_gateway.node_runner")(uow.connection, build)
     candidate, entry, source_id, execution = _fix_candidate(
         pools, actor, project_actor, build, entry_id, run_id, resources, node, spec,
     )
     project = AuthoritativeResource(candidate.project_id, "project", candidate.project_id)
-    subject = _ref("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate)
-    inputs = _ref(
+    subject = candidate_reference("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate)
+    inputs = candidate_reference(
         "input_set", candidate.input_set.input_set_id, candidate.schema_revision,
         "integration", candidate.input_set,
     )
@@ -285,7 +283,7 @@ def run_final_verification(
     previous = None
     checks = None
     if node is not None:
-        checks = NodeChecks(
+        checks = require_hook("runner_gateway.create_node_checks")(
             resources, node, build, run_id, operation_id=operation_id,
             candidate=candidate, asset_digest=spec.bundle_digest,
         )
@@ -316,10 +314,10 @@ def run_final_verification(
                     "input_set_digest": candidate.input_set.set_digest,
                 }),
             )
-            setup = _ref("evidence", identity, "1", "execution", metadata)
+            setup = candidate_reference("evidence", identity, "1", "execution", metadata)
             with UnitOfWork(pools.normal) as uow:
                 archive = authorize_current(uow, project_actor, project, "fact.archive")
-                _, versions = _head_revisions(uow.connection, record, entry_id)
+                _, versions = merge_head_revisions(uow.connection, record, entry_id)
                 _archive(
                     uow, candidate.project_id, execution.source_id, setup, metadata,
                     f"{identity}-{facts_digest}", archive,
@@ -333,7 +331,7 @@ def run_final_verification(
             previous = result.observed_at
 
     with UnitOfWork(pools.control) as uow:
-        _, versions = _head_revisions(uow.connection, record, entry_id)
+        _, versions = merge_head_revisions(uow.connection, record, entry_id)
     request = FinalizeVerificationRequest(**versions, **binding, phase_ids=tuple(phase_ids))
     progress("reporting", report_request=request)
     report = verifier.finalize(actor, task_id, request, idempotency_key=f"{run_id}-report")

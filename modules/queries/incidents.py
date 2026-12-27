@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqlalchemy import func, select
 
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.identity.actors import Actor
 from modules.identity.grants import user_display_names
 from modules.operations.tables import incidents

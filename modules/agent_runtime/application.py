@@ -13,21 +13,19 @@ from sqlalchemy import select, update
 from database.commands import get_by_id
 from database.notifications import AGENT_STREAM_CHANNEL, notify_in_uow
 from database.uow import UnitOfWork
-from modules.collaboration.agent_start import AUTO_CONTINUE_REASONS
-from modules.collaboration.agent_waits import resume_ready_waits_in_uow
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.command_support import (
-    TaskCommandContext, command_result, lock_task_access, update_task,
-)
-from modules.collaboration.guards import read_task
-from modules.collaboration.tables import tasks as tasks_table
+from modules.agent_runtime.agent_start import AUTO_CONTINUE_REASONS
+from modules.agent_runtime.agent_waits import resume_ready_waits_in_uow
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.command_support import TaskCommandContext, command_result, lock_task_access, update_task
+from modules.tasks.guards import read_task
+from modules.tasks.tables import tasks as tasks_table
 from modules.identity.actors import actor_for_command
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.identity.tables import project_policies
 from modules.sync.events import append_event
 from modules.tool_gateway.gateway import GatewayFailure, ToolGateway
 from modules.tool_gateway.web_tools import WebToolGateway
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.errors import WorkspaceFileError
 from modules.workspaces.tables import current_workspaces as workspaces
 from pydantic_ai.tools import DeferredToolResults
 from packages.contracts.agent.review_agent import REVIEW_TOOL_SCHEMAS
@@ -62,17 +60,20 @@ from .compaction import (
     compact_history_if_needed,
 )
 from .compose_tools import WorkspaceInspectGateway
-from .context import (
-    assemble_context, build_continuation_prompt, merge_continuation_into_history,
-    read_context_spec_in_uow, safe_context_value,
+from modules.agent_runtime.context import (
+    assemble_context,
+    build_continuation_prompt,
+    merge_continuation_into_history,
+    read_context_spec_in_uow,
 )
+from modules.common.text_safety import safe_context_value
 from .development import (
     DevelopmentLoop, resolve_candidate_handoff_in_uow, restore_untouched_candidate_in_uow,
 )
 from .inbox import InboxGateway
 from .input_scope import continued_work_item, request_for_current_input
 from .model_config_store import effective_request_options, load_binding_for_policy, resolve_worker_api_key
-from .source_context import safe_context_text
+from modules.common.text_safety import safe_context_text
 from .operations import (
     OperationGateway, load_deferred_results_in_uow, load_interrupted_tool_results_in_uow,
     register_wait_in_uow,
@@ -301,7 +302,7 @@ class AgentRuntimeApplication:
             with UnitOfWork(self.engine) as uow:
                 current_work_item = dict(work_item)
                 if spec.contacts is not None:
-                    from modules.collaboration.interface_proposals import pending_notices_for_work_item_in_uow
+                    from modules.tasks.interface_proposals import pending_notices_for_work_item_in_uow
 
                     task, _, run, current, _ = current_run(uow, run_id)
                     current_work_item["collaboration"] = developer_collaboration(uow, task, run, current)
@@ -738,13 +739,13 @@ class AgentRuntimeApplication:
             delivery_refs = ()
             if current and handoff is not None and handoff["reason"] in {
                     "agent_candidate_ready", "agent_verification_report_ready", "agent_review_feedback_ready"}:
-                from .operations import _digest
+                from .operations import operation_payload_digest
 
                 delivery_refs = (EngineeringRef(kind="delivery", object_id=run_id,
                     revision="agent-review-r1" if request.context.review else
                         "agent-verification-r1" if request.context.verification else "agent-development-r1",
                     authority="agent-runtime",
-                    digest=_digest(handoff), digest_algorithm="sha256"),)
+                    digest=operation_payload_digest(handoff), digest_algorithm="sha256"),)
             paused = run_cancelled or failure is not None or handoff is not None and handoff["reason"] not in {
                 "agent_candidate_ready", "agent_verification_report_ready", "agent_verification_continue_required",
                 "agent_review_feedback_ready", "agent_review_continue_required",
@@ -752,7 +753,7 @@ class AgentRuntimeApplication:
                 *AUTO_CONTINUE_REASONS}
             state = "interrupted" if interruption else ("failed" if failure else "succeeded")
             if current and state == "succeeded" and delivered_notice_ids and request.policy.role == "developer":
-                from modules.collaboration.interface_proposals import acknowledge_notices_in_uow
+                from modules.tasks.interface_proposals import acknowledge_notices_in_uow
 
                 acknowledge_notices_in_uow(
                     uow, task["task_id"], request.context.work_item_id, run_id,
@@ -804,9 +805,9 @@ class AgentRuntimeApplication:
                     run_id=run_id, session_id=session["session_id"], task_id=task["task_id"],
                     state=state, outcome=turn.outcome, reason_code=turn.reason_code))
             if current and delivery_refs and (request.context.verification is not None or request.context.review is not None):
-                from modules.collaboration.rework import receive_run_feedback_in_uow
+                from modules.workflow.hooks import require_hook
 
-                receipt = receive_run_feedback_in_uow(uow, run_id, run["source_command_id"])
+                receipt = require_hook("collaboration.receive_run_feedback_in_uow")(uow, run_id, run["source_command_id"])
                 result["rework"] = receipt.model_dump(mode="json")
                 uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == run_id).values(result_json=result))
             resumed_run_id = None
@@ -815,7 +816,10 @@ class AgentRuntimeApplication:
                     engineering_registration=self.engineering_registration,
                     preview_installation=self.preview_installation)
             if not waits and resumed_run_id is None and self.client is not None:
-                from modules.collaboration.development_workflow import enqueue_after_agent_run_in_uow
+                from modules.workflow.hooks import call_hook
 
-                enqueue_after_agent_run_in_uow(uow, self.client, task, run, request.policy.role, state, turn.reason_code)
+                call_hook(
+                    "orchestration.enqueue_after_agent_run_in_uow",
+                    uow, self.client, task, run, request.policy.role, state, turn.reason_code,
+                )
             return result

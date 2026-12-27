@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from modules.artifacts.content_store import ArtifactStore
-from modules.workspaces.safe_paths import PrivateRoot, exists_at, read_regular, write_new_file
+from modules.common.safe_paths import PrivateRoot, exists_at, read_regular, write_new_file
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.releases.artifacts import ArtifactContent
 from packages.contracts.releases.build_records import BuildExecutionObservation, BuildRunRecord
@@ -26,10 +26,10 @@ from .engineering_build_observation import (
     FINAL_OBSERVATION, UNKNOWN_OBSERVATION, build_method, build_steps,
     check_previous_builds, read_observations, read_result, verify_build_artifacts,
 )
-from .engineering_definition import PreparedBuild, PreparedServiceBuild
+from modules.builds.definition import PreparedBuild, PreparedServiceBuild
+from modules.builds.toolchain import DockerClient, ProbeFailure, private_directory
 from .oci_image_io import export_image_as_oci, load_oci_archive
 from .resource_context import current_group
-from .toolchain import DockerClient, ProbeFailure, private_directory
 
 STOP_RECONCILIATION_METHOD = EngineeringRef(
     kind="method", object_id="controlled-reference-build-stop",

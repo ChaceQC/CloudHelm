@@ -10,7 +10,8 @@ import threading
 from contextlib import closing
 from datetime import UTC, datetime
 
-from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, exists_at, read_regular
+from modules.common.safe_paths import PrivateRoot, exists_at, read_regular
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.execution.protocol import engineering_reservation_id, match_runner
 from packages.contracts.nodes.runner_channel import (
     RunnerBinding,
@@ -24,9 +25,9 @@ from packages.contracts.releases.build_records import BuildExecutionObservation,
 from .engineering_build_attempt import MAX_JOURNAL_BYTES, confirmed_stop, read_attempt_intent, write_journal
 from .engineering_build_runner import ControlledBuildRunner
 from .resource_context import BoundGroup
+from modules.builds.toolchain import ProbeFailure, private_directory
 from .runner_host_channel import HostDispatcher
 from .runner_hub_channel import RunnerHubError
-from .toolchain import ProbeFailure, private_directory
 
 CHANNEL = "runner-channel"
 SUBMISSION, REGISTERED, CLOSED = "submission.json", "registered.json", "closed.json"

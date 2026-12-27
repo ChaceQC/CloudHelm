@@ -11,12 +11,13 @@ from sqlalchemy.dialects.postgresql import insert
 from database.json_access import json_text
 from database.readiness import assert_schema_ready, require_maintenance_role
 from database.uow import require_transaction
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_store import binding_installation_id, binding_target_id
 from modules.delivery.deployment_tables import deployment_plans, delivery_targets, environment_bindings, target_observations
 from modules.delivery.emergency_store import maintenance_pending
 from packages.contracts.common.primitives import delivery_digest
 from modules.sync.tables import event_log
+from modules.workflow.hooks import call_hook
 from packages.contracts.common.primitives import Contract, Identifier, Revision
 from packages.contracts.deployments.records import TargetObservation, TargetRegistration
 from packages.contracts.nodes.remote_bootstrap import RemoteReconcileExecutorResult
@@ -232,7 +233,7 @@ def complete_target_executor_reconciliation(
         delivery_targets.c.target_id == target_id).values(registration_json=updated.model_dump(mode="json"),
             digest=delivery_digest(updated), executor_reconciliation=completed.model_dump(mode="json")))
     if post_commit_wakes is not None:
-        from modules.delivery.waking import EnvironmentWakeRequest
+        from modules.workflow.waking import EnvironmentWakeRequest
 
         binding_ids = connection.scalars(
             select(environment_bindings.c.binding_id).where(
@@ -314,7 +315,6 @@ def read_target(connection, project_id, target_id, installation_id):
 
 def register_observation(uow, project_id, proof, *, received_at=None, client=None, post_commit_wakes=None):
     from modules.delivery.deployment_store import lock_binding
-    from modules.operations.drift import record_drift
 
     require_transaction(uow.connection)
     value = _verified(proof, TargetObservation)
@@ -335,7 +335,7 @@ def register_observation(uow, project_id, proof, *, received_at=None, client=Non
     else:
         latest = latest_observation(uow.connection, binding, current_only=True)
         if latest and latest.observation_id == inserted:
-            record_drift(uow.connection, row, latest, target, client=client)
+            call_hook("operations.record_drift", uow.connection, row, latest, target, client=client)
             now = received_at if received_at is not None else uow.connection.scalar(select(func.clock_timestamp()))
             if (
                 post_commit_wakes is not None
@@ -343,7 +343,7 @@ def register_observation(uow, project_id, proof, *, received_at=None, client=Non
                 and latest.observed_at <= now < latest.observed_at + timedelta(seconds=60)
                 and not target_reconciliation_pending(uow.connection, binding.installation_id)
             ):
-                from modules.delivery.waking import EnvironmentWakeRequest
+                from modules.workflow.waking import EnvironmentWakeRequest
 
                 post_commit_wakes.append(
                     EnvironmentWakeRequest(

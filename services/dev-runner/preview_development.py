@@ -10,9 +10,9 @@ from packages.contracts.sandboxes.development import (
 )
 
 from .artifact_environment_docker import engine
+from modules.builds.toolchain import ProbeFailure
+from modules.execution.resource_envelopes import PREVIEW_ENVELOPE
 from .preview_network import IPV6_DISABLED, addresses
-from .resource_development import PREVIEW_ENVELOPE
-from .toolchain import ProbeFailure
 from .workspace_development_journal import WorkspaceDevelopmentJournal
 
 

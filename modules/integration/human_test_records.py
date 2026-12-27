@@ -4,12 +4,12 @@ from datetime import UTC
 
 from sqlalchemy import func, insert, select, update
 
-from modules.agent_runtime.tables import agent_runs, agent_sessions
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import MAX_REVISION
-from modules.collaboration.records import read_registered_reference, reference_key
-from modules.integration.candidates import _current_input
+from modules.common.errors import TaskBoundaryError
+from modules.workflow.hooks import require_hook
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import MAX_REVISION
+from modules.tasks.records import read_registered_reference, reference_key
+from modules.integration.candidates import current_candidate_input
 from modules.integration.human_test_tables import human_test_sessions
 from modules.integration.merge_validity import (
     build_completion_projection, require_merged_build, task_acceptance_mode, verified_final_build,
@@ -71,7 +71,7 @@ def current_verification(connection, task, session):
                 or view.report.evidence.subject_ref != session.candidate_ref
                 or task["input_status"] != "valid" or task["cancel_requested_at"] is not None
                 or task["input_validity_revision"] != session.input_validity_revision
-                or _current_input(connection, task) != reference_key(task["project_id"], session.source_input_set_ref)):
+                or current_candidate_input(connection, task) != reference_key(task["project_id"], session.source_input_set_ref)):
             raise TaskBoundaryError("human_test_candidate_not_current")
         if task["state"] != "completed" and task["control_revision"] != session.control_revision:
             raise TaskBoundaryError("human_test_candidate_not_current")
@@ -94,7 +94,7 @@ def current_verification(connection, task, session):
             or proj.candidate_ref != session.candidate_ref
             or task["input_status"] != "valid" or task["cancel_requested_at"] is not None
             or task["input_validity_revision"] != session.input_validity_revision
-            or _current_input(connection, task) != reference_key(task["project_id"], session.source_input_set_ref)):
+            or current_candidate_input(connection, task) != reference_key(task["project_id"], session.source_input_set_ref)):
         raise TaskBoundaryError("human_test_candidate_not_current")
     if task["state"] != "completed" and task["control_revision"] != session.control_revision:
         raise TaskBoundaryError("human_test_candidate_not_current")
@@ -102,8 +102,5 @@ def current_verification(connection, task, session):
 
 
 def require_no_active_run(connection, task_id):
-    active = connection.scalar(select(agent_runs.c.run_id).join(
-        agent_sessions, agent_sessions.c.session_id == agent_runs.c.session_id,
-    ).where(agent_sessions.c.task_id == task_id, agent_runs.c.state.in_(("queued", "running"))).limit(1))
-    if active is not None:
+    if require_hook("agent_runtime.has_active_task_run")(connection, task_id):
         raise TaskBoundaryError("human_test_active_run")

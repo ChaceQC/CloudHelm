@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import hashlib
 import re
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from dbos import DBOS, DBOSClient, EnqueueOptions, WorkflowSerializationFormat
 from sqlalchemy import func, insert, select, update
@@ -14,6 +14,7 @@ from sqlalchemy.engine import Engine
 
 from database.tables import runtime_baseline
 from database.uow import UnitOfWork, require_transaction
+from modules.common.outcomes import AutopilotOutcome, AutopilotOutcomeState
 from modules.workflow.tables import autopilot_jobs, workflow_bindings
 from modules.workflow.version import (
     APPLICATION_NAME, APPLICATION_VERSION, AUTOPILOT_QUEUE, AUTOPILOT_WORKFLOW,
@@ -27,17 +28,8 @@ _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$")
 _SAFE_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _MAX_ATTEMPTS = 3
 
-AutopilotOutcomeState = Literal["waiting_user", "waiting_external", "ready", "failed", "completed"]
-
-
 class AutopilotFailure(RuntimeError):
     """DBOS 只接收可公开的原因码。"""
-
-
-@dataclass(frozen=True, slots=True)
-class AutopilotOutcome:
-    state: AutopilotOutcomeState
-    reason_code: str
 
 
 @dataclass(frozen=True, slots=True)

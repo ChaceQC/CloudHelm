@@ -2,17 +2,20 @@
 
 from sqlalchemy import select
 
-from modules.collaboration.command_support import visible_blockers
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.fact_reads import FactReader, bounded_rows
+from modules.tasks.command_support import visible_blockers
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.fact_reads import FactReader, bounded_rows
 from modules.collaboration.facts import (
-    cancellation_blockers, project_cancellation_facts, project_task_control_facts, read_control_head, read_declaration,
+    cancellation_blockers,
+    project_cancellation_facts,
+    project_task_control_facts,
 )
-from modules.collaboration.records import reference_key
-from modules.collaboration.tables import work_items
-from modules.collaboration.task_stage import derive_task_stage
-from modules.collaboration.work_dependencies import current_submissions, waiting_for
+from modules.tasks.guards import read_control_head, read_declaration
+from modules.tasks.records import reference_key
+from modules.tasks.tables import work_items
+from modules.tasks.work_dependencies import current_submissions, waiting_for
 from modules.sync.tables import event_log
+from modules.workflow.hooks import require_hook
 from packages.contracts.tasks.control import cancellation_readiness
 from packages.contracts.tasks.results import TaskView, WorkItemView
 from packages.contracts.tasks.work_items import WorkItemRequirements
@@ -71,7 +74,7 @@ def task_view(context, delivery_id: str | None) -> TaskView:
     ).order_by(event_log.c.aggregate_version.desc()).limit(1))
     composition = latest_composition(context.uow.connection, task)
     visible = visible_blockers(context, blockers)
-    stage, attention = derive_task_stage(context.uow.connection, task, items, visible, composition)
+    stage, attention = require_hook("queries.derive_task_stage")(context.uow.connection, task, items, visible, composition)
     return TaskView(
         delivery_id=delivery_id,
         task_id=task["task_id"], project_id=task["project_id"], state=task["state"], version=task["version"],

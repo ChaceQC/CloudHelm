@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from database.json_access import json_path, json_text
 from database.uow import UnitOfWork
 from modules.agent_runtime.tables import agent_runs, agent_sessions
-from modules.collaboration.tables import task_declarations, tasks
+from modules.tasks.tables import task_declarations, tasks
 from modules.identity.actors import Actor
 from modules.projects.queries import get_project
 from modules.projects.tables import project_deliveries

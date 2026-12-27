@@ -12,13 +12,13 @@ from database.readiness import assert_runtime_ready
 from database.uow import UnitOfWork
 from modules.agent_runtime.tables import agent_runs
 from modules.agent_runtime.task_run_detail import query_agent_run_in_uow
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import environment_bindings
 from modules.delivery.environment_state import resolve_environment_runtime
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.operations.investigation_tables import incident_investigation_runs, incident_investigations
 from modules.operations.responses import record_incident_response
 from modules.operations.tables import incidents

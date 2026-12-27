@@ -4,11 +4,12 @@ from sqlalchemy import and_, select
 
 from database.commands import commands
 from database.uow import require_transaction
-from modules.collaboration.command_support import persist_result, prepare_task_command
+from modules.tasks.command_support import persist_result, prepare_task_command
 from modules.collaboration.operation_projection import merge_operation_facts
 from modules.identity.actors import actor_for_command
-from modules.identity.errors import IdentityError
-from modules.sandboxes.cleanup import SandboxOperation, pending_preview_operations
+from modules.common.errors import IdentityError
+from modules.execution.reservations import SandboxOperation
+from modules.sandboxes.cleanup import pending_preview_operations
 from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import CONTROL_WORKFLOW
 from packages.contracts.tasks.control import cancellation_readiness
@@ -29,7 +30,8 @@ def enqueue_cancellation_if_ready(uow, client, task):
     if client is None or task["cancel_requested_at"] is None or task["state"] == "cancelled":
         return
     from modules.collaboration.control_commands import reconcile_task
-    from modules.collaboration.facts import project_cancellation_facts, read_control_head
+    from modules.collaboration.facts import project_cancellation_facts
+    from modules.tasks.guards import read_control_head
 
     binding, command = workflow_bindings.c, commands.c
     latest = uow.connection.execute(select(

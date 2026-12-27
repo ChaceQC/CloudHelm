@@ -8,13 +8,13 @@ from typing import Any
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.tables import work_items
-from modules.collaboration.writable_paths import is_path_allowed, read_writable_policy
+from modules.tasks.command_support import lock_task_access
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_declaration
+from modules.tasks.tables import work_items
+from modules.tasks.writable_paths import is_path_allowed, read_writable_policy
 from modules.identity.actors import actor_for_command
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from modules.workspaces.commands import accept_workspace_command_in_uow
 from modules.workspaces.operations import (
@@ -25,12 +25,14 @@ from modules.workspaces.operations import (
 )
 from modules.workspaces.queries import workspace_read_spec_in_uow
 from modules.workspaces.receipts import read_workspace_registration
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.agent.workspace_edits import WorkspaceApplyPatch, WorkspaceCreateFile, WorkspaceDeleteFile
 from packages.contracts.workspaces.git import WorkspaceBinding
 from packages.contracts.workspaces.requests import MutateWorkspaceFileRequest, WorkspaceCommandResult
-from .admission import RunDisqualified, current_run
+from modules.common.errors import RunDisqualified
+from modules.agent_runtime.admission import current_run
 from .command_idempotency import agent_tool_idempotency_keys, find_agent_tool_command_in_uow
+from .operations import workspace_guard_for_run
 from .tool_errors import rejected_response
 
 
@@ -321,12 +323,7 @@ class WorkspaceEditGateway:
                                 },
                             )
                         value = MutateWorkspaceFileRequest(
-                            expected_version=task["version"],
-                            expected_control_revision=request.runtime_input.expected_task_control_revision,
-                            expected_input_validity_revision=request.runtime_input.expected_input_validity_revision,
-                            input_set_ref=request.context.input_set_ref,
-                            expected_workspace_revision=spec.binding.workspace_revision,
-                            expected_write_generation=spec.binding.write_generation,
+                            **workspace_guard_for_run(task, request, spec.binding),
                             expected_manifest_digest=edit_summary["current_manifest_digest"],
                             action="delete" if is_delete else "write",
                             path=query.path,

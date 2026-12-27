@@ -5,8 +5,8 @@ from __future__ import annotations
 from sqlalchemy import and_, func, or_, select
 
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.tables import task_declarations, tasks
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.tables import task_declarations, tasks
 from modules.identity.actors import Actor
 from modules.projects.queries import get_project
 from modules.projects.tables import project_deliveries

@@ -2,8 +2,10 @@
 
 from importlib import import_module
 
-from modules.execution.cli import LocalRunnerConfiguration
+from modules.bootstrap_hooks import register_all_hooks
 from packages.contracts.execution.protocol import PoolRegistration, RunnerRegistration, resource_request_digest
+
+register_all_hooks()
 from packages.contracts.execution.resources import (
     AllocationIdentity,
     HostResourcePool,
@@ -11,6 +13,7 @@ from packages.contracts.execution.resources import (
     ResourceVector,
 )
 
+LocalRunnerConfiguration = import_module("services.dev-runner.resource_cli").LocalRunnerConfiguration
 host = import_module("services.dev-runner.resource_host")
 limits = import_module("services.dev-runner.resource_limits")
 ledger = import_module("services.dev-runner.resource_ledger")

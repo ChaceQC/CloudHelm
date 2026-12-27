@@ -15,8 +15,7 @@ from pydantic import Field
 from database.connection import create_engine_from_settings
 from database.settings import load_database_settings
 from database.uow import UnitOfWork
-from modules.execution.application import ResourceApplication
-from modules.execution.cli import LocalRunnerConfiguration, read_registration_file
+from modules.runner_gateway.application import ResourceApplication
 from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.registry import register_pool_in_uow, register_runner_in_uow
 from modules.identity.cli import SafeArgumentParser
@@ -24,6 +23,7 @@ from modules.platform_paths import resource_control_socket, runtime_gid, runtime
 from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.execution.protocol import BACKEND, STORAGE_BACKEND
 from .resource_channel import MAX_MESSAGE, SOCKET
+from .resource_cli import LocalRunnerConfiguration, read_registration_file
 from .resource_ledger import ResourceLedger, initialize_ledger
 from .resource_recovery import rebind_host, reconcile_host
 from .resource_runtime import ResourceRunner

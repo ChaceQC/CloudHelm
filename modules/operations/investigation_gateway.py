@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from sqlalchemy import select
 
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_tables import environment_bindings
 from modules.delivery.environment_state import resolve_environment_runtime
 from modules.delivery.target_facts import latest_observation

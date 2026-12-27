@@ -10,7 +10,7 @@ uv run --locked --offline --no-sync python -B -m services.hub-worker
 
 数据库连接通过 `CLOUDHELM_WORKER_DATABASE_URL_FILE`（指向权限隔离的 UTF-8 凭据文件）或 `CLOUDHELM_WORKER_DATABASE_URL` 环境变量提供，二者只能配置一个。不要把凭据或连接串写入命令行参数、日志或诊断附件。如果运行环境继承了 `DBOS_*` 变量，进程会在读取其值前直接拒绝启动。
 
-启动时先校验数据库版本（`0001_hub_baseline`，121 张业务表、101 个索引）与 Worker 角色，获取当前安装的进程锁，然后通过 DBOS 客户端核对当前应用版本（`0.21.0`）、6 项定时任务和 `ENQUEUED`、`DELAYED`、`PENDING` 工作流。除定时任务工作流和两类无绑定临时工作流（`agent_runtime.model_probe.v1`、`operations.external_probe_batch.v1`）外，其余业务工作流均须与 `WorkflowBinding`、应用名、版本和队列相符。核对失败时在 `DBOS.launch()` 前退出，保留原工作流和检查点。
+启动时先校验数据库版本（当前为 `0002_schema_migration_history`，124 张业务表、105 个索引）与 Worker 角色，获取当前安装的进程锁，然后通过 DBOS 客户端核对当前应用版本（`0.21.0`）、6 项定时任务和 `ENQUEUED`、`DELAYED`、`PENDING` 工作流。除定时任务工作流和两类无绑定临时工作流（`agent_runtime.model_probe.v1`、`operations.external_probe_batch.v1`）外，其余业务工作流均须与 `WorkflowBinding`、应用名、版本和队列相符。核对失败时在 `DBOS.launch()` 前退出，保留原工作流和检查点。
 
 核对通过后，Worker 注册领域工作流、监听 **10 个 DBOS 队列**（`autopilot`、`control`、`engineering`、`external_probes`、`maintenance`、`model_probe`、`models`、`notifications`、`orchestration`、`validation`）、调用 `DBOS.launch()` 并设置并发限制。启动使用 `run_migrations=False` 和 `DBOSPortableJSONSerializer`。Task 工作流传 `command_id`，工程工作流传 `operation_id`，Agent 工作流传 `run_id`。工作区文件、源码字节、密钥与制品归档均不进入 DBOS 参数。
 
@@ -85,12 +85,12 @@ stdout 仅输出带 UTC 时间戳的状态事件和必要 ID。输出 `ready` �
 
 `authorized` 表示授权已记录。逐项检查 `workflows` 的 `state` 和对应业务结果。仍为 `ENQUEUED` 的工作流还在排队，查不到状态的工作流需继续核对。查询只列本次批准的工作流；完整步骤见[备份和还原说明](../../docs/development/backup.md#4-启动还原-hub-前的比对补记与授权)。
 
-## 切换开发版本
+## 升级与切换版本
 
-先停 API 和其他写入入口，让同版 Worker 处理完队列，再停止 Worker。将维护连接指向旧版库，用旧版代码运行以下只读检查。
+先停 API 和其他写入入口，让同版 Worker 处理完队列，再停止 Worker。将维护连接指向当前库，先运行只读检查：
 
 ```bash
 .venv/bin/python -B -m scripts.ops.recovery check-switch
 ```
 
-有未完成工作流、旧进程连接或执行结果待核对时，先留在原版本处理。检查通过后按[开发版切换说明](../../docs/design/05-security-sync-operations.md#102-开发版切换)为新版准备空库。旧版检查点仍由原版本保管。
+有未完成工作流、旧进程连接或执行结果待核对时，先留在原版本处理。确认安全后更新代码，再按[版本升级与切换](../../docs/design/05-security-sync-operations.md#102-版本升级与切换)执行 `database.manage upgrade` 平滑迁移数据库并启动新版 API 与 Worker。

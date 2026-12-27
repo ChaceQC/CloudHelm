@@ -1,8 +1,7 @@
 """Internal bounded content staging; commands persist only the content identity."""
 
-from modules.workspaces.safe_paths import (
-    PrivateRoot, WorkspaceFileError, directory_at, exists_at, read_regular, write_new_file,
-)
+from modules.common.safe_paths import PrivateRoot, directory_at, exists_at, read_regular, write_new_file
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.workspaces.git import MAX_FILE_BYTES, content_digest
 
 

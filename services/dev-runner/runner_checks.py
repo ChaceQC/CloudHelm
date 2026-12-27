@@ -13,7 +13,7 @@ from modules.artifacts.content_store import ArtifactStore
 from packages.contracts.common.primitives import delivery_digest
 from modules.integration.reference_acceptance import collect_candidate_phase
 from modules.integration.verification import verification_phases, verification_spec
-from modules.workspaces.safe_paths import PrivateRoot, exists_at, read_regular
+from modules.common.safe_paths import PrivateRoot, exists_at, read_regular
 from packages.contracts.execution.protocol import engineering_group_id, engineering_reservation_id, match_runner
 from packages.contracts.nodes.runner_channel import MAX_MESSAGE_BYTES
 from packages.contracts.nodes.runner_checks import (
@@ -32,9 +32,9 @@ from .engineering_build_attempt import MAX_JOURNAL_BYTES, confirmed_stop, write_
 from .resource_context import BoundGroup
 from .resource_development import ENVELOPE
 from .runner_host_channel import HostDispatcher
+from modules.builds.toolchain import private_directory
 from .runner_hub_channel import RunnerHubError
 from .runner_sessions import RunnerHost, failure_code
-from .toolchain import private_directory
 
 _INTENT, _RESULT = "intent.json", "result.json"
 _SAFE_REPORT_BYTES = MAX_MESSAGE_BYTES - 4096

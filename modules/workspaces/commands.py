@@ -7,11 +7,11 @@ from sqlalchemy import insert, select
 from database.commands import lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import require_transaction
-from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import MAX_REVISION, check_ordinary_progress, read_task, task_resource
-from modules.collaboration.tables import work_items
-from modules.collaboration.work_item_mutations import create_workspace_work_item, start_workspace_operation
+from modules.tasks.command_support import TaskCommandContext, lock_task_access, update_task
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import MAX_REVISION, check_ordinary_progress, read_task, task_resource
+from modules.tasks.tables import work_items
+from modules.tasks.work_item_mutations import create_workspace_work_item, start_workspace_operation
 from modules.execution.operation_index import register_operation
 from modules.sync.events import append_event
 from modules.workspaces.operations import (
@@ -101,11 +101,13 @@ def _guard(context, request, workspace):
     ).with_for_update()).mappings().one()
     assignment = item["run_requirements_json"].get("assignment")
     if assignment and assignment["key"] == "integration":
-        from modules.integration.composition import require_composition_workspace
+        from modules.workflow.hooks import require_hook
 
         grant = context.actor.command_id if context.actor.authentication_source == "recorded_command" else None
-        require_composition_workspace(context.uow.connection, context.task, binding, grant,
-                                      path=request.path if request.kind == "mutate" else None)
+        require_hook("integration.require_composition_workspace")(
+            context.uow.connection, context.task, binding, grant,
+            path=request.path if request.kind == "mutate" else None,
+        )
     elif request.kind == "mutate":
         require_assigned_path(
             (registration.writable_globs, registration.protected_globs), item["run_requirements_json"], request.path,
@@ -122,7 +124,7 @@ def _belongs_to_workspace(connection, operation_id, workspace_id):
     return intent.result.workspace_id == workspace_id
 
 
-def _create(context, request, registration, *, work_item=None):
+def create_workspace_in_uow(context, request, registration, *, work_item=None):
     task, command = context.task, context.envelope
     source = registration.source
     binding = WorkspaceBinding(
@@ -206,7 +208,7 @@ def _accept_workspace_command(
         with uow.connection.begin_nested():
             assert_schema_ready(uow.connection)
             target = _guard(context, request, workspace)
-            result, status = (_create(context, request, target) if workspace is None else
+            result, status = (create_workspace_in_uow(context, request, target) if workspace is None else
                               _accept(context, request, workspace, target, runtime_scope_for, enqueue_operation is not None))
     except TaskBoundaryError as error:
         if error.status_code == 403:

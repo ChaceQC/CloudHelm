@@ -1,20 +1,20 @@
 """Read bounded current diffs through the same registered workspace file service."""
 
-from importlib import import_module
-
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import task_resource
-from modules.collaboration.task_source import task_source
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import task_resource
+from modules.repositories.task_source import task_source
+from modules.execution import engineering_registry as registry_module
 from modules.identity.authorization import authorize_current
 from modules.repositories.tables import repositories
 from modules.workspaces.file_operations import WorkspaceFileService
-from modules.workspaces.git_objects import GitObjectStore
+from modules.common.git_objects import GitObjectStore
 from modules.workspaces.handoff_gates import read_handoff
 from modules.workspaces.queries import lock_workspace_read
-from modules.workspaces.safe_paths import WorkspaceFileError, read_regular
+from modules.common.errors import WorkspaceFileError
+from modules.common.safe_paths import read_regular
 from modules.workspaces.workspace_views import file_parent
 from packages.contracts.projects.descriptor import (
     DESCRIPTOR_FILENAME,
@@ -25,7 +25,7 @@ from packages.contracts.projects.descriptor import (
 from packages.contracts.workspaces.git import RegisteredGitSource
 from packages.contracts.workspaces.records import workspace_metadata_digest
 from .handoff_files import handoff_patches
-from .source_context import safe_context_text, secret_context_path
+from modules.common.text_safety import safe_context_text, secret_context_path
 
 
 def read_returned_diff(engine, actor, workspace_id, handoff_id):
@@ -54,7 +54,6 @@ def read_task_workspace_diff(engine, spec, *, handoff=None):
         if workspace_metadata_digest(source) != row["source_digest"]:
             raise TaskBoundaryError("git_source_record_invalid")
         source = task_source(uow.connection, spec.binding.task_id, source)
-    registry_module = import_module("services.dev-runner.engineering_registry")
     try:
         registry = registry_module.EngineeringRegistry(registry_module.load_registration())
         with registry.admit(0) as storage:
@@ -93,24 +92,3 @@ def read_task_workspace_diff(engine, spec, *, handoff=None):
         raise TaskBoundaryError(error.code) from None
     except (OSError, registry_module.DevelopmentStorageError, registry_module.EngineeringRegistryError):
         raise TaskBoundaryError("agent_workspace_reader_unavailable") from None
-
-
-def read_task_workspace_descriptor(spec) -> ProjectDescriptor | None:
-    """Best-effort read of optional workspace cloudhelm.project.json outside DB transactions."""
-    registry_module = import_module("services.dev-runner.engineering_registry")
-    try:
-        registration = registry_module.load_registration()
-        if registration is None:
-            return None
-        registry = registry_module.EngineeringRegistry(registration)
-        with registry.admit(0) as storage:
-            service = WorkspaceFileService(storage.workspace_root, None, lambda _: spec)
-            try:
-                with service.open_read(spec.materialization_operation_id) as (files, _binding):
-                    with file_parent(files, DESCRIPTOR_FILENAME) as (parent, leaf):
-                        raw = read_regular(parent, leaf, MAX_DESCRIPTOR_BYTES)
-                return parse_project_descriptor_bytes(raw)
-            finally:
-                service.close()
-    except (OSError, ValueError, WorkspaceFileError, registry_module.EngineeringRegistryError):
-        return None

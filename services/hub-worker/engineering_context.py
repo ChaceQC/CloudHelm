@@ -1,9 +1,9 @@
 """Bounded diffs of current workspace files and already fixed human-return snapshots."""
 
 from modules.agent_runtime.handoff_files import handoff_patches
-from modules.agent_runtime.source_context import safe_context_text, secret_context_path
+from modules.common.text_safety import safe_context_text, secret_context_path
 from modules.workspaces.file_operations import WorkspaceFileService
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.errors import WorkspaceFileError
 
 
 def read_workspace_diff(runtime, spec, query):

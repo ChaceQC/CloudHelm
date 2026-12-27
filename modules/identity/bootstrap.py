@@ -15,8 +15,8 @@ from modules.identity.bootstrap_support import MaintenanceError, require_active_
 from modules.identity.credential_files import validate_destination, write_credential_file
 from modules.identity.grants import MAX_REVISION
 from modules.identity.maintenance_audit import record_maintenance
+from modules.common.hooks import require_hook
 from modules.identity.tables import device_sessions, users
-from modules.projects.bootstrap import create_project
 from packages.contracts.identity.sessions import (
     CreateUserRequest,
     DisableUserRequest,
@@ -72,7 +72,7 @@ class IdentityMaintenance:
         request = _validated(request, CreateProjectRequest)
         with UnitOfWork(self.engine) as uow:
             require_maintenance(uow)
-            revision, changed = create_project(uow, request)
+            revision, changed = require_hook("projects.create_project")(uow, request)
             operation_id = record_maintenance(uow, "maintenance.project.create", MaintenanceResource(
                 resource_kind="project", resource_id=request.project_id,
                 project_id=request.project_id, user_id=request.owner_user_id,

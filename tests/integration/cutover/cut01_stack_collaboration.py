@@ -19,14 +19,13 @@ from database.metadata import metadata
 from database.models import load_business_metadata
 from database.readiness import assert_runtime_ready
 from database.uow import UnitOfWork
-from modules.collaboration.tables import work_items as work_items_tbl
-from modules.delivery.deployment_planning import SUPPORTED_STEPS
+from modules.tasks.tables import work_items as work_items_tbl
+from modules.compose.step_planning import SUPPORTED_STEPS
 from modules.delivery.deployment_tables import target_observations
 from modules.delivery.remote_auth import enroll_remote
 from modules.delivery.target_facts import collect_target_registration, register_target, replace_unplanned_target_executor
-from modules.execution.cli import LocalRunnerConfiguration
 from modules.execution.registry import register_pool_in_uow, register_runner_in_uow
-from modules.execution.runner_auth import enroll_runner
+from modules.runner_gateway.runner_auth import enroll_runner
 from modules.identity.authentication import authenticate_current
 from modules.platform_paths import observed_host_id
 from modules.workflow.preflight import MAINTENANCE_SCHEDULES
@@ -52,6 +51,7 @@ from ._helpers import (
 
 HOST_CAP = ResourceVector(memory_mib=2048, cpu_millicores=2000, disk_bytes=4 * 1024**3, pids=256)
 DISK_ONLY = ResourceVector(disk_bytes=1024**3)
+LocalRunnerConfiguration = importlib.import_module("services.dev-runner.resource_cli").LocalRunnerConfiguration
 
 
 def _expect_sql_denied(engine, statement: str) -> None:

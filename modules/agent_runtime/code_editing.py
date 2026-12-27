@@ -6,8 +6,9 @@ import difflib
 from typing import Any
 
 from modules.agent_runtime.code_reading import nearby_manifest_files
-from modules.agent_runtime.source_context import has_high_entropy_secret, safe_context_text, secret_context_path
-from modules.workspaces.safe_paths import WorkspaceFileError, exists_at, read_regular
+from modules.common.text_safety import has_high_entropy_secret, safe_context_text, secret_context_path
+from modules.common.errors import WorkspaceFileError
+from modules.common.safe_paths import exists_at, read_regular
 from modules.workspaces.workspace_views import file_parent, observe
 from packages.contracts.agent.workspace_edits import WorkspaceApplyPatch, WorkspaceCreateFile, WorkspaceDeleteFile
 from packages.contracts.workspaces.git import WorkspaceBinding, WorkspaceFile, content_digest

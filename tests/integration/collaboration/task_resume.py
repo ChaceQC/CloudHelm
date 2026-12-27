@@ -15,9 +15,9 @@ from modules.agent_runtime.admission import RuntimeAdmission
 from modules.agent_runtime.model_config_application import ModelConfigApplication
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.collaboration.application import TaskApplication
-from modules.collaboration.development_workflow import register_development_autopilot_handlers
+from modules.orchestration.development_workflow import register_development_autopilot_handlers
 from modules.projects.commands import ProjectApplication
-from modules.projects.deployment_adoption import create_project_task
+from modules.orchestration.deployment_adoption import create_project_task
 from modules.workflow.autopilot import AutopilotRuntime, run_autopilot_job
 from modules.workflow.tables import autopilot_jobs
 from packages.contracts.agent.model_configs import DeleteModelConfigRequest
@@ -245,9 +245,6 @@ def _check_interrupted_wait(hub, body, executor):
         if "workspace_submit_candidate" not in tools:
             return _sse_tool_call("offline", "submit", "workspace_submit_candidate", {
                 "workspace_id": item.workspace_id,
-                "expected_workspace_revision": created_file["workspace_revision"],
-                "expected_write_generation": created_file["write_generation"],
-                "expected_manifest_digest": created_file["manifest_digest"],
             })
         operation_id = tools["workspace_submit_candidate"]["operation_id"]
         if "await_operation" not in tools:
@@ -266,14 +263,14 @@ def _check_interrupted_wait(hub, body, executor):
 
     with (
         patch.object(application, "run_turn", pause_before_commit),
-        patch("modules.workspaces.candidate_freeze._container_ids", lambda: ()),
+        patch("modules.execution.process_inventory._container_ids", lambda: ()),
     ):
         waiting = agents.advance_session(run.run_id)
     assert waiting["turn"]["outcome"] == "waiting_condition", waiting["turn"]["reason_code"]
     wait, = hub.agents.summary(hub.actor, task_id).waits
     _resume(hub, task_id, "register", "task_progress_already_active")
     executor._development.registered_readers = lambda binding: ()
-    with patch("modules.workspaces.candidate_freeze._container_ids", lambda: ()):
+    with patch("modules.execution.process_inventory._container_ids", lambda: ()):
         assert executor.workspace_operation(wait.operation_id)["registration"]["applicable"]
     continuation = _queued(hub, task_id, 0)
     _pause(hub, task_id, "queued")

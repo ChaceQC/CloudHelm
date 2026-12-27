@@ -7,7 +7,7 @@ from pydantic import SecretStr
 from database.uow import UnitOfWork
 from modules.identity.authentication import _token_digest, authenticate_current
 from modules.identity.actors import AuthenticatedActor
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from .errors import ApiRequestError
 from .runtime import ApiRuntime
 

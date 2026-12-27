@@ -16,11 +16,11 @@ from database.uow import UnitOfWork
 from modules.identity.actors import AuthoritativeResource, _authenticated_actor
 from modules.identity.authorization import authorize_current
 from modules.identity.bootstrap import IdentityMaintenance
-from modules.operations.repair_source import register_task_commit
+from modules.collaboration.repair_source import register_task_commit
 from modules.projects.commands import ProjectApplication
 from modules.projects.tables import projects
 from modules.repositories.commands import RepositoryApplication as SourceImportApplication
-from modules.workspaces.git_url_import import ExternalGitSourceImporter
+from modules.repositories.git_url_import import ExternalGitSourceImporter
 from packages.contracts.identity.sessions import CreateUserRequest, IssueSessionRequest
 from packages.contracts.projects.settings import CreateProjectApiRequest
 from packages.contracts.projects.sources import FetchGitSourceRequest, ImportGitSourceRequest
@@ -101,7 +101,7 @@ def _check_reports(hub, outsider):
     first_route = f"/api/projects/handbook/source-revisions/{first_entry.source_revision_id}/deployment-requirements"
     route = f"/api/projects/handbook/source-revisions/{entry.source_revision_id}/deployment-requirements"
     unknown_route = "/api/projects/handbook/source-revisions/srev-" + ("0" * 32) + "/deployment-requirements"
-    registry = import_module("services.dev-runner.engineering_registry")
+    registry = import_module("modules.execution.engineering_registry")
     storage = SimpleNamespace(git_root=hub.directory / "git")
     with closing(TestClient(app)) as client, patch.object(registry.EngineeringRegistry, "admit",
                                                          return_value=nullcontext(storage)):

@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy.engine import Connection
 
 from database.uow import require_transaction
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.integration.merge_builds import read_current_integration_snapshot
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.releases.build_records import BuildFixedInputs

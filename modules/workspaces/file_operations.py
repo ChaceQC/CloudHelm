@@ -4,8 +4,9 @@ import os
 from contextlib import contextmanager
 
 from modules.workspaces import file_journal as journal
-from modules.workspaces.git_objects import _check_content
-from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at, exists_at, read_regular
+from modules.common.git_objects import check_content as _check_content
+from modules.common.safe_paths import PrivateRoot, directory_at, exists_at, read_regular
+from modules.common.errors import WorkspaceFileError
 from modules.workspaces.workfiles import _read_receipt, _storage_id
 from modules.workspaces.workspace_views import (
     diff_result, file_parent, file_state, observe, project_change, status_result,

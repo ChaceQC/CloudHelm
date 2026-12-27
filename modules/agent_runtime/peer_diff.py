@@ -3,19 +3,20 @@
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.messages import developer_contacts
-from modules.collaboration.tables import work_items
-from modules.collaboration.work_dependencies import current_submissions, waiting_for
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.messages import developer_contacts
+from modules.tasks.tables import work_items
+from modules.tasks.work_dependencies import current_submissions, waiting_for
 from modules.identity.actors import actor_for_command
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.integration.candidate_read import CandidateReadSpec
-from modules.integration.candidates import _operation_access
+from modules.integration.candidates import candidate_operation_access
 from modules.integration.developer_candidate import read_developer_candidate
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.agent.tool_protocol import PeerDiff
 from packages.contracts.tasks.work_items import WorkItemRequirements
-from .admission import RunDisqualified, current_run
+from modules.common.errors import RunDisqualified
+from modules.agent_runtime.admission import current_run
 from .tables import agent_sessions
 from .tool_errors import rejected_response
 
@@ -47,7 +48,7 @@ def _coordinator_candidates(uow, task, run, request, candidate_id=None):
             continue
         try:
             snapshot, source, inputs = read_developer_candidate(uow.connection, task, selected)
-            _operation_access(uow, actor, task, snapshot.freeze_operation_id)
+            candidate_operation_access(uow, actor, task, snapshot.freeze_operation_id)
         except (TaskBoundaryError, IdentityError):
             if candidate_id is not None:
                 raise
@@ -110,7 +111,7 @@ def _peer_candidates(uow, task, run, request, candidate_id=None):
             continue
         try:
             snapshot, source, inputs = read_developer_candidate(uow.connection, task, selected)
-            _operation_access(uow, actor, task, snapshot.freeze_operation_id)
+            candidate_operation_access(uow, actor, task, snapshot.freeze_operation_id)
         except (TaskBoundaryError, IdentityError):
             if candidate_id is not None:
                 raise

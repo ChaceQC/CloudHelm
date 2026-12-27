@@ -43,11 +43,11 @@ from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.agent_runtime.workspace_edits import WorkspaceEditGateway
 from modules.agent_runtime.workspace_tools import WorkspaceCodeGateway
 from modules.collaboration.application import TaskApplication
-from modules.collaboration.proposal_tables import interface_change_notices
-from modules.collaboration.tables import tasks as tasks_table, work_items as work_items_table
+from modules.tasks.proposal_tables import interface_change_notices
+from modules.tasks.tables import tasks as tasks_table, work_items as work_items_table
 from modules.integration.composition import latest_composition
 from modules.projects.commands import ProjectApplication
-from modules.projects.deployment_adoption import create_project_task
+from modules.orchestration.deployment_adoption import create_project_task
 from modules.repositories.commands import RepositoryApplication
 from modules.sync.tables import event_log
 from modules.workflow.tables import autopilot_jobs
@@ -811,9 +811,6 @@ class ProposalFlowRouter:
                 self.observations["escalate"]["frontend_wrote_before_transfer"] = True
             return _sse_tool_call(model, self._next_id("fe-submit"), "workspace_submit_candidate", {
                 "workspace_id": workspace_id,
-                "expected_workspace_revision": last_patch["workspace_revision"],
-                "expected_write_generation": last_patch["write_generation"],
-                "expected_manifest_digest": last_patch["manifest_digest"],
             })
 
         writable = list(ctx.get("writable_globs") or ())
@@ -941,9 +938,6 @@ class ProposalFlowRouter:
             assert last_patch.get("status") == "applied", last_patch
             return _sse_tool_call(model, self._next_id("be-submit"), "workspace_submit_candidate", {
                 "workspace_id": workspace_id,
-                "expected_workspace_revision": last_patch["workspace_revision"],
-                "expected_write_generation": last_patch["write_generation"],
-                "expected_manifest_digest": last_patch["manifest_digest"],
             })
 
         new_line = "    return {'items': [], 'version': 2}" if scenario == "approve" else "    return {'items': ['v1']}"
@@ -981,7 +975,7 @@ def _proposal_worker(fixture, hub, router: ProposalFlowRouter):
         )
         turn = partial(runtime_app_module.run_turn, transport=httpx.MockTransport(router.respond))
         stack.enter_context(patch.object(runtime_app_module, "run_turn", turn))
-        stack.enter_context(patch("modules.workspaces.candidate_freeze._container_ids", lambda: ()))
+        stack.enter_context(patch("modules.execution.process_inventory._container_ids", lambda: ()))
         stack.enter_context(patch.multiple(runtime_mod, WORKER_QUEUES=QUEUES, MAINTENANCE_SCHEDULES={}))
         stack.callback(DBOS.destroy, destroy_registry=True, workflow_completion_timeout_sec=5)
         runtime_mod._start_dbos(
@@ -989,8 +983,9 @@ def _proposal_worker(fixture, hub, router: ProposalFlowRouter):
             experimental_parallel_models=True,
         )
         # 组 3 聚焦提案复核、唤醒适配与组合，组合就绪后不再推进合并与构建阶段
-        from modules.collaboration.autopilot import admit_task
-        from modules.workflow.autopilot import AutopilotOutcome, register_autopilot_handler
+        from modules.tasks.autopilot import admit_task
+        from modules.common.outcomes import AutopilotOutcome
+        from modules.workflow.autopilot import register_autopilot_handler
 
         register_autopilot_handler(
             "task.after_composition",
@@ -1042,8 +1037,8 @@ def check_interface_proposals_lifecycle(fixture, hub) -> dict[str, object]:
 
     repo = hub.directory / "proposal-repo"
     _init_proposal_repo(repo)
-    registry_mod = import_module("services.dev-runner.engineering_registry")
-    from modules.workspaces.git_url_import import ExternalGitSourceImporter
+    registry_mod = import_module("modules.execution.engineering_registry")
+    from modules.repositories.git_url_import import ExternalGitSourceImporter
 
     run_git = ExternalGitSourceImporter._run_git
 

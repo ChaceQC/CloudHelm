@@ -9,23 +9,23 @@ from sqlalchemy import select
 
 from modules.agent_runtime.registration import read_agent_workspace
 from modules.collaboration.application import TaskApplication
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.tables import task_reference_records
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.tables import task_reference_records
 from modules.integration import final_verification, git_merge
-from modules.integration.autopilot_handlers import register_integration_autopilot_handlers
+from modules.orchestration.integration_handlers import register_integration_autopilot_handlers
 from modules.integration.check_execution import execute_check
 from modules.integration.git_merge import MergeGitStore
 from modules.integration.merge_records import read_entry
 from modules.integration.merge_validity import pending_merges
 from modules.integration.product_checks import last_check
-from modules.projects.deployment_adoption import create_project_task
-from modules.projects.deployment_analysis import registered_source
+from modules.orchestration.deployment_adoption import create_project_task
+from modules.orchestration.deployment_analysis import registered_source
 from modules.sync.tables import event_log
 from modules.workflow.autopilot import run_autopilot_job
 from modules.workflow.tables import autopilot_jobs, workflow_bindings
 from modules.workflow.version import CONTROL_WORKFLOW
-from modules.workspaces.git_objects import managed_repository_slot
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.git_objects import managed_repository_slot
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.agent.sessions import CancelAgentRunRequest, StartTaskAgentRequest
 from packages.contracts.integration.merge_queue import AdvanceMergeRequest, EnqueueMergeRequest
 from packages.contracts.tasks.requests import CancelTaskRequest, DeleteTaskRequest, ReconcileTaskRequest

@@ -12,7 +12,7 @@ from sqlalchemy import func, insert, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database.commands import commands
-from modules.delivery.autopilot import make_bounded_dedupe_key
+from modules.common.outcomes import make_bounded_dedupe_key
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import deployment_approvals, environment_bindings
 from modules.identity.autopilot import source_permission_revision

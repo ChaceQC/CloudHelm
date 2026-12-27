@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from contextlib import closing
-from importlib import import_module
 from uuid import uuid4
 
 from sqlalchemy import insert, select, update
@@ -11,10 +10,12 @@ from sqlalchemy import insert, select, update
 from database.commands import lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
+from modules.execution import engineering_registry
 from modules.execution.operation_index import register_operation
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
+from modules.projects.repository_sync import update_project_repository_state_in_uow
 from modules.projects.tables import projects
 from modules.repositories.credentials import (
     DecryptedGitCredential,
@@ -60,13 +61,13 @@ from modules.repositories.revisions import (
 )
 from modules.repositories.tables import repositories, repository_operations
 from modules.sync.events import append_event
-from modules.workspaces.git_objects import GitObjectStore
-from modules.workspaces.git_url_import import (
+from modules.common.git_objects import GitObjectStore
+from modules.repositories.git_url_import import (
     ExternalGitImportSpec,
     ExternalGitSourceImporter,
     external_git_import_digest,
 )
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.projects.sources import (
@@ -149,9 +150,12 @@ def _persist_source_intent(
         spec_json=spec.model_dump(mode="json"),
         request_digest=digest,
     ))
-    uow.connection.execute(update(projects).where(
-        projects.c.project_id == project_id, projects.c.revision == project["revision"],
-    ).values(revision=revision))
+    update_project_repository_state_in_uow(
+        uow.connection,
+        project_id=project_id,
+        expected_revision=project["revision"],
+        new_revision=revision,
+    )
     uow.invalidate_auth_cache(project_id=project_id)
     result = SourceImportCommandResult(
         command_id=envelope.command_id,
@@ -375,12 +379,8 @@ def _read_commit_summary(
     if engineering_registration is None:
         return None
     try:
-        registry = import_module("services.dev-runner.engineering_registry")
-    except Exception:
-        return None
-    try:
         with (
-            registry.EngineeringRegistry(engineering_registration).admit(0) as storage,
+            engineering_registry.EngineeringRegistry(engineering_registration).admit(0) as storage,
             closing(GitObjectStore(storage.git_root)) as git,
         ):
             metadata = git.read_commit_metadata(source, commit=commit)
@@ -388,7 +388,7 @@ def _read_commit_summary(
                 metadata = git.read_commit_metadata(source)
     except (
         OSError, ValueError, WorkspaceFileError,
-        registry.DevelopmentStorageError, registry.EngineeringRegistryError,
+        engineering_registry.DevelopmentStorageError, engineering_registry.EngineeringRegistryError,
     ):
         return None
     if metadata is None:

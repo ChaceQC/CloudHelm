@@ -8,15 +8,15 @@ from sqlalchemy import func, insert, select, update
 from database.commands import get_by_id, lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
-from modules.collaboration.guards import MAX_REVISION, check_task_revisions, require_ordinary_progress, task_resource
-from modules.collaboration.input_commands import _advance_input_validity
-from modules.collaboration.records import contract_digest
-from modules.collaboration.tables import work_items
-from modules.collaboration.work_item_mutations import reset_returned_work
+from modules.tasks.command_support import TaskCommandContext, lock_task_access, update_task
+from modules.tasks.guards import MAX_REVISION, check_task_revisions, require_ordinary_progress, task_resource
+from modules.tasks.input_commands import advance_input_validity_in_uow
+from modules.tasks.records import contract_digest
+from modules.tasks.tables import work_items
+from modules.tasks.work_item_mutations import reset_returned_work
 from modules.identity.actors import actor_for_command
-from modules.integration.tables import verification_dependencies
 from modules.sync.events import append_event
+from modules.workflow.hooks import require_hook
 from modules.workspaces.handoff_gates import active_handoff, read_handoff
 from modules.workspaces.handoff_input import confirm_handoff_input, record_handoff_input_invalidation
 from modules.workspaces.handoff_tables import workspace_handoffs
@@ -135,18 +135,15 @@ class WorkspaceHandoffApplication:
         if workspace["files_json"] is None:
             raise WorkspaceError("workspace_not_materialized")
         # Existing writes must first reach their original terminal receipt; never cancel or replay unknown work.
-        from modules.sandboxes.development_queries import pending_development_operations
         from modules.workspaces.operations import read_workspace_operation
-        from modules.sandboxes.development_tables import workspace_development_environment_operations
 
         for fact in pending_workspace_operations(connection, task["task_id"]):
             value, _ = read_workspace_operation(connection, fact.operation_ref.object_id)
             if value.result.workspace_id == binding.workspace_id:
                 raise WorkspaceError("workspace_operation_pending")
-        pending_development = {fact.operation_ref.object_id for fact in pending_development_operations(connection, task["task_id"])}
-        if pending_development and connection.scalar(select(workspace_development_environment_operations.c.operation_id).where(
-            workspace_development_environment_operations.c.workspace_id == binding.workspace_id,
-            workspace_development_environment_operations.c.operation_id.in_(pending_development)).limit(1)):
+        if require_hook("sandboxes.has_pending_workspace_dev_operations")(
+            connection, task["task_id"], binding.workspace_id,
+        ):
             raise WorkspaceError("workspace_operation_pending")
         if max(binding.workspace_revision, binding.write_generation) == MAX_REVISION:
             raise WorkspaceError("revision_exhausted")
@@ -262,9 +259,10 @@ class WorkspaceHandoffApplication:
                 binding_json=binding.model_dump(mode="json"), binding_digest=workspace_metadata_digest(binding)))
             context = TaskCommandContext(uow, actor, task, authorization, command.envelope)
             if returning and task["state"] not in {"completed", "cancelled"}:
-                _advance_input_validity(context, operation_set_revision=task["operation_set_revision"] + 1)
-                uow.connection.execute(update(verification_dependencies).where(
-                    verification_dependencies.c.task_id == record.task_id).values(applicability="needs_review"))
+                advance_input_validity_in_uow(context, operation_set_revision=task["operation_set_revision"] + 1)
+                require_hook("integration.mark_verification_dependencies_stale_in_uow")(
+                    uow.connection, task_id=record.task_id,
+                )
                 reset_returned_work(uow.connection, context.task, binding.work_item_id)
             else:
                 update_task(context, operation_set_revision=task["operation_set_revision"] + 1)

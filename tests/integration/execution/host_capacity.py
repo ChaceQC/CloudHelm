@@ -14,7 +14,7 @@ from sqlalchemy import func, insert, select, update
 from database.commands import get_by_id
 from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_tables import (
     deployment_closeouts, environment_bindings, environment_configs, target_observations,
 )
@@ -22,7 +22,7 @@ from modules.delivery.environment_commands import create_environment
 from packages.contracts.common.primitives import delivery_digest
 from modules.delivery.remote_capacity import remaining_target_capacity, reserve_target_capacity, target_capacity
 from modules.delivery.target_facts import collect_target_registration, register_target
-from modules.execution.application import ResourceApplication
+from modules.runner_gateway.application import ResourceApplication
 from modules.execution.commands import _reserve_group
 from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.operation_index import register_operation

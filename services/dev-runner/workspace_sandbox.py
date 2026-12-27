@@ -7,7 +7,7 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 
-from modules.agent_runtime.source_context import safe_context_text
+from modules.common.text_safety import safe_context_text
 from packages.contracts.agent.workspace_sandbox import (
     SandboxCommandError,
     SandboxExec,
@@ -25,7 +25,7 @@ from packages.contracts.projects.descriptor import (
 from packages.contracts.sandboxes.development import WorkspaceDevelopmentEnvironmentSpec
 from packages.contracts.workspaces.git import content_digest
 
-from .toolchain import ProbeFailure
+from modules.builds.toolchain import ProbeFailure
 from .workspace_development_journal import WorkspaceDevelopmentJournal
 from .workspace_development_probe import probe_service_http
 from .workspace_development_source import observe_workspace_source

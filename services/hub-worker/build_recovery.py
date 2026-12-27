@@ -5,7 +5,6 @@ import logging
 import os
 import re
 from contextlib import closing
-from importlib import import_module
 
 from dbos import DBOSClient, DBOSPortableJSONSerializer, PortableWorkflowError, error as dbos_error
 from sqlalchemy import func, select
@@ -16,27 +15,26 @@ from database.readiness import DatabaseNotReady, assert_runtime_ready
 from database.settings import DatabaseConfigurationError, load_database_settings
 from database.uow import DatabaseFailure, UnitOfWork
 from modules.builds.commands import resolve_build_operation_in_uow
-from modules.builds.errors import BuildBoundaryError
+from modules.common.errors import BuildBoundaryError
 from modules.builds.queries import build_view
 from modules.builds.runner_dispatch import read_dispatch
 from modules.builds.workflows import build_recovery_dispatch
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
+from modules.execution import engineering_registry as registry
 from modules.execution.registry import read_runner
 from modules.execution.tables import resource_runner_credentials
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.identity.cli import SafeArgumentParser
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.workflow.engineering import engineering_binding_matches, enqueue_engineering
 from modules.workflow.tables import workflow_bindings
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, BUILD_WORKFLOW, DBOS_SCHEMA
-from modules.workspaces.safe_paths import PrivateRoot, directory_at, exists_at
+from modules.common.safe_paths import PrivateRoot, directory_at, exists_at
 from packages.contracts.workflow.commands import EngineeringWorkflowDispatch
 
 from modules.operations.priority import build_deadline
 from .engineering_remote_build import _reservation, _runners
-
-registry = import_module("services.dev-runner.engineering_registry")
 
 
 def _check_failed_workflow(uow, client, record, installation_id):

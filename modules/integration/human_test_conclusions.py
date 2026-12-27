@@ -1,15 +1,18 @@
 """使用受控事实注册表归档人工测试结论，兼容正式验收报告与无验收模式构建证据。"""
 
 import rfc8785
-from sqlalchemy import update
 
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.records import (
-    contract_digest, read_fact_source, read_registered_reference, reference_key, register_human_test_reference,
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.input_commands import update_task_input_in_uow
+from modules.tasks.records import (
+    contract_digest,
+    read_fact_source,
+    read_registered_reference,
+    reference_key,
+    register_human_test_reference,
 )
-from modules.collaboration.tables import task_inputs
-from modules.collaboration.wait_conditions import finish_wait
-from modules.integration.candidates import _ref
+from modules.tasks.wait_conditions import finish_wait
+from modules.integration.candidates import candidate_reference
 from modules.integration.merge_validity import BuildEvidenceProjection
 from packages.contracts.common.references import EvidenceRecord
 from packages.contracts.integration.human_tests import HUMAN_TEST_SCHEMA
@@ -24,7 +27,7 @@ from packages.contracts.tasks.facts import (
 
 def _archive(uow, task, source_id, authorization, identity, metadata, at):
     kind = "method" if isinstance(metadata, MethodMetadata) else "environment" if isinstance(metadata, EnvironmentMetadata) else "evidence"
-    reference = _ref(kind, identity, HUMAN_TEST_SCHEMA, "integration", metadata)
+    reference = candidate_reference(kind, identity, HUMAN_TEST_SCHEMA, "integration", metadata)
     record = RegisteredReference(project_id=task["project_id"], registration_id=identity,
         source_id=source_id, source_record_id=identity, reference=reference,
         metadata=metadata, observed_at_utc=at)
@@ -98,9 +101,12 @@ def archive_conclusion(uow, task, session, request, authorization, view, at):
     conclusion_ref = _archive(uow, task, source.source_id, authorization,
                               "human-conclusion-" + session.session_id, conclusion, at)
     if task["state"] != "completed":
-        uow.connection.execute(update(task_inputs).where(task_inputs.c.task_id == task["task_id"],
-            task_inputs.c.input_validity_revision == task["input_validity_revision"]).values(
-            human_conclusion_key=reference_key(task["project_id"], conclusion_ref)))
+        update_task_input_in_uow(
+            uow.connection,
+            task_id=task["task_id"],
+            input_validity_revision=task["input_validity_revision"],
+            human_conclusion_key=reference_key(task["project_id"], conclusion_ref),
+        )
     if session.wait_condition_id is not None:
         evidence_key = (reference_key(task["project_id"], evidence_ref)
                         if request.conclusion in {"passed", "skipped"} else None)

@@ -11,7 +11,8 @@ import sys
 import tarfile
 import tempfile
 
-from modules.delivery import deployment_planning, step_planning
+from modules.delivery import deployment_planning
+from modules.compose import step_planning
 from modules.delivery.remote_packager import build_remote_agent_bundle
 
 METHOD = "remote-bundle-r1"
@@ -145,28 +146,28 @@ def _parse_module_imports(root: Path, path: Path, current_mod: str) -> tuple[set
 
 
 def test_step_planning_purity_and_compat() -> None:
-    src = REPO_ROOT / "modules/delivery/step_planning.py"
-    require(src.is_file(), "缺少 modules/delivery/step_planning.py")
-    internal, external = _parse_module_imports(REPO_ROOT, src, "modules.delivery.step_planning")
+    src = REPO_ROOT / "modules/compose/step_planning.py"
+    require(src.is_file(), "缺少 modules/compose/step_planning.py")
+    internal, external = _parse_module_imports(REPO_ROOT, src, "modules.compose.step_planning")
     for mod in sorted(internal | external):
         require(
             not _matches_prefix(mod, STEP_PLANNING_FORBIDDEN),
             f"step_planning.py 包含禁止导入：{mod}",
         )
-    for symbol in (
-        "STEP_KINDS",
-        "SUPPORTED_STEPS",
-        "plan_steps",
-        "make_steps",
-        "service_config_digest",
-        "_service_config_digest",
-        "_release_migrations",
-        "_database_service_role",
-        "_database_related_secret_slots",
+    for dep_symbol, step_symbol in (
+        ("STEP_KINDS", "STEP_KINDS"),
+        ("SUPPORTED_STEPS", "SUPPORTED_STEPS"),
+        ("plan_steps", "plan_steps"),
+        ("make_steps", "make_steps"),
+        ("service_config_digest", "service_config_digest"),
+        ("_service_config_digest", "service_config_digest"),
+        ("_release_migrations", "release_migrations"),
+        ("database_service_role", "database_service_role"),
+        ("_database_related_secret_slots", "database_related_secret_slots"),
     ):
         require(
-            getattr(deployment_planning, symbol) is getattr(step_planning, symbol),
-            f"deployment_planning.{symbol} 未保持与 step_planning.{symbol} 一致",
+            getattr(deployment_planning, dep_symbol) is getattr(step_planning, step_symbol),
+            f"deployment_planning.{dep_symbol} 未保持与 step_planning.{step_symbol} 一致",
         )
 
 
@@ -329,7 +330,7 @@ for name in targets:
     imported[name] = str(mod_file.relative_to(extract_dir))
 
 backend_mod = sys.modules["services.remote-agent.backend"]
-assert backend_mod.plan_steps.__module__ == "modules.delivery.step_planning", backend_mod.plan_steps.__module__
+assert backend_mod.plan_steps.__module__ == "modules.compose.step_planning", backend_mod.plan_steps.__module__
 
 forbidden_loaded = [
     name for name in sys.modules
@@ -350,7 +351,7 @@ for name, mod in list(sys.modules.items()):
         resolved = Path(mod_file).resolve()
         assert resolved.is_relative_to(extract_dir), f"transitive module from repo: {name} -> {resolved}"
 
-for blocked in ("database.connection", "modules.delivery.deployment_planning", "modules.releases.validation_recipe"):
+for blocked in ("database.connection", "modules.delivery.deployment_planning", "modules.compose.validation_recipe", "modules.releases.commands"):
     try:
         importlib.import_module(blocked)
     except ModuleNotFoundError:

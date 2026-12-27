@@ -7,7 +7,7 @@ import json
 import re
 from typing import Any
 
-from modules.tool_gateway.url_safety import sanitize_url_for_display
+from modules.common.url_safety import sanitize_url_for_display
 from .stream_store import sanitize_display_text
 
 MAX_ARGUMENTS_SUMMARY_CHARS = 480

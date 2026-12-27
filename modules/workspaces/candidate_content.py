@@ -3,9 +3,8 @@
 import os
 import stat
 
-from modules.workspaces.safe_paths import (
-    WorkspaceFileError, directory_at, read_regular, write_new_file,
-)
+from modules.common.errors import WorkspaceFileError
+from modules.common.safe_paths import directory_at, read_regular, write_new_file
 from modules.workspaces.workspace_views import observe
 from packages.contracts.workspaces.candidates import CandidateFreezeReceipt, WorkspaceFreezeProof
 from packages.contracts.workspaces.git import WorkspaceManifest, content_digest, manifest_bytes

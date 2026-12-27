@@ -6,11 +6,11 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import read_task
-from modules.collaboration.records import reference_key
-from modules.collaboration.tables import task_inputs
-from modules.collaboration.task_source import task_source
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_task
+from modules.tasks.records import reference_key
+from modules.tasks.tables import task_inputs
+from modules.repositories.task_source import task_source
 from modules.integration.merge_records import read_attempt, read_entry
 from modules.repositories.revisions import read_source_revision
 from modules.repositories.tables import repositories
@@ -166,13 +166,13 @@ def read_integration_bytes(runtime, storage, record):
 
 
 def read_snapshot_bytes(runtime, storage, entry, candidate):
-    from modules.workspaces.git_objects import _OPERATION_SECONDS, _read_object, read_commit_files
-    from modules.workspaces.safe_paths import WorkspaceFileError
+    from modules.common.git_objects import GIT_OPERATION_SECONDS, read_git_object, read_commit_files
+    from modules.common.errors import WorkspaceFileError
     from packages.contracts.workspaces.git import MAX_FILE_BYTES, WorkspaceManifest, manifest_bytes
 
     with runtime._git_for_source(storage, entry.source) as git:
         with git.integration_repository(entry.source) as metadata:
-            deadline = time.monotonic() + _OPERATION_SECONDS
+            deadline = time.monotonic() + GIT_OPERATION_SECONDS
             _, files = read_commit_files(metadata, candidate.candidate_commit, entry.source.source_prefix, deadline)
             try:
                 WorkspaceManifest(files=files)
@@ -180,7 +180,7 @@ def read_snapshot_bytes(runtime, storage, entry, candidate):
                 raise WorkspaceFileError("git_source_paths_unsupported") from None
             if content_digest(manifest_bytes(files)) != candidate.manifest_digest:
                 raise WorkspaceFileError("build_candidate_content_mismatch")
-            contents = {item.path: _read_object(metadata, "blob", item.blob_id, MAX_FILE_BYTES, deadline)
+            contents = {item.path: read_git_object(metadata, "blob", item.blob_id, MAX_FILE_BYTES, deadline)
                         for item in files}
             if any(len(contents[item.path]) != item.size_bytes
                    or content_digest(contents[item.path]) != item.content_digest for item in files):

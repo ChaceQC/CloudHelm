@@ -8,23 +8,24 @@ from pydantic_ai.exceptions import CallDeferred
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.interface_proposals import (
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.interface_proposals import (
     TERMINAL_PROPOSAL_STATES,
     list_interface_proposals_in_uow,
     read_interface_proposal_in_uow,
     submit_interface_proposal_in_uow,
 )
-from modules.collaboration.tables import work_items
+from modules.tasks.tables import work_items
 from modules.identity.actors import actor_for_command
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from packages.contracts.agent.runtime import RuntimeStartRequest
 from packages.contracts.tasks.proposals import (
     AwaitInterfaceProposal,
     ListInterfaceProposals,
     ProposeInterfaceChange,
 )
-from .admission import RunDisqualified, current_run
+from modules.common.errors import RunDisqualified
+from modules.agent_runtime.admission import current_run
 from .tool_errors import rejected_response
 
 _PROPOSAL_ERROR_MESSAGES: dict[str, str] = {

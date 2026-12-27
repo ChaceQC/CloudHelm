@@ -8,9 +8,8 @@ from pydantic import Field
 
 from modules.workspaces import candidate_content, candidate_git, file_journal
 from modules.workspaces.candidate_freeze import CandidateFreezeController
-from modules.workspaces.safe_paths import (
-    PrivateRoot, WorkspaceFileError, directory_at, exists_at, read_regular, write_new_file,
-)
+from modules.common.safe_paths import PrivateRoot, directory_at, exists_at, read_regular, write_new_file
+from modules.common.errors import WorkspaceFileError
 from modules.workspaces.workfiles import _read_receipt, _storage_id
 from modules.workspaces.workspace_views import observe
 from packages.contracts.common.primitives import Contract, Digest, Identifier

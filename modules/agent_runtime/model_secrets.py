@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from pydantic import SecretStr
 
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.secret_box import SECRET_ALGORITHM, decrypt_bytes, encrypt_bytes, read_master_key
 
 SECRET_MASTER_KEY_ENV = "CLOUDHELM_MODEL_SECRET_KEY_FILE"

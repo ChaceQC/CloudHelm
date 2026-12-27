@@ -2,7 +2,11 @@
 
 from collections.abc import Iterable
 
-from modules.identity.errors import IdentityError
+from sqlalchemy import insert
+
+from database.uow import require_transaction
+from modules.common.errors import IdentityError
+from modules.identity.tables import project_policies
 from packages.contracts.identity.auth import Action
 
 
@@ -48,3 +52,21 @@ def validate_delegation_actions(actions: Iterable[Action]) -> tuple[Action, ...]
             or not set(values) <= AGENT_ACTIONS):
         raise IdentityError("role_action_denied")
     return values
+
+
+def insert_project_policy_in_uow(
+    connection,
+    *,
+    project_id: str,
+    authorization_revision: int = 1,
+    policy_revision: int = POLICY_REVISION,
+) -> None:
+    """新建项目时，在同一事务内初始化项目的默认权限策略记录。"""
+    require_transaction(connection)
+    connection.execute(
+        insert(project_policies).values(
+            project_id=project_id,
+            authorization_revision=authorization_revision,
+            policy_revision=policy_revision,
+        )
+    )

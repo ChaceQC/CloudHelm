@@ -9,7 +9,7 @@ import os
 import secrets
 import stat
 
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 
 SECRET_ALGORITHM = "hkdf-hmac-sha256-ctr-v1"
 NONCE_BYTES = 16

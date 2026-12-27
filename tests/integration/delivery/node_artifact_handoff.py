@@ -11,7 +11,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from modules.artifacts.content_store import ArtifactStore
-from modules.artifacts.errors import ArtifactContentError
+from modules.common.errors import ArtifactContentError
 from packages.contracts.releases.build_records import BuildArtifactRecord, build_artifact_record
 from tests.contracts.artifact_content import archive, digest, image
 

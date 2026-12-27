@@ -13,27 +13,27 @@ from sqlalchemy import func, select
 from modules.agent_runtime.registration import read_agent_workspace
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.collaboration.application import TaskApplication
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import read_task
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_task
 from modules.collaboration.rework import ReworkApplication
-from modules.collaboration.tables import task_completion_reports, tasks as tasks_tbl
+from modules.tasks.tables import task_completion_reports, tasks as tasks_tbl
 from modules.delivery.deployment_tables import deployment_plans
 from modules.integration import final_verification
-from modules.integration.autopilot_handlers import register_integration_autopilot_handlers
+from modules.orchestration.integration_handlers import register_integration_autopilot_handlers
 from modules.integration.check_execution import execute_check
 from modules.integration.composition_runtime import execute_composition
 from modules.integration.human_tests import HumanTestApplication
 from modules.integration.merge_validity import merge_composition
 from modules.integration.product_checks import last_check
 from modules.projects.commands import ProjectApplication
-from modules.projects.deployment_adoption import create_project_task
+from modules.orchestration.deployment_adoption import create_project_task
 from modules.projects.tables import projects
 from modules.repositories.tables import repositories
-from modules.sandboxes.preview_profiles import describe_preview_profile
+from modules.builds.preview_profiles import describe_preview_profile
 from modules.sync.tables import event_log
 from modules.workflow.autopilot import AutopilotRuntime, run_autopilot_job
 from modules.workflow.tables import autopilot_jobs
-from modules.workspaces.git_objects import managed_repository_slot
+from modules.common.git_objects import managed_repository_slot
 from modules.workspaces.tables import workspaces as workspaces_tbl
 from packages.contracts.agent.sessions import CancelAgentRunRequest, StartTaskAgentRequest
 from packages.contracts.integration.composition import ComposeCandidatesRequest

@@ -13,7 +13,7 @@ from modules.artifacts.content_files import (
     ArtifactRoot, directory_at, new_file, publish_directory, regular_at, remove_staging,
     source_archive,
 )
-from modules.artifacts.errors import ArtifactContentError
+from modules.common.errors import ArtifactContentError
 from modules.artifacts.oci_archive import inspect_oci_archive
 from packages.contracts.releases.artifacts import (
     ArtifactContent,

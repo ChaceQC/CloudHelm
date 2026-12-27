@@ -6,7 +6,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at, exists_at, read_regular
+from modules.common.safe_paths import PrivateRoot, directory_at, exists_at, read_regular
+from modules.common.errors import WorkspaceFileError
 from modules.workspaces.workspace_views import observe
 from packages.contracts.releases.migrations import (
     MigrationRevision,
@@ -16,7 +17,7 @@ from packages.contracts.releases.migrations import (
 )
 from packages.contracts.workspaces.git import MAX_FILE_BYTES, WorkspaceManifest
 
-from .toolchain import ProbeFailure
+from modules.builds.toolchain import ProbeFailure
 from .workspace_development_inputs import workspace_storage_id
 
 RUNTIME_DIRECTORY = "runtime-environments"

@@ -2,10 +2,10 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field, StrictBool, field_validator, model_validator
+from pydantic import Field, StrictBool, model_validator
 
 from packages.contracts.common.primitives import Contract, Digest, Identifier, Revision
-from packages.contracts.common.references import EngineeringRef, UtcTimestamp, expect_kind
+from packages.contracts.common.references import UtcTimestamp
 from packages.contracts.projects.descriptor import ServiceKey
 from packages.contracts.sandboxes.development import (
     DataRevision,
@@ -21,30 +21,16 @@ from packages.contracts.workspaces.git import WorkspaceBinding
 class WorkspaceDevelopmentTaskGuard(Contract):
     expected_version: Revision
     expected_control_revision: Revision
-    expected_input_validity_revision: Revision
-    input_set_ref: EngineeringRef
-
-    @field_validator("input_set_ref")
-    @classmethod
-    def check_input_set(cls, value):
-        expect_kind(value, "input_set")
-        return value
 
 
 class PrepareWorkspaceDevelopmentRequest(WorkspaceDevelopmentTaskGuard):
     action: Literal["prepare"] = "prepare"
-    expected_workspace_revision: Revision
-    expected_write_generation: Revision
-    # Omitting the default preserves the digest of previously accepted requests.
+    # 省略默认值，保持请求摘要稳定。
     preview: StrictBool = Field(default=False, exclude_if=lambda value: value is False)
 
 
 class _WorkspaceDevelopmentControlRequest(WorkspaceDevelopmentTaskGuard):
-    expected_workspace_revision: Revision
-    expected_write_generation: Revision
     expected_environment_revision: Revision
-    expected_data_revision: DataRevision | None = None
-    expected_data_generation: Revision | None = None
 
 
 class SuspendWorkspaceDevelopmentRequest(_WorkspaceDevelopmentControlRequest):

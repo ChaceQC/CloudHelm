@@ -17,7 +17,7 @@ import httpx
 from starlette.concurrency import run_in_threadpool
 
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_planning import check_baseline
 from modules.delivery.deployment_queries import project_deployment_status

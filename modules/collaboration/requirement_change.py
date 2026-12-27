@@ -8,21 +8,23 @@ from sqlalchemy import func, insert, select, update
 
 from modules.agent_runtime.operation_tables import agent_operation_waits
 from modules.agent_runtime.tables import agent_runs
-from modules.collaboration.command_support import command_result, update_task, visible_blockers
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import _read_task_operation_projection, read_declaration
-from modules.collaboration.guards import MAX_REVISION, check_ordinary_progress
-from modules.collaboration.initial_inputs import validate_initial_input_set
-from modules.collaboration.records import contract_digest, reference_key
+from modules.tasks.command_support import command_result, update_task, visible_blockers
+from modules.common.errors import TaskBoundaryError
+from modules.collaboration.facts import _read_task_operation_projection
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import MAX_REVISION, check_ordinary_progress
+from modules.tasks.initial_inputs import validate_initial_input_set
+from modules.tasks.records import contract_digest, reference_key
 from modules.collaboration.revision_inputs import register_revision_inputs
-from modules.collaboration.tables import task_declarations, task_inputs, task_wait_conditions, work_items
-from modules.collaboration.work_dependencies import refresh_work_dependencies
-from modules.collaboration.writable_paths import (
-    glob_covered_by,
-    is_glob_allowed,
-    path_matches_any,
-    read_writable_policy,
+from modules.tasks.store import (
+    close_waiting_conditions_in_uow,
+    insert_task_declaration_in_uow,
+    insert_task_input_in_uow,
+    update_work_item_by_id_in_uow,
 )
+from modules.tasks.tables import task_declarations, task_inputs, task_wait_conditions, work_items
+from modules.tasks.work_dependencies import refresh_work_dependencies
+from modules.tasks.writable_paths import glob_covered_by, is_glob_allowed, path_matches_any, read_writable_policy
 from modules.sync.events import append_event
 from packages.contracts.tasks.control import _settled
 from packages.contracts.tasks.results import TaskBlocker
@@ -141,9 +143,10 @@ def _update_items(context, items, changes, new_input: RequirementChange):
                 state="blocked" if pending else "ready",
                 blocked_reason="work_item_dependencies_pending" if pending else None,
             )
-        connection.execute(
-            update(work_items).where(work_items.c.work_item_id == row["work_item_id"])
-            .values(**values, run_requirements_json=spec.model_dump(mode="json"))
+        update_work_item_by_id_in_uow(
+            connection,
+            row["work_item_id"],
+            {**values, "run_requirements_json": spec.model_dump(mode="json")},
         )
     if integration:
         refresh_work_dependencies(connection, task["task_id"])
@@ -154,11 +157,12 @@ def _update_items(context, items, changes, new_input: RequirementChange):
         agent_runs.c.start_json["context"]["work_item_id"].astext.in_(affected),
         agent_operation_waits.c.continuation_run_id.is_(None),
     )
-    connection.execute(update(task_wait_conditions).where(
-        task_wait_conditions.c.task_id == task["task_id"],
-        task_wait_conditions.c.state == "waiting",
-        task_wait_conditions.c.wait_condition_id.in_(waits),
-    ).values(state="closed", closed_control_revision=task["control_revision"]))
+    close_waiting_conditions_in_uow(
+        connection,
+        task_id=task["task_id"],
+        wait_condition_ids=waits,
+        control_revision=task["control_revision"],
+    )
 
 
 def revise_work_plan(context, request: ReviseWorkPlanRequest):
@@ -200,21 +204,21 @@ def revise_work_plan(context, request: ReviseWorkPlanRequest):
         raise TaskBoundaryError("work_plan_too_large", status_code=422)
 
     registered = register_revision_inputs(context, revision=request)
-    connection.execute(insert(task_declarations).values(
-        declaration_id=declaration_id,
-        project_id=task["project_id"],
-        created_by_command_id=context.envelope.command_id,
-        declaration_json=registered.declaration.model_dump(mode="json"),
-        declaration_digest=contract_digest(registered.declaration),
-    ))
+    insert_task_declaration_in_uow(connection, {
+        "declaration_id": declaration_id,
+        "project_id": task["project_id"],
+        "created_by_command_id": context.envelope.command_id,
+        "declaration_json": registered.declaration.model_dump(mode="json"),
+        "declaration_digest": contract_digest(registered.declaration),
+    })
     update_task(context, declaration_id=declaration_id, input_validity_revision=revision)
     inputs, source = validate_initial_input_set(connection, context.task, registered.input_set_ref)
-    connection.execute(insert(task_inputs).values(
-        task_id=task["task_id"],
-        input_validity_revision=revision,
-        input_set_key=reference_key(task["project_id"], inputs.reference),
-        source_key=reference_key(task["project_id"], source.reference),
-    ))
+    insert_task_input_in_uow(connection, {
+        "task_id": task["task_id"],
+        "input_validity_revision": revision,
+        "input_set_key": reference_key(task["project_id"], inputs.reference),
+        "source_key": reference_key(task["project_id"], source.reference),
+    })
     _update_items(context, items, changes, change)
     append_event(
         connection, command_id=context.envelope.command_id, project_id=task["project_id"],

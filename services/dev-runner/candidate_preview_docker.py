@@ -23,7 +23,7 @@ from .candidate_preview_journal import read, write
 from .preview_network import (
     IPV6_DISABLED, TOPOLOGY_LABEL, addresses, enabled as preview_enabled, encode_topology, endpoint,
 )
-from .toolchain import DockerClient, ProbeFailure
+from modules.builds.toolchain import DockerClient, ProbeFailure
 
 DEFAULT_MEMORY_MIB = 1024
 DEFAULT_CPU_MILLICORES = 1000

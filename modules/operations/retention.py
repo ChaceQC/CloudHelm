@@ -10,14 +10,18 @@ import os
 from typing import TypedDict
 
 from dbos import DBOS, WorkflowSerializationFormat
-from sqlalchemy import BigInteger, cast, delete, exists, func, or_, select, true, tuple_, update
+from sqlalchemy import delete, exists, or_, select, true, tuple_
 from sqlalchemy.engine import Connection, Engine
 
 from database.tables import runtime_baseline
 from database.uow import UnitOfWork
-from modules.agent_runtime.tables import agent_run_stream_chunks, agent_runs
+from modules.agent_runtime.retention import prune_agent_run_stream_chunks_in_uow
+from modules.agent_runtime.tables import agent_runs
 from modules.delivery.deployment_tables import target_observations
-from modules.delivery.remote_tables import remote_samples
+from modules.delivery.retention import (
+    prune_remote_samples_in_uow,
+    prune_target_observations_in_uow,
+)
 from modules.operations.evidence_store import expire_evidence
 from modules.operations.tables import (
     drift_records,
@@ -26,7 +30,11 @@ from modules.operations.tables import (
     notification_outbox,
     probe_samples,
 )
-from modules.sync.tables import dispatch_events, outbox, streams
+from modules.sync.retention import (
+    prune_outbox_in_uow,
+    prune_sync_dispatch_events_batch_in_uow,
+)
+from modules.sync.tables import dispatch_events
 from modules.workflow.preflight import DATA_RETENTION_WORKFLOW, UNBOUND_EPHEMERAL_WORKFLOWS
 from modules.workflow.tables import autopilot_jobs
 from modules.workflow.version import APPLICATION_NAME
@@ -336,20 +344,6 @@ def _cleanup_drift_records(engine: Engine, cutoff: datetime, policy: RetentionPo
 
 def _cleanup_target_observations(engine: Engine, cutoff: datetime, policy: RetentionPolicy) -> int:
     obs, d, inc = target_observations.c, drift_records.c, incidents.c
-    obs_latest = target_observations.alias("obs_latest_src")
-    latest = (
-        select(obs_latest.c.observation_id)
-        .distinct(obs_latest.c.binding_id)
-        .order_by(
-            obs_latest.c.binding_id,
-            obs_latest.c.observed_at.desc(),
-            obs_latest.c.observation_id.desc(),
-        )
-        .subquery("latest_observations")
-    )
-    is_latest = exists(
-        select(1).select_from(latest).where(latest.c.observation_id == obs.observation_id)
-    )
     referenced_by_drift = exists(select(1).where(d.observation_id == obs.observation_id))
     referenced_by_open_incident = exists(
         select(1).where(
@@ -363,20 +357,12 @@ def _cleanup_target_observations(engine: Engine, cutoff: datetime, policy: Reten
     )
 
     def _batch(connection: Connection) -> int:
-        target_ids = (
-            select(obs.observation_id)
-            .where(
-                obs.observed_at < cutoff,
-                ~is_latest,
-                ~referenced_by_drift,
-                ~referenced_by_open_incident,
-            )
-            .order_by(obs.observed_at.asc(), obs.observation_id.asc())
-            .limit(policy.batch_size)
+        return prune_target_observations_in_uow(
+            connection,
+            cutoff=cutoff,
+            batch_size=policy.batch_size,
+            exclude_predicates=(referenced_by_drift, referenced_by_open_incident),
         )
-        return connection.execute(
-            delete(target_observations).where(obs.observation_id.in_(target_ids))
-        ).rowcount
 
     return _run_batched_deletes(engine, policy, _batch)
 
@@ -439,58 +425,33 @@ def _cleanup_probe_samples(engine: Engine, cutoff: datetime, policy: RetentionPo
 
 
 def _cleanup_remote_samples(engine: Engine, cutoff: datetime, policy: RetentionPolicy) -> int:
-    rs = remote_samples.c
-
     def _batch(connection: Connection) -> int:
-        target_ids = (
-            select(rs.id)
-            .where(rs.created_at < cutoff)
-            .order_by(rs.created_at.asc(), rs.id.asc())
-            .limit(policy.batch_size)
-        )
-        return connection.execute(delete(remote_samples).where(rs.id.in_(target_ids))).rowcount
+        return prune_remote_samples_in_uow(connection, cutoff=cutoff, batch_size=policy.batch_size)
 
     return _run_batched_deletes(engine, policy, _batch)
 
 
 def _cleanup_stream_chunks(engine: Engine, cutoff: datetime, policy: RetentionPolicy) -> int:
-    c, r = agent_run_stream_chunks.c, agent_runs.c
-
     def _batch(connection: Connection) -> int:
-        target_keys = (
-            select(c.run_id, c.seq)
-            .join(agent_runs, r.run_id == c.run_id)
-            .where(
-                c.created_at < cutoff,
-                r.state.in_(_TERMINAL_AGENT_RUN_STATES),
-            )
-            .order_by(c.created_at.asc(), c.run_id.asc(), c.seq.asc())
-            .limit(policy.batch_size)
+        return prune_agent_run_stream_chunks_in_uow(
+            connection,
+            cutoff=cutoff,
+            batch_size=policy.batch_size,
+            terminal_states=_TERMINAL_AGENT_RUN_STATES,
         )
-        return connection.execute(
-            delete(agent_run_stream_chunks).where(tuple_(c.run_id, c.seq).in_(target_keys))
-        ).rowcount
 
     return _run_batched_deletes(engine, policy, _batch)
 
 
 def _cleanup_outbox(engine: Engine, cutoff: datetime, policy: RetentionPolicy) -> int:
-    o = outbox.c
-
     def _batch(connection: Connection) -> int:
-        target_ids = (
-            select(o.event_id)
-            .where(o.dispatched_at.is_not(None), o.dispatched_at < cutoff)
-            .order_by(o.dispatched_at.asc(), o.event_id.asc())
-            .limit(policy.batch_size)
-        )
-        return connection.execute(delete(outbox).where(o.event_id.in_(target_ids))).rowcount
+        return prune_outbox_in_uow(connection, cutoff=cutoff, batch_size=policy.batch_size)
 
     return _run_batched_deletes(engine, policy, _batch)
 
 
 def _cleanup_sync_dispatch_events(engine: Engine, cutoff: datetime, policy: RetentionPolicy) -> int:
-    de, st = dispatch_events.c, streams.c
+    de = dispatch_events.c
     with UnitOfWork(engine) as uow:
         project_ids = uow.connection.scalars(
             select(de.project_id).where(de.dispatched_at < cutoff).distinct()
@@ -501,49 +462,14 @@ def _cleanup_sync_dispatch_events(engine: Engine, cutoff: datetime, policy: Rete
     for project_id in project_ids:
         while remaining_batches > 0:
             with UnitOfWork(engine) as uow:
-                head = (
-                    uow.connection.execute(
-                        select(st.last_cursor, st.retained_from)
-                        .where(st.project_id == project_id)
-                        .with_for_update()
-                    )
-                    .mappings()
-                    .one_or_none()
+                deleted = prune_sync_dispatch_events_batch_in_uow(
+                    uow.connection,
+                    project_id=project_id,
+                    cutoff=cutoff,
+                    batch_size=policy.batch_size,
                 )
-                if head is None:
-                    break
-                batch_cursors = (
-                    select(de.cursor)
-                    .where(
-                        de.project_id == project_id,
-                        de.dispatched_at < cutoff,
-                        de.cursor <= head["last_cursor"],
-                    )
-                    .order_by(de.cursor.asc())
-                    .limit(policy.batch_size)
-                    .subquery("expired_sync_cursors")
-                )
-                cutoff_cursor = uow.connection.scalar(select(func.max(batch_cursors.c.cursor)))
-                if cutoff_cursor is None:
-                    break
-                # 必须在同一事务内先推进 retained_from 再删除对应游标前缀，避免出现可读空洞。
-                uow.connection.execute(
-                    update(streams)
-                    .where(st.project_id == project_id)
-                    .values(retained_from=func.greatest(st.retained_from, cast(cutoff_cursor, BigInteger)))
-                )
-                deleted = max(
-                    0,
-                    int(
-                        uow.connection.execute(
-                            delete(dispatch_events).where(
-                                de.project_id == project_id,
-                                de.cursor <= cutoff_cursor,
-                            )
-                        ).rowcount
-                        or 0
-                    ),
-                )
+            if deleted is None:
+                break
             remaining_batches -= 1
             total += deleted
             if deleted < policy.batch_size:

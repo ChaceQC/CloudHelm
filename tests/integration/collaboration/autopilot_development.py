@@ -25,19 +25,19 @@ from database.connection import create_engine_from_settings
 from modules.agent_runtime import application
 from modules.collaboration.application import TaskApplication
 from modules.collaboration.rework import ReworkApplication
-from modules.collaboration.tables import task_completion_reports, tasks
+from modules.tasks.tables import task_completion_reports, tasks
 from modules.integration import final_verification
 from modules.integration.human_tests import HumanTestApplication
 from modules.integration.merge_builds import read_snapshot_bytes
 from modules.integration.merge_tables import merge_queue
 from modules.projects.commands import ProjectApplication
-from modules.projects.deployment_adoption import create_project_task
+from modules.orchestration.deployment_adoption import create_project_task
 from modules.queries.delivery_progress import delivery_progress
 from modules.repositories.tables import repositories
-from modules.sandboxes.preview_profiles import describe_preview_profile
+from modules.builds.preview_profiles import describe_preview_profile
 from modules.sync.tables import event_log
 from modules.workflow.tables import autopilot_jobs
-from modules.workspaces.git_objects import managed_repository_slot
+from modules.common.git_objects import managed_repository_slot
 from packages.contracts.integration.human_tests import HumanTestConclusionRequest, StartHumanTestRequest
 from packages.contracts.integration.verification import VerificationReport
 from packages.contracts.projects.settings import (
@@ -146,7 +146,7 @@ def _worker(fixture, hub):
         )
         turn = partial(application.run_turn, transport=httpx.MockTransport(SiteDeveloper().respond))
         stack.enter_context(patch.object(application, "run_turn", turn))
-        stack.enter_context(patch("modules.workspaces.candidate_freeze._container_ids", lambda: ()))
+        stack.enter_context(patch("modules.execution.process_inventory._container_ids", lambda: ()))
         stack.enter_context(patch.object(final_verification, "_instance", _serve_site))
         stack.enter_context(patch.multiple(runtime, WORKER_QUEUES=QUEUES, MAINTENANCE_SCHEDULES={}))
         stack.callback(DBOS.destroy, destroy_registry=True, workflow_completion_timeout_sec=5)

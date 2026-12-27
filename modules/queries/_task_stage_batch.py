@@ -14,8 +14,8 @@ from sqlalchemy.engine import Connection
 from database.json_access import json_text
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.collaboration.facts import project_merged_stage_blockers
-from modules.collaboration.tables import task_wait_conditions, work_items
-from modules.collaboration.task_stage import (
+from modules.tasks.tables import task_wait_conditions, work_items
+from modules.queries.task_stage import (
     MERGE_UNKNOWN_EVENTS,
     TaskStageInputs,
     evaluate_task_stage,

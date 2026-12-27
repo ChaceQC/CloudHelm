@@ -7,7 +7,8 @@ from pydantic import SecretStr
 from sqlalchemy import func, insert, select, update
 
 from database.readiness import assert_schema_ready, require_maintenance_role
-from modules.collaboration.errors import TaskBoundaryError
+from database.uow import require_transaction
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.remote_tables import remote_credentials
 
 
@@ -48,3 +49,14 @@ def authenticate_remote(uow, token):
     row = _authenticate_remote_credential(uow, token)
     assert_schema_ready(uow.connection)
     return row
+
+
+def revoke_all_remote_credentials_in_uow(connection) -> dict[str, int]:
+    """隔离还原库时，在同一事务内吊销全部未撤销的远端目标机凭据。"""
+    require_transaction(connection)
+    count = connection.execute(
+        update(remote_credentials)
+        .where(remote_credentials.c.revoked.is_(False))
+        .values(revoked=True)
+    ).rowcount
+    return {remote_credentials.name: count}

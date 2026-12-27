@@ -14,7 +14,8 @@ from typing import Literal
 import rfc8785
 import yaml
 
-from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at, exists_at, read_regular
+from modules.common.safe_paths import PrivateRoot, directory_at, exists_at, read_regular
+from modules.common.errors import WorkspaceFileError
 from modules.workspaces.workspace_views import observe
 from packages.contracts.projects.descriptor import (
     DESCRIPTOR_FILENAME,
@@ -25,7 +26,7 @@ from packages.contracts.projects.descriptor import (
 )
 from packages.contracts.workspaces.git import WorkspaceBinding, content_digest
 
-from .toolchain import ProbeFailure
+from modules.builds.toolchain import ProbeFailure
 from .workspace_development_recipe import (
     DEFAULT_DEV_IMAGE, DEFAULT_ECOSYSTEM, GENERIC_DEV_SERVICE, LANGUAGE_DETECTION_RULES,
     LOCKFILE_ECOSYSTEMS, PROFILE_COMPOSE, PROFILE_CONTAINER,

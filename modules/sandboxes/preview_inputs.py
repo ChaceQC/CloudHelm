@@ -10,7 +10,7 @@ from typing import Annotated
 
 from pydantic import Field, TypeAdapter, ValidationError
 
-from modules.delivery.compose_fields import validate_parameter_value
+from modules.compose.compose_fields import validate_parameter_value
 from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.deployments.secrets import MAX_CONFIG_FILE_BYTES, MAX_SECRET_BYTES
 

@@ -9,7 +9,7 @@ import rfc8785
 from sqlalchemy import select
 
 from database.commands import commands, get_by_id
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 
 
 def agent_tool_identity(run_id: str, tool_call_id: str) -> str:

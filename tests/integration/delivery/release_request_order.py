@@ -10,11 +10,11 @@ from unittest.mock import patch
 
 from sqlalchemy import select
 
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.tables import tasks
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.tables import tasks
 from modules.execution.operation_index import read_operation
 from modules.projects.commands import ProjectApplication
-from modules.projects.deployment_adoption import create_project_task
+from modules.orchestration.deployment_adoption import create_project_task
 from modules.queries.delivery_progress import delivery_progress
 from modules.releases import validation as release_validation
 from modules.releases.tables import release_validations
@@ -64,7 +64,7 @@ def _submit(hub, app, case):
 def _manual_push(hub, app, repository_id, branch, *, delivery_id=None):
     request = PushGitSourceRequest(expected_project_revision=app.get_push_config(hub.actor, PROJECT, repository_id).project_revision,
                                    remote_branch=branch, delivery_id=delivery_id)
-    registry = import_module("services.dev-runner.engineering_registry")
+    registry = import_module("modules.execution.engineering_registry")
     with engineering(hub) as executor, patch.object(registry, "EngineeringRegistry", return_value=executor.registry):
         push = app.push_git_repository(hub.actor, PROJECT, repository_id, request, idempotency_key=branch).body
     assert push.outcome == "accepted", push.code

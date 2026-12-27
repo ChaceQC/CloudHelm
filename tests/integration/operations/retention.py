@@ -56,10 +56,10 @@ from modules.agent_runtime import application as agent_runtime_mod
 from modules.agent_runtime.model_config_application import ModelConfigApplication
 from modules.agent_runtime.tables import agent_run_stream_chunks, agent_runs, agent_sessions
 from modules.delivery.deployment_application import DeliveryApplication
-from modules.delivery.deployment_planning import SUPPORTED_STEPS
+from modules.compose.step_planning import SUPPORTED_STEPS
 from modules.delivery.deployment_tables import environment_bindings, target_observations
 from modules.delivery.preauthorization import environment_authorization
-from modules.delivery.remote_application import RemoteApplication
+from modules.orchestration.remote_application import RemoteApplication
 from modules.delivery.remote_auth import enroll_remote
 from modules.delivery.remote_tables import remote_samples
 from modules.delivery.target_facts import (
@@ -70,7 +70,7 @@ from modules.delivery.target_facts import (
 )
 from modules.operations import notifications as ops_notifications
 from modules.operations.application import save_policy
-from modules.operations.autopilot_handlers import register_operations_autopilot_handlers
+from modules.orchestration.operations_handlers import register_operations_autopilot_handlers
 from modules.operations.evidence_tables import evidence_logs, evidence_metrics
 from modules.operations.incidents import evaluate as evaluate_incidents
 from modules.operations.investigation_tables import incident_investigations
@@ -97,7 +97,7 @@ from modules.projects.tables import projects
 from modules.queries.application import QueryApplication
 from modules.repositories.commands import RepositoryApplication
 from modules.sync.application import SyncApplication
-from modules.sync.errors import SyncBoundaryError
+from modules.common.errors import SyncBoundaryError
 from modules.sync.tables import dispatch_events, event_log, outbox, streams
 from modules.workflow.autopilot import AutopilotRuntime, run_autopilot_job
 from modules.workflow.preflight import (
@@ -114,7 +114,7 @@ from modules.workflow.version import (
     AUTOPILOT_WORKFLOW,
     DBOS_SCHEMA,
 )
-from modules.workspaces.git_url_import import ExternalGitSourceImporter
+from modules.repositories.git_url_import import ExternalGitSourceImporter
 from packages.contracts.agent.model_configs import UpsertModelConfigRequest
 from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.deployments.permits import (
@@ -168,8 +168,8 @@ from tests.fixtures.hub import client_for, isolated_hub, seed_release_in_uow, se
 from tests.fixtures.workspace import engineering
 
 API_SCHEMA = import_module("services.hub-api.contracts").API_SCHEMA_REVISION
-DEFINITION_MOD = import_module("services.dev-runner.engineering_definition")
-ENG_REGISTRY_MOD = import_module("services.dev-runner.engineering_registry")
+DEFINITION_MOD = import_module("modules.builds.definition")
+ENG_REGISTRY_MOD = import_module("modules.execution.engineering_registry")
 WORKER_RUNTIME_MOD = import_module("services.hub-worker.runtime")
 
 DEFAULT_QUOTA = ResourceVector(memory_mib=256, cpu_millicores=500, disk_bytes=512 * 1024**2, pids=64)

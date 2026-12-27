@@ -13,12 +13,13 @@ import httpx
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.agent_runtime.admission import RunDisqualified, current_run
-from modules.agent_runtime.source_context import safe_context_text
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.records import read_registered_reference
+from modules.common.errors import RunDisqualified
+from modules.common.text_safety import safe_context_text
+from modules.workflow.hooks import require_hook
+from modules.tasks.guards import read_declaration
+from modules.tasks.records import read_registered_reference
 from modules.projects.tables import projects
-from modules.tool_gateway.url_safety import (
+from modules.common.url_safety import (
     DEFAULT_MAX_BYTES,
     DEFAULT_MAX_REDIRECTS,
     DEFAULT_TIMEOUT_SECONDS,
@@ -223,7 +224,7 @@ class WebToolGateway:
     def _admit_web_access(self, run_id: str) -> tuple[str | None, tuple[str, ...]]:
         """Check live Run state, deadline, project web toggle and task web.read policy in one short UoW."""
         with UnitOfWork(self._engine) as uow:
-            task, _, run, _, now = current_run(uow, run_id)
+            task, _, run, _, now = require_hook("agent_runtime.current_run")(uow, run_id)
             if run["deadline_at"] is not None and now >= run["deadline_at"]:
                 raise RunDisqualified("agent_run_deadline_exceeded")
             web_enabled, allowed_domains = read_project_web_policy_in_uow(uow.connection, task["project_id"])

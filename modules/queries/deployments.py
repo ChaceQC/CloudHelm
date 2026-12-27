@@ -9,8 +9,8 @@ from sqlalchemy import DateTime, and_, case, func, or_, select
 
 from database.json_access import json_int, json_path, json_text
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.tables import task_declarations, tasks
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.tables import task_declarations, tasks
 from modules.delivery.deployment_queries import project_deployments_batch
 from modules.delivery.deployment_store import (
     approval_operation_id,

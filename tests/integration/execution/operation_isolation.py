@@ -4,13 +4,13 @@ from contextlib import closing
 from unittest.mock import patch
 
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.execution.operation_index import read_operation, register_operation
 from modules.queries.operations import get_project_operation, list_project_operations
 from modules.projects.commands import ProjectApplication
 from modules.repositories.commands import RepositoryApplication as SourceImportApplication
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
-from modules.workspaces.git_url_import import ExternalGitSourceImporter
+from modules.repositories.git_url_import import ExternalGitSourceImporter
 from packages.contracts.projects.settings import CreateProjectApiRequest
 from packages.contracts.projects.sources import ImportGitSourceRequest
 from tests.contracts.rules.task import run_checks

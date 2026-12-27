@@ -7,9 +7,9 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 
 from database.commands import get_by_id
-from modules.collaboration.facts import read_declaration
+from modules.tasks.guards import read_declaration
 from modules.collaboration.lifecycle_commands import insert_task_in_uow
-from modules.operations.repair_source import bind_task_inputs, linked_declaration, register_task_commit
+from modules.collaboration.repair_source import bind_task_inputs, linked_declaration, register_task_commit
 from modules.operations.repair_tables import incident_repairs
 from modules.operations.responses import record_incident_response
 from modules.operations.tables import incidents

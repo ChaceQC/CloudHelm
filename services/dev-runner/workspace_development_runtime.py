@@ -13,7 +13,8 @@ from uuid import uuid4
 import rfc8785
 
 from modules.workspaces.candidate_writers import process_start_ticks
-from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at
+from modules.common.safe_paths import PrivateRoot, directory_at
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.sandboxes.development import (
     DisposeWorkspaceDevelopmentEnvironment,
     PrepareWorkspaceDevelopmentEnvironment,
@@ -30,10 +31,10 @@ from packages.contracts.sandboxes.development import (
 from packages.contracts.workspaces.candidates import workspace_runtime_scope_id
 from packages.contracts.workspaces.git import WorkspaceBinding, content_digest
 
+from modules.builds.toolchain import DockerClient, ProbeFailure, private_directory
+from modules.execution.development_storage import DevelopmentStorage
+from modules.execution.engineering_registry import EngineeringStorage
 from .artifact_environment_docker import EnvironmentGroup
-from .development_storage import DevelopmentStorage
-from .engineering_registry import EngineeringStorage
-from .toolchain import DockerClient, ProbeFailure, private_directory
 from .workspace_development_bootstrap import idle_dev_command
 from .workspace_development_dependencies import (
     WorkspaceDependencyCacheReceipt,

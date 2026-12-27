@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from modules.collaboration.command_support import TaskCommandContext
-from modules.collaboration.facts import read_declaration
+from modules.tasks.command_support import TaskCommandContext
+from modules.tasks.guards import read_declaration
 from modules.collaboration.project_inputs import RegisteredTaskInputs, _archive, _identity, _ref
-from modules.collaboration.records import register_fact_source, validate_declaration_references
+from modules.tasks.records import register_fact_source, validate_declaration_references
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from packages.contracts.common.references import InputSet, input_set_digest

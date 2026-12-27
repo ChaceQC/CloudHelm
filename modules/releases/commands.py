@@ -10,14 +10,14 @@ from sqlalchemy import func, insert, select, update
 from database.commands import CommandConflict, lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork, require_transaction
-from modules.agent_runtime.source_context import safe_context_text
+from modules.common.text_safety import safe_context_text
 from modules.agent_runtime.tables import agent_runs, agent_sessions
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.tables import task_declarations, tasks
-from modules.delivery.compose import ComposeParseError, bind_environment_config
-from modules.delivery.target_build import resolve_build_runner
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.tables import task_declarations, tasks
+from modules.compose.compose import ComposeParseError, bind_environment_config
 from modules.identity.actors import AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
+from modules.projects.deliveries import update_project_delivery_in_uow
 from modules.projects.tables import project_deliveries
 from modules.releases.acceptance import (
     read_source_acceptance,
@@ -37,7 +37,7 @@ from modules.releases.validation import (
     revoke_release_validation,
     verify_validation_basis,
 )
-from modules.releases.validation_recipe import (
+from modules.compose.validation_recipe import (
     artifacts_digest,
     build_variant,
     compile_release_bundle,
@@ -52,6 +52,7 @@ from modules.releases.validity import (
 )
 from modules.repositories.revisions import read_source_revision
 from modules.sync.events import append_event
+from modules.workflow.hooks import require_hook
 from packages.contracts.deployments.records import ReleaseListView, ReleaseManifest, ReleaseView
 from packages.contracts.deployments.requests import (
     CreateReleaseRequest,
@@ -104,11 +105,13 @@ def _compute_release_input_digest(
 def _link_delivery_release(db, project_id: str, delivery_id: str | None, release_id: str) -> None:
     if delivery_id is None:
         return
-    db.execute(update(project_deliveries).where(
-        project_deliveries.c.project_id == project_id,
-        project_deliveries.c.delivery_id == delivery_id,
-        project_deliveries.c.release_id.is_(None),
-    ).values(release_id=release_id))
+    update_project_delivery_in_uow(
+        db,
+        delivery_id=delivery_id,
+        project_id=project_id,
+        only_when_release_unset=True,
+        release_id=release_id,
+    )
 
 
 def create_release(
@@ -751,7 +754,7 @@ class ReleaseApplication:
                 authorize_current(uow, actor, resource, "project.manage")
                 authorize_current(uow, actor, resource, "resource.read")
                 resolved = read_source_revision(uow.connection, project_id, request.source_revision_id)
-                target = resolve_build_runner(project_id, connection=uow.connection)
+                target = require_hook("delivery.resolve_build_runner")(project_id, connection=uow.connection)
                 platform = target.platform if target is not None else "linux/amd64"
             definition = load_source_revision_definition(
                 self.engineering_registration,

@@ -11,8 +11,8 @@ from starlette.responses import JSONResponse, StreamingResponse
 from database.notifications import AGENT_STREAM_CHANNEL
 from database.uow import DatabaseFailure
 from modules.agent_runtime.stream_store import AgentRunStreamBatch, MAX_STREAM_CHUNKS, STREAM_READ_BATCH_LIMIT
-from modules.collaboration.errors import TaskBoundaryError
-from modules.identity.errors import IdentityError
+from modules.common.errors import TaskBoundaryError
+from modules.common.errors import IdentityError
 from packages.contracts.agent.sessions import (
     CancelAgentRunRequest,
     CancelAgentRunResult,

@@ -6,13 +6,13 @@ from pydantic import TypeAdapter
 from sqlalchemy import case, func, insert, select
 
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.tables import tasks
+from modules.tasks.command_support import lock_task_access
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.tables import tasks
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
-from modules.operations.investigation_tables import incident_investigations
 from modules.projects.deployment_tables import deployment_analyses
+from modules.workflow.hooks import require_hook
 from packages.contracts.agent.model_configs import (
     CustomModelPricing,
     CustomModelSpec,
@@ -299,18 +299,23 @@ def _lock_billing_owner(uow, source, actor, scope):
             raise TaskBoundaryError("model_reconciliation_scope_stale")
         project_id = task["project_id"]
     else:
-        if source["analysis_id"]:
-            owner = deployment_analyses.c
-            match, action = owner.analysis_id == source["analysis_id"], "project.manage"
-        else:
-            owner = incident_investigations.c
-            match, action = owner.incident_id == source["incident_id"], "incident.respond"
         project_id = source["start_json"]["context"]["project_id"]
+        if source["analysis_id"]:
+            action = "project.manage"
+        else:
+            action = "incident.respond"
         if scope is not None:
             resource = AuthoritativeResource(project_id, "project", project_id)
             authorization = authorize_current(uow, actor, resource, action)
-        uow.connection.execute(select(owner.project_id).where(
-            match, owner.project_id == project_id).with_for_update()).scalar_one()
+        if source["analysis_id"]:
+            owner = deployment_analyses.c
+            uow.connection.execute(select(owner.project_id).where(
+                owner.analysis_id == source["analysis_id"], owner.project_id == project_id,
+            ).with_for_update()).scalar_one()
+        else:
+            require_hook("operations.lock_investigation_for_billing")(
+                uow.connection, source["incident_id"], project_id,
+            )
     if scope is not None and scope.permission_revision != authorization.envelope.permission_revision:
         raise TaskBoundaryError("model_reconciliation_scope_stale")
     return project_id

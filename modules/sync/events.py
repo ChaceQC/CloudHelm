@@ -2,11 +2,11 @@
 
 from uuid import uuid4
 
-from sqlalchemy import insert, text
+from sqlalchemy import func, insert, text, update
 from sqlalchemy.engine import Connection
 
 from database.uow import require_transaction
-from modules.sync.tables import event_log, outbox
+from modules.sync.tables import event_log, outbox, streams
 from packages.contracts.common.primitives import Contract
 from packages.contracts.workflow.commands import EventEnvelope, contract_payload
 
@@ -43,3 +43,14 @@ def append_event(
     connection.execute(insert(outbox).values(event_id=event.event_id))
     connection.execute(text("SELECT pg_notify('cloudhelm_sync_events', :pid)"), {"pid": project_id})
     return event.event_id
+
+
+def reset_all_streams_for_recovery_in_uow(connection: Connection) -> None:
+    """隔离还原库时，在同一事务内重建全部同步流标识并把保留游标推进到最新位置。"""
+    require_transaction(connection)
+    connection.execute(
+        update(streams).values(
+            stream_id=func.gen_random_uuid().cast(streams.c.stream_id.type),
+            retained_from=streams.c.last_cursor,
+        )
+    )

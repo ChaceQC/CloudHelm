@@ -162,6 +162,10 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
     expected_workspace_revision: editor.binding.workspace_revision,
     expected_write_generation: editor.binding.write_generation,
   } : null;
+  const devTaskGuard = !blocked ? {
+    expected_version: version.expected_version,
+    expected_control_revision: version.expected_control_revision,
+  } : null;
   const taskBlocked = !["active", "draft"].includes(task.state) || task.cancellation || task.ordinary_progress_closed
     ? "当前任务暂时无法继续开发" : undefined;
   const confirmTaskBlocked = !["active", "draft", "paused"].includes(task.state)
@@ -258,11 +262,11 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
   }, [canQuery, workspaceId, devEnvListRoute, envCursor, reload, hub.generation]);
 
   const prepareDevEnv = async () => {
-    if (!guardFields || preparingEnv) return;
+    if (!devTaskGuard || preparingEnv) return;
     setEnvError("");
     const body = previewEnabled
-      ? { ...guardFields, action: "prepare", preview: true }
-      : { ...guardFields, action: "prepare" };
+      ? { ...devTaskGuard, action: "prepare", preview: true }
+      : { ...devTaskGuard, action: "prepare" };
     const outcome = await devEnvAction.run(
       `${route}/development-environments`,
       body,
@@ -284,18 +288,15 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
   };
 
   const controlDevEnv = async (action: "suspend" | "resume" | "reset_data" | "dispose"): Promise<CommandOutcome> => {
-    if (!guardFields || !devEnv) return { ok: false };
+    if (!devTaskGuard || !devEnv) return { ok: false };
     setEnvError("");
     const obs = devEnv.latest_observation;
     const dataRev = obs?.data_revision ?? devEnv.data_revision ?? null;
-    const dataGen = obs?.data_generation ?? devEnv.data_generation;
     const body: Record<string, unknown> = {
-      ...guardFields,
+      ...devTaskGuard,
       action,
       expected_environment_revision: devEnv.environment_revision,
     };
-    if (dataRev !== null) body.expected_data_revision = dataRev;
-    if (typeof dataGen === "number") body.expected_data_generation = dataGen;
     if (action === "reset_data") {
       const targetRev = resetDataRev.trim() || dataRev || "dev-data-r1";
       body.target_data_revision = targetRev;
@@ -344,8 +345,8 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
             ? "开发环境正在准备中，暂不能暂停"
             : devEnvState === "failed"
               ? "开发环境异常，无法暂停"
-              : !guardFields
-                ? writeDisabled
+              : !devTaskGuard
+                ? blocked
                 : undefined;
   const resumeDisabledReason = !devEnv
     ? "请先选择或准备开发环境"
@@ -375,8 +376,8 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
       ? "正在销毁开发环境"
       : devEnvState === "disposed"
         ? "开发环境已销毁"
-        : !guardFields
-          ? writeDisabled
+        : !devTaskGuard
+          ? blocked
           : undefined;
   const devEnvCallout = devEnv && devEnv.state !== "disposed" ? devEnvCalloutMeta[devEnv.state] : null;
   return (

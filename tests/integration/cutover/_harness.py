@@ -216,7 +216,7 @@ class NodeChannelProcess:
         self.port = port if port is not None else stack.allocate_port()
         self.base_url = f"http://127.0.0.1:{self.port}"
         argv = [
-            sys.executable, "-B", "-m", "uvicorn", "--factory", "modules.execution.l3_http:create_app",
+            sys.executable, "-B", "-m", "uvicorn", "--factory", "modules.orchestration.l3_http:create_app",
             "--host", "127.0.0.1", "--port", str(self.port), "--log-level", "warning",
         ]
         self.process = stack.register_process(ManagedProcess(f"node-channel:{self.port}", argv, env=stack.role_env("worker", extra=extra_env)))

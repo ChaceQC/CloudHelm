@@ -7,8 +7,8 @@ from sqlalchemy import insert, select
 from database.commands import CommandConflict, lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork, require_transaction
-from modules.agent_runtime.source_context import safe_context_text
-from modules.builds.errors import BuildBoundaryError
+from modules.common.text_safety import safe_context_text
+from modules.common.errors import BuildBoundaryError
 from modules.builds.queries import (
     build_operation_digest,
     build_view,
@@ -16,21 +16,20 @@ from modules.builds.queries import (
     read_build_intent,
 )
 from modules.builds.tables import build_runs
-from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import read_task, require_ordinary_progress, task_resource
-from modules.collaboration.records import read_registered_reference, reference_key
-from modules.collaboration.tables import task_inputs
-from modules.delivery.compose import is_secret_env_name
-from modules.delivery.target_build import required_build_runner
+from modules.tasks.command_support import TaskCommandContext, lock_task_access, update_task
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_task, require_ordinary_progress, task_resource
+from modules.tasks.records import read_registered_reference, reference_key
+from modules.tasks.tables import task_inputs
+from modules.compose.compose import is_secret_env_name
 from modules.execution.operation_index import register_operation
 from modules.identity.actors import AuthoritativeResource, RecordedCommandActor, actor_for_command, validate_actor
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
-from modules.integration.merge_builds import is_integration_build, verify_integration_snapshot
+from modules.common.errors import IdentityError
 from modules.projects.tables import projects
 from modules.repositories.revisions import read_source_revision
 from modules.sync.events import append_event
+from modules.workflow.hooks import call_hook, require_hook
 from modules.workspaces.queries import read_task_candidate_snapshot
 from packages.contracts.common.references import InputSet, input_set_digest
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
@@ -198,7 +197,7 @@ def _accept_source_revision(uow, project_id: str, envelope: CommandEnvelope, aut
     connection = uow.connection
     assert_schema_ready(connection)
     fixed = _source_revision_inputs(connection, project_id, request)
-    required_build_runner(project_id, connection=connection, platform=request.definition.platform)
+    require_hook("delivery.required_build_runner")(project_id, connection=connection, platform=request.definition.platform)
     build_run_id = "build-" + envelope.command_id
     operation_id = "build-operation-" + envelope.command_id
     digest = build_digest(fixed)
@@ -278,7 +277,7 @@ def _candidate_result(context, outcome, code, **values):
 def _accept_candidate(context: TaskCommandContext, request: RequestBuildRequest):
     connection, task = context.uow.connection, context.task
     assert_schema_ready(connection)
-    required_build_runner(task["project_id"], connection=connection, platform=request.definition.platform)
+    require_hook("delivery.required_build_runner")(task["project_id"], connection=connection, platform=request.definition.platform)
     require_ordinary_progress(
         connection,
         task["task_id"],
@@ -513,8 +512,8 @@ def resolve_build_operation_in_uow(uow, operation_id: str):
     )).scalar_one_or_none()
     if current != row["input_set_key"]:
         raise BuildBoundaryError("build_input_not_current")
-    if is_integration_build(record):
-        _, entry = verify_integration_snapshot(uow.connection, task, record.fixed_inputs.candidate)
+    if require_hook("integration.is_integration_build")(record):
+        _, entry = require_hook("integration.verify_integration_snapshot")(uow.connection, task, record.fixed_inputs.candidate)
         if entry.source_input_set_ref != record.fixed_inputs.source_input_set_ref:
             raise BuildBoundaryError("build_input_not_current")
     assert_schema_ready(uow.connection)
@@ -535,14 +534,14 @@ def settle_build_delivery_in_uow(
     resolved_state = state if state is not None else build_view(uow.connection, record).state
     if resolved_state not in {"succeeded", "failed"}:
         return 0
-    from modules.releases.requests import notify_delivery_after_build_in_uow
-
-    return notify_delivery_after_build_in_uow(
+    return call_hook(
+        "releases.notify_delivery_after_build_in_uow",
         uow,
         project_id=record.project_id,
         build_operation_id=record.operation_id,
         source_revision_id=record.source_revision_id,
         client=autopilot_client,
+        default=0,
     )
 
 

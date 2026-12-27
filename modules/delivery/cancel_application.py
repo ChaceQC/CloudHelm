@@ -7,12 +7,12 @@ from sqlalchemy import select
 from database.commands import lock_and_get, save_result
 from database.json_access import json_text
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.closeout_application import operation_closed, original_deployment, original_remote_operation
 from modules.delivery.deployment_store import approval_operation_id, lock_binding
 from modules.delivery.deployment_tables import deployment_approvals, environment_revisions
 from modules.delivery.target_facts import read_target
-from modules.delivery.waking import EnvironmentWakeRequest, HostCapacityWakeRequest, run_post_commit_wakes
+from modules.workflow.waking import EnvironmentWakeRequest, HostCapacityWakeRequest, run_post_commit_wakes
 from packages.contracts.common.primitives import delivery_digest
 from modules.delivery.remote_tables import remote_grants
 from modules.execution.operation_index import read_operation

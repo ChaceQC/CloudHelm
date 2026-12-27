@@ -27,7 +27,7 @@ from .artifact_environment_docker import engine
 from .preview_network import (
     IPV6_DISABLED, TOPOLOGY_LABEL, addresses, enabled as preview_enabled, encode_topology, endpoint,
 )
-from .toolchain import DockerClient, ProbeFailure, private_directory
+from modules.builds.toolchain import DockerClient, ProbeFailure, private_directory
 from .workspace_development_bootstrap import service_command
 from .workspace_development_inputs import ResolvedDevService
 from .workspace_development_recipe import PROFILE_CONTAINER, SUPPORTED_PROFILES

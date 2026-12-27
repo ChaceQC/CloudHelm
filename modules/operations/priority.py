@@ -10,8 +10,8 @@ from sqlalchemy import func, insert, select
 from database.commands import commands, lock_and_get, save_result
 from database.uow import UnitOfWork
 from modules.builds.tables import build_runs
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.tables import tasks
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.tables import tasks
 from modules.delivery.deployment_application import delivery_context
 from modules.execution.operation_index import engineering_operations
 from modules.execution.tables import resource_reservations

@@ -9,11 +9,11 @@ from typing import Any
 
 import rfc8785
 from pydantic import ValidationError
-from sqlalchemy import insert, select
+from sqlalchemy import func, insert, select, update
 
 from database.uow import require_transaction
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.records import contract_digest
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.records import contract_digest
 from modules.repositories.tables import repositories, source_revisions
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.projects.sources import (
@@ -45,7 +45,7 @@ class ResolvedSourceRevision:
     revision_row: Mapping[str, Any]
 
 
-def _validate_repository_source(row: Mapping[str, Any]) -> RegisteredGitSource:
+def validate_repository_source(row: Mapping[str, Any]) -> RegisteredGitSource:
     try:
         source = RegisteredGitSource.model_validate(row["source_json"])
     except ValidationError:
@@ -63,7 +63,7 @@ def _validate_repository_source(row: Mapping[str, Any]) -> RegisteredGitSource:
     return source
 
 
-def _validate_revision_row(row: Mapping[str, Any]) -> SourceRevisionRecord:
+def validate_revision_row(row: Mapping[str, Any]) -> SourceRevisionRecord:
     try:
         record = SourceRevisionRecord.model_validate(row["value_json"])
     except ValidationError:
@@ -116,7 +116,7 @@ def read_registered_repository(
     row = read_repository_row(connection, project_id, repository_id, for_update=for_update)
     if row is None:
         raise TaskBoundaryError("repository_not_found", status_code=404)
-    return row, _validate_repository_source(row)
+    return row, validate_repository_source(row)
 
 
 def repository_view_from_row(
@@ -124,7 +124,7 @@ def repository_view_from_row(
     *,
     latest_commit_summary: SourceCommitSummary | None = None,
 ) -> RepositoryView:
-    source = _validate_repository_source(row)
+    source = validate_repository_source(row)
     return RepositoryView(
         repository_id=row["repository_id"],
         project_id=row["project_id"],
@@ -171,7 +171,7 @@ def register_source_revision_in_uow(
         select(source_revisions).where(source_revisions.c.source_revision_id == source_revision_id)
     ).mappings().one_or_none()
     if existing is not None:
-        existing_record = _validate_revision_row(existing)
+        existing_record = validate_revision_row(existing)
         if (
             existing_record.project_id != project_id
             or existing_record.repository_id != repository_id
@@ -238,7 +238,7 @@ def read_source_revision(
     ).mappings().one_or_none()
     if row is None:
         raise TaskBoundaryError("source_revision_not_found", status_code=404)
-    record = _validate_revision_row(row)
+    record = validate_revision_row(row)
     repo_row, base_source = read_registered_repository(connection, project_id, record.repository_id)
     # 读取固定版本时绑定该版本记录的子目录和来源分支，不受仓库后续配置变更影响。
     pinned_source = base_source.model_copy(update={
@@ -275,7 +275,7 @@ def find_source_revision_by_commit(
     ).mappings().one_or_none()
     if row is None:
         return None
-    return _validate_revision_row(row)
+    return validate_revision_row(row)
 
 
 def source_revision_ref(record: SourceRevisionRecord) -> EngineeringRef:
@@ -333,7 +333,33 @@ def list_source_revisions_in_uow(
         ).limit(min(max(1, limit), 100))
     ).mappings().all()
     items = tuple(
-        source_revision_view(_validate_revision_row(row), row["digest"])
+        source_revision_view(validate_revision_row(row), row["digest"])
         for row in rows
     )
     return SourceRevisionListView(items=items)
+
+
+def update_repository_head_in_uow(
+    connection,
+    *,
+    project_id: str,
+    repository_id: str,
+    target_branch: str,
+    latest_source_revision_id: str,
+    latest_commit: str,
+) -> None:
+    """仅当合入分支与仓库默认主分支一致时，刷新仓库的最新源码版本与提交指针。"""
+    require_transaction(connection)
+    connection.execute(
+        update(repositories)
+        .where(
+            repositories.c.project_id == project_id,
+            repositories.c.repository_id == repository_id,
+            repositories.c.target_branch == target_branch,
+        )
+        .values(
+            latest_source_revision_id=latest_source_revision_id,
+            latest_commit=latest_commit,
+            updated_at=func.now(),
+        )
+    )

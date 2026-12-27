@@ -10,10 +10,10 @@ from typing import Literal
 import rfc8785
 
 from modules.workspaces.candidate_git import replace_subtree
-from modules.workspaces.git_objects import _object_id, _read_object, read_commit_files
-from modules.workspaces.git_process import run_git
-from modules.workspaces.git_store import _write_object
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.git_objects import git_object_id, read_git_object, read_commit_files
+from modules.common.git_process import run_git
+from modules.common.git_store import write_git_object
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.workspaces.git import (
     RegisteredGitSource,
     WorkspaceManifest,
@@ -78,38 +78,38 @@ def _refs(operation_id: str) -> tuple[str, str, str, str]:
     return tuple(f"refs/cloudhelm/merge-{kind}/{suffix}" for kind in ("intents", "results", "started", "applied"))
 
 
-def _reference(directory: int, source: RegisteredGitSource, ref: str, deadline: float) -> str | None:
+def git_reference_name(directory: int, source: RegisteredGitSource, ref: str, deadline: float) -> str | None:
     code, raw = run_git(directory, ("rev-parse", "--verify", "--quiet", "--end-of-options", ref),
                         limit=80, deadline=deadline, accepted_codes=(0, 1))
     if code == 1:
         return None
     try:
-        return _object_id(raw.decode("ascii").strip(), source.object_format)
+        return git_object_id(raw.decode("ascii").strip(), source.object_format)
     except UnicodeError:
         raise WorkspaceFileError("merge_reference_invalid") from None
 
 
-def _target(directory: int, source: RegisteredGitSource, deadline: float) -> str:
+def merge_target_branch(directory: int, source: RegisteredGitSource, deadline: float) -> str:
     code, _ = run_git(directory, ("symbolic-ref", "--quiet", source.target_branch),
                       limit=256, deadline=deadline, accepted_codes=(0, 1))
     if code == 0:
         raise WorkspaceFileError("git_target_branch_symbolic")
-    tip = _reference(directory, source, source.target_branch, deadline)
+    tip = git_reference_name(directory, source, source.target_branch, deadline)
     if tip is None:
         raise WorkspaceFileError("git_target_branch_unavailable")
-    _read_object(directory, "commit", tip, 1024 * 1024, deadline)
+    read_git_object(directory, "commit", tip, 1024 * 1024, deadline)
     return tip
 
 
 def _commit_parts(directory: int, source: RegisteredGitSource, commit: str, deadline: float) -> tuple[str, tuple[str, ...]]:
-    _object_id(commit, source.object_format)
-    raw = _read_object(directory, "commit", commit, 1024 * 1024, deadline)
+    git_object_id(commit, source.object_format)
+    raw = read_git_object(directory, "commit", commit, 1024 * 1024, deadline)
     try:
         headers = raw.split(b"\n\n", 1)[0].splitlines()
         if not headers or not headers[0].startswith(b"tree "):
             raise ValueError
-        tree = _object_id(headers[0][5:].decode("ascii"), source.object_format)
-        parents = tuple(_object_id(line[7:].decode("ascii"), source.object_format)
+        tree = git_object_id(headers[0][5:].decode("ascii"), source.object_format)
+        parents = tuple(git_object_id(line[7:].decode("ascii"), source.object_format)
                         for line in headers[1:] if line.startswith(b"parent "))
         return tree, parents
     except (UnicodeError, ValueError):
@@ -146,10 +146,10 @@ def _checked_tree(directory: int, commit: str, prefix: str, deadline: float) -> 
 def _metadata_commit(
     directory: int, source: RegisteredGitSource, ref: str, deadline: float,
 ) -> tuple[str, str, tuple[str, ...], dict] | None:
-    oid = _reference(directory, source, ref, deadline)
+    oid = git_reference_name(directory, source, ref, deadline)
     if oid is None:
         return None
-    raw = _read_object(directory, "commit", oid, _METADATA_LIMIT, deadline)
+    raw = read_git_object(directory, "commit", oid, _METADATA_LIMIT, deadline)
     tree, parents = _commit_parts(directory, source, oid, deadline)
     try:
         body_bytes = raw.split(b"\n\n", 1)[1]
@@ -161,7 +161,7 @@ def _metadata_commit(
     return oid, tree, parents, payload
 
 
-def _create_ref(directory: int, ref: str, oid: str, deadline: float) -> None:
+def create_git_ref(directory: int, ref: str, oid: str, deadline: float) -> None:
     run_git(directory, ("update-ref", "--no-deref", ref, oid, "0" * len(oid)),
             limit=128, deadline=deadline)
 
@@ -183,8 +183,8 @@ def _publish(
         tree, parents, payload,
         author_name=author_name, author_email=author_email, timestamp=timestamp,
     )
-    oid = _write_object(directory, "commit", raw, source.object_format)
-    _create_ref(directory, ref, oid, deadline)
+    oid = write_git_object(directory, "commit", raw, source.object_format)
+    create_git_ref(directory, ref, oid, deadline)
     return oid
 
 
@@ -209,14 +209,14 @@ def _query(directory: int, source: RegisteredGitSource, operation_id: str, deadl
             raise ValueError
         if "timestamp" in body and (type(body["timestamp"]) is not int or body["timestamp"] < 0):
             raise ValueError
-        base = _object_id(body["base_commit"], source.object_format)
-        candidate = _object_id(body["candidate_commit"], source.object_format)
+        base = git_object_id(body["base_commit"], source.object_format)
+        candidate = git_object_id(body["candidate_commit"], source.object_format)
         tree, _ = _commit_parts(directory, source, base, deadline)
         if intent_tree != tree or intent_parents != (base, candidate):
             raise ValueError
         result = _metadata_commit(directory, source, result_ref, deadline)
-        started = _reference(directory, source, started_ref, deadline)
-        applied = _reference(directory, source, applied_ref, deadline)
+        started = git_reference_name(directory, source, started_ref, deadline)
+        applied = git_reference_name(directory, source, applied_ref, deadline)
         if result is None:
             if started is not None or applied is not None:
                 raise ValueError
@@ -234,7 +234,7 @@ def _query(directory: int, source: RegisteredGitSource, operation_id: str, deadl
         paths = tuple(workspace_path(path) for path in saved["conflict_paths"])
         integrated = saved["integrated_commit"]
         if saved["state"] == "prepared":
-            _object_id(integrated, source.object_format)
+            git_object_id(integrated, source.object_format)
             if paths or saved["conflict_paths_truncated"] or saved["reason_code"] is not None:
                 raise ValueError
             expected_parents = (intent_oid, integrated)
@@ -252,7 +252,7 @@ def _query(directory: int, source: RegisteredGitSource, operation_id: str, deadl
         elif started is not None:
             apply_state = "unknown"
             try:
-                tip = _target(directory, source, deadline)
+                tip = merge_target_branch(directory, source, deadline)
                 code, _ = run_git(directory, ("merge-base", "--is-ancestor", integrated, tip),
                                   limit=0, deadline=deadline, accepted_codes=(0, 1))
                 if code == 0:
@@ -300,7 +300,7 @@ class MergeGitStore:
 
     def current_tip(self, source: RegisteredGitSource) -> str:
         with self._git.integration_repository(source) as directory:
-            return _target(directory, source, time.monotonic() + _SECONDS)
+            return merge_target_branch(directory, source, time.monotonic() + _SECONDS)
 
     def query(self, source: RegisteredGitSource, operation_id: str) -> MergePreparation | None:
         with self._git.integration_repository(source) as directory:
@@ -317,7 +317,7 @@ class MergeGitStore:
         timestamp: int | None = None,
     ) -> MergePreparation:
         _require_writable_source(source)
-        _object_id(candidate_commit, source.object_format)
+        git_object_id(candidate_commit, source.object_format)
         clean_name, clean_email = _sanitize_identity(author_name, author_email)
         ts = _normalize_timestamp(timestamp)
         with self._git.integration_repository(source) as directory:
@@ -331,7 +331,7 @@ class MergeGitStore:
             if len(candidate_parents) < 1:
                 raise WorkspaceFileError("merge_candidate_parent_invalid")
             _checked_tree(directory, candidate_commit, source.source_prefix, deadline)
-            base = _target(directory, source, deadline)
+            base = merge_target_branch(directory, source, deadline)
             _checked_tree(directory, base, source.source_prefix, deadline)
             tree, _ = _commit_parts(directory, source, base, deadline)
             intent_ref, result_ref, _, _ = _refs(operation_id)
@@ -356,7 +356,7 @@ class MergeGitStore:
             state, integrated, paths, truncated, reason = "conflict", None, (), False, "git_candidate_base_not_target"
             if code == 0 and mb_output.strip():
                 try:
-                    merge_base = _object_id(mb_output.decode("ascii").strip(), source.object_format)
+                    merge_base = git_object_id(mb_output.decode("ascii").strip(), source.object_format)
                 except UnicodeError:
                     raise WorkspaceFileError("merge_output_invalid") from None
                 merge_base_ok = True
@@ -377,7 +377,7 @@ class MergeGitStore:
                         reason = "git_conflict_outside_prefix" if outside_prefix else "git_conflict"
                     else:
                         try:
-                            merged_tree = _object_id(
+                            merged_tree = git_object_id(
                                 output.split(b"\0", 1)[0].strip().decode("ascii"), source.object_format,
                             )
                         except UnicodeError:
@@ -388,7 +388,7 @@ class MergeGitStore:
                             f"committer {clean_name} <{clean_email}> {ts} +0000\n\n"
                             f"CloudHelm integration r1\noperation {content_digest(rfc8785.dumps(operation_id))}\n"
                         ).encode("utf-8")
-                        integrated = _write_object(directory, "commit", content, source.object_format)
+                        integrated = write_git_object(directory, "commit", content, source.object_format)
                         try:
                             merged_subtree = _checked_tree(directory, integrated, source.source_prefix, deadline)
                             if source.source_prefix:
@@ -433,7 +433,7 @@ class MergeGitStore:
                     return "merged"
                 if prepared.apply_state != "not_started":
                     return prepared.apply_state
-                _create_ref(directory, _refs(operation_id)[2], prepared._result_oid, deadline)
+                create_git_ref(directory, _refs(operation_id)[2], prepared._result_oid, deadline)
                 return "closed"
         except WorkspaceFileError:
             return "unknown"
@@ -443,8 +443,8 @@ class MergeGitStore:
         *, start_gate: Callable[[], AbstractContextManager[None]] = nullcontext,
     ) -> Literal["merged", "baseline_changed", "closed", "unknown"]:
         _require_writable_source(source)
-        _object_id(expected_base_commit, source.object_format)
-        _object_id(integrated_commit, source.object_format)
+        git_object_id(expected_base_commit, source.object_format)
+        git_object_id(integrated_commit, source.object_format)
         with self._git.integration_repository(source) as directory:
             deadline = time.monotonic() + _SECONDS
             prepared = _query(directory, source, operation_id, deadline)
@@ -456,7 +456,7 @@ class MergeGitStore:
                 return "merged"
             if prepared.apply_state != "not_started":
                 return prepared.apply_state
-            baseline_changed = _target(directory, source, deadline) != expected_base_commit
+            baseline_changed = merge_target_branch(directory, source, deadline) != expected_base_commit
             started_ref, applied_ref = _refs(operation_id)[2:]
             transaction = (f"start\noption no-deref\nupdate {source.target_branch} {integrated_commit} {expected_base_commit}\n"
                            f"create {applied_ref} {integrated_commit}\nprepare\ncommit\n").encode("utf-8")
@@ -465,7 +465,7 @@ class MergeGitStore:
                     return "baseline_changed"
                 write_deadline = min(deadline, time.monotonic() + _START_SECONDS)
                 try:
-                    _create_ref(directory, started_ref, integrated_commit, write_deadline)
+                    create_git_ref(directory, started_ref, integrated_commit, write_deadline)
                 except WorkspaceFileError:
                     return "unknown"
                 try:
@@ -481,7 +481,7 @@ class MergeGitStore:
                 result = _query(directory, source, operation_id, deadline)
                 if result is not None and result.applied:
                     return "merged"
-                if code is not None and _target(directory, source, deadline) != expected_base_commit:
+                if code is not None and merge_target_branch(directory, source, deadline) != expected_base_commit:
                     return "baseline_changed"
             except WorkspaceFileError:
                 return "unknown"

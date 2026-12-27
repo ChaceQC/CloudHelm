@@ -2,10 +2,10 @@
 
 from sqlalchemy import and_, or_, select
 
-from modules.collaboration.fact_reads import bounded_rows
+from modules.tasks.fact_reads import bounded_rows
 from modules.execution.operation_index import engineering_operations
 from modules.execution.tables import resource_reservations
-from modules.sandboxes.cleanup import SandboxOperation, release_pending
+from modules.execution.reservations import SandboxOperation, release_pending
 from modules.sync.tables import event_log
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.integration.product_checks import ProductCheck

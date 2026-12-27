@@ -6,8 +6,8 @@ from dataclasses import replace
 
 from sqlalchemy import select
 
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.records import read_fact_source, read_registered_reference, reference_key
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.records import read_fact_source, read_registered_reference, reference_key
 from modules.integration.human_test_tables import human_test_sessions
 from modules.projects.tables import projects
 from modules.sync.tables import event_log
@@ -81,7 +81,7 @@ def check_release_human(
         return None
 
     from modules.collaboration.completion_facts import read_completion_inputs
-    from modules.collaboration.fact_reads import FactReader
+    from modules.tasks.fact_reads import FactReader
     from modules.collaboration.human_facts import read_human_fact
 
     reader = FactReader(connection, project_id, task["task_id"])

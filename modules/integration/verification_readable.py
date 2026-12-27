@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from urllib.parse import quote
 
-from modules.agent_runtime.source_context import safe_context_text
+from modules.common.text_safety import safe_context_text
 from packages.contracts.integration.verification import (
     VerificationCheckResult,
     VerificationPhase,

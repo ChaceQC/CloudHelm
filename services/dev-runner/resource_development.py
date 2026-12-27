@@ -6,6 +6,9 @@ import stat
 import time
 from pathlib import Path
 
+from modules.execution import development_storage as storage
+from modules.execution.docker_endpoint import use_socket
+from modules.execution.resource_envelopes import ENVELOPE, PREVIEW_ENVELOPE, RUNTIME_BYTES
 from packages.contracts.execution.protocol import (
     DEVELOPMENT_BACKEND,
     STORAGE_BACKEND,
@@ -13,17 +16,11 @@ from packages.contracts.execution.protocol import (
     canonical_digest,
 )
 from packages.contracts.execution.resources import ResourceAllocation, ResourceVector
-from . import development_storage as storage
 from .artifact_environment_docker import command, engine
-from modules.execution.docker_endpoint import use_socket
 from .resource_limits import DockerScratchBoundary
 from .resource_storage import observe_backing
 
-RUNTIME_BYTES = 16 * 1024**2
 ENGINE_BIN = Path(os.environ.get("CLOUDHELM_ENGINE_BIN_DIR", "/usr/bin"))
-ENVELOPE = ResourceVector(memory_mib=4096, cpu_millicores=3000, pids=512,
-                          disk_bytes=4 * 1024**3 + RUNTIME_BYTES, heavy_slots=1)
-PREVIEW_ENVELOPE = ResourceVector.model_validate(ENVELOPE.model_dump() | {"preview_slots": 1})
 
 
 def development_recipe(reference, owner):

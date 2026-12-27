@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 
 from database.uow import UnitOfWork
 from modules.identity.actors import Actor, AuthenticatedActor, validate_actor
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.identity.policy import POLICY_REVISION
 from modules.identity.tables import device_sessions, project_policies, users
 

@@ -3,9 +3,9 @@
 import rfc8785
 from sqlalchemy import select
 
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.records import (
-    _store_reference,
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.records import (
+    store_reference_in_uow,
     contract_digest,
     read_fact_source,
     read_registered_reference,
@@ -13,7 +13,7 @@ from modules.collaboration.records import (
     register_fact_source,
     register_reference,
 )
-from modules.collaboration.tables import task_reference_records
+from modules.tasks.tables import task_reference_records
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.tasks.facts import MethodMetadata, RegisteredReference, SourceMetadata, TaskFactSource
 
@@ -61,7 +61,7 @@ def register_imported_source_reference(
             metadata=metadata,
             observed_at_utc=observed_at,
         )
-        _store_reference(uow.connection, record, source_ref.digest, archive.envelope)
+        store_reference_in_uow(uow.connection, record, source_ref.digest, archive.envelope)
         return source_ref
 
     method_id, method_record_id = "cloudhelm-git-url-import", "git-url-import-method-r2"

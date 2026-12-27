@@ -4,15 +4,15 @@ from collections import deque
 
 from sqlalchemy import select
 
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import read_task
-from modules.collaboration.tables import work_items
-from modules.collaboration.work_dependencies import submit_work_item_candidate
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_task
+from modules.tasks.tables import work_items
+from modules.tasks.work_dependencies import submit_work_item_candidate
 from modules.workspaces.operations import read_workspace_operation, read_workspace_row
 from modules.workspaces.tables import current_workspaces as workspaces, workspace_candidates
 from packages.contracts.workspaces.git import CandidateSnapshot, WorkspaceBinding
-from .operations import _digest, _result_in_uow
-from .source_context import safe_context_text
+from .operations import operation_payload_digest, _result_in_uow
+from modules.common.text_safety import safe_context_text
 
 
 class DevelopmentLoop:
@@ -24,7 +24,7 @@ class DevelopmentLoop:
         self.feedback = deque(maxlen=4)
 
     def observe(self, name, arguments, tool_call_id, result):
-        digest = _digest(result)
+        digest = operation_payload_digest(result)
         feedback = result
         if name in {"workspace.run_test", "workspace.run_lint", "workspace.http_probe", "sandbox.exec"}:
             feedback = {key: value for key, value in result.items()
@@ -45,9 +45,9 @@ class DevelopmentLoop:
                 "final_url": result.get("final_url") or result.get("url"),
                 "status_code": result.get("status_code"),
                 "truncated": result.get("truncated"),
-                "text_digest": _digest(result.get("text", "")),
+                "text_digest": operation_payload_digest(result.get("text", "")),
             }
-        fingerprint = _digest([name, arguments, feedback])
+        fingerprint = operation_payload_digest([name, arguments, feedback])
         self.repeated = self.repeated + 1 if fingerprint in self.seen else 0
         self.seen.add(fingerprint)
         self.calls += 1
@@ -129,7 +129,7 @@ class DevelopmentLoop:
 
 
 def _has_blocking_rework_for_candidate(connection, task, work_item_id: str, candidate_id: str) -> bool:
-    from modules.collaboration.rework_records import unresolved_rework
+    from modules.tasks.rework_records import unresolved_rework
 
     return any(
         issue.get("severity") == "blocking" and issue.get("candidate_id") == candidate_id

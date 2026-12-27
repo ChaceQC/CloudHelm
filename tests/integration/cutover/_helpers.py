@@ -24,7 +24,7 @@ from modules.agent_runtime import application as agent_app_mod
 from modules.agent_runtime.tables import agent_run_stream_chunks, agent_runs, agent_sessions
 from modules.collaboration.application import TaskApplication
 from modules.collaboration.project_inputs import project_checks, register_project_inputs
-from modules.collaboration.records import contract_digest, register_fact_source, register_reference
+from modules.tasks.records import contract_digest, register_fact_source, register_reference
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.identity.bootstrap import IdentityMaintenance
@@ -309,7 +309,7 @@ def start_mock_dev_worker(fixture, hub, router: StreamingPauseRouter, stack: Exi
         sync_workspace_environment=executor._development.sync_workspace_development_source,
     )
     stack.enter_context(patch.object(agent_app_mod, "run_turn", partial(agent_app_mod.run_turn, transport=httpx.MockTransport(router.respond))))
-    stack.enter_context(patch("modules.workspaces.candidate_freeze._container_ids", lambda: ()))
+    stack.enter_context(patch("modules.execution.process_inventory._container_ids", lambda: ()))
     stack.enter_context(patch.object(final_verification, "_instance", _serve_site))
     stack.enter_context(patch.multiple(runtime_mod, WORKER_QUEUES=QUEUES, MAINTENANCE_SCHEDULES={}))
     stack.callback(DBOS.destroy, destroy_registry=True, workflow_completion_timeout_sec=5)

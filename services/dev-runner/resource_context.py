@@ -5,12 +5,16 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from modules.execution.docker_endpoint import use_socket
+from modules.workflow.hooks import register_hook
 
 _GROUP = ContextVar("cloudhelm_resource_group", default=None)
 
 
 def current_group():
     return _GROUP.get()
+
+
+register_hook("execution.current_resource_group", current_group)
 
 
 class BoundGroup:
@@ -27,6 +31,7 @@ class BoundGroup:
 
     @contextmanager
     def context(self):
+        register_hook("execution.current_resource_group", current_group)
         token = _GROUP.set(self)
         try:
             with use_socket(self.socket):
@@ -56,7 +61,7 @@ class BoundGroup:
     def stopped_environment_receipt(self, spec, storage):
         """Read the original managed stop, with the backing still separately charged."""
         from database.uow import UnitOfWork
-        from modules.execution.application import read_reservation
+        from modules.execution.reservations import read_reservation
         from modules.sandboxes.development_queries import read_development_environment
         from packages.contracts.execution.resources import ResourceAllocation
         from packages.contracts.sandboxes.development import workspace_development_operation_id

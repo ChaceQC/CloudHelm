@@ -48,10 +48,11 @@ Compose 和扩展配置各自选定唯一的存放位置（仓库内或平台版
 
 顶层 `networks` 仅允许 `driver: bridge`，通过 `egress: restricted | allowed`（对应 `internal: true | false`，默认 `egress: restricted`）控制出网策略；两者同时声明且语义冲突时直接报错。
 
-扩展段 `x-cloudhelm` 包含 `contract`、`parameters`、`secret_refs` 和 `config_files`：
+扩展段 `x-cloudhelm` 包含 `contract`、`parameters`、`secret_refs`、`config_files` 和 `workloads`：
 - `x-cloudhelm.parameters` 支持类型化参数（`enum`、`string`、`integer`、`boolean`、`url` 及非敏感字段默认值）；
 - `x-cloudhelm.secret_refs` 要求每个槽位标明 `kind: env | file`：`env` 绑定服务环境变量，`file` 绑定容器内只读文件路径（`mode` 为 `0400` 或 `0440`）；
-- `x-cloudhelm.config_files` 声明按环境变化的非机密配置文件槽位（`mode` 为 `0400`/`0440`/`0444` 和 `required`）。
+- `x-cloudhelm.config_files` 声明按环境变化的非机密配置文件槽位（`mode` 为 `0400`/`0440`/`0444` 和 `required`）；
+- `x-cloudhelm.workloads` 按服务名声明工作负载角色（`http`/`worker`/`queue`/`database`/`init`）及队列持久化、非 HTTP 探针与排空交接策略（见第 1.2.1 节）。未声明该段时，所有服务沿用既有默认行为。
 
 统一使用去除阶段前缀的现行协议版本：Compose 协议为 `cloudhelm.compose-r3`，解析器为 `compose-parser-r3`，构建定义为 `build-definition-r6`，项目描述为 `project-descriptor-r2`，发布与部署规格分别为 `compose-release-r1` 与 `compose-deployment-r1`，归档变体按平台选 `compose-archive-linux-amd64-r1` 或 `compose-archive-linux-arm64-r1`。第一阶段解析接受私有占位符与 `${VAR}`，拒绝未声明变量、跨服务引用、挂载路径冲突和宿主环境变量回退。
 
@@ -72,6 +73,37 @@ Compose 和扩展配置各自选定唯一的存放位置（仓库内或平台版
 7. 绑定环境当前起始状态，补做配置、迁移前提和目标检查后提交审批。执行器只消费这份计划，不再重新解析工作区源码。
 
 两个阶段分别保存脱敏后的来源、输入引用、解析器版本和摘要。密钥始终只存版本引用，按步骤和涉及的服务在执行前临时展开。导入已有 Compose 时给出差异与兼容报告，由用户确认无法无损映射的配置，不让模型每次发布时临场猜。
+
+### 1.2.1 持久队列与非 HTTP Worker 编排规则
+
+在 Compose `x-cloudhelm.workloads` 中，可以按服务名填写 `ComposeWorkloadSpec`，声明该服务的运行角色与编排策略。`workloads` 的键必须全部属于已声明的 `services`，否则校验报错 `compose_workload_service_not_found`。
+
+|字段|类型与默认值|说明|
+|---|---|---|
+|`kind`|`"http"`（默认）\| `"worker"` \| `"queue"` \| `"database"` \| `"init"`|声明服务角色：普通 HTTP 服务、非 HTTP 后台消费者、持久消息队列/Broker、数据库或一次性初始化容器|
+|`readiness_command`|`list[str]`（可选，1～32 项）|在容器内执行的就绪探测命令参数列表（例如检查队列连通性或消费循环状态）|
+|`heartbeat_file`|容器绝对路径（可选）|心跳文件路径，须为安全绝对路径，禁止路径穿越和 Docker socket 等敏感路径|
+|`heartbeat_max_age_seconds`|整数，默认 `30`（范围 `5..600`）|允许的心跳文件最大滞后秒数|
+|`drain_command`|`list[str]`（可选，1～32 项）|发送停止信号前在旧容器内执行的排空指令，用于通知消费者停止拉取新消息|
+|`drain_timeout_seconds`|整数，默认 `30`（范围 `5..300`）|更新或停机旧 Worker 时等待在途消息处理完的最长秒数|
+|`handover_mode`|`"stop_before_start"`（默认）|先等旧 Worker 完全退出并移除，再创建并启动新版本，防止双消费者重复处理|
+|`fail_on_drain_timeout`|布尔值，默认 `false`|为 `true` 时，旧 Worker 排空超时或 `drain_command` 失败会在清理旧容器后直接返回 `failed_known`（原因码 `remote_worker_drain_timeout`），暂停启动新版本等待人工核对|
+
+**持久队列（`kind: "queue"`）校验与更新顺序：**
+1. 必须挂载至少一个可写命名卷（`volumes` 中存在 `read_only=false`），否则编译报错 `compose_queue_persistence_required`。
+2. 必须配置有效的原生 `healthcheck`（未设 `disable: true` 且 `test` 非 `["NONE"]`），否则编译报错 `compose_queue_healthcheck_required`。
+3. 未显式指定 `stop_grace_period` 时，编译阶段默认补齐为 `"30s"`，给队列进程留足落盘时间。
+4. 更新顺序固定为：停机时先停机排空所有依赖或关联的 `worker`，再停机更新队列；启动时先等队列达到 `service_healthy`，再启动 `worker`。
+
+**非 HTTP Worker（`kind: "worker"`）探针与排空交接：**
+1. 允许 0 端口运行，不要求暴露 HTTP 或 TCP 端口。
+2. 必须至少具备以下一种非 HTTP 就绪与健康探针，否则编译报错 `compose_worker_readiness_required`，不会退化为仅检查进程存活：
+   - 声明 `readiness_command`（生成 `exec` 探针）；
+   - 配置有效的 Compose 原生 `healthcheck`（生成 `exec` 探针）；
+   - 声明 `heartbeat_file` 与 `heartbeat_max_age_seconds`（生成 `heartbeat` 探针）：执行器核对容器运行中、无 OOM 且无新增重启，并通过 `docker exec` 确认心跳文件存在、非目录且修改时间与容器内当前时间差不超过 `max_age_seconds`。
+3. 若显式配置了 `stop_grace_period`，必须满足 `stop_grace_period >= drain_timeout_seconds`，否则编译报错 `compose_worker_stop_grace_too_short`；未显式配置时按 `f"{drain_timeout_seconds}s"` 补齐并作为 Docker `StopTimeout` 下发。
+4. 编排步骤时，`workloads` 变更计入对应服务的 `service_config_digest`，且待停机更新的所有 Worker 的 `drain_timeout_seconds` 之和不得超过 `STEP_LIMITS["service_update"]`（300 秒，超限时报错 `deployment_worker_drain_exceeds_step_limit`）。
+5. 执行 `service_update` 停机阶段时，执行器对旧 Worker 先执行可选 `drain_command`，再发送配置的 `stop_signal`（默认 `SIGTERM`）并等待最多 `drain_timeout_seconds`，核验退出码、退出时刻与是否超时强杀，并记录到 `worker_drain_results`。默认超时后会强杀旧容器并继续启动新版本（记录 `drain_timed_out=true`）；开启 `fail_on_drain_timeout=true` 后，超时或 `drain_command` 失败会在移除旧容器后终止更新并返回 `failed_known`（`remote_worker_drain_timeout`）。
 
 ### 1.3 工程引用与 Release 生成校验
 
@@ -312,7 +344,7 @@ Hub 负责编排和审批只读计划、下发计划与 `Operation`、签发当�
 4. **归档复用、断点续传与非首次制品准备清理**：`artifact_prepare` 在同一有效许可截止前，按已确认字节偏移用 HTTP `Range` 续传，收齐后做全量 OCI 摘要和逐层校验。只有本地归档、摘要、平台、层校验以及专属 `dockerd` 里已加载镜像完全一致时才跳过加载，否则重下重验。非首次部署（`environment_revision >= 1`）如果只在 `artifact_prepare` 阶段超时进入 `unknown`、确认没碰运行中的数据库和服务，同样允许走手动清理：永久作废原操作、保持现有运行服务与版本不变并递增 `environment_revision`。
 5. **数据库与迁移模式声明**：项目按 Compose 服务清单与 `ProjectDescriptor` 声明数据处理方式。无库项目省略数据库服务、迁移步骤、数据库凭据与结构版本；内置线性 Alembic 模式锁定脚本路径、摘要、`revision` 和 `down_revision` 并核对目标库的 `alembic_version`，兼容多版本 PostgreSQL；声明自定义迁移命令（`migrations.command` / `migrations.version_command`）的项目在一次性隔离容器中直接运行声明命令并核对实际版本与后置检查；无结构变更升级须先核实当前库版本一致。缺少明确声明时不得擅自推断为无库。
 6. **无库单服务与静态站点交付**：按源 Compose 的服务键关联归档，独立验收、发布前运行验证和 `Release` 共用同一份编译结果。预检核对回环端口归属、目标能力、资源配额和归档；计划包含 `artifact_prepare`、`runtime_input_check`、`service_update` 和 `health_verify`。远端复核镜像和入口并在健康观察窗口内持续探测声明入口。配置修订、执行目标或起始状态变化后须重新审批。
-7. **多服务依赖分层更新**：多服务项目按 `depends_on` 拓扑分层，同层按服务键稳定排序。依赖条件为 `service_healthy` 时，被依赖服务必须声明可执行的健康检查，通过就绪探测后才启动下游服务。只修改部分服务的代码或配置时，保留运行正常、镜像与运行输入均未变化的其他服务不重启。
+7. **多服务依赖分层更新与非 HTTP Worker 交接**：多服务项目按 `depends_on` 拓扑分层，同层按服务键稳定排序；声明了 `queue` 与 `worker` 时，启动阶段先等队列达到 `service_healthy` 再启动 `worker`，停机阶段按逆序先排空停止 `worker` 再操作队列。旧 `worker` 在 `stop_before_start` 模式下必须完全退出并移除后才启动新版本，`health_verify` 对 `worker` 使用 `exec` 或 `heartbeat` 非 HTTP 探针校验健康。只修改部分服务的代码或配置时，保留运行正常、镜像与运行输入均未变化的其他服务不重启。
 8. **带数据库与自定义服务名应用**：按 `ProjectDescriptor` 定位入口服务、迁移服务和数据库服务，不硬编码服务名。迁移前核对数据卷、安装编号、数据库实例、起始版本和迁移声明；迁移结果不明时按原操作和输入摘要查询执行账本、数据库实际版本与后置检查；部分更新失败后按第 9.3 节编制恢复计划，保留已通过核对的服务。
 
 ## 10. standalone 与离线重启

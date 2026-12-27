@@ -10,8 +10,9 @@ from unittest.mock import patch
 from modules.agent_runtime.source_context import read_source_context
 from modules.integration.git_merge import MergeGitStore
 from modules.workspaces import candidate_git
-from modules.workspaces.git_objects import GitObjectStore, managed_repository_slot, read_commit_files
-from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at, read_regular, write_new_file
+from modules.common.git_objects import GitObjectStore, managed_repository_slot, read_commit_files
+from modules.common.safe_paths import PrivateRoot, directory_at, read_regular, write_new_file
+from modules.common.errors import WorkspaceFileError
 from modules.workspaces.workfiles import WorkfileStore
 from modules.workspaces.workspace_views import observe
 from packages.contracts.agent.runtime import ContextSourceRead

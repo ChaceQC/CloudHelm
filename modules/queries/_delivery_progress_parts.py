@@ -8,7 +8,7 @@ from sqlalchemy import DateTime, and_, func, null, or_, select, true
 
 from database.commands import command_release_id, command_schema_revision, commands
 from database.json_access import json_int, json_path, json_text
-from modules.builds.errors import BuildBoundaryError
+from modules.common.errors import BuildBoundaryError
 from modules.builds.queries import build_view, read_build_intent
 from modules.delivery.deployment_prepare import DEPLOYMENT_PREPARE_SCHEMA
 from modules.delivery.deployment_queries import DeploymentProjection, project_deployments_batch

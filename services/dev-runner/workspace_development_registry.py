@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from packages.contracts.sandboxes.development import WorkspaceDevelopmentEnvironmentSpec
 
-from .engineering_registry import EngineeringRegistry, EngineeringRegistryError, load_registration
-from .toolchain import ProbeFailure
+from modules.builds.toolchain import ProbeFailure
+from modules.execution.engineering_registry import EngineeringRegistry, EngineeringRegistryError, load_registration
 from .workspace_development_inputs import resolve_workspace_development_plan
 from .workspace_development_source import observe_workspace_source
 

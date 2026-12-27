@@ -15,6 +15,8 @@ from tempfile import TemporaryDirectory
 import traceback
 from uuid import uuid4
 
+from modules.builds import toolchain as toolchain_mod
+from modules.execution import engineering_registry as eng_reg_mod
 from modules.execution.docker_endpoint import use_socket
 from modules.platform_paths import observed_host_id
 from packages.contracts.execution.protocol import LIFECYCLE_PROTOCOL, ReserveResourcesRequest, STORAGE_BACKEND
@@ -194,9 +196,8 @@ def registration(
         storage_owner_reservation_id=owner, archive_store_id=archive_store_id,
     )
     host = _host_module().HostConfiguration(registrations=[dict(pool=pool, runner=storage), dict(pool=pool, runner=builder)])
-    reg_mod = runner("engineering_registry")
-    engineering = reg_mod.EngineeringRegistration(
-        schema_revision=reg_mod.ENGINEERING_REGISTRATION_SCHEMA, storage=ref, resource_runner_id=runner_id,
+    engineering = eng_reg_mod.EngineeringRegistration(
+        schema_revision=eng_reg_mod.ENGINEERING_REGISTRATION_SCHEMA, storage=ref, resource_runner_id=runner_id,
         storage_runner_id=store_id, storage_owner_reservation_id=owner,
     )
     return host, engineering
@@ -244,7 +245,7 @@ def binding(executor):
 
 
 def warm_images(socket):
-    tool = runner("toolchain")
+    tool = toolchain_mod
     tools_dir = resolve_tools_dir()
     build_platform = detect_build_platform()
     buildkit_ref = tool.TOOLCHAIN_TAG + "@" + tool.TOOLCHAIN_DIGEST

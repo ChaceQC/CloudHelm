@@ -13,9 +13,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database.uow import require_transaction
 from modules.artifacts.content_store import ArtifactStore
-from modules.artifacts.errors import ArtifactContentError
+from modules.common.errors import ArtifactContentError
 from modules.artifacts.tables import artifact_contents, artifact_locations
-from modules.delivery.deployment_tables import delivery_archive_stores
+from modules.workflow.hooks import require_hook
 from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.releases.artifacts import (
     ArtifactContent,
@@ -314,13 +314,7 @@ def register_artifact_location_in_uow(
             raise ArtifactContentError("artifact_location_scope_invalid")
     else:
         resolved_store_id = _require_identifier(archive_store_id, "artifact_location_scope_invalid")
-        store_row = db.execute(
-            select(
-                delivery_archive_stores.c.archive_store_id,
-                delivery_archive_stores.c.physical_host_id,
-                delivery_archive_stores.c.runner_id,
-            ).where(delivery_archive_stores.c.archive_store_id == resolved_store_id)
-        ).mappings().one_or_none()
+        store_row = require_hook("delivery.read_archive_store")(db, resolved_store_id)
         if store_row is None:
             raise ArtifactContentError("artifact_archive_store_not_found")
         if runner_id is not None and runner_id != store_row["runner_id"]:

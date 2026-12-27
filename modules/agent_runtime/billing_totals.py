@@ -3,9 +3,11 @@
 from decimal import Decimal
 
 from sqlalchemy import Select, Subquery, case, func, select, true
+from sqlalchemy.engine import Connection
 
 from packages.contracts.agent.sessions import TaskAgentBudgetSummary
 from packages.contracts.identity.auth import canonical_decimal
+from packages.contracts.tasks.requests import TaskBudget
 from .billing_tables import agent_model_request_results
 from .tables import agent_model_requests, agent_runs, agent_sessions
 
@@ -65,3 +67,35 @@ def fee_totals(requests: Subquery, currency) -> Select:
         func.coalesce(func.sum(requests.c.reserved_cost).filter(unknown), 0).label("unknown_reserved_cost"),
         func.coalesce(func.sum(effective_per_request), 0).label("effective_budget_cost"),
     ).select_from(requests.outerjoin(latest, true()))
+
+
+def read_task_budgets(
+    connection: Connection,
+    task_id: str,
+    budget: TaskBudget,
+    limits: dict[str, str | None],
+) -> tuple[TaskAgentBudgetSummary, dict[str, TaskAgentBudgetSummary]]:
+    """汇总任务总预算与各开发工作项已使用费用及剩余额度。"""
+    start = agent_runs.c.start_json
+    requests = select(
+        agent_model_requests.c.request_record_id,
+        agent_model_requests.c.reserved_cost,
+        case((
+            start["policy"]["role"].astext != "coordinator",
+            start["context"]["work_item_id"].astext,
+        )).label("work_item_id"),
+    ).select_from(agent_model_requests.join(agent_runs).join(agent_sessions)).where(
+        agent_sessions.c.task_id == task_id,
+        agent_model_requests.c.emergency_budget_id.is_(None),
+    ).subquery()
+    item = requests.c.work_item_id
+    totals = fee_totals(requests, budget.currency).add_columns(item).group_by(func.rollup(item)).having(
+        (func.grouping(item) == 1) | item.in_(list(limits)),
+    )
+    by_item = {row.work_item_id: row for row in connection.execute(totals)}
+    task_summary = budget_summary(by_item[None], budget.currency, budget.amount)
+    remaining = Decimal(task_summary.remaining_budget)
+    return task_summary, {
+        key: budget_summary(by_item.get(key), budget.currency, limit, task_remaining=remaining)
+        for key, limit in limits.items()
+    }

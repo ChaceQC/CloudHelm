@@ -8,7 +8,7 @@ import re
 from sqlalchemy import case, delete, func
 from sqlalchemy.dialects.postgresql import insert
 
-from modules.agent_runtime.source_context import safe_context_text
+from modules.common.text_safety import safe_context_text
 from modules.operations.evidence_tables import evidence_logs, evidence_metrics
 from packages.contracts.operations.evidence import EvidenceLine, LOG_INTERVAL, MAX_EVIDENCE_LINE_CHARS, log_end
 

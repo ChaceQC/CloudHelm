@@ -16,7 +16,7 @@ from modules.repositories.commands import RepositoryApplication as SourceImportA
 from modules.repositories.push import enqueue_auto_push_after_merge_in_uow, execute_source_push
 from modules.repositories.workflows import reconcile_pending_push
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
-from modules.workspaces.git_objects import GitObjectStore, managed_repository_slot
+from modules.common.git_objects import GitObjectStore, managed_repository_slot
 from packages.contracts.projects.sources import PushGitSourceRequest, UpdateGitPushConfigRequest
 from tests.fixtures.samples.__main__ import export, git, start
 from tests.integration.delivery.deployment_requirements import _import
@@ -46,7 +46,7 @@ def check(hub):
     repository_id = source.source_id
     revision = app.get_push_config(hub.actor, project, repository_id).project_revision
     request = PushGitSourceRequest(expected_project_revision=revision, remote_branch="manual")
-    with patch.object(import_module("services.dev-runner.engineering_registry"), "EngineeringRegistry",
+    with patch.object(import_module("modules.execution.engineering_registry"), "EngineeringRegistry",
                       return_value=registry):
         manual = app.push_git_repository(hub.actor, project, repository_id, request, idempotency_key="manual").body
         assert manual.outcome == "accepted", manual.code

@@ -2,12 +2,12 @@
 
 from sqlalchemy import func, select, update
 
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_store import approval_operation_id, lock_binding, read_object, write_object
 from modules.delivery.deployment_tables import (
     deployment_approvals, deployment_closeouts, environment_bindings, environment_revisions,
 )
-from modules.releases.validation_recipe import delivery_digest
+from modules.compose.validation_recipe import delivery_digest
 from modules.delivery.remote_tables import remote_closeouts, remote_grants
 from modules.delivery.target_facts import read_target
 from modules.identity.actors import AuthenticatedActor
@@ -217,7 +217,7 @@ def close_deployment(context, plan_id, request):
     if changed.rowcount != 1:
         raise TaskBoundaryError("deployment_closeout_revision_mismatch")
     if getattr(context, "autopilot_client", None) is not None:
-        from modules.delivery.waking import HostCapacityWakeRequest
+        from modules.workflow.waking import HostCapacityWakeRequest
 
         target = read_target(
             connection, context.project_id, binding.target_id, binding.installation_id,

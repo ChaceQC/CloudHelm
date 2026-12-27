@@ -10,7 +10,7 @@ from typing import Literal
 
 from pydantic import Field, UUID4
 
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.platform_paths import state_path
 from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.common.references import UtcTimestamp

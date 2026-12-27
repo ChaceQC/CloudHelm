@@ -8,17 +8,17 @@ from sqlalchemy import insert, or_, select, update
 
 from database.readiness import assert_runtime_ready
 from database.uow import UnitOfWork
-from modules.collaboration.autopilot import has_active_handoff
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import check_ordinary_progress, task_resource
-from modules.collaboration.records import contract_digest, read_registered_reference
-from modules.collaboration.tables import work_items
-from modules.collaboration.work_item_run import build_work_item_run_spec, read_work_item_run_inputs
+from modules.workspaces.handoff_gates import has_active_handoff
+from modules.tasks.command_support import lock_task_access
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import check_ordinary_progress, task_resource
+from modules.tasks.records import contract_digest, read_registered_reference
+from modules.tasks.tables import work_items
+from modules.agent_runtime.work_item_run import build_work_item_run_spec, read_work_item_run_inputs
 from modules.identity.actors import actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.sync.events import append_event
-from modules.workflow.tables import workflow_bindings
+from modules.workflow.dispatch import insert_workflow_binding_in_uow
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION
 from modules.workspaces.handoff_gates import active_handoff
 from modules.workspaces.tables import current_workspaces as workspaces
@@ -52,7 +52,7 @@ def lock_run_work_item(connection, task_id, work_item_id, *, starting=False, rol
     if role == "coordinator":
         assignment = item["run_requirements_json"].get("assignment")
         if assignment and assignment["key"] == "integration" and item["state"] in {"blocked", "ready"}:
-            from modules.collaboration.guards import read_task
+            from modules.tasks.guards import read_task
             from modules.integration.composition import latest_composition
 
             composition = latest_composition(connection, read_task(connection, task_id))
@@ -197,11 +197,20 @@ def enqueue_prepared_run_in_uow(uow, client, source_command_id, request, *, new_
         start_json=request.model_dump(mode="json"), state="queued"))
     uow.connection.execute(update(agent_sessions).where(
         agent_sessions.c.session_id == incoming.session_id).values(state="queued"))
-    uow.connection.execute(insert(workflow_bindings).values(workflow_id=workflow_id,
-        command_id=source_command_id, business_kind="agent_run", business_id=incoming.run_id,
-        process_type=WORKFLOW_NAME, advance_revision=incoming.expected_session_version,
-        workflow_name=WORKFLOW_NAME, queue_name=MODEL_QUEUE, application_name=APPLICATION_NAME,
-        application_version=APPLICATION_VERSION, request_digest=digest))
+    insert_workflow_binding_in_uow(
+        uow.connection,
+        workflow_id=workflow_id,
+        command_id=source_command_id,
+        business_kind="agent_run",
+        business_id=incoming.run_id,
+        process_type=WORKFLOW_NAME,
+        advance_revision=incoming.expected_session_version,
+        workflow_name=WORKFLOW_NAME,
+        queue_name=MODEL_QUEUE,
+        application_name=APPLICATION_NAME,
+        application_version=APPLICATION_VERSION,
+        request_digest=digest,
+    )
     client.enqueue_in_transaction(uow.connection, {"workflow_name": WORKFLOW_NAME,
         "queue_name": MODEL_QUEUE, "workflow_id": workflow_id, "workflow_id_reuse_policy": "return-existing",
         "app_version": APPLICATION_VERSION, "application_name": APPLICATION_NAME,

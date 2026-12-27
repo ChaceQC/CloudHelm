@@ -13,7 +13,7 @@ from typing import Any
 from uuid import uuid4
 
 from modules.artifacts.content_store import ArtifactStore
-from modules.artifacts.errors import ArtifactContentError
+from modules.common.errors import ArtifactContentError
 from modules.artifacts.oci_archive import inspect_oci_archive
 from packages.contracts.releases.artifacts import (
     ArtifactContent,
@@ -28,8 +28,8 @@ from packages.contracts.releases.artifacts import (
     OCI_MANIFEST,
 )
 
+from modules.builds.toolchain import ProbeFailure
 from .artifact_environment_docker import docker, engine
-from .toolchain import ProbeFailure
 
 OCI_INDEX = "application/vnd.oci.image.index.v1+json"
 OCI_LAYERS = {OCI_LAYER, OCI_LAYER_GZIP}

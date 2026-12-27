@@ -7,13 +7,13 @@ from sqlalchemy import insert, select
 
 from database.commands import get_by_id, lock_and_get, save_result
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import check_task_revisions, require_ordinary_progress, task_resource
-from modules.collaboration.records import read_registered_reference, reference_key
+from modules.tasks.command_support import TaskCommandContext, lock_task_access, update_task
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import check_task_revisions, require_ordinary_progress, task_resource
+from modules.tasks.records import read_registered_reference, reference_key
 from modules.execution.operation_index import register_operation
-from modules.integration.candidates import _current_input
+from modules.integration.candidates import current_candidate_input
 from modules.integration.composition import latest_composition
 from modules.integration.merge_options import (
     eligible_build_operation_ids, eligible_report_ids, original_candidate, task_acceptance_mode, task_queue_view,
@@ -58,7 +58,7 @@ def check_entry_task(connection, task, entry):
     if (entry.task_id != task["task_id"] or entry.project_id != task["project_id"]
             or entry.control_revision != task["control_revision"]
             or entry.input_validity_revision != task["input_validity_revision"]
-            or _current_input(connection, task) != reference_key(entry.project_id, entry.source_input_set_ref)):
+            or current_candidate_input(connection, task) != reference_key(entry.project_id, entry.source_input_set_ref)):
         raise TaskBoundaryError("merge_inputs_not_current")
     current_merge_candidates(connection, task, entry.candidate)
 

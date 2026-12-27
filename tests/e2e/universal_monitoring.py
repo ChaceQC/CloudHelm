@@ -86,20 +86,20 @@ import uvicorn
 
 from database.commands import save_result
 from database.uow import UnitOfWork
-from modules.agent_runtime.task_entry import TaskAgentApplication
+from modules.collaboration.task_entry import TaskAgentApplication
 from modules.collaboration.application import TaskApplication
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import read_task
-from modules.collaboration.tables import work_items
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import read_task
+from modules.tasks.tables import work_items
 from modules.builds.commands import BuildApplication
 from modules.builds.queries import read_build_intent
-from modules.delivery.compose_compiler import compile_source_compose_to_release
+from modules.compose.compose_compiler import compile_source_compose_to_release
 from modules.delivery.deployment_application import DeliveryApplication, delivery_context
-from modules.delivery.deployment_planning import SUPPORTED_STEPS
-from modules.delivery.permit_clock import ExecutorClock
-from modules.delivery.remote_application import RemoteApplication
+from modules.compose.step_planning import SUPPORTED_STEPS
+from modules.compose.permit_clock import ExecutorClock
+from modules.orchestration.remote_application import RemoteApplication
 from modules.delivery.remote_auth import enroll_remote
-from modules.delivery.remote_http import create_app as create_remote_app
+from modules.orchestration.remote_http import create_app as create_remote_app
 from modules.delivery.target_facts import collect_target_registration, register_target
 from modules.releases.validation import build_validation_configuration
 from packages.contracts.common.primitives import delivery_digest
@@ -112,14 +112,14 @@ from modules.operations.tables import (
 )
 from modules.operations.workflows import run_external_probe
 from modules.projects.commands import ProjectApplication
-from modules.projects.deployment_adoption import create_project_task
+from modules.orchestration.deployment_adoption import create_project_task
 from modules.repositories.commands import RepositoryApplication as SourceImportApplication
 from modules.projects.tables import projects
 from modules.workspaces.application import WorkspaceApplication
-from modules.workspaces.commands import _create as ws_create, _guard as ws_guard, _prepare as ws_prepare
+from modules.workspaces.commands import create_workspace_in_uow as ws_create, _guard as ws_guard, _prepare as ws_prepare
 from modules.workspaces.file_operations import WorkspaceFileService
-from modules.workspaces.git_objects import GitObjectStore
-from modules.workspaces.git_url_import import ExternalGitSourceImporter
+from modules.common.git_objects import GitObjectStore
+from modules.repositories.git_url_import import ExternalGitSourceImporter
 from packages.contracts.common.references import EngineeringRef, InputSet, input_set_digest
 from packages.contracts.deployments.permits import (
     ONLINE_RATE_MARGIN_PPM,
@@ -192,10 +192,10 @@ remote_ledger = import_module("services.remote-agent.ledger")
 remote_resources = import_module("services.remote-agent.resources")
 remote_runtime = import_module("services.remote-agent.runtime")
 
-_ENG_REGISTRY_MOD = import_module("services.dev-runner.engineering_registry")
+_ENG_REGISTRY_MOD = import_module("modules.execution.engineering_registry")
 _ENG_RUNTIME_MOD = import_module("services.hub-worker.engineering_runtime")
-_ENG_DEF_MOD = import_module("services.dev-runner.engineering_definition")
-_DEV_STORAGE_MOD = import_module("services.dev-runner.development_storage")
+_ENG_DEF_MOD = import_module("modules.builds.definition")
+_DEV_STORAGE_MOD = import_module("modules.execution.development_storage")
 
 PROJECT = "mon-universal"
 API_SCHEMA = import_module("services.hub-api.contracts").API_SCHEMA_REVISION
@@ -1567,7 +1567,7 @@ def _seed_nodb_real_build_and_release(
     with UnitOfWork(hub.api.control) as uow:
         _, build_record = read_build_intent(uow.connection, build_op_id)
         from modules.integration.merge_builds import read_registered_candidate_source
-        from modules.workspaces.git_objects import managed_repository_slot
+        from modules.common.git_objects import managed_repository_slot
 
         managed_repo = read_registered_candidate_source(uow.connection, build_record.fixed_inputs.candidate.binding)
     # 模拟候选提交已通过合并队列合入目标主干 refs/heads/main，使线上发布提交成为主干可达祖先

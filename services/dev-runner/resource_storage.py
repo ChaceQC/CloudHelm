@@ -4,8 +4,8 @@ import os
 
 from packages.contracts.execution.protocol import STORAGE_BACKEND, allocation_from_receipt, canonical_digest
 from packages.contracts.execution.resources import ResourceAllocation
-from . import development_storage as storage
-from .development_storage_pin import assert_no_container_mounts, backing_pin
+from modules.execution import development_storage as storage
+from modules.execution.development_storage_pin import assert_no_container_mounts, backing_pin
 
 
 def storage_recipe(reference):

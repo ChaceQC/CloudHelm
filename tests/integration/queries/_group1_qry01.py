@@ -17,16 +17,16 @@ from sqlalchemy import func, insert, select, update
 from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
 from modules.collaboration.project_inputs import project_checks, register_project_inputs
-from modules.collaboration.tables import task_completion_reports, tasks
+from modules.tasks.tables import task_completion_reports, tasks
 from modules.delivery.autopilot import enqueue_delivery_advance
-from modules.delivery.autopilot_handlers import register_delivery_autopilot_handlers
+from modules.orchestration.delivery_handlers import register_delivery_autopilot_handlers
 from modules.delivery.deployment_application import DeliveryApplication
 from modules.delivery.deployment_tables import (
     delivery_config_todos,
     deployment_approvals,
     deployment_plans,
 )
-from modules.delivery.remote_application import RemoteApplication
+from modules.orchestration.remote_application import RemoteApplication
 from modules.execution.operation_index import engineering_operations
 from modules.identity.authentication import authenticate_current
 from modules.identity.bootstrap import IdentityMaintenance
@@ -116,7 +116,7 @@ x-cloudhelm:
 def _make_definition(compose_text: str, descriptor_dict: dict, *, tag: str) -> BuildDefinition:
     import json
 
-    definition_mod = importlib.import_module("services.dev-runner.engineering_definition")
+    definition_mod = importlib.import_module("modules.builds.definition")
     files = {
         "compose.yaml": compose_text.encode("utf-8"),
         "cloudhelm.project.json": json.dumps(descriptor_dict, ensure_ascii=False, indent=2).encode("utf-8"),

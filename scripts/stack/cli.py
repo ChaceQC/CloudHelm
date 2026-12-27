@@ -147,6 +147,28 @@ def _run_db_manage(cfg: StackConfig, paths: dict[str, Path], action: str) -> tup
     return res.returncode, parsed
 
 
+def _ensure_database_ready(cfg: StackConfig, paths: dict[str, Path]) -> tuple[str, dict[str, Any]]:
+    worker_running = pid_alive(read_pid(cfg.run_dir / "hub-worker.pid"))
+    status_code, status_state = _run_db_manage(cfg, paths, "status")
+    state = status_state.get("status")
+    if status_code == 0 and state == "ready":
+        return "status", status_state
+    if status_code == 0 and state == "upgrade_required":
+        if worker_running:
+            raise RuntimeError("检测到数据库需要升级，请先停止运行中的 Hub Worker 后再执行启动或升级。")
+        db_code, db_state = _run_db_manage(cfg, paths, "upgrade")
+        if db_code != 0 or db_state.get("status") != "ready":
+            raise RuntimeError(f"数据库增量升级失败：{db_state.get('reason', db_state.get('status', 'unknown'))}")
+        return "upgrade", db_state
+    if status_code == 0 and state == "not_initialized" and not worker_running:
+        db_code, db_state = _run_db_manage(cfg, paths, "initialize")
+        if db_code != 0 or db_state.get("status") != "ready":
+            raise RuntimeError(f"数据库初始化失败：{db_state.get('reason', db_state.get('status', 'unknown'))}")
+        return "initialize", db_state
+    reason = status_state.get("reason", state or "unknown")
+    raise RuntimeError(f"数据库尚未就绪：{reason}")
+
+
 def _spawn_daemon(name: str, cmd: list[str], env: dict[str, str], cfg: StackConfig) -> tuple[int, Path]:
     pid_path = cfg.run_dir / f"{name}.pid"
     log_path = cfg.log_dir / f"{name}.log"
@@ -285,7 +307,8 @@ def _resolve_mounted_l3_artifact_dir(cfg: StackConfig) -> StackConfig:
     if not Path(cfg.engineering_registry_file).is_file():
         return cfg
     try:
-        engineering = runner("engineering_registry")
+        from modules.execution import engineering_registry as engineering
+
         registry = engineering.EngineeringRegistry(engineering.load_registration(cfg.engineering_registry_file))
         with registry.admit(0) as storage:
             target = storage.archive_root / "artifacts"
@@ -434,11 +457,8 @@ def cmd_up(cfg: StackConfig) -> dict[str, Any]:
         raise RuntimeError("本地 SearXNG 健康检查超时。")
     _bootstrap_postgres_roles(cfg, paths)
 
-    # 2. 初始化数据库或检查运行中实例状态
-    db_action = "status" if pid_alive(read_pid(cfg.run_dir / "hub-worker.pid")) else "initialize"
-    db_code, db_state = _run_db_manage(cfg, paths, db_action)
-    if db_code != 0 or db_state.get("status") != "ready":
-        raise RuntimeError(f"数据库尚未就绪：{db_state.get('reason', db_state.get('status', 'unknown'))}")
+    # 2. 检查数据库状态，按需执行空库初始化或线性增量升级
+    db_action, db_state = _ensure_database_ready(cfg, paths)
 
     # 3. L2/L3 自动准备并拉起本地 ResourceHost（缺免密 sudo 时保留清晰提示而不阻塞 L1 启动）
     l2_engineering: dict[str, Any] | None = None
@@ -491,7 +511,7 @@ def _start_hub(
             remote_env.pop("CLOUDHELM_ENGINEERING_REGISTRY_FILE", None)
         remote_cmd = [
             sys.executable, "-B", "-m", "uvicorn",
-            "modules.execution.l3_http:create_app", "--factory",
+            "modules.orchestration.l3_http:create_app", "--factory",
             "--host", cfg.remote_bind_host,
             "--port", str(cfg.remote_port),
             "--ssl-certfile", str(tls_info["server_cert"]),

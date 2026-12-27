@@ -21,13 +21,13 @@ from database.connection import create_engine_from_settings
 from database.notifications import AGENT_STREAM_CHANNEL, PostgresNotificationHub, notify_in_uow
 from database.uow import UnitOfWork
 from modules.agent_runtime.tables import agent_run_stream_chunks
-from modules.agent_runtime.task_entry import TaskAgentApplication
-from modules.agent_runtime.task_files import read_task_workspace_descriptor
+from modules.collaboration.task_entry import TaskAgentApplication
+from modules.workspaces.workspace_views import read_task_workspace_descriptor
 from modules.collaboration.application import TaskApplication
 from modules.identity.authentication import authenticate_current
 from modules.identity.bootstrap import IdentityMaintenance
 from modules.projects.commands import ProjectApplication
-from modules.projects.deployment_adoption import create_project_task
+from modules.orchestration.deployment_adoption import create_project_task
 from modules.projects.tables import projects
 from modules.queries.application import QueryApplication
 from modules.workspaces.application import WorkspaceApplication
@@ -76,7 +76,7 @@ def run_group2_qry03(fixture, hub) -> dict[str, object]:
     admin = create_engine_from_settings(fixture.settings("migrator"), purpose="maintenance")
     maintenance = IdentityMaintenance(admin)
     projects_app = ProjectApplication(hub.api.normal)
-    registry_module = importlib.import_module("services.dev-runner.engineering_registry")
+    registry_module = importlib.import_module("modules.execution.engineering_registry")
 
     try:
         maintenance.create_user(CreateUserRequest(user_id="qry03-reader", display_name="日志订阅成员"))

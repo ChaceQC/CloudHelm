@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqlalchemy import or_, select
 
 from database.uow import UnitOfWork
-from modules.collaboration.tables import tasks
+from modules.tasks.tables import tasks
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_tables import environment_revisions
 from modules.delivery.remote_tables import remote_results

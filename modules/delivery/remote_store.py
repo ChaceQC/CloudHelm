@@ -5,7 +5,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from database.commands import get_by_id
 from database.json_access import json_int, json_path, json_text
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.closeout_application import original_remote_operation
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_store import (
@@ -22,10 +22,10 @@ from modules.delivery.deployment_tables import (
     environment_authorizations,
     environment_bindings,
 )
-from modules.releases.validation_recipe import delivery_digest
+from modules.compose.validation_recipe import delivery_digest
 from modules.delivery.remote_tables import remote_closeouts, remote_results
 from modules.identity.actors import actor_for_command
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.identity.tables import project_policies
 from modules.sync.tables import event_log
 from packages.contracts.nodes.remote_channel import RemotePlan, RemoteStepResult

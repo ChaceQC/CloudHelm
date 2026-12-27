@@ -80,7 +80,7 @@ Linux 后端与容器构建在 WSL `Ubuntu-24.04` 环境中执行，使用根目
 
 ### 通用容器构建（`build-definition-r6`）
 
-构建契约定义在 [build_requests.py](../../packages/contracts/releases/build_requests.py)，定义解析与执行位于 [engineering_definition.py](../../services/dev-runner/engineering_definition.py) 与 [engineering_build_runner.py](../../services/dev-runner/engineering_build_runner.py)：
+构建契约定义在 [build_requests.py](../../packages/contracts/releases/build_requests.py)，定义解析与执行位于 [definition.py](../../modules/builds/definition.py) 与 [engineering_build_runner.py](../../services/dev-runner/engineering_build_runner.py)：
 
 - **多服务与多平台**：单次构建支持 1～16 个 Compose 服务、目标平台 `linux/amd64` 或 `linux/arm64`，同时支持 `build`（通过 BuildKit 隔离容器按仓库内 `Dockerfile`/`Containerfile` 构建）与第三方预构建 `image` 引用。相同构建参数或镜像引用自动去重，每个服务保留独立归档绑定记录。
 - **网络模式**：支持 `online_cached`（默认，利用构建缓存联网拉取基础镜像与依赖）和 `strict_offline`（禁止 `docker pull`，完全离线构建）。

@@ -10,7 +10,7 @@ from sqlalchemy import DateTime, and_, func, select
 
 from database.json_access import json_int, json_text
 from database.uow import UnitOfWork
-from modules.collaboration.tables import tasks
+from modules.tasks.tables import tasks
 from modules.delivery.deployment_store import plan_binding_id
 from modules.delivery.deployment_tables import (
     delivery_config_todos,

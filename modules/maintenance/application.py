@@ -7,7 +7,7 @@ from datetime import datetime
 
 from sqlalchemy import func, select
 
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_tables import environment_bindings
 from modules.delivery.remote_tables import remote_grants
 from modules.delivery.target_facts import target_reconciliation_pending

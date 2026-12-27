@@ -1,9 +1,10 @@
 """用接手和交还时保存的两份代码生成差异，供原会话和桌面端共同读取。"""
 
-from modules.agent_runtime.source_context import safe_context_text, secret_context_path
+from modules.common.text_safety import safe_context_text, secret_context_path
 from modules.workspaces.candidate_freeze import CandidateFreezeController
 from modules.workspaces.candidate_store import CandidateStore
-from modules.workspaces.safe_paths import WorkspaceFileError, read_regular
+from modules.common.errors import WorkspaceFileError
+from modules.common.safe_paths import read_regular
 from modules.workspaces.workspace_views import diff_result, file_parent, file_state
 
 

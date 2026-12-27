@@ -12,11 +12,11 @@ from sqlalchemy.dialects.postgresql import insert
 from database.commands import lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.execution.operation_index import register_operation
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource
-from modules.identity.authorization import _current_role, authorize_current
-from modules.identity.errors import IdentityError
+from modules.identity.authorization import current_project_role, authorize_current
+from modules.common.errors import IdentityError
 from modules.integration import github_actions
 from modules.integration.actions_tables import github_actions_operations as operations
 from modules.projects.tables import projects
@@ -101,7 +101,7 @@ def _has_dispatch_role(uow: UnitOfWork, actor: AuthenticatedActor, project_id: s
         projects.c.project_id == project_id,
     )).mappings().one()
     try:
-        _current_role(uow, actor.principal.subject_id, project, "actions.dispatch")
+        current_project_role(uow, actor.principal.subject_id, project, "actions.dispatch")
     except IdentityError as error:
         if error.code != "permission_denied":
             raise

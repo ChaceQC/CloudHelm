@@ -12,7 +12,7 @@ from database.readiness import DatabaseNotReady
 from database.uow import UnitOfWork
 from modules.artifacts.locations import resolve_artifact_delivery_routes
 from modules.artifacts.registry_store import register_artifact_location_in_uow
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.target_build import register_build_binding, resolve_build_runner
 from modules.delivery.target_facts import collect_target_registration, register_target
 from modules.execution.registry import register_pool_in_uow, register_runner_in_uow

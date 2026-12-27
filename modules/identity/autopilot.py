@@ -9,10 +9,10 @@ from database.commands import get_by_id
 from database.uow import UnitOfWork
 from modules.identity.actors import AuthoritativeResource, RecordedCommandActor, actor_for_command
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.identity.locking import lock_current_subject, lock_project_policy
 from modules.identity.tables import project_policies
-from modules.workflow.autopilot import AutopilotOutcome
+from modules.common.outcomes import AutopilotOutcome
 from packages.contracts.identity.auth import Action
 
 

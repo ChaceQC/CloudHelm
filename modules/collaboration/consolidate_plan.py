@@ -2,12 +2,13 @@
 
 from sqlalchemy import select, update
 
-from modules.collaboration.command_support import TaskCommandContext, command_result, record_event, update_task
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import MAX_REVISION, check_ordinary_progress
+from modules.tasks.command_support import TaskCommandContext, command_result, record_event, update_task
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import MAX_REVISION, check_ordinary_progress
 from modules.collaboration.path_transfer import _require_idle_items
-from modules.collaboration.rework_records import unresolved_rework
-from modules.collaboration.tables import work_items
+from modules.tasks.rework_records import unresolved_rework
+from modules.tasks.store import update_work_item_by_id_in_uow
+from modules.tasks.tables import work_items
 from modules.collaboration.work_plan import _item_values
 from modules.sync.events import append_event
 from packages.contracts.common.primitives import Contract, Identifier, Revision
@@ -96,7 +97,7 @@ def consolidate_plan(context: TaskCommandContext, request: ConsolidatePlanReques
             values["state"] = "cancelled"
         elif key == target:
             values["goal"] = goal
-        connection.execute(update(work_items).where(work_items.c.work_item_id == row.work_item_id).values(**values))
+        update_work_item_by_id_in_uow(connection, row.work_item_id, values)
     result = command_result(context, "planned", "work_plan_consolidated")
     record_event(context, result, "task.work_plan_consolidated", consolidation=request)
     return result, 200

@@ -26,8 +26,8 @@ import uvicorn
 from database.uow import UnitOfWork
 from modules.collaboration.application import TaskApplication
 from modules.collaboration.project_inputs import project_checks, register_project_inputs
-from modules.collaboration.records import contract_digest, register_fact_source, register_reference
-from modules.delivery.deployment_planning import SUPPORTED_STEPS
+from modules.tasks.records import contract_digest, register_fact_source, register_reference
+from modules.compose.step_planning import SUPPORTED_STEPS
 from modules.delivery.remote_auth import enroll_remote
 from modules.delivery.target_facts import collect_target_registration, register_target
 from modules.identity.actors import AuthoritativeResource

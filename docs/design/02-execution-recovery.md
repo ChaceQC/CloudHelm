@@ -288,7 +288,7 @@ DBOS 检查点、输入输出、消息和代码引用各自设保留策略。还
 
 ## 12. 当前版本与工作流恢复
 
-平台分开记录 PydanticAI（`2.55.0`）与 DBOS SDK（`3.2.0`）、业务 schema、消息和工具定义、执行协议以及工作流 `application_version`（`0.21.0`）。开发阶段各端同版配对，Hub 从空库安装。协议、队列清单、定时计划或数据库基线对不上时，启动前检查（`modules/workflow/preflight.py`）直接拒绝启动。改工作流步骤前先停新任务、核对运行中的操作，不把旧检查点交给新代码重放。
+平台分开记录 PydanticAI（`2.55.0`）与 DBOS SDK（`3.2.0`）、业务 schema、消息和工具定义、执行协议以及工作流 `application_version`（`0.21.0`）。各端保持同版配对，Hub 业务表通过线性 Alembic 迁移脚本管理初始化与增量升级。协议、队列清单、定时计划或数据库版本对不上时，启动前检查（`modules/workflow/preflight.py` 与 `database/readiness.py`）直接拒绝启动，并在数据库落后于当前迁移头时明确提示执行 `database.manage upgrade`。改工作流步骤前先停新任务、核对运行中的操作，不把旧检查点交给新代码重放。
 
 单 worker 崩溃由服务管理器重启同版进程并让 DBOS 自动恢复。宿主机或 PostgreSQL 故障靠 D05 灾备处理，多 worker 自动故障转移另行验收。
 

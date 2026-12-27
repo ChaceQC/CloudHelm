@@ -6,18 +6,24 @@ import time
 import rfc8785
 
 from modules.workspaces.candidate_view import retain_candidate_manifest
-from modules.workspaces.git_objects import (
-    _TREE_LIMIT, GitTreeEntry, _check_content, _commit_tree, _read_object,
-    read_commit_files, read_commit_special_entries,
+from modules.common.git_objects import (
+    TREE_LIMIT as _TREE_LIMIT,
+    GitTreeEntry,
+    check_content as _check_content,
+    commit_tree as _commit_tree,
+    read_git_object,
+    read_commit_files,
+    read_commit_special_entries,
 )
-from modules.workspaces.git_store import _write_object, _write_tree
-from modules.workspaces.safe_paths import WorkspaceFileError, directory_at, exists_at, read_regular, write_new_file
+from modules.common.git_store import write_git_object, write_tree as _write_tree
+from modules.common.errors import WorkspaceFileError
+from modules.common.safe_paths import directory_at, exists_at, read_regular, write_new_file
 from packages.contracts.workspaces.candidates import candidate_freeze_digest
 from packages.contracts.workspaces.git import GitFile, content_digest, manifest_bytes
 
 
 def _parse_raw_tree(directory: int, oid: str, deadline: float) -> list[tuple[bytes, bytes, bytes]]:
-    data = _read_object(directory, "tree", oid, _TREE_LIMIT, deadline)
+    data = read_git_object(directory, "tree", oid, _TREE_LIMIT, deadline)
     width, offset, entries = len(oid) // 2, 0, []
     while offset < len(data):
         space, end = data.find(b" ", offset), data.find(b"\0", offset)
@@ -52,7 +58,7 @@ def replace_subtree(directory: int, base_root: str, prefix: str, subtree_id: str
         updated.sort(key=lambda item: item[1] + (b"/" if item[0] == b"40000" else b""))
         raw = b"".join(mode + b" " + name + b"\0" + oid_bytes for mode, name, oid_bytes in updated)
         if write:
-            child_oid = _write_object(directory, "tree", raw, object_format)
+            child_oid = write_git_object(directory, "tree", raw, object_format)
         else:
             header = f"tree {len(raw)}\0".encode("ascii")
             child_oid = hashlib.new(object_format, header + raw).hexdigest()
@@ -110,7 +116,7 @@ def prepare(directory, source, files, manifest, spec, operation_id):
         _check_content(entry.path, data)
         if entry.path.split("/")[-1].casefold() == ".lfsconfig":
             raise WorkspaceFileError("git_extension_unsupported")
-        oid = _write_object(directory, "blob", data, source.object_format)
+        oid = write_git_object(directory, "blob", data, source.object_format)
         entries.append(GitFile(**entry.model_dump(), blob_id=oid))
     preserved = _preserved_special_entries(
         directory, spec.binding.base_commit, source.source_prefix, manifest.files, deadline,
@@ -122,7 +128,7 @@ def prepare(directory, source, files, manifest, spec, operation_id):
                                   source.object_format, deadline, write=True)
     else:
         tree_id = subtree_id
-    commit = _write_object(directory, "commit", commit_bytes(tree_id, spec, operation_id), source.object_format)
+    commit = write_git_object(directory, "commit", commit_bytes(tree_id, spec, operation_id), source.object_format)
     retain_candidate_manifest(directory, entries)
     return commit
 
@@ -155,7 +161,7 @@ def verify(directory, source, manifest, spec, operation_id, commit, *, require_r
         expected_tree = subtree_id
     if (content_digest(manifest_bytes(entries)) != spec.expected_manifest_digest
             or manifest_bytes(entries) != manifest_bytes(manifest.files)
-            or _read_object(directory, "commit", commit, 65536, deadline) != commit_bytes(expected_tree, spec, operation_id)):
+            or read_git_object(directory, "commit", commit, 65536, deadline) != commit_bytes(expected_tree, spec, operation_id)):
         raise WorkspaceFileError("candidate_git_mismatch")
     if require_ref and read_regular(directory, candidate_ref(operation_id), 80) != (commit + "\n").encode("ascii"):
         raise WorkspaceFileError("candidate_git_mismatch")

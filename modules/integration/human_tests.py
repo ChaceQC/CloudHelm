@@ -7,18 +7,18 @@ from sqlalchemy import DateTime, cast, insert, or_, select, update
 
 from database.commands import lock_and_get, save_result
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import check_task_revisions, require_ordinary_progress, task_resource
-from modules.collaboration.records import read_fact_source, read_registered_reference, reference_key
-from modules.collaboration.wait_conditions import finish_wait, open_wait
+from modules.tasks.command_support import TaskCommandContext, lock_task_access, update_task
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import check_task_revisions, require_ordinary_progress, task_resource
+from modules.tasks.records import read_fact_source, read_registered_reference, reference_key
+from modules.tasks.wait_conditions import finish_wait, open_wait
 from modules.identity.actors import AuthoritativeResource
-from modules.identity.authorization import _current_role, authorize_current
-from modules.identity.errors import IdentityError
+from modules.identity.authorization import current_project_role, authorize_current
+from modules.common.errors import IdentityError
 from modules.identity.grants import user_display_names
 from modules.identity.tables import users
-from modules.integration.candidates import _operation_access, _read
+from modules.integration.candidates import candidate_operation_access, read_candidate_record
 from modules.integration.human_test_conclusions import archive_conclusion
 from modules.integration.human_test_records import (
     current_verification, insert_session, now_utc, read_session, record_session, require_no_active_run, save_session,
@@ -172,8 +172,8 @@ class HumanTestApplication:
                 if not view.usable or view.report.candidate_id != request.candidate_id:
                     raise TaskBoundaryError("human_test_verification_required")
                 require_merged_report(uow.connection, task, view)
-                candidate = _read(uow.connection, task, request.candidate_id)
-                _operation_access(uow, actor, task, candidate.build_operation_id)
+                candidate = read_candidate_record(uow.connection, task, request.candidate_id)
+                candidate_operation_access(uow, actor, task, candidate.build_operation_id)
                 profile_subject = candidate
                 candidate_id = candidate.candidate_id
                 candidate_ref = view.report.evidence.subject_ref
@@ -195,7 +195,7 @@ class HumanTestApplication:
                 bview = verified_final_build(uow.connection, task, merged_entry, merged_entry.build_operation_id)
                 if bview.record.fixed_inputs.candidate.candidate_id != request.candidate_id:
                     raise TaskBoundaryError("human_test_verification_required")
-                _operation_access(uow, actor, task, bview.record.operation_id)
+                candidate_operation_access(uow, actor, task, bview.record.operation_id)
                 acceptance = read_registered_reference(
                     uow.connection, task["project_id"], declaration.acceptance_assets_ref,
                 )
@@ -225,12 +225,12 @@ class HumanTestApplication:
                 projects.c.project_id == task["project_id"])).mappings().one()
             try:
                 for action in ("resource.read", "human_test.enter"):
-                    _current_role(uow, request.tester_id, project, action)
+                    current_project_role(uow, request.tester_id, project, action)
             except IdentityError as error:
                 if error.code != "permission_denied":
                     raise
                 raise TaskBoundaryError("human_test_tester_not_authorized") from None
-            from modules.sandboxes.preview_profiles import describe_preview_profile
+            from modules.builds.preview_profiles import describe_preview_profile
 
             profile = describe_preview_profile(uow.connection, profile_subject)
             if (request.test_config_ref, request.dataset_ref) != (profile.test_config_ref, profile.dataset_ref):
@@ -341,7 +341,7 @@ class HumanTestApplication:
             if request.conclusion == "skipped" and not session.policy.skip_allowed:
                 raise TaskBoundaryError("human_skip_not_allowed")
             if request.feedback is not None or request.skip_reason is not None:
-                from modules.agent_runtime.context import safe_context_value
+                from modules.common.text_safety import safe_context_value
 
                 data = request.model_dump(mode="json", include={"feedback", "skip_reason"})
                 if safe_context_value(data) != data:
@@ -362,9 +362,9 @@ class HumanTestApplication:
                         raise TaskBoundaryError("human_test_repair_unavailable")
                     self.create_repair(uow, context, session, request.feedback)
                 else:
-                    from modules.collaboration.rework import receive_feedback_in_uow
+                    from modules.workflow.hooks import require_hook
 
-                    receive_feedback_in_uow(context, human_session=session)
+                    require_hook("collaboration.receive_feedback_in_uow")(context, human_session=session)
             elif task["state"] != "completed":
                 update_task(context)
             if session.environment_id is not None:
@@ -372,11 +372,12 @@ class HumanTestApplication:
             record_session(uow.connection, session, "human_test.concluded", command.command_id)
             saved = _save_command(uow, command, auth, session)
             if self.client is not None and context.task["state"] != "completed":
-                from modules.collaboration.autopilot_completion import enqueue_after_human_test_in_uow
+                from modules.workflow.hooks import call_hook
 
                 is_rework = request.conclusion == "changes_requested"
                 prefix = "auto-human-test-rework" if is_rework else "auto-after-human-test"
-                enqueue_after_human_test_in_uow(
+                call_hook(
+                    "orchestration.enqueue_after_human_test_in_uow",
                     uow,
                     self.client,
                     context.task,
@@ -440,7 +441,7 @@ class HumanTestApplication:
             changed = []
             for session_id in ids:
                 identity = read_session(uow.connection, session_id)
-                from modules.collaboration.guards import read_task
+                from modules.tasks.guards import read_task
 
                 read_task(uow.connection, identity.task_id, for_update=True)
                 session = read_session(uow.connection, session_id, for_update=True)

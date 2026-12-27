@@ -3,15 +3,15 @@
 from typing import Literal
 from uuid import uuid4
 
-from sqlalchemy import insert
+from sqlalchemy import func, insert, update
 
-from database.uow import UnitOfWork
+from database.uow import UnitOfWork, require_transaction
 from modules.identity.actors import (
     Actor, AuthenticatedActor, AuthoritativeResource, AuthorizationDecision,
     RecordedCommandActor, validate_actor,
 )
-from modules.identity.errors import IdentityError
-from modules.identity.tables import audit_records
+from modules.common.errors import IdentityError
+from modules.identity.tables import audit_records, delegations, device_sessions
 from packages.contracts.identity.auth import Action, AuthorizationEnvelope
 
 
@@ -71,3 +71,43 @@ def record_denial(
         action=action, outcome="denied", reason_code=error.code,
     ))
     return decision_id
+
+
+def record_maintenance_audit_in_uow(
+    connection,
+    *,
+    recovery_id: str,
+    action: str,
+    installation_id: str,
+    scope: dict,
+    subject_id: str,
+) -> None:
+    """在调用方事务内记录离线恢复与维护操作的审计记录。"""
+    require_transaction(connection)
+    connection.execute(
+        insert(audit_records).values(
+            decision_id=uuid4().hex,
+            audit_session_id=recovery_id,
+            action=action,
+            authentication_source="maintenance",
+            caller_kind="human",
+            subject_id=subject_id,
+            scope_json=scope,
+            target_json={"installation_id": installation_id},
+            outcome="allowed",
+            reason_code="maintenance_applied",
+        )
+    )
+
+
+def revoke_all_active_sessions_and_delegations_in_uow(connection) -> dict[str, int]:
+    """隔离还原库时，在同一事务内吊销全部未撤销的设备会话与委托。"""
+    require_transaction(connection)
+    revoked: dict[str, int] = {}
+    for table in (device_sessions, delegations):
+        revoked[table.name] = connection.execute(
+            update(table)
+            .where(table.c.revoked_at.is_(None))
+            .values(revoked_at=func.now(), revision=table.c.revision + 1)
+        ).rowcount
+    return revoked

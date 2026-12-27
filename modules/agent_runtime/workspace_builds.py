@@ -11,14 +11,16 @@ from sqlalchemy import select
 from database.uow import UnitOfWork
 from modules.builds.commands import accept_build
 from modules.builds.queries import build_view, read_build_intent
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.errors import TaskBoundaryError
+from modules.tasks.command_support import lock_task_access
+from modules.common.errors import TaskBoundaryError
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.sandboxes.development_tables import workspace_development_environments as development_environments
+from modules.sync.tables import event_log
 from modules.workflow.engineering_enqueuers import build_enqueuer, engineering_enqueuer
 from modules.workspaces.commands import accept_workspace_command_in_uow
+from modules.workspaces.handoff_gates import read_handoff
 from modules.workspaces.operations import (
     REQUEST_SCHEMAS,
     pending_workspace_operations,
@@ -26,7 +28,7 @@ from modules.workspaces.operations import (
     read_workspace_row,
 )
 from modules.workspaces.queries import query_workspace_operation_in_uow, read_physical_candidate_in_uow
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.agent.turns import AcceptedReceipt
 from packages.contracts.agent.workspace_ops import BuildRequest, BuildResult, WorkspaceSubmitCandidate
 from packages.contracts.common.references import EngineeringRef
@@ -38,9 +40,10 @@ from packages.contracts.releases.build_requests import (
 from packages.contracts.workspaces.candidates import workspace_runtime_scope_id
 from packages.contracts.workspaces.git import WorkspaceBinding
 from packages.contracts.workspaces.requests import SubmitWorkspaceCandidateRequest, WorkspaceCommandResult
-from .admission import RunDisqualified, current_run
+from modules.common.errors import RunDisqualified
+from modules.agent_runtime.admission import current_run
 from .command_idempotency import agent_tool_idempotency_keys, find_agent_tool_command_in_uow
-from .operations import _receipt
+from .operations import _receipt, task_guard_for_run, workspace_guard_for_run
 from .tables import agent_runs
 from .tool_errors import rejected_response
 
@@ -50,6 +53,42 @@ _WORKSPACE_CONFLICT_CODES = frozenset({
     "workspace_operation_pending",
 })
 _DISPOSE_BEFORE_BUILD_CODE = "workspace_development_environment_must_be_disposed_before_build"
+
+
+def _current_manifest_digest_in_uow(connection, workspace) -> str:
+    """在工作区行锁内读取当前工作区版本对应的文件清单摘要。"""
+    files_json = workspace["files_json"]
+    if files_json is None:
+        raise TaskBoundaryError("workspace_not_materialized")
+    binding = WorkspaceBinding.model_validate(workspace["binding_json"])
+    if binding.workspace_revision == 1 and binding.write_generation == 1:
+        return files_json["manifest_digest"]
+    events = connection.execute(
+        select(event_log.c.event_type, event_log.c.payload).where(
+            event_log.c.aggregate_kind == "workspace",
+            event_log.c.aggregate_id == binding.workspace_id,
+            event_log.c.aggregate_version == binding.workspace_revision,
+            event_log.c.event_type.in_(("workspace.operation_registered", "workspace.handoff_confirmed")),
+        )
+    ).mappings().all()
+    for row in events:
+        payload = row["payload"] or {}
+        if row["event_type"] == "workspace.operation_registered":
+            receipt = payload.get("receipt") or {}
+            if receipt.get("outcome") == "applied" and receipt.get("after_manifest_digest"):
+                return receipt["after_manifest_digest"]
+        elif row["event_type"] == "workspace.handoff_confirmed":
+            handoff_id = payload.get("handoff_id")
+            if handoff_id:
+                record = read_handoff(connection, handoff_id)
+                for receipt in (record.returned, record.baseline):
+                    if (
+                        receipt is not None
+                        and receipt.snapshot.binding.workspace_revision + 1 == binding.workspace_revision
+                        and receipt.snapshot.binding.write_generation + 1 == binding.write_generation
+                    ):
+                        return receipt.snapshot.manifest_digest
+    raise TaskBoundaryError("workspace_manifest_mismatch")
 
 
 def _pending_workspace_ids(connection, task_id: str, workspace_id: str) -> list[str]:
@@ -243,13 +282,8 @@ class WorkspaceBuildGateway:
                     return previous
                 if name == "workspace.submit_candidate":
                     value = SubmitWorkspaceCandidateRequest(
-                        expected_version=task["version"],
-                        expected_control_revision=request.runtime_input.expected_task_control_revision,
-                        expected_input_validity_revision=request.runtime_input.expected_input_validity_revision,
-                        input_set_ref=request.context.input_set_ref,
-                        expected_workspace_revision=query.expected_workspace_revision,
-                        expected_write_generation=query.expected_write_generation,
-                        expected_manifest_digest=query.expected_manifest_digest,
+                        **workspace_guard_for_run(task, request, workspace),
+                        expected_manifest_digest=_current_manifest_digest_in_uow(uow.connection, workspace),
                     )
                     result = accept_workspace_command_in_uow(
                         uow, actor, task["task_id"], value,
@@ -273,12 +307,9 @@ class WorkspaceBuildGateway:
                 if previous is not None:
                     return previous
                 value = RequestBuildRequest(
+                    **task_guard_for_run(task, request),
                     source_kind="candidate",
                     task_id=task["task_id"],
-                    expected_version=task["version"],
-                    expected_control_revision=request.runtime_input.expected_task_control_revision,
-                    expected_input_validity_revision=request.runtime_input.expected_input_validity_revision,
-                    input_set_ref=request.context.input_set_ref,
                     candidate_id=query.candidate_id,
                     definition=definition,
                 )

@@ -6,8 +6,8 @@ from typing import Any
 
 from sqlalchemy import select
 
-from modules.collaboration.fact_reads import FactReader, bounded_rows
-from modules.collaboration.tables import task_evidence_links, task_inputs, task_reference_records, work_items
+from modules.tasks.fact_reads import FactReader, bounded_rows
+from modules.tasks.tables import task_evidence_links, task_inputs, task_reference_records, work_items
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.integration.merge_queue import MergeQueueEntry
 from packages.contracts.integration.verification import VerificationView
@@ -65,12 +65,12 @@ def read_completion_inputs(
         task_inputs.c.input_validity_revision == task["input_validity_revision"],
     )).mappings().one_or_none()
     from modules.integration.validity import selected_verification
-    from modules.collaboration.records import reference_key
+    from modules.tasks.records import reference_key
 
     selected = selected_verification(reader.connection, task)
     if selected is not None:
         from modules.integration.merge_validity import require_merged_report
-        from modules.collaboration.errors import TaskBoundaryError
+        from modules.common.errors import TaskBoundaryError
 
         merge = None
         try:
@@ -95,7 +95,7 @@ def read_completion_inputs(
     if (acceptance is not None
             and isinstance(acceptance.metadata, AcceptanceMetadata)
             and acceptance.metadata.acceptance_mode == "none"):
-        from modules.collaboration.errors import TaskBoundaryError
+        from modules.common.errors import TaskBoundaryError
         from modules.integration.merge_validity import (
             build_completion_projection, latest_merged_build_entry, require_merged_build, verified_final_build,
         )
@@ -148,8 +148,8 @@ def read_completion_inputs(
 
 def _applicable_evidence(reader: FactReader, task: Mapping[str, Any], inputs: CompletionInputs):
     from modules.integration.validity import require_verification_evidence
-    from modules.collaboration.errors import TaskBoundaryError
-    from modules.collaboration.records import reference_key
+    from modules.common.errors import TaskBoundaryError
+    from modules.tasks.records import reference_key
 
     selected = inputs.verification
     build_evidence = inputs.build_evidence
@@ -217,8 +217,8 @@ def _applicable_evidence(reader: FactReader, task: Mapping[str, Any], inputs: Co
 def read_acceptance_facts(
     reader: FactReader, task: Mapping[str, Any], inputs: CompletionInputs,
 ) -> AcceptanceFacts:
-    from modules.collaboration.errors import TaskBoundaryError
-    from modules.collaboration.rework_records import unresolved_rework
+    from modules.common.errors import TaskBoundaryError
+    from modules.tasks.rework_records import unresolved_rework
     from modules.integration.merge_validity import current_merge_candidates
 
     evidence, current, extra_refs = _applicable_evidence(reader, task, inputs)

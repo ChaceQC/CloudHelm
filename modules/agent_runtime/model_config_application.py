@@ -15,11 +15,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from database.commands import CommandConflict
 from database.readiness import assert_runtime_ready
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.tables import task_wait_conditions
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.tables import task_wait_conditions
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.identity.locking import check_request_session, lock_current_subject
 from modules.identity.tables import role_bindings
 from modules.projects.tables import projects

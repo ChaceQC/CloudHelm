@@ -33,7 +33,7 @@ from modules.delivery.target_facts import read_target, stopped_binding_operation
 from modules.execution.commands import reserve_in_uow
 from modules.execution.operation_index import read_operation, register_operation
 from modules.execution.registry import register_pool_in_uow, register_runner_in_uow
-from modules.execution.runner_auth import enroll_runner
+from modules.runner_gateway.runner_auth import enroll_runner
 from modules.execution.tables import resource_pools
 from modules.identity.authentication import authenticate_current
 from modules.sync.events import append_event

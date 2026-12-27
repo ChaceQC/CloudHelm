@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import case, func, select, update
 
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_store import (
     binding_installation_id,
@@ -28,7 +28,7 @@ from modules.delivery.target_facts import (
 )
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.identity.tables import device_sessions
 from modules.maintenance.backups import (
     BACKUP_EVENT_SCHEMA,
@@ -407,7 +407,7 @@ def issue_backup_permit(uow, credential, request: BackupPermitRequest, clock, *,
         next_status = "expired" if now_inv >= plan.start_before else "invalidated"
         _transition_backup_closed(db, backup, manifest, status=next_status, reason_code=code, now=now_inv)
         if post_commit_wakes is not None:
-            from modules.delivery.waking import EnvironmentWakeRequest
+            from modules.workflow.waking import EnvironmentWakeRequest
 
             post_commit_wakes.append(
                 EnvironmentWakeRequest(
@@ -572,7 +572,7 @@ def issue_restore_permit(uow, credential, request: RestorePermitRequest, clock, 
         next_status = "expired" if now_inv >= plan.start_before else "invalidated"
         _transition_restore_closed(db, restore, plan_data, status=next_status, reason_code=code, now=now_inv)
         if post_commit_wakes is not None:
-            from modules.delivery.waking import EnvironmentWakeRequest
+            from modules.workflow.waking import EnvironmentWakeRequest
 
             post_commit_wakes.append(
                 EnvironmentWakeRequest(
@@ -720,7 +720,7 @@ def report_backup_result(uow, credential, result: RemoteBackupResult, *, post_co
         payload=backup_view(saved),
     )
     if result.status in {"succeeded", "failed", "not_started"} and post_commit_wakes is not None:
-        from modules.delivery.waking import EnvironmentWakeRequest
+        from modules.workflow.waking import EnvironmentWakeRequest
 
         post_commit_wakes.append(
             EnvironmentWakeRequest(
@@ -834,7 +834,7 @@ def report_restore_result(uow, credential, result: RemoteRestoreResult, *, post_
         payload=restore_view(saved),
     )
     if effective_status in {"succeeded", "failed", "not_started"} and post_commit_wakes is not None:
-        from modules.delivery.waking import EnvironmentWakeRequest
+        from modules.workflow.waking import EnvironmentWakeRequest
 
         post_commit_wakes.append(
             EnvironmentWakeRequest(

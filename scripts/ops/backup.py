@@ -20,7 +20,7 @@ import psycopg
 from sqlalchemy.exc import SQLAlchemyError
 
 from database.readiness import DatabaseNotReady
-from modules.artifacts.errors import ArtifactContentError
+from modules.common.errors import ArtifactContentError
 from scripts.ops import oci_backup
 from scripts.ops.backup_postgres import BackupError, dump_database, restore_database
 

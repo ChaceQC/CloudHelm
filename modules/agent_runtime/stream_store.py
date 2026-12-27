@@ -13,12 +13,12 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database.notifications import AGENT_STREAM_CHANNEL, notify_in_uow
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import read_task, task_resource
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_task, task_resource
 from modules.identity.actors import validate_actor
 from modules.identity.authorization import authorize_current
 from packages.contracts.agent.sessions import AgentRunStreamChunk, AgentRunStreamStatus
-from .source_context import safe_context_text
+from modules.common.text_safety import safe_context_text
 from .tables import agent_run_stream_chunks, agent_runs, agent_sessions
 
 MAX_STREAM_CHUNKS = 4096

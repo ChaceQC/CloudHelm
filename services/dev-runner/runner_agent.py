@@ -11,11 +11,11 @@ import time
 
 from pydantic import Field
 
-from modules.execution.cli import read_registration_file
+from modules.execution.engineering_registry import EngineeringRegistration, EngineeringRegistry
 from packages.contracts.common.primitives import Contract
 from packages.contracts.execution.protocol import DEVELOPMENT_BACKEND, STORAGE_BACKEND
 
-from .engineering_registry import EngineeringRegistration, EngineeringRegistry
+from .resource_cli import read_registration_file
 from .resource_host import HostConfiguration
 from .runner_build import run_session
 from .runner_checks import run_check

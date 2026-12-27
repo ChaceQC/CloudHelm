@@ -7,15 +7,16 @@ from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from database.notifications import AGENT_STREAM_CHANNEL, notify_in_uow
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.records import contract_digest
-from modules.projects.deployment_tables import deployment_analyses
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.records import contract_digest
+from modules.projects.deployment_store import update_deployment_analysis_result_in_uow
 from modules.sync.events import append_event
 from packages.contracts.agent.sessions import AGENT_RUN_EVENT_SCHEMA, AgentRunEventPayload
 from packages.contracts.agent.turns import TurnResult
 from packages.contracts.common.references import EngineeringRef
-from .admission import RunDisqualified, check_readonly_budget, current_run
-from .operations import _digest
+from modules.common.errors import RunDisqualified
+from modules.agent_runtime.admission import check_readonly_budget, current_run
+from .operations import operation_payload_digest
 from .tables import agent_histories, agent_model_requests, agent_runs, agent_sessions
 
 
@@ -77,12 +78,16 @@ def finish_readonly(uow, stored, request, history, failure, handoff, checked, ep
         output = EngineeringRef(kind="delivery", object_id=incoming.run_id, revision="deployment-analysis-r1",
             authority="agent-runtime", digest=contract_digest(verified), digest_algorithm="sha256")
         refs = (output,)
-        db.execute(update(deployment_analyses).where(deployment_analyses.c.analysis_id == incoming.analysis_id)
-            .values(handoff_json=verified.model_dump(mode="json"), evidence_json=evidence,
-                    output_ref_json=output.model_dump(mode="json")))
+        update_deployment_analysis_result_in_uow(
+            db,
+            analysis_id=incoming.analysis_id,
+            handoff_json=verified.model_dump(mode="json"),
+            evidence_json=evidence,
+            output_ref_json=output.model_dump(mode="json"),
+        )
     elif state == "succeeded":
         refs = (EngineeringRef(kind="delivery", object_id=incoming.run_id, revision="incident-investigation-r1",
-            authority="agent-runtime", digest=_digest(handoff), digest_algorithm="sha256"),)
+            authority="agent-runtime", digest=operation_payload_digest(handoff), digest_algorithm="sha256"),)
     turn = TurnResult(run_id=incoming.run_id, outcome="submitted" if refs else "continue_required",
         history_delta=reference, request_records=ids, delivery_refs=refs,
         reason_code=interruption or failure or handoff["reason"])
@@ -104,9 +109,10 @@ def finish_readonly(uow, stored, request, history, failure, handoff, checked, ep
     if incoming.incident_id:
         effective_client = _resolve_autopilot_client(client)
         if effective_client is not None:
-            from modules.operations.remediation import enqueue_auto_remediation
+            from modules.workflow.hooks import call_hook
 
-            enqueue_auto_remediation(
+            call_hook(
+                "operations.enqueue_auto_remediation",
                 db,
                 client=effective_client,
                 project_id=request.context.project_id,

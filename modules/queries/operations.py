@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from sqlalchemy import and_, func, select
 
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_tables import deployment_approvals
 from modules.execution.operation_index import engineering_operations, read_operation

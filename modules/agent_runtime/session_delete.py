@@ -8,11 +8,11 @@ from database.commands import lock_and_get, save_result
 from database.notifications import AGENT_STREAM_CHANNEL, notify_in_uow
 from database.readiness import assert_runtime_ready
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import check_task_revisions, task_resource
-from modules.collaboration.tables import task_wait_conditions
-from modules.collaboration.work_item_mutations import release_session_work
+from modules.tasks.command_support import TaskCommandContext, lock_task_access, update_task
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import check_task_revisions, task_resource
+from modules.tasks.tables import task_wait_conditions
+from modules.tasks.work_item_mutations import release_session_work
 from modules.identity.actors import validate_actor
 from modules.sync.events import append_event
 from packages.contracts.agent.sessions import (

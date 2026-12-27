@@ -4,13 +4,13 @@ from dataclasses import dataclass
 
 from sqlalchemy import select
 
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.records import contract_digest, read_registered_reference, reference_key
-from modules.collaboration.tables import work_items
-from modules.builds.errors import BuildBoundaryError
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_declaration
+from modules.tasks.records import contract_digest, read_registered_reference, reference_key
+from modules.tasks.tables import work_items
+from modules.common.errors import BuildBoundaryError
 from modules.builds.queries import build_view, read_build_intent
-from modules.integration.candidates import _current_input
+from modules.integration.candidates import current_candidate_input
 from modules.integration.composition import current_selection, latest_composition
 from modules.integration.developer_candidate import read_developer_candidate
 from modules.integration.merge_records import IN_PROGRESS, entry_for_attempt, read_attempt, read_review
@@ -268,7 +268,7 @@ def verified_final_build(connection, task, entry: MergeQueueEntry, build_operati
         and build.control_revision == task["control_revision"]
     )
     if task["state"] == "completed":
-        from modules.collaboration.facts import read_completion_report
+        from modules.tasks.guards import read_completion_report
 
         completion = read_completion_report(connection, task)
         control_ok = bool(
@@ -282,8 +282,8 @@ def verified_final_build(connection, task, entry: MergeQueueEntry, build_operati
             or build.fixed_inputs.source_input_set_ref != entry.source_input_set_ref
             or entry.input_validity_revision != task["input_validity_revision"]
             or build.input_validity_revision != task["input_validity_revision"]
-            or row["input_set_key"] != _current_input(connection, task)
-            or _current_input(connection, task) != reference_key(task["project_id"], entry.source_input_set_ref)):
+            or row["input_set_key"] != current_candidate_input(connection, task)
+            or current_candidate_input(connection, task) != reference_key(task["project_id"], entry.source_input_set_ref)):
         raise TaskBoundaryError("integration_final_evidence_required")
     view = build_view(connection, build)
     if (view.state != "succeeded"

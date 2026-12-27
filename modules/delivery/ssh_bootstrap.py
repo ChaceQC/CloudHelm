@@ -17,9 +17,9 @@ from sqlalchemy import select
 
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
-from modules.delivery.deployment_planning import SUPPORTED_STEPS
+from modules.compose.step_planning import SUPPORTED_STEPS
 from modules.delivery.deployment_tables import delivery_targets
 from modules.delivery.remote_auth import enroll_remote
 from modules.delivery.remote_packager import build_remote_agent_bundle
@@ -643,7 +643,7 @@ class RemoteBootstrapApplication:
                 uow.connection, project_id, target_id, intent, observed, post_commit_wakes=post_commit_wakes,
             )
         if post_commit_wakes and self.client is not None:
-            from modules.delivery.waking import run_post_commit_wakes
+            from modules.workflow.waking import run_post_commit_wakes
 
             run_post_commit_wakes(self.engine, post_commit_wakes, client=self.client)
         return result

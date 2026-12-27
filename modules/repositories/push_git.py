@@ -6,8 +6,8 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from modules.workspaces.git_objects import GitObjectStore, managed_repository_slot
-from modules.workspaces.git_url_import import _prepare_git_auth_env
+from modules.common.git_objects import GitObjectStore, managed_repository_slot
+from modules.repositories.git_url_import import prepare_git_auth_env
 
 
 def _run_controlled_git(args: list[str], *, cwd: Path, credential=None, timeout: int = 120) -> subprocess.CompletedProcess[str]:
@@ -49,7 +49,7 @@ def _run_controlled_git(args: list[str], *, cwd: Path, credential=None, timeout:
     tmp_dir: Path | None = None
     try:
         if credential is not None:
-            tmp_dir = _prepare_git_auth_env(env, credential)
+            tmp_dir = prepare_git_auth_env(env, credential)
         return subprocess.run(
             ["/usr/bin/git", "-c", "core.hooksPath=/dev/null", "-c", "core.symlinks=false",
              "-c", "credential.helper=", *args],

@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from database.readiness import require_maintenance_role
-from modules.builds.errors import BuildBoundaryError
+from modules.common.errors import BuildBoundaryError
 from modules.delivery.deployment_tables import delivery_archive_stores, delivery_targets, project_build_bindings
 from modules.delivery.target_facts import (
     lock_target_execution, read_target, stopped_binding_operations, target_reconciliation_pending,

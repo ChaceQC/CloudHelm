@@ -4,7 +4,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from database.uow import require_transaction
-from modules.builds.errors import BuildBoundaryError
+from modules.common.errors import BuildBoundaryError
 from modules.builds.runner_tables import build_runner_dispatches, build_runner_inspections
 from packages.contracts.nodes.runner_channel import (
     RunnerBuildAcceptance,

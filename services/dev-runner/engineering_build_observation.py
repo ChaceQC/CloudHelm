@@ -5,16 +5,16 @@ from __future__ import annotations
 import json
 import os
 
-from modules.workspaces.safe_paths import PrivateRoot, exists_at, read_regular
+from modules.common.safe_paths import PrivateRoot, exists_at, read_regular
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.releases.build_records import BuildExecutionArtifact, BuildExecutionObservation
 from packages.contracts.releases.build_requests import BuildDefinition
 from packages.contracts.workspaces.git import content_digest
 
 from .artifact_environment_docker import engine
+from modules.builds.toolchain import ProbeFailure
 from .engineering_build_attempt import MAX_JOURNAL_BYTES, read_attempt_intent, try_lock_intent
 from .oci_image_io import platform_arch
-from .toolchain import ProbeFailure
 
 UNKNOWN_OBSERVATION = "observation-unknown.json"
 FINAL_OBSERVATION = "observation.json"

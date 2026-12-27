@@ -15,7 +15,7 @@ from modules.sync.dispatch import (
     read_batch,
     stream_head,
 )
-from modules.sync.errors import SyncBoundaryError
+from modules.common.errors import SyncBoundaryError
 from packages.contracts.queries.sync import SyncBatch
 
 

@@ -4,7 +4,7 @@ from dbos import DBOS, WorkflowSerializationFormat
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_control import approved_preflight
 from modules.delivery.deployment_store import read_object

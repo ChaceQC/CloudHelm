@@ -45730,6 +45730,14 @@
             "type": "object",
             "maxProperties": 16,
             "title": "Config File Mounts"
+          },
+          "workloads": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ComposeWorkloadSpec"
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "title": "Workloads"
           }
         },
         "additionalProperties": false,
@@ -46378,6 +46386,14 @@
             "type": "object",
             "maxProperties": 64,
             "title": "Config File Contract"
+          },
+          "workloads": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ComposeWorkloadSpec"
+            },
+            "type": "object",
+            "maxProperties": 16,
+            "title": "Workloads"
           },
           "build_targets": {
             "items": {
@@ -47072,6 +47088,96 @@
           "target"
         ],
         "title": "ComposeVolumeMount"
+      },
+      "ComposeWorkloadSpec": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "http",
+              "worker",
+              "queue",
+              "database",
+              "init"
+            ],
+            "title": "Kind",
+            "default": "http"
+          },
+          "readiness_command": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 32,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Readiness Command"
+          },
+          "heartbeat_file": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 2
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Heartbeat File"
+          },
+          "heartbeat_max_age_seconds": {
+            "type": "integer",
+            "maximum": 600.0,
+            "minimum": 5.0,
+            "title": "Heartbeat Max Age Seconds",
+            "default": 30
+          },
+          "drain_command": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 32,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drain Command"
+          },
+          "drain_timeout_seconds": {
+            "type": "integer",
+            "maximum": 300.0,
+            "minimum": 5.0,
+            "title": "Drain Timeout Seconds",
+            "default": 30
+          },
+          "handover_mode": {
+            "type": "string",
+            "const": "stop_before_start",
+            "title": "Handover Mode",
+            "default": "stop_before_start"
+          },
+          "fail_on_drain_timeout": {
+            "type": "boolean",
+            "title": "Fail On Drain Timeout",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ComposeWorkloadSpec",
+        "description": "单个服务的工作负载角色、非 HTTP 探针与排空交接策略。"
       },
       "CompositionSource": {
         "properties": {
@@ -52625,57 +52731,11 @@
             "minimum": 0.0,
             "title": "Expected Control Revision"
           },
-          "expected_input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Input Validity Revision"
-          },
-          "input_set_ref": {
-            "$ref": "#/components/schemas/EngineeringRef"
-          },
-          "expected_workspace_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Workspace Revision"
-          },
-          "expected_write_generation": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Write Generation"
-          },
           "expected_environment_revision": {
             "type": "integer",
             "maximum": 9007199254740991.0,
             "minimum": 0.0,
             "title": "Expected Environment Revision"
-          },
-          "expected_data_revision": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expected Data Revision"
-          },
-          "expected_data_generation": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "maximum": 9007199254740991.0,
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expected Data Generation"
           },
           "action": {
             "type": "string",
@@ -52689,10 +52749,6 @@
         "required": [
           "expected_version",
           "expected_control_revision",
-          "expected_input_validity_revision",
-          "input_set_ref",
-          "expected_workspace_revision",
-          "expected_write_generation",
           "expected_environment_revision"
         ],
         "title": "DisposeWorkspaceDevelopmentRequest"
@@ -64207,32 +64263,11 @@
             "minimum": 0.0,
             "title": "Expected Control Revision"
           },
-          "expected_input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Input Validity Revision"
-          },
-          "input_set_ref": {
-            "$ref": "#/components/schemas/EngineeringRef"
-          },
           "action": {
             "type": "string",
             "const": "prepare",
             "title": "Action",
             "default": "prepare"
-          },
-          "expected_workspace_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Workspace Revision"
-          },
-          "expected_write_generation": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Write Generation"
           },
           "preview": {
             "type": "boolean",
@@ -64244,11 +64279,7 @@
         "type": "object",
         "required": [
           "expected_version",
-          "expected_control_revision",
-          "expected_input_validity_revision",
-          "input_set_ref",
-          "expected_workspace_revision",
-          "expected_write_generation"
+          "expected_control_revision"
         ],
         "title": "PrepareWorkspaceDevelopmentRequest"
       },
@@ -71507,57 +71538,11 @@
             "minimum": 0.0,
             "title": "Expected Control Revision"
           },
-          "expected_input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Input Validity Revision"
-          },
-          "input_set_ref": {
-            "$ref": "#/components/schemas/EngineeringRef"
-          },
-          "expected_workspace_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Workspace Revision"
-          },
-          "expected_write_generation": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Write Generation"
-          },
           "expected_environment_revision": {
             "type": "integer",
             "maximum": 9007199254740991.0,
             "minimum": 0.0,
             "title": "Expected Environment Revision"
-          },
-          "expected_data_revision": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expected Data Revision"
-          },
-          "expected_data_generation": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "maximum": 9007199254740991.0,
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expected Data Generation"
           },
           "action": {
             "type": "string",
@@ -71576,10 +71561,6 @@
         "required": [
           "expected_version",
           "expected_control_revision",
-          "expected_input_validity_revision",
-          "input_set_ref",
-          "expected_workspace_revision",
-          "expected_write_generation",
           "expected_environment_revision",
           "target_data_revision"
         ],
@@ -72899,57 +72880,11 @@
             "minimum": 0.0,
             "title": "Expected Control Revision"
           },
-          "expected_input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Input Validity Revision"
-          },
-          "input_set_ref": {
-            "$ref": "#/components/schemas/EngineeringRef"
-          },
-          "expected_workspace_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Workspace Revision"
-          },
-          "expected_write_generation": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Write Generation"
-          },
           "expected_environment_revision": {
             "type": "integer",
             "maximum": 9007199254740991.0,
             "minimum": 0.0,
             "title": "Expected Environment Revision"
-          },
-          "expected_data_revision": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expected Data Revision"
-          },
-          "expected_data_generation": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "maximum": 9007199254740991.0,
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expected Data Generation"
           },
           "action": {
             "type": "string",
@@ -72963,10 +72898,6 @@
         "required": [
           "expected_version",
           "expected_control_revision",
-          "expected_input_validity_revision",
-          "input_set_ref",
-          "expected_workspace_revision",
-          "expected_write_generation",
           "expected_environment_revision"
         ],
         "title": "ResumeWorkspaceDevelopmentRequest"
@@ -76692,57 +76623,11 @@
             "minimum": 0.0,
             "title": "Expected Control Revision"
           },
-          "expected_input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Input Validity Revision"
-          },
-          "input_set_ref": {
-            "$ref": "#/components/schemas/EngineeringRef"
-          },
-          "expected_workspace_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Workspace Revision"
-          },
-          "expected_write_generation": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Write Generation"
-          },
           "expected_environment_revision": {
             "type": "integer",
             "maximum": 9007199254740991.0,
             "minimum": 0.0,
             "title": "Expected Environment Revision"
-          },
-          "expected_data_revision": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expected Data Revision"
-          },
-          "expected_data_generation": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "maximum": 9007199254740991.0,
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Expected Data Generation"
           },
           "action": {
             "type": "string",
@@ -76756,10 +76641,6 @@
         "required": [
           "expected_version",
           "expected_control_revision",
-          "expected_input_validity_revision",
-          "input_set_ref",
-          "expected_workspace_revision",
-          "expected_write_generation",
           "expected_environment_revision"
         ],
         "title": "SuspendWorkspaceDevelopmentRequest"
@@ -83381,5 +83262,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "hub-api-r37"
+  "x-cloudhelm-schema-revision": "hub-api-r38"
 }

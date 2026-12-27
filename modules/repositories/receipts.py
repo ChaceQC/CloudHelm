@@ -12,7 +12,7 @@ from sqlalchemy import func, insert, select, update
 
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork, require_transaction
-from modules.collaboration.records import read_fact_source, read_registered_reference
+from modules.tasks.records import read_fact_source, read_registered_reference
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.repositories.operations import (
@@ -25,14 +25,14 @@ from modules.repositories.revisions import register_source_revision_in_uow
 from modules.repositories.tables import repositories, repository_operations
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from modules.workspaces.git_objects import GitObjectStore
-from modules.workspaces.git_url_import import (
+from modules.common.git_objects import GitObjectStore
+from modules.repositories.git_url_import import (
     ExternalGitImportFailure,
     ExternalGitImportReceipt,
     ExternalGitImportSpec,
     ExternalGitSourceImporter,
 )
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.common.primitives import Contract
 from packages.contracts.projects.sources import (
     SourceImportRegistration,
@@ -248,15 +248,11 @@ def source_binding_in_use(
     target_branch: str | None = None,
 ) -> bool:
     """按 (project_id, repository_id, target_branch) 检查仓库分支是否被工作区或活跃合并队列占用。"""
-    from modules.integration.merge_tables import merge_queue
-    from modules.workspaces.tables import workspaces
+    from modules.workflow.hooks import require_hook
 
-    has_workspace = connection.scalar(select(workspaces.c.workspace_id).where(
-        workspaces.c.project_id == project_id,
-        workspaces.c.source_id == repository_id,
-        workspaces.c.source_revision == source_revision,
-    ).limit(1)) is not None
-    if has_workspace:
+    if require_hook("workspaces.has_repository_workspace")(
+        connection, project_id, repository_id, source_revision,
+    ):
         return True
     resolved_branch = target_branch
     if resolved_branch is None:
@@ -265,14 +261,9 @@ def source_binding_in_use(
             repositories.c.repository_id == repository_id,
             repositories.c.source_revision == source_revision,
         ).limit(1))
-    filters = [
-        merge_queue.c.project_id == project_id,
-        merge_queue.c.source_id == repository_id,
-        merge_queue.c.state.not_in(("merged", "withdrawn")),
-    ]
-    if resolved_branch is not None:
-        filters.append(merge_queue.c.target_branch == resolved_branch)
-    return connection.scalar(select(merge_queue.c.entry_id).where(*filters).limit(1)) is not None
+    return bool(require_hook("integration.has_active_merge_queue")(
+        connection, project_id, repository_id, resolved_branch,
+    ))
 
 
 def read_source_registration(connection, row) -> SourceImportRegistration | None:

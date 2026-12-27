@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.engine import Connection
 
 from database.uow import UnitOfWork
-from modules.agent_runtime.source_context import safe_context_text
+from modules.common.text_safety import safe_context_text
 from modules.delivery.environment_state import (
     resolve_plan_delivery_ids_batch as _resolve_plan_delivery_ids_batch,
 )

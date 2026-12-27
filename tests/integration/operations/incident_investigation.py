@@ -15,7 +15,7 @@ from modules.agent_runtime.billing import RuntimeBilling
 from modules.delivery.deployment_tables import environment_bindings
 from packages.contracts.common.primitives import delivery_digest
 from modules.identity.actors import actor_for_command
-from modules.operations.autopilot_handlers import register_operations_autopilot_handlers
+from modules.orchestration.operations_handlers import register_operations_autopilot_handlers
 from modules.operations.incident_store import persist_incident
 from modules.queries.application import QueryApplication
 from modules.workflow.autopilot import run_autopilot_job

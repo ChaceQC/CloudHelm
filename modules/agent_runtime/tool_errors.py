@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from .source_context import safe_context_text
+from modules.common.text_safety import safe_context_text
 
 _DEFAULT_MESSAGES: dict[str, str] = {
     "workspace_patch_no_match": "补丁中的 old_text 未在目标文件中匹配到，请核对失配块序号与邻近行内容。",

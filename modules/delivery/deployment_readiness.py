@@ -7,14 +7,14 @@ from pathlib import Path
 from sqlalchemy import func, select
 
 from modules.artifacts.content_store import ArtifactStore
-from modules.artifacts.errors import ArtifactContentError
+from modules.common.errors import ArtifactContentError
 from modules.artifacts.locations import (
     check_planned_artifact_routes,
     resolve_artifact_delivery_routes,
     verify_registry_artifacts_registered,
 )
-from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.compose import ComposeParseError
+from modules.common.errors import TaskBoundaryError
+from modules.compose.compose import ComposeParseError
 from modules.delivery.deployment_control import (
     check_plan_inputs,
     check_plan_references,

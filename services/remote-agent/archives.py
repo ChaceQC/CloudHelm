@@ -20,7 +20,7 @@ from urllib.parse import urlencode, urljoin, urlsplit
 import httpx
 
 from modules.artifacts.content_files import _absolute_parts, file_shape, new_file
-from modules.artifacts.errors import ArtifactContentError
+from modules.common.errors import ArtifactContentError
 from packages.contracts.releases.artifacts import ArtifactLimits, OCI_LAYER_GZIP, OCI_MANIFEST
 from . import archive_receipts, deadline
 from .channel import RemoteChannelError

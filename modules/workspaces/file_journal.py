@@ -9,9 +9,8 @@ from uuid import uuid4
 import rfc8785
 from pydantic import Field
 
-from modules.workspaces.safe_paths import (
-    WorkspaceFileError, directory_at, exists_at, read_regular, remove_staging, write_new_file,
-)
+from modules.common.errors import WorkspaceFileError
+from modules.common.safe_paths import directory_at, exists_at, read_regular, remove_staging, write_new_file
 from modules.workspaces.workspace_views import Fingerprint, file_parent, file_state, fingerprint, observe, project_change
 from packages.contracts.common.primitives import Contract, Digest, Identifier
 from packages.contracts.common.references import UtcTimestamp

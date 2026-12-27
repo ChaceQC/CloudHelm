@@ -24,7 +24,8 @@ from database.connection import create_engine_from_settings
 from database.readiness import assert_schema_ready, require_maintenance_role
 from database.settings import load_database_settings
 from database.uow import UnitOfWork
-from modules.execution.cli import LocalRunnerConfiguration, read_registration_file
+from modules.execution import development_storage as dev_storage_mod
+from modules.execution import engineering_registry as eng_registry_mod
 from modules.execution.registry import register_pool_in_uow, register_runner_in_uow
 from modules.execution.tables import resource_pools, resource_runners
 from modules.platform_paths import observed_host_id
@@ -49,6 +50,10 @@ from scripts.stack.runtime_io import (
     write_private_file,
 )
 from sqlalchemy import select
+
+_RESOURCE_CLI = runner("resource_cli")
+LocalRunnerConfiguration = _RESOURCE_CLI.LocalRunnerConfiguration
+read_registration_file = _RESOURCE_CLI.read_registration_file
 
 HOST_SAFETY_BYTES = 1024**3
 MAX_STORAGE_GIB = MAX_STORAGE_BYTES // (1024**3)
@@ -297,7 +302,7 @@ def build_host_and_engineering_config(
     dev_mod = runner("resource_development")
     storage_mod = runner("resource_storage")
     host_mod = runner("resource_host")
-    eng_mod = runner("engineering_registry")
+    eng_mod = eng_registry_mod
 
     prefix = instance_name.lower().replace("_", "-")
     preview_active = bool(enable_preview_slot and preview_proxy_cgroup)
@@ -452,7 +457,7 @@ def _load_existing_pair(ctx: SetupContext):
         )
     if not eng_exists:
         return None
-    eng_mod = runner("engineering_registry")
+    eng_mod = eng_registry_mod
     host_mod = runner("resource_host")
     eng_cfg = read_registration_file(ctx.engineering_registry_file, eng_mod.EngineeringRegistration)
     host_cfg = read_registration_file(ctx.resource_host_config, host_mod.HostConfiguration)
@@ -479,7 +484,7 @@ def _validate_existing_pair(host_cfg, eng_cfg, *, expected_incarnation: str):
         )
     ):
         raise RuntimeError("已有 engineering.json 与 host.json 的执行器或开发盘引用不一致。")
-    storage_mod = runner("development_storage")
+    storage_mod = dev_storage_mod
     with storage_mod.instance_descriptors(eng_cfg.storage.storage_id) as (_, instance):
         disk = storage_mod.registration_at(instance, eng_cfg.storage.storage_id)
     if disk.instance_revision != eng_cfg.storage.instance_revision or disk.scope != "local_controlled_development":
@@ -490,7 +495,7 @@ def _validate_existing_pair(host_cfg, eng_cfg, *, expected_incarnation: str):
 def _ledger_matches(pool, runners) -> bool | None:
     """检查本地资源账本：None 表示尚未创建，True 表示一致，False 表示冲突。"""
     ledger_mod = runner("resource_ledger")
-    ledger_file = ledger_mod.ROOT / pool.pool.physical_host_id / "ledger.sqlite3"
+    ledger_file = ledger_mod.ledger_root() / pool.pool.physical_host_id / "ledger.sqlite3"
     if not ledger_file.is_file():
         return None
     with closing(sqlite3.connect(ledger_file.as_uri() + "?mode=ro", uri=True)) as db:
@@ -797,11 +802,11 @@ def _prepare_storage_ctx(ctx: SetupContext) -> dict[str, Any]:
     _apply_runtime_env(ctx)
     if not ctx.engineering_registry_file.is_file():
         raise RuntimeError(f"找不到工程登记文件：{ctx.engineering_registry_file}，请先初始化 ResourceHost。")
-    eng_mod = runner("engineering_registry")
-    storage_mod = runner("development_storage")
+    eng_mod = eng_registry_mod
+    storage_mod = dev_storage_mod
     reg = read_registration_file(ctx.engineering_registry_file, eng_mod.EngineeringRegistration)
     ref = reg.storage
-    data_dir = storage_mod.ROOT / ref.storage_id / "data"
+    data_dir = storage_mod.storage_root() / ref.storage_id / "data"
     if data_dir.is_mount():
         return {
             "status": "mounted",
@@ -1127,11 +1132,11 @@ def resource_host_status(cfg: StackConfig) -> dict[str, Any]:
     storage_mounted: bool | None = None
     if eng_exists:
         try:
-            eng_mod = runner("engineering_registry")
-            storage_mod = runner("development_storage")
+            eng_mod = eng_registry_mod
+            storage_mod = dev_storage_mod
             reg = read_registration_file(ctx.engineering_registry_file, eng_mod.EngineeringRegistration)
             storage_id = reg.storage.storage_id
-            storage_mounted = (storage_mod.ROOT / storage_id / "data").is_mount()
+            storage_mounted = (storage_mod.storage_root() / storage_id / "data").is_mount()
         except Exception:
             storage_id = None
             storage_mounted = None

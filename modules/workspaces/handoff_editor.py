@@ -1,23 +1,24 @@
 """Read the live manifest and one authorized text file for a workspace handoff."""
 
 from contextlib import closing
-from importlib import import_module
 
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.agent_runtime.source_context import has_high_entropy_secret, secret_context_path
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import task_resource
-from modules.collaboration.records import read_registered_reference
-from modules.collaboration.tables import task_inputs, work_items
-from modules.collaboration.writable_paths import read_writable_policy
+from modules.common.text_safety import has_high_entropy_secret, secret_context_path
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import task_resource
+from modules.tasks.records import read_registered_reference
+from modules.tasks.tables import task_inputs, work_items
+from modules.tasks.writable_paths import read_writable_policy
+from modules.execution import engineering_registry as registry_module
 from modules.identity.authorization import authorize_current
 from modules.workspaces.file_operations import WorkspaceFileService
 from modules.workspaces.handoff_gates import active_handoff
 from modules.workspaces.operations import WorkspaceError, require_assigned_path
 from modules.workspaces.queries import lock_workspace_read, workspace_record
-from modules.workspaces.safe_paths import WorkspaceFileError, read_regular
+from modules.common.errors import WorkspaceFileError
+from modules.common.safe_paths import read_regular
 from modules.workspaces.workspace_views import observe
 from packages.contracts.workspaces.git import WorkspaceReadSpec, content_digest
 from packages.contracts.workspaces.handoffs import WorkspaceEditorRequest, WorkspaceEditorView
@@ -64,7 +65,6 @@ def read_workspace_editor(engine, actor, workspace_id, request: WorkspaceEditorR
         raise WorkspaceError("workspace_code_secret_path", status_code=403)
     access = _editor_access(engine, actor, workspace_id, path)
     spec, input_set_ref, _ = access
-    registry_module = import_module("services.dev-runner.engineering_registry")
     entry = text = None
     try:
         registry = registry_module.EngineeringRegistry(registry_module.load_registration())

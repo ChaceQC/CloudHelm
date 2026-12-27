@@ -3,6 +3,7 @@
 import importlib
 
 from database.uow import UnitOfWork
+from modules.execution import engineering_registry as registry_module
 from modules.workspaces.commands import _guard, _prepare
 from modules.workspaces.operations import read_workspace_row
 from packages.contracts.workspaces.requests import WorkspaceCommandResult, WorkspaceHttpResult
@@ -22,7 +23,6 @@ def accept_uploaded_mutation(application, actor, workspace_id, upload, *, idempo
         _guard(context, request, workspace)
     if request.action == "write":
         try:
-            registry_module = importlib.import_module("services.dev-runner.engineering_registry")
             payloads = importlib.import_module("services.dev-runner.engineering_payloads")
             registry = registry_module.EngineeringRegistry(registry_module.load_registration())
             digest = payloads.stage_mutation_content(registry, upload.content_utf8.encode("utf-8"))

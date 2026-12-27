@@ -9,7 +9,7 @@ from sqlalchemy import delete, func, insert, or_, select, text, update
 
 from database.commands import lock_and_get, save_result
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_store import lock_binding
 from modules.delivery.deployment_tables import environment_bindings
@@ -39,7 +39,7 @@ from modules.operations.webhook import (
     validate_smtp_target,
 )
 from modules.sync.events import append_event
-from modules.tool_gateway.url_safety import UrlSafetyError
+from modules.common.url_safety import UrlSafetyError
 from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.operations.incidents import (

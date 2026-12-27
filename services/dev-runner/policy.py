@@ -6,8 +6,8 @@ import fcntl
 import os
 import stat
 
+from modules.builds.toolchain import ProbeFailure, RUNTIME_ROOT, private_directory
 from modules.platform_paths import runtime_uid
-from .toolchain import ProbeFailure, RUNTIME_ROOT, private_directory
 
 _LOCK_DESCRIPTORS: list[int] = []
 

@@ -45,11 +45,11 @@ from modules.builds.receipts import (
     register_verified_build_observation,
 )
 from modules.collaboration.application import TaskApplication
-from modules.collaboration.tables import task_completion_reports, tasks
+from modules.tasks.tables import task_completion_reports, tasks
 from modules.delivery.deployment_application import DeliveryApplication
 from modules.delivery.deployment_tables import delivery_config_todos
 from modules.delivery.preauthorization import environment_authorization
-from modules.delivery.remote_application import RemoteApplication
+from modules.orchestration.remote_application import RemoteApplication
 from modules.execution.registry import register_pool_in_uow, register_runner_in_uow
 from modules.integration import final_verification
 from modules.integration.human_tests import HumanTestApplication
@@ -60,15 +60,15 @@ from modules.operations.repair_tables import incident_repairs
 from modules.operations.response_tables import incident_remediation_states
 from modules.operations.tables import incidents, probe_samples, probe_schedules
 from modules.projects.commands import ProjectApplication
-from modules.projects.deployment_adoption import create_project_task
+from modules.orchestration.deployment_adoption import create_project_task
 from modules.projects.tables import project_deliveries, projects
 from modules.queries.delivery_progress import delivery_progress
 from modules.releases.tables import release_validations, releases
 from modules.repositories.tables import repositories
-from modules.sandboxes.preview_profiles import describe_preview_profile
+from modules.builds.preview_profiles import describe_preview_profile
 from modules.sync.tables import event_log
 from modules.workflow.tables import autopilot_jobs, workflow_bindings
-from modules.workspaces.git_objects import managed_repository_slot
+from modules.common.git_objects import managed_repository_slot
 from packages.contracts.agent.model_configs import UpsertModelConfigRequest
 from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.common.references import EngineeringRef
@@ -128,7 +128,7 @@ from tests.integration.queries._support import (
     utc_now_iso,
 )
 
-ENG_REGISTRY_MOD = importlib.import_module("services.dev-runner.engineering_registry")
+ENG_REGISTRY_MOD = importlib.import_module("modules.execution.engineering_registry")
 WORKER_RUNTIME_MOD = importlib.import_module("services.hub-worker.runtime")
 RESOURCE_CHANNEL_MOD = importlib.import_module("services.dev-runner.resource_channel")
 REMOTE_VAL_MOD = importlib.import_module("services.remote-agent.release_validation")
@@ -416,9 +416,6 @@ class _OfflineAutopilotModel(FastDevRouter):
             assert last_patch.get("status") == "applied", last_patch
             return _sse_tool_call(model, self._next_id("submit"), "workspace_submit_candidate", {
                 "workspace_id": workspace_id,
-                "expected_workspace_revision": last_patch["workspace_revision"],
-                "expected_write_generation": last_patch["write_generation"],
-                "expected_manifest_digest": last_patch["manifest_digest"],
             })
 
         next_path = targets[len(patches)]
@@ -665,7 +662,7 @@ def _worker_subprocess_main(config: dict, ready_evt, stop_evt, err_queue) -> Non
             )
             turn = partial(agent_app_mod.run_turn, transport=httpx.MockTransport(model.respond))
             stack.enter_context(patch.object(agent_app_mod, "run_turn", turn))
-            stack.enter_context(patch("modules.workspaces.candidate_freeze._container_ids", lambda: ()))
+            stack.enter_context(patch("modules.execution.process_inventory._container_ids", lambda: ()))
             stack.enter_context(patch.object(final_verification, "_instance", _serve_site_e2e))
             stack.enter_context(patch("modules.delivery.deployment_prepare.inspect_delivery", side_effect=fake_inspect_delivery))
             stack.enter_context(patch("modules.delivery.deployment_application.inspect_delivery", side_effect=fake_inspect_delivery))

@@ -11,12 +11,12 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
-from modules.collaboration.errors import TaskBoundaryError
-from modules.tool_gateway.url_safety import (
+from modules.common.errors import TaskBoundaryError
+from modules.common.url_safety import (
     UrlSafetyError,
     ValidatedOutboundUrl,
-    _host_header,
-    _pinned_request_target,
+    build_host_header,
+    build_pinned_request_target,
     validate_outbound_url,
 )
 from packages.contracts.agent.model_configs import is_forbidden_endpoint_ip, is_private_or_loopback_ip
@@ -261,9 +261,9 @@ def _prepare_http_target(
             fail_on_dns_error=True,
         )
         if validated.resolved_ips:
-            target_url, extensions = _pinned_request_target(validated)
+            target_url, extensions = build_pinned_request_target(validated)
             if not any(key.lower() == "host" for key in req_headers):
-                req_headers["Host"] = _host_header(validated)
+                req_headers["Host"] = build_host_header(validated)
         else:
             target_url = validated.url
         return target_url, req_headers, extensions

@@ -9,12 +9,15 @@ from modules.artifacts.locations import (
     check_planned_artifact_routes,
     verify_registry_artifacts_registered,
 )
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.closeout_application import require_open_operation
-from modules.delivery.compose import bind_environment_config
+from modules.compose.compose import bind_environment_config
 from modules.delivery.deployment_planning import (
-    check_database_secret_rotation_allowed, deployment_baseline, plan_steps, validate_registry_credentials,
+    check_database_secret_rotation_allowed,
+    deployment_baseline,
+    validate_registry_credentials,
 )
+from modules.compose.step_planning import plan_steps
 from modules.delivery.deployment_store import lock_binding, read_object, write_object
 from modules.delivery.deployment_tables import (
     deployment_approvals,
@@ -25,13 +28,13 @@ from modules.delivery.deployment_tables import (
 from modules.delivery.environment_commands import check_resources
 from modules.delivery.environment_secrets import validate_binding_references
 from modules.delivery.preauthorization import covers_plan, current_authorization
-from modules.maintenance.conflicts import active_maintenance_operation
-from modules.releases.validation_recipe import delivery_digest
+from modules.compose.validation_recipe import delivery_digest
+from modules.workflow.hooks import require_hook
 from modules.delivery.remote_capacity import remaining_target_capacity
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.identity.tables import device_sessions
 from modules.projects.tables import project_deliveries
 from modules.releases.validity import check_release_validity, require_release_valid
@@ -52,7 +55,7 @@ def current_plan_target(context, plan):
     if target_reconciliation_pending(connection, binding.installation_id):
         raise TaskBoundaryError("target_executor_reconciliation_pending")
     target, observation, now = fresh_target(connection, binding)
-    if active_maintenance_operation(connection, binding.binding_id, now=now) is not None:
+    if require_hook("maintenance.active_maintenance_operation")(connection, binding.binding_id, now=now) is not None:
         raise TaskBoundaryError("environment_execution_pending")
     check_target_binding(plan, row, binding, target)
     return row, target, observation, now

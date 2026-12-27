@@ -3,7 +3,7 @@
 from sqlalchemy import select
 
 from modules.collaboration.completion_facts import CompletionInputs
-from modules.collaboration.fact_reads import FactReader
+from modules.tasks.fact_reads import FactReader
 from modules.identity.tables import audit_records
 from packages.contracts.tasks.control import HumanTestCompletionFact
 from packages.contracts.tasks.facts import EvidenceMetadata

@@ -4,14 +4,16 @@ from typing import Literal
 
 from sqlalchemy import select
 
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.tables import work_items
+from modules.tasks.command_support import lock_task_access
+from modules.tasks.tables import work_items
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
+from modules.sync.tables import event_log
+from modules.workspaces.handoff_tables import workspace_handoffs
 from modules.workspaces.operations import (
     WorkspaceError, pending_workspace_operations, read_workspace_operation, read_workspace_row,
 )
-from modules.workspaces.receipts import WorkspaceOperationRegistration, read_workspace_registration
+from modules.workspaces.receipts import RECEIPT_SCHEMA, WorkspaceOperationRegistration, read_workspace_registration
 from modules.workspaces.tables import current_workspaces
 from packages.contracts.common.primitives import Contract
 from packages.contracts.common.references import UtcTimestamp
@@ -146,7 +148,7 @@ def read_physical_candidate_in_uow(uow, actor, workspace_id, candidate_id):
 
 def read_task_candidate_snapshot(connection, task, candidate_id: str, *, allow_integration: bool = False) -> CandidateSnapshot:
     """按任务读取并核验工作区候选快照；需要时可回退查询当前集成候选。"""
-    from modules.collaboration.errors import TaskBoundaryError
+    from modules.common.errors import TaskBoundaryError
     from modules.workspaces.tables import workspace_candidates
 
     row = connection.execute(select(workspace_candidates).where(
@@ -156,10 +158,10 @@ def read_task_candidate_snapshot(connection, task, candidate_id: str, *, allow_i
     )).mappings().one_or_none()
     if row is None:
         if allow_integration:
-            from modules.integration.merge_builds import integration_candidate
+            from modules.workflow.hooks import require_hook
 
             try:
-                return integration_candidate(connection, task, candidate_id)
+                return require_hook("integration.read_integration_candidate")(connection, task, candidate_id)
             except TaskBoundaryError as error:
                 if error.code == "integration_candidate_not_found":
                     raise WorkspaceError("build_candidate_not_found") from None
@@ -184,3 +186,21 @@ def read_task_candidate_snapshot(connection, task, candidate_id: str, *, allow_i
         return snapshot
     except ValueError:
         raise WorkspaceError("build_candidate_invalid") from None
+
+
+def written_paths(connection, workspace_id: str) -> tuple[str, ...]:
+    """统计工作区中曾经实际写入或通过人工交还修改过的全部路径。"""
+    receipt = event_log.c.payload["receipt"]
+    path = receipt["path"].astext
+    paths = set(connection.scalars(select(path).where(
+        event_log.c.aggregate_id == workspace_id,
+        event_log.c.schema_version == RECEIPT_SCHEMA,
+        receipt["outcome"].astext == "applied",
+        path.is_not(None),
+    ).distinct()))
+    returned = connection.scalars(select(workspace_handoffs.c.record_json["changes"]).where(
+        workspace_handoffs.c.workspace_id == workspace_id,
+        workspace_handoffs.c.state == "agent_owned",
+    ))
+    paths.update(change["path"] for changes in returned for change in changes)
+    return tuple(sorted(paths))

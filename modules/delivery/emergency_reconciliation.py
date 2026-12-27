@@ -2,7 +2,7 @@
 
 from sqlalchemy import select
 
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.cancel_application import cancellation_status, stop_receipt
 from modules.delivery.closeout_application import operation_closed, original_deployment
 from modules.delivery.deployment_store import lock_binding, read_object

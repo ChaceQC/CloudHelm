@@ -20,14 +20,14 @@ from modules.agent_runtime.model_config_tables import model_config_defaults, mod
 from modules.agent_runtime.tables import agent_model_requests, agent_runs, agent_sessions
 from modules.artifacts.content_store import ArtifactStore
 from modules.artifacts.registry_store import register_artifact_location_in_uow
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.tables import tasks as tasks_tbl
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.tables import tasks as tasks_tbl
 from modules.delivery.autopilot import enqueue_delivery_advance
-from modules.delivery.autopilot_handlers import register_delivery_autopilot_handlers
+from modules.orchestration.delivery_handlers import register_delivery_autopilot_handlers
 from modules.delivery.deployment_application import DeliveryApplication
-from modules.delivery.remote_application import RemoteApplication
+from modules.orchestration.remote_application import RemoteApplication
 from modules.delivery.remote_capacity import remaining_target_capacity
-from modules.execution.application import ResourceApplication
+from modules.runner_gateway.application import ResourceApplication
 from modules.execution.commands import _reserve_group
 from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.operation_index import register_operation

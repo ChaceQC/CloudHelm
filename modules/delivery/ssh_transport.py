@@ -17,7 +17,7 @@ import tempfile
 
 from pydantic import SecretStr
 
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 
 _FINGERPRINT_RE = re.compile(r"(SHA256:[A-Za-z0-9+/=]{43,44})")
 

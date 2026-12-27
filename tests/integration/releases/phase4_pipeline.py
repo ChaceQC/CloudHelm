@@ -53,7 +53,7 @@ from modules.artifacts.registry_store import (
     verify_and_disable_corrupted_hub_location,
 )
 from modules.builds.commands import BuildApplication, resolve_build_operation_in_uow
-from modules.builds.errors import BuildBoundaryError
+from modules.common.errors import BuildBoundaryError
 from modules.builds.queries import find_reusable_build, read_build_intent
 from modules.builds.receipts import (
     register_verified_build_content,
@@ -63,13 +63,13 @@ from modules.builds.receipts import (
 )
 from modules.builds.tables import build_runs
 from modules.collaboration.application import TaskApplication
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.tables import tasks
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.tables import tasks
 from modules.delivery import deployment_readiness
-from modules.delivery.compose_compiler import diff_config_manifests
+from modules.compose.compose_compiler import diff_config_manifests
 from modules.delivery.deployment_application import DeliveryApplication, delivery_context
 from modules.delivery.deployment_control import check_approval_current
-from modules.delivery.deployment_planning import SUPPORTED_STEPS
+from modules.compose.step_planning import SUPPORTED_STEPS
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import (
     delivery_config_todos,
@@ -77,7 +77,7 @@ from modules.delivery.deployment_tables import (
     environment_bindings,
 )
 from modules.delivery.registry import fetch_and_register_registry_artifact
-from modules.delivery.remote_application import RemoteApplication
+from modules.orchestration.remote_application import RemoteApplication
 from modules.delivery.remote_auth import enroll_remote
 from modules.delivery.target_build import register_build_binding
 from modules.delivery.target_facts import collect_target_registration, register_target
@@ -85,19 +85,19 @@ from modules.execution.registry import register_pool_in_uow, register_runner_in_
 from modules.identity.actors import _authenticated_actor
 from modules.identity.bootstrap import IdentityMaintenance
 from modules.projects.commands import ProjectApplication
-from modules.projects.deployment_adoption import create_project_task
+from modules.orchestration.deployment_adoption import create_project_task
 from modules.releases.commands import ReleaseApplication
 from modules.releases.tables import release_validations, releases
 from modules.releases.validation import execute_release_validation
-from modules.releases.validation_recipe import delivery_digest
+from modules.compose.validation_recipe import delivery_digest
 from modules.repositories.commands import RepositoryApplication
 from modules.repositories.operations import SourceImportVerificationError
 from modules.repositories.revisions import read_source_revision
 from modules.queries.application import QueryApplication
 from modules.workflow.engineering_enqueuers import build_enqueuer, engineering_enqueuer
 from modules.workflow.tables import autopilot_jobs, workflow_bindings
-from modules.workspaces.git_objects import GitObjectStore
-from modules.workspaces.git_url_import import ExternalGitSourceImporter
+from modules.common.git_objects import GitObjectStore
+from modules.repositories.git_url_import import ExternalGitSourceImporter
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.deployments.permits import (
     ONLINE_RATE_MARGIN_PPM,
@@ -196,8 +196,8 @@ from tests.fixtures.workspace import TemporaryRegistry, engineering, execute, wo
 from tests.integration.execution.resource_access import register_host
 
 API_SCHEMA = import_module("services.hub-api.contracts").API_SCHEMA_REVISION
-DEFINITION_MOD = import_module("services.dev-runner.engineering_definition")
-REGISTRY_MOD = import_module("services.dev-runner.engineering_registry")
+DEFINITION_MOD = import_module("modules.builds.definition")
+REGISTRY_MOD = import_module("modules.execution.engineering_registry")
 LIMITS_MOD = import_module("services.dev-runner.resource_limits")
 REMOTE_VAL_MOD = import_module("services.remote-agent.release_validation")
 RESOURCE_CHANNEL_MOD = import_module("services.dev-runner.resource_channel")

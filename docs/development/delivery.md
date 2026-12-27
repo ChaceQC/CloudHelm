@@ -7,7 +7,7 @@
 导入项目后先按[工程手册](engineering.md#3-检查部署要求与-ai-部署分析)检查部署要求。归档交付采用以下现行契约与变体（定义见 [records.py](../../packages/contracts/deployments/records.py) 与 [compose.py](../../packages/contracts/releases/compose.py)）：
 
 - **构建定义与变体**：`build-definition-r6`，支持 `linux/amd64`（`compose-archive-linux-amd64-r1`）与 `linux/arm64`（`compose-archive-linux-arm64-r1`）。
-- **Compose 规范**：`cloudhelm.compose-r3`（解析器 `compose-parser-r3`），支持 29 个核心安全服务字段、1～16 个服务、0/1/多端口应用、初始化容器（`service_completed_successfully`）、带类型约束的运行参数（`enum`/`string`/`integer`/`boolean`/`url`）、环境变量与文件两类密钥槽以及环境配置文件挂载。解析前还支持将原生 `secrets` 转为托管文件密钥槽、将 `env_file` 转为配置提示（不读取宿主机本地文件）。
+- **Compose 规范**：`cloudhelm.compose-r3`（解析器 `compose-parser-r3`），支持 29 个核心安全服务字段、1～16 个服务、0/1/多端口应用、初始化容器（`service_completed_successfully`）、带类型约束的运行参数（`enum`/`string`/`integer`/`boolean`/`url`）、环境变量与文件两类密钥槽、环境配置文件挂载，以及 `x-cloudhelm.workloads` 持久队列（`queue`）与非 HTTP 后台消费者（`worker`）编排声明。解析前还支持将原生 `secrets` 转为托管文件密钥槽、将 `env_file` 转为配置提示（不读取宿主机本地文件）。
 - **迁移与数据库**：支持无数据库应用、线性 Alembic 迁移链及 `cloudhelm.project.json` 声明的自定义迁移命令，兼容容器内数据库与外部托管数据库。
 - **多环境与隔离**：每个服务记录归档 SHA-256、OCI manifest digest 与 config digest / image ID，部署强制仅用已验证本地归档（禁止在线 `pull` 或 `build`）。同一台目标机支持绑定多个逻辑环境，各自按 `namespace` 隔离网络、卷、回环端口与配额（共享同一[宿主机资源池](resources.md)）。
 
@@ -56,7 +56,10 @@
 - **首次部署不借验证参数**：发布验证使用的隔离样本留在验证记录中，不进入正式环境。首次部署缺少无默认值必填参数、密钥或配置文件时返回 `outcome=config_needed` 并落库持久化待办；用户通过配置预览补齐并保存采用后，自动按原交付与原 Release 继续准备部署。
 - **密钥托管隔离与按步骤最小下发**：环境密钥由 Hub 使用 `CLOUDHELM_DELIVERY_SECRET_KEY_FILE` 加密保存（`scripts/cloudhelm.sh up` 自动生成 `0600` 文件）。Remote Agent 在部署步骤凭有效许可调用 `bundle-inputs` 按步骤和服务最小化拉取材料：`runtime_input_check` 与 `health_verify` 不下发密钥，`artifact_prepare` 仅发仓库凭据，`service_update` 仅下发受影响服务声明槽位绑定的密钥与配置文件（多服务同名环境变量按声明槽位区分）。机密文件在停容器前严格按 `0400`/`0440` 权限落盘并核对容器运行属主，属主设置失败直接中止部署。
 - **逐服务配置差异与配额申报**：通过 `ResourceVector` 申报 `cpu_millicores`、`memory_mib`、`disk_bytes` 与 `pids`，不得超过宿主机与目标安装的剩余额度。首次部署省略 `resources` 时依次尝试环境历史配置与项目 `delivery_policy.default_resources`，均缺失时返回 `outcome=config_needed`、`missing_resources=true`。计划按各服务完整启动输入计算 `service_config_digest`（写入容器标签 `cloudhelm.service_config_digest`），精确得出需要重启的 `downtime_services`。
-- **典型部署步骤**：按项目需要依次编排 `artifact_prepare` → `runtime_input_check` →（如需初始化或轮换库密码）`database_prepare` →（如有迁移）`database_migrate` → `service_update`（按依赖拓扑只替换变更服务）→ `health_verify`（支持多端口 HTTP/TCP 与零端口进程存活校验）。应用回滚与正常部署、中断恢复共用 `create_plan` / `plan_steps`，不动业务库，缺少线上库版本或迁移链不兼容时直接返回 409。
+- **典型部署步骤**：按项目需要依次编排 `artifact_prepare` → `runtime_input_check` →（如需初始化或轮换库密码）`database_prepare` →（如有迁移）`database_migrate` → `service_update`（按依赖拓扑只替换变更服务；对 `worker` 执行先排空停机再启动新版本的 `stop_before_start` 交接）→ `health_verify`（支持多端口 HTTP/TCP、非 HTTP `exec` 与 `heartbeat` 文件新鲜度探针，以及普通零端口服务的进程存活校验）。应用回滚与正常部署、中断恢复共用 `create_plan` / `plan_steps`，不动业务库，缺少线上库版本或迁移链不兼容时直接返回 409。
+- **持久队列与非 HTTP Worker 编排**：在 `x-cloudhelm.workloads.<service>` 中可声明服务角色 `kind`（`http`/`worker`/`queue`/`database`/`init`）。
+  - `queue` 服务必须挂载至少一个可写命名卷（否则报 `compose_queue_persistence_required`）并配置有效 `healthcheck`（否则报 `compose_queue_healthcheck_required`），未写 `stop_grace_period` 时默认补齐 `30s`。更新队列时先停机排空关联 `worker`，重启后先等队列达到 `service_healthy` 再启动 `worker`。
+  - `worker` 服务支持 0 端口运行，但必须声明 `readiness_command`、Compose 原生有效 `healthcheck` 或 `heartbeat_file`（配合 `heartbeat_max_age_seconds`，默认 `30`，范围 `5..600`）之一（否则报 `compose_worker_readiness_required`）。停机交接支持 `drain_command`、`drain_timeout_seconds`（默认 `30`，范围 `5..300`，且 `stop_grace_period` 不得短于该值，否则报 `compose_worker_stop_grace_too_short`）和 `fail_on_drain_timeout`（默认 `false` 记录 `worker_drain_results`；设为 `true` 时排空超时或命令失败会在清理旧容器后返回 `failed_known` 原因码 `remote_worker_drain_timeout`，不启动新版本）。
 
 ## 4. 状态采集、预检与环境预授权
 
@@ -74,5 +77,6 @@ uv run --locked --offline --no-sync python -B -m tests.integration.delivery.phas
 uv run --locked --offline --no-sync python -B -m tests.integration.delivery.secrets_and_mounts
 uv run --locked --offline --no-sync python -B -m tests.integration.delivery.dual_env_static_site
 uv run --locked --offline --no-sync python -B -m tests.integration.delivery.archive_closeout
+uv run --locked --offline --no-sync python -B -m tests.integration.delivery.worker_orchestration
 uv run --locked --offline --no-sync python -B -m tests.e2e.universal_compose_release
 ```

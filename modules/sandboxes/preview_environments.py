@@ -15,25 +15,25 @@ from sqlalchemy import func, insert, select, update
 
 from database.commands import lock_and_get, save_result
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import check_task_revisions, read_task, require_ordinary_progress, task_resource
+from modules.tasks.command_support import TaskCommandContext, lock_task_access, update_task
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import check_task_revisions, read_task, require_ordinary_progress, task_resource
 from modules.builds.queries import read_build_content, read_build_intent
-from modules.releases.validation_recipe import build_runtime
+from modules.compose.validation_recipe import build_runtime
 from modules.execution.operation_index import register_operation
 from modules.execution.tables import resource_reservations
-from modules.integration.candidates import _read, _ref
+from modules.integration.candidates import read_candidate_record, candidate_reference
 from modules.integration.human_test_records import now_utc, read_session
 from modules.sync.events import append_event
 from modules.workspaces.operations import read_workspace_row
 from modules.sandboxes.preview_access import (
-    _environment, require_current_preview_access, require_preview_device, revoke_environment_in_uow,
+    read_preview_environment_row, require_current_preview_access, require_preview_device, revoke_environment_in_uow,
     schedule_after_commit,
 )
 from modules.sandboxes.preview_access_tables import preview_authorizations, preview_environments
 from modules.sandboxes.preview_environment_tables import preview_environment_intents as intents
-from modules.sandboxes.preview_profiles import PreviewProfile, resolve_preview_profile
+from modules.builds.preview_profiles import PreviewProfile, resolve_preview_profile
 from modules.sandboxes.preview_timing import PreviewClock, preview_clock
 from packages.contracts.common.primitives import Contract
 from packages.contracts.common.references import EngineeringRef
@@ -204,7 +204,7 @@ def _resolve_development_preview_entries(connection, dev_intent, row) -> tuple[P
         workspace = read_workspace_row(connection, row["workspace_id"])
         files_json = workspace.get("files_json")
         if isinstance(files_json, dict) and files_json.get("operation_id"):
-            from modules.agent_runtime.task_files import read_task_workspace_descriptor
+            from modules.workspaces.workspace_views import read_task_workspace_descriptor
 
             read_spec = WorkspaceReadSpec(
                 binding=spec.binding,
@@ -244,7 +244,7 @@ def preview_candidate(connection, task, candidate_id, session=None):
     # 无自动验收的项目以集成构建为准，人工测试会话已绑定构建和制品。
     if session is not None and session.build_operation_id:
         return session
-    return _read(connection, task, candidate_id)
+    return read_candidate_record(connection, task, candidate_id)
 
 
 def _resolve_candidate_preview_entries(connection, candidate) -> tuple[ProjectPreviewEntry, ...]:
@@ -369,8 +369,8 @@ def _build_entry_endpoints(
 
 def _resolve_human_test_source_id(connection, task, session, record) -> str:
     """解析用于登记人测预览环境引用的 integration 事实来源，兼容 acceptance_mode='none'。"""
-    from modules.collaboration.records import read_fact_source, read_registered_reference
-    from modules.collaboration.tables import task_fact_sources
+    from modules.tasks.records import read_fact_source, read_registered_reference
+    from modules.tasks.tables import task_fact_sources
     from modules.integration.merge_tables import merge_queue
     from modules.integration.validity import selected_verification
     from packages.contracts.integration.merge_queue import MergeQueueEntry
@@ -487,9 +487,9 @@ class PreviewEnvironmentApplication:
             return "formal_preview_not_registered"
         if self.clock.sample() is None:
             return "preview_clock_unavailable"
-        from modules.agent_runtime.work_item_capabilities import _formal_preview_support, _registered_runner
+        from modules.sandboxes.preview_support import formal_preview_support, registered_preview_runner
 
-        support = _formal_preview_support(self.installation, _registered_runner(uow, self.engineering_registration))
+        support = formal_preview_support(self.installation, registered_preview_runner(uow, self.engineering_registration))
         return None if support.available else support.reason
 
     def _enqueue(self, uow, record, command_id, action, payload, *, operation_id=None):
@@ -533,7 +533,7 @@ class PreviewEnvironmentApplication:
             environment_id = "candidate-preview-" + hashlib.sha256(session.session_id.encode()).hexdigest()[:32]
         if session is not None and uow.connection.scalar(select(preview_environments.c.environment_id).where(
                 preview_environments.c.environment_id == environment_id)):
-            return _environment(uow.connection, environment_id)
+            return read_preview_environment_row(uow.connection, environment_id)
         declaration = read_declaration(uow.connection, task)
         purpose = "human_test" if session is not None else "development" if development else "candidate"
         if development is not None:
@@ -570,7 +570,7 @@ class PreviewEnvironmentApplication:
             workspace_id=development["workspace_id"] if development else None,
             candidate_id=candidate.candidate_id if candidate else None,
             candidate_ref=(session.candidate_ref if session else
-                _ref("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate) if candidate else None),
+                candidate_reference("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate) if candidate else None),
             input_set_ref=candidate.source_input_set_ref if candidate else None,
             artifact_ref=next((r for r in candidate.input_set.references
                                if r.kind == "artifact" and r.authority == "artifacts"), None) if candidate else None,
@@ -629,14 +629,14 @@ class PreviewEnvironmentApplication:
             else:
                 if request.binding_id is not None:
                     raise TaskBoundaryError("preview_environment_binding_forbidden", status_code=422)
-                candidate = _read(uow.connection, task, request.candidate_id)
+                candidate = read_candidate_record(uow.connection, task, request.candidate_id)
                 profile = resolve_preview_profile(uow.connection, candidate)
                 blocker = self.start_blocker(uow)
                 if blocker:
                     raise TaskBoundaryError(blocker)
                 parameters = request.parameters
                 if parameters:
-                    from modules.agent_runtime.source_context import safe_context_text
+                    from modules.common.text_safety import safe_context_text
 
                     # 启动意图会持久化，只允许用户在这里填写已声明的普通参数。
                     _, build = read_build_intent(uow.connection, candidate.build_operation_id)
@@ -717,7 +717,7 @@ class PreviewEnvironmentApplication:
         if for_open:
             require_preview_device(actor)
         with UnitOfWork(self.control_engine) as uow:
-            initial = _environment(uow.connection, environment_id)
+            initial = read_preview_environment_row(uow.connection, environment_id)
             task, _ = lock_task_access(uow, actor, initial.task_id, "resource.read")
             record = self.refresh_in_uow(uow, environment_id)
             if for_open:
@@ -731,9 +731,9 @@ class PreviewEnvironmentApplication:
 
     def stop(self, actor, environment_id, request, *, idempotency_key):
         with UnitOfWork(self.control_engine) as uow:
-            initial = _environment(uow.connection, environment_id)
+            initial = read_preview_environment_row(uow.connection, environment_id)
             task, authorization = lock_task_access(uow, actor, initial.task_id, "operation.stop")
-            record = _environment(uow.connection, environment_id, lock=True)
+            record = read_preview_environment_row(uow.connection, environment_id, lock=True)
             resource = task_resource(task)
             intent = CommandIntent(request_schema_revision="preview-stop-r1", caller=actor.principal,
                 scope=resource.scope, target=resource.target_scope, action="operation.stop",
@@ -750,12 +750,12 @@ class PreviewEnvironmentApplication:
                 raise TaskBoundaryError("preview_environment_revision_conflict")
             self.stop_in_uow(uow, record, envelope.command_id)
             result = PreviewEnvironmentResult(command_id=envelope.command_id,
-                environment=self.view(uow, _environment(uow.connection, environment_id)))
+                environment=self.view(uow, read_preview_environment_row(uow.connection, environment_id)))
             save_result(uow.connection, envelope, result, status_code=202, authorization=authorization.envelope)
             return result
 
     def refresh_in_uow(self, uow, environment_id):
-        record = _environment(uow.connection, environment_id, lock=True)
+        record = read_preview_environment_row(uow.connection, environment_id, lock=True)
         if record.state in {"stopping", "stopped", "failed"}:
             return record
         row = uow.connection.execute(select(intents).where(intents.c.environment_id == environment_id,
@@ -769,8 +769,8 @@ class PreviewEnvironmentApplication:
             return failed
         if not observation.get("ready"):
             return record
-        from modules.collaboration.records import reference_key
-        from modules.integration.candidates import _current_input
+        from modules.tasks.records import reference_key
+        from modules.integration.candidates import current_candidate_input
 
         task = read_task(uow.connection, record.task_id)
         payload = row["request_json"]
@@ -779,7 +779,7 @@ class PreviewEnvironmentApplication:
                 or task["control_revision"] != payload["control_revision"] and task["state"] != "completed"
                 or task["state"] == "completed" and record.purpose != "human_test"):
             return record
-        if record.candidate_id is not None and _current_input(uow.connection, task) != reference_key(
+        if record.candidate_id is not None and current_candidate_input(uow.connection, task) != reference_key(
                 record.project_id, record.input_set_ref):
             return record
         descriptor = self.installation
@@ -794,7 +794,7 @@ class PreviewEnvironmentApplication:
         if record.purpose == "human_test":
             metadata = metadata.model_copy(update={"description": metadata.description + "; facts=" +
                                                     hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest()})
-        environment_ref = _ref("environment", record.environment_id, "1", "integration", metadata)
+        environment_ref = candidate_reference("environment", record.environment_id, "1", "integration", metadata)
         entry_origin, entries = _build_entry_endpoints(uow.connection, record, payload, descriptor, upstreams)
         changes = {"state": "ready", "actual_revision": observation["actual_revision"],
                    "resource_reservation_id": observation["reservation_id"], "environment_ref": environment_ref,
@@ -840,8 +840,8 @@ class PreviewEnvironmentApplication:
                 or not any(_access_state(PreviewAuthorizationRecord.model_validate(value), record, now) == "redeemed"
                            for value in grants)):
             raise TaskBoundaryError("human_test_preview_not_ready")
-        from modules.collaboration.records import _store_reference, read_registered_reference, reference_key
-        from modules.collaboration.tables import task_reference_records
+        from modules.tasks.records import store_reference_in_uow, read_registered_reference, reference_key
+        from modules.tasks.tables import task_reference_records
         from modules.identity.actors import AuthoritativeResource
         from modules.identity.authorization import authorize_current
         import rfc8785
@@ -864,7 +864,7 @@ class PreviewEnvironmentApplication:
         exists = uow.connection.scalar(select(task_reference_records.c.reference_key).where(
             task_reference_records.c.reference_key == reference_key(session.project_id, record.environment_ref)))
         if exists is None:
-            _store_reference(uow.connection, registration, rfc8785.dumps(metadata.model_dump(mode="json")), auth.envelope)
+            store_reference_in_uow(uow.connection, registration, rfc8785.dumps(metadata.model_dump(mode="json")), auth.envelope)
         elif read_registered_reference(uow.connection, session.project_id, record.environment_ref).metadata != metadata:
             raise TaskBoundaryError("human_test_runtime_evidence_changed")
         if session.state == "preparing":

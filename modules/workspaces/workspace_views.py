@@ -6,7 +6,15 @@ import stat
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from modules.workspaces.safe_paths import WorkspaceFileError, _trusted, directory_at, read_regular
+from modules.common.errors import WorkspaceFileError
+from modules.common.safe_paths import check_trusted_stat, directory_at, read_regular
+from modules.execution import engineering_registry as registry_module
+from packages.contracts.projects.descriptor import (
+    DESCRIPTOR_FILENAME,
+    MAX_DESCRIPTOR_BYTES,
+    ProjectDescriptor,
+    parse_project_descriptor_bytes,
+)
 from packages.contracts.workspaces.git import (
     MAX_FILES,
     MAX_FILE_BYTES,
@@ -29,7 +37,7 @@ def fingerprint(info) -> Fingerprint:
 
 
 def _safe_info(info, device: int) -> None:
-    _trusted(info, directory=stat.S_ISDIR(info.st_mode), device=device)
+    check_trusted_stat(info, directory=stat.S_ISDIR(info.st_mode), device=device)
     if info.st_mode & 0o7000:
         raise WorkspaceFileError("workspace_special_mode_unsupported")
 
@@ -182,3 +190,25 @@ def diff_result(binding, path, before, after, old: bytes | None, new: bytes | No
             break
         patch.extend(block)
     return WorkspaceDiff(**{**values, "patch": patch.decode("utf-8", errors="ignore")})
+
+
+def read_task_workspace_descriptor(spec) -> ProjectDescriptor | None:
+    """在数据库事务外尽力读取工作区根目录下的 cloudhelm.project.json。"""
+    from modules.workspaces.file_operations import WorkspaceFileService
+
+    try:
+        registration = registry_module.load_registration()
+        if registration is None:
+            return None
+        registry = registry_module.EngineeringRegistry(registration)
+        with registry.admit(0) as storage:
+            service = WorkspaceFileService(storage.workspace_root, None, lambda _: spec)
+            try:
+                with service.open_read(spec.materialization_operation_id) as (files, _binding):
+                    with file_parent(files, DESCRIPTOR_FILENAME) as (parent, leaf):
+                        raw = read_regular(parent, leaf, MAX_DESCRIPTOR_BYTES)
+                return parse_project_descriptor_bytes(raw)
+            finally:
+                service.close()
+    except (OSError, ValueError, WorkspaceFileError, registry_module.EngineeringRegistryError):
+        return None

@@ -10,10 +10,11 @@ from database.commands import lock_and_get, save_result
 from database.json_access import json_text
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.autopilot import enqueue_autopilot, make_bounded_dedupe_key
+from modules.common.errors import TaskBoundaryError
+from modules.delivery.autopilot import enqueue_autopilot
+from modules.common.outcomes import make_bounded_dedupe_key
 from modules.delivery.closeout_application import close_deployment
-from modules.delivery.compose import ComposeParseError
+from modules.compose.compose import ComposeParseError
 from modules.delivery.deployment_control import approve_plan, approved_preflight
 from modules.delivery.deployment_planning import create_plan
 from modules.delivery.deployment_prepare import (
@@ -37,14 +38,15 @@ from modules.delivery.environment_secrets import (
     create_registry_credential, list_environment_config_files, list_environment_secrets,
     list_registry_credentials, revoke_environment_secret, revoke_registry_credential,
 )
-from modules.releases.validation_recipe import delivery_digest
+from modules.compose.validation_recipe import delivery_digest
 from modules.delivery.remote_capacity import target_capacity
 from modules.delivery.ssh_tunnel import read_tunnel_endpoint
 from modules.delivery.target_facts import binding_stop_confirmed, current_executor_observation, latest_observation, read_target
-from modules.delivery.waking import WakeRequest, run_post_commit_wakes
+from modules.workflow.hooks import call_hook
+from modules.workflow.waking import WakeRequest, run_post_commit_wakes
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, actor_for_command, validate_actor
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.identity.locking import lock_current_subject
 from modules.projects.tables import project_deliveries
 from modules.sync.events import append_event
@@ -257,11 +259,8 @@ def _summarize_probe_bucket(entries, sources: frozenset[str]) -> str:
 
 
 def _environment_view(connection, row, binding, now) -> EnvironmentView:
-    from modules.operations.monitoring_activation import latest_monitoring_observation
-    from modules.operations.sampling import probe_entries
-
     runtime = resolve_environment_runtime(connection, binding.project_id, row, now)
-    monitoring_observation = latest_monitoring_observation(connection, binding.binding_id)
+    monitoring_observation = call_hook("operations.latest_monitoring_observation", connection, binding.binding_id)
     observation = (
         None
         if runtime.observation_status == "executor_takeover_pending"
@@ -273,7 +272,7 @@ def _environment_view(connection, row, binding, now) -> EnvironmentView:
         and observation.observed_at <= now < observation.observed_at + timedelta(seconds=60)
     )
     state = runtime.observation_status
-    entries = probe_entries(connection, binding, now)
+    entries = call_hook("operations.probe_entries", connection, binding, now, default=())
     config = (
         adopted_binding_config(
             connection,

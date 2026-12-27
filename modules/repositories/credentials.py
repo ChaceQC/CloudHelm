@@ -12,10 +12,10 @@ from uuid import uuid4
 from sqlalchemy import func, insert, select, update
 
 from database.uow import UnitOfWork, require_transaction
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.projects.tables import projects
 from modules.repositories.tables import git_credential_payloads, git_credentials
 from modules.secret_box import open_envelope, read_master_key, seal_envelope

@@ -6,7 +6,7 @@ from sqlalchemy import func, select, true
 
 from database.json_access import json_text
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from packages.contracts.common.primitives import delivery_digest
 from modules.sync.tables import event_log
 from packages.contracts.common.primitives import Contract, Digest, Identifier, Revision

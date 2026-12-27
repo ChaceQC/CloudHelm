@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from sqlalchemy import func, insert, or_, select, update
 
-from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.autopilot import enqueue_delivery_advance, make_bounded_dedupe_key
-from modules.delivery.compose import bind_environment_config
+from modules.common.errors import TaskBoundaryError
+from modules.delivery.autopilot import enqueue_delivery_advance
+from modules.common.outcomes import make_bounded_dedupe_key
+from modules.compose.compose import bind_environment_config
 from modules.delivery.deployment_store import lock_binding, read_object, write_object
 from modules.delivery.deployment_tables import delivery_config_todos, environment_bindings
 from modules.delivery.environment_secrets import validate_binding_references
-from modules.releases.validation_recipe import delivery_digest, parameter_contract_digest
+from modules.compose.validation_recipe import delivery_digest, parameter_contract_digest
 from modules.delivery.target_facts import read_target
 from modules.projects.tables import project_deliveries
 from packages.contracts.deployments.records import DeliveryObject, EnvironmentBinding, EnvironmentConfigRevision
@@ -183,7 +184,7 @@ def _resolve_and_wake_config_todos(
     if any(row["delivery_id"] is None for row in matched_rows):
         post_commit_wakes = getattr(context, "post_commit_wakes", None)
         if post_commit_wakes is not None:
-            from modules.delivery.waking import EnvironmentWakeRequest
+            from modules.workflow.waking import EnvironmentWakeRequest
 
             post_commit_wakes.append(
                 EnvironmentWakeRequest(

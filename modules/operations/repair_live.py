@@ -5,14 +5,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from contextlib import closing, contextmanager
 from datetime import timedelta
-from importlib import import_module
 import time
 
 from sqlalchemy import func, select
 
 from modules.builds.queries import read_build_intent
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.writable_paths import project_writable_globs
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.writable_paths import project_writable_globs
 from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.deployment_tables import target_observations
 from modules.delivery.environment_state import (
@@ -20,13 +19,14 @@ from modules.delivery.environment_state import (
     resolve_environment_runtime,
 )
 from modules.delivery.target_facts import target_reconciliation_pending
-from modules.integration.git_merge import _create_ref, _reference, _target
+from modules.execution import engineering_registry
+from modules.integration.git_merge import create_git_ref, git_reference_name, merge_target_branch
 from modules.maintenance.conflicts import environment_operation_conflict
 from modules.operations.application import read_incident
-from modules.projects.deployment_inventory import _read_descriptor
+from modules.compose.deployment_inventory import read_project_descriptor
 from modules.repositories.revisions import read_registered_repository, read_source_revision
-from modules.workspaces.git_objects import GitObjectStore
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.git_objects import GitObjectStore
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.deployments.records import TargetObservation
 from packages.contracts.operations.repair import RepairSource
 from packages.contracts.projects.descriptor import DESCRIPTOR_FILENAME, ProjectDescriptor
@@ -259,7 +259,7 @@ def read_commit_descriptor(
     try:
         with git.open_commit(repository, commit) as (tree, read_file):
             files = {entry.path: entry for entry in tree.files}
-            state, descriptor = _read_descriptor(files.get(DESCRIPTOR_FILENAME), read_file, [])
+            state, descriptor = read_project_descriptor(files.get(DESCRIPTOR_FILENAME), read_file, [])
             if state in ("invalid", "restricted"):
                 raise TaskBoundaryError("project_descriptor_unavailable")
             writable_globs, protected_globs = project_writable_globs(descriptor, None, app_directory=".")
@@ -271,10 +271,9 @@ def read_commit_descriptor(
 @contextmanager
 def verified_repository(registration, source, repository, manifest_digest):
     """在数据库事务外检查可达性和构建时的文件清单，提交不可读时不改用分支头。"""
-    registry = import_module("services.dev-runner.engineering_registry")
     try:
         with (
-            registry.EngineeringRegistry(registration).admit(0) as storage,
+            engineering_registry.EngineeringRegistry(registration).admit(0) as storage,
             closing(GitObjectStore(storage.git_root)) as git,
         ):
             git.register_source(repository)
@@ -284,7 +283,7 @@ def verified_repository(registration, source, repository, manifest_digest):
             yield git
     except WorkspaceFileError:
         raise TaskBoundaryError("repair_commit_unavailable") from None
-    except (OSError, registry.DevelopmentStorageError, registry.EngineeringRegistryError):
+    except (OSError, engineering_registry.DevelopmentStorageError, engineering_registry.EngineeringRegistryError):
         raise TaskBoundaryError("repair_storage_unavailable") from None
 
 
@@ -292,7 +291,7 @@ def ensure_branch(git, repository, branch, commit):
     """只创建空引用。上次写入结果不明时查同一分支，绝不移动已有分支。"""
     with git.integration_repository(repository) as directory:
         deadline = time.monotonic() + 5
-        if _reference(directory, repository, branch, deadline) is None:
-            _create_ref(directory, branch, commit, deadline)
-        elif _target(directory, repository.model_copy(update={"target_branch": branch}), deadline) != commit:
+        if git_reference_name(directory, repository, branch, deadline) is None:
+            create_git_ref(directory, branch, commit, deadline)
+        elif merge_target_branch(directory, repository.model_copy(update={"target_branch": branch}), deadline) != commit:
             raise TaskBoundaryError("repair_branch_conflict")

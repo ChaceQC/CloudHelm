@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from packages.contracts.tasks.control import OperationClosureFact
 
 MAX_OPERATION_FACTS = 128

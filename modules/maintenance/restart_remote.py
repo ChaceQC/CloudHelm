@@ -7,7 +7,7 @@ from datetime import datetime
 from sqlalchemy import DateTime, case, func, or_, select
 
 from database.json_access import json_text
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_store import (
     binding_installation_id,
@@ -22,7 +22,7 @@ from modules.delivery.remote_tables import remote_grants
 from modules.delivery.target_facts import lock_target_execution, target_reconciliation_pending
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.identity.tables import device_sessions
 from modules.maintenance.restarts import (
     build_restart_plan,
@@ -30,6 +30,7 @@ from modules.maintenance.restarts import (
     save_restart,
 )
 from modules.maintenance.tables import environment_restarts
+from modules.workflow.hooks import call_hook
 from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.deployments.permits import GRANT_LIFETIME_US, ONLINE_TIME_DOMAIN, StepPermit
 from packages.contracts.maintenance.restart import (
@@ -200,9 +201,8 @@ def issue_restart(uow, credential, request: RestartPermitRequest, clock, *, clie
             event_command_id=record.approval_command_id or record.command_id,
         )
         if record.incident_id is not None:
-            from modules.operations.remediation import on_restart_result_in_uow
-
-            on_restart_result_in_uow(
+            call_hook(
+                "operations.on_restart_result_in_uow",
                 db,
                 client=client,
                 project_id=record.plan.binding.project_id,
@@ -214,7 +214,7 @@ def issue_restart(uow, credential, request: RestartPermitRequest, clock, *, clie
                 now=now_inv,
             )
             if post_commit_wakes is not None:
-                from modules.delivery.waking import EnvironmentWakeRequest
+                from modules.workflow.waking import EnvironmentWakeRequest
 
                 post_commit_wakes.append(
                     EnvironmentWakeRequest(
@@ -227,7 +227,7 @@ def issue_restart(uow, credential, request: RestartPermitRequest, clock, *, clie
                     )
                 )
         elif post_commit_wakes is not None:
-            from modules.delivery.waking import EnvironmentWakeRequest
+            from modules.workflow.waking import EnvironmentWakeRequest
 
             post_commit_wakes.append(
                 EnvironmentWakeRequest(
@@ -326,11 +326,9 @@ def report_restart(uow, credential, result: RestartResult, *, client=None, post_
         event_command_id=record.approval_command_id or record.command_id,
     )
     if record.incident_id is not None:
-        from modules.operations.incidents import evaluate
-        from modules.operations.remediation import on_restart_result_in_uow
-
-        evaluate(db, record.plan.binding.binding_id, client=client, now=now)
-        on_restart_result_in_uow(
+        call_hook("operations.evaluate_incidents", db, record.plan.binding.binding_id, client=client, now=now)
+        call_hook(
+            "operations.on_restart_result_in_uow",
             db,
             client=client,
             project_id=record.plan.binding.project_id,
@@ -342,7 +340,7 @@ def report_restart(uow, credential, result: RestartResult, *, client=None, post_
             now=now,
         )
         if result.status in {"succeeded", "not_started"} and post_commit_wakes is not None:
-            from modules.delivery.waking import EnvironmentWakeRequest
+            from modules.workflow.waking import EnvironmentWakeRequest
 
             post_commit_wakes.append(
                 EnvironmentWakeRequest(
@@ -355,7 +353,7 @@ def report_restart(uow, credential, result: RestartResult, *, client=None, post_
                 )
             )
     elif result.status in {"succeeded", "not_started"} and post_commit_wakes is not None:
-        from modules.delivery.waking import EnvironmentWakeRequest
+        from modules.workflow.waking import EnvironmentWakeRequest
 
         post_commit_wakes.append(
             EnvironmentWakeRequest(

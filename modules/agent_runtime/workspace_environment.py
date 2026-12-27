@@ -7,10 +7,10 @@ from typing import Any
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.errors import TaskBoundaryError
+from modules.tasks.command_support import lock_task_access
+from modules.common.errors import TaskBoundaryError
 from modules.identity.actors import actor_for_command
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.sandboxes.development_queries import (
     query_development_environment_in_uow,
     query_development_operation_in_uow,
@@ -25,7 +25,7 @@ from modules.workspaces.operations import (
     read_workspace_operation,
     read_workspace_row,
 )
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.agent.turns import AcceptedReceipt
 from packages.contracts.agent.workspace_ops import (
     WorkspaceControlEnvironment,
@@ -46,7 +46,8 @@ from packages.contracts.sandboxes.development_requests import (
     WorkspaceDevelopmentCommandResult,
 )
 from packages.contracts.workspaces.git import WorkspaceBinding
-from .admission import RunDisqualified, current_run
+from modules.common.errors import RunDisqualified
+from modules.agent_runtime.admission import current_run
 from .command_idempotency import agent_tool_idempotency_keys, find_agent_tool_command_in_uow
 from .tool_errors import rejected_response
 
@@ -54,7 +55,6 @@ _WORKSPACE_CONFLICT_CODES = frozenset({
     "workspace_revision_conflict",
     "workspace_write_generation_conflict",
     "workspace_operation_pending",
-    "workspace_development_workspace_generation_conflict",
 })
 _ENVIRONMENT_CONFLICT_CODES = frozenset({
     "workspace_development_revision_conflict",
@@ -199,8 +199,9 @@ class WorkspaceEnvironmentGateway:
                         uow.connection, result.code, query.workspace_id, environment_id=env_id,
                     )
                     return _development_receipt(result, **details)
+                environment = None
                 if action != "prepare":
-                    environment = read_development_environment(uow.connection, query.environment_id)
+                    environment = read_development_environment(uow.connection, query.environment_id, for_update=True)
                     if (environment["project_id"] != task["project_id"]
                             or environment["task_id"] != task["task_id"]
                             or environment["work_item_id"] != request.context.work_item_id
@@ -208,16 +209,12 @@ class WorkspaceEnvironmentGateway:
                         raise TaskBoundaryError("agent_workspace_environment_not_found", status_code=404)
                 if self.application is None:
                     raise TaskBoundaryError("agent_workspace_environment_unavailable")
-                common = dict(
-                    expected_version=task["version"],
-                    expected_control_revision=request.runtime_input.expected_task_control_revision,
-                    expected_input_validity_revision=request.runtime_input.expected_input_validity_revision,
-                    input_set_ref=request.context.input_set_ref,
-                    expected_workspace_revision=query.expected_workspace_revision,
-                    expected_write_generation=query.expected_write_generation,
-                )
+                task_guard = {
+                    "expected_version": task["version"],
+                    "expected_control_revision": request.runtime_input.expected_task_control_revision,
+                }
                 if action == "prepare":
-                    value = PrepareWorkspaceDevelopmentRequest(**common)
+                    value = PrepareWorkspaceDevelopmentRequest(**task_guard)
                 else:
                     classes = {
                         "suspend": SuspendWorkspaceDevelopmentRequest,
@@ -225,10 +222,8 @@ class WorkspaceEnvironmentGateway:
                         "dispose": DisposeWorkspaceDevelopmentRequest,
                     }
                     value = classes[action](
-                        **common,
-                        expected_environment_revision=query.expected_environment_revision,
-                        expected_data_revision=query.expected_data_revision,
-                        expected_data_generation=query.expected_data_generation,
+                        **task_guard,
+                        expected_environment_revision=environment["environment_revision"],
                     )
             admit = lambda uow: current_run(uow, run_id)
             if action == "prepare":

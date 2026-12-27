@@ -7,17 +7,25 @@ from sqlalchemy import insert, select, update
 from database.commands import CommandConflict, lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import require_transaction
-from modules.collaboration.autopilot import enqueue_autopilot, has_active_handoff
-from modules.collaboration.command_support import (
-    assert_result_read_access, command_result, persist_result, prepare_task_command,
-    record_event, rejected_result, update_task,
+from modules.tasks.autopilot import enqueue_autopilot
+from modules.workspaces.handoff_gates import has_active_handoff
+from modules.tasks.command_support import (
+    assert_result_read_access,
+    command_result,
+    persist_result,
+    prepare_task_command,
+    record_event,
+    rejected_result,
+    update_task,
 )
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import check_ordinary_progress, read_task
-from modules.collaboration.records import contract_digest, validate_declaration_references
-from modules.collaboration.tables import task_declarations, tasks, work_items
-from modules.collaboration.task_source import bind_task_source
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import check_ordinary_progress, read_task
+from modules.tasks.records import contract_digest, validate_declaration_references
+from modules.tasks.store import insert_task_declaration_in_uow, insert_task_row_in_uow, insert_work_item_in_uow
+from modules.tasks.tables import task_declarations, tasks, work_items
+from modules.tasks.work_item_mutations import ready_initial_work_item
+from modules.repositories.task_source import bind_task_source
 from modules.identity.actors import AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
 from modules.identity.locking import lock_current_subject, lock_project_policy
@@ -67,17 +75,17 @@ def insert_task_in_uow(uow, envelope, project, request):
     # Target remains the fixed Project until dedupe is known to be new. These IDs
     # are allocated only now, so retries never hash a fresh random Task target.
     task_id, declaration_id = uuid4().hex, uuid4().hex
-    uow.connection.execute(insert(task_declarations).values(
-        declaration_id=declaration_id, project_id=project["project_id"],
-        declaration_json=declaration.model_dump(mode="json"),
-        declaration_digest=contract_digest(declaration), created_by_command_id=envelope.command_id,
-    ))
-    uow.connection.execute(insert(tasks).values(
-        task_id=task_id, project_id=project["project_id"], declaration_id=declaration_id,
-        state="draft", version=1, control_revision=0, input_validity_revision=0,
-        input_status="valid", operation_set_revision=0, ordinary_progress_closed=False,
-        collaboration_mode=request.collaboration_mode,
-    ))
+    insert_task_declaration_in_uow(uow.connection, {
+        "declaration_id": declaration_id, "project_id": project["project_id"],
+        "declaration_json": declaration.model_dump(mode="json"),
+        "declaration_digest": contract_digest(declaration), "created_by_command_id": envelope.command_id,
+    })
+    insert_task_row_in_uow(uow.connection, {
+        "task_id": task_id, "project_id": project["project_id"], "declaration_id": declaration_id,
+        "state": "draft", "version": 1, "control_revision": 0, "input_validity_revision": 0,
+        "input_status": "valid", "operation_set_revision": 0, "ordinary_progress_closed": False,
+        "collaboration_mode": request.collaboration_mode,
+    })
     result = TaskCommandResult(command_id=envelope.command_id, task_id=task_id, outcome="created",
                                code="task_created", state="draft", version=1, control_revision=0,
                                input_validity_revision=0)
@@ -123,10 +131,11 @@ def _check_start(context, request, state):
 def start_task(context, request, client):
     declaration = _check_start(context, request, "draft")
     update_task(context, state="active")
-    context.uow.connection.execute(insert(work_items).values(
-        work_item_id=uuid4().hex, task_id=context.task["task_id"], declaration_id=context.task["declaration_id"],
-        revision=1, state="pending", required=True, goal=declaration.goal,
-    ))
+    insert_work_item_in_uow(context.uow.connection, {
+        "work_item_id": uuid4().hex, "task_id": context.task["task_id"],
+        "declaration_id": context.task["declaration_id"],
+        "revision": 1, "state": "pending", "required": True, "goal": declaration.goal,
+    })
     workflow_id = "task-initial-" + context.envelope.command_id
     bind_and_enqueue(context.uow.connection, client, WorkflowDispatch(
         command_id=context.envelope.command_id, workflow_id=workflow_id, task_id=context.task["task_id"],
@@ -161,16 +170,6 @@ def start_task_in_uow(
         return persist_result(context, result, status)
     except CommandConflict as error:
         raise TaskBoundaryError(str(error)) from None
-
-
-def ready_initial_work_item(connection, task):
-    initial = connection.execute(update(work_items).where(
-        work_items.c.task_id == task["task_id"], work_items.c.declaration_id == task["declaration_id"],
-        work_items.c.state == "pending",
-        work_items.c.run_requirements_json["assignment"].astext.is_(None),
-    ).values(state="ready"))
-    if initial.rowcount != 1:
-        raise TaskBoundaryError("initial_work_item_missing")
 
 
 def advance_initial(context, request, client=None):

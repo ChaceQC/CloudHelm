@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from modules.tool_gateway.url_safety import (
+from modules.common.url_safety import (
     DEFAULT_MAX_BYTES,
     DEFAULT_TIMEOUT_SECONDS,
     UrlSafetyError,

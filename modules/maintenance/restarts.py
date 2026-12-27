@@ -11,9 +11,9 @@ from sqlalchemy import func, insert, select, update
 
 from database.commands import lock_and_get, save_result
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
-from modules.delivery.deployment_planning import _database_service_role
+from modules.compose.step_planning import database_service_role
 from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.deployment_tables import environment_bindings
 from modules.delivery.environment_secrets import validate_binding_references
@@ -27,15 +27,12 @@ from modules.delivery.target_facts import fresh_target, target_reconciliation_pe
 from modules.execution.operation_index import register_operation
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.identity.tables import device_sessions, role_bindings
 from modules.maintenance.conflicts import environment_operation_conflict
 from modules.maintenance.tables import environment_restarts
-from modules.operations.application import ensure_claimed_and_acknowledged_in_uow, read_incident
-from modules.operations.response_tables import incident_responses
-from modules.operations.responses import record_incident_response
-from modules.operations.tables import notification_outbox
 from modules.sync.events import append_event
+from modules.workflow.hooks import require_hook
 from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.deployments.requests import DeliveryCommandBody
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
@@ -88,7 +85,7 @@ def _collect_runtime_plans_and_releases(db, project_id: str, runtime, confirmed_
     return plans, releases
 
 
-def _collect_init_services(db, project_id: str, runtime, confirmed_plan) -> set[str]:
+def collect_init_services(db, project_id: str, runtime, confirmed_plan) -> set[str]:
     plans, releases = _collect_runtime_plans_and_releases(db, project_id, runtime, confirmed_plan)
     init_set: set[str] = set()
     for plan in plans:
@@ -109,7 +106,7 @@ def collect_database_services(db, project_id: str, runtime, confirmed_plan) -> s
         if db_role:
             db_roles.add(db_role)
     for release in releases:
-        db_role = _database_service_role(release.definition, release.runtime.services)
+        db_role = database_service_role(release.definition, release.runtime.services)
         if db_role:
             db_roles.add(db_role)
     return db_roles
@@ -142,13 +139,7 @@ def _ensure_binding_exists(db, project_id: str, binding_id: str) -> None:
 
 
 def _has_unacked_incident_notices(db, incident_id: str) -> bool:
-    queue = notification_outbox.c
-    return bool(db.scalar(select(select(queue.notification_id).where(
-        queue.incident_id == incident_id,
-        queue.change.in_(("opened", "escalated")),
-        queue.status == "delivered",
-        queue.acknowledged_at.is_(None),
-    ).exists())))
+    return bool(require_hook("operations.has_unacked_incident_notices")(db, incident_id))
 
 
 def _validate_selected_references(
@@ -222,7 +213,7 @@ def build_restart_plan(
     ):
         raise TaskBoundaryError("restart_state_changed")
 
-    init_services = _collect_init_services(db, project_id, runtime, confirmed_plan)
+    init_services = collect_init_services(db, project_id, runtime, confirmed_plan)
     selected = previous.services if previous is not None else tuple(services or ())
     invalid = [role for role in selected if role not in state.services or role in init_services]
     if not selected or invalid:
@@ -463,7 +454,7 @@ def create_restart(
             return RestartOperation.model_validate(previous.result)
 
         if body.incident_id is not None:
-            incident = read_incident(db, project_id, body.incident_id)
+            incident = require_hook("operations.read_incident")(db, project_id, body.incident_id)
             if incident.binding_id != binding_id:
                 raise TaskBoundaryError("restart_incident_mismatch", status_code=409)
 
@@ -526,7 +517,7 @@ def create_restart(
                 event_command_id=envelope.command_id,
             )
         if body.incident_id is not None:
-            record_incident_response(
+            require_hook("operations.record_incident_response")(
                 db,
                 incident_id=body.incident_id,
                 project_id=project_id,
@@ -565,7 +556,7 @@ def create_preauthorized_restart_in_uow(
     db = uow.connection
     row, _ = lock_binding(db, project_id, binding_id)
     now_check = db.scalar(select(func.clock_timestamp()))
-    incident = read_incident(db, project_id, incident_id)
+    incident = require_hook("operations.read_incident")(db, project_id, incident_id)
     if incident.binding_id != binding_id:
         raise TaskBoundaryError("restart_incident_mismatch", status_code=409)
     if incident.status not in {"investigating", "observing"}:
@@ -607,16 +598,11 @@ def create_preauthorized_restart_in_uow(
     )
     if previous := lock_and_get(db, envelope):
         replayed = RestartOperation.model_validate(previous.result)
-        existing_resp = db.scalar(
-            select(incident_responses.c.response_id).where(
-                incident_responses.c.incident_id == incident_id,
-                incident_responses.c.kind == "restart",
-                incident_responses.c.target_kind == "restart_operation",
-                incident_responses.c.target_id == replayed.operation_id,
-            )
+        existing_resp = require_hook("operations.find_restart_incident_response_id")(
+            db, incident_id, replayed.operation_id,
         )
         if existing_resp is None:
-            existing_resp = record_incident_response(
+            existing_resp = require_hook("operations.record_incident_response")(
                 db,
                 incident_id=incident_id,
                 project_id=project_id,
@@ -679,7 +665,7 @@ def create_preauthorized_restart_in_uow(
         creation_command=envelope,
         event_command_id=envelope.command_id,
     )
-    response_id = record_incident_response(
+    response_id = require_hook("operations.record_incident_response")(
         db,
         incident_id=incident_id,
         project_id=project_id,
@@ -779,7 +765,7 @@ def quick_approve_restart(
         auth = delivery_context(uow, actor, project_id, "maintenance.approve").authorization.envelope
         should_respond = False
         if body.incident_id is not None:
-            incident = read_incident(db, project_id, body.incident_id)
+            incident = require_hook("operations.read_incident")(db, project_id, body.incident_id)
             if incident.binding_id != binding_id:
                 raise TaskBoundaryError("restart_incident_mismatch", status_code=409)
             if incident.status != "closed" and (
@@ -795,7 +781,7 @@ def quick_approve_restart(
         lock_binding(db, project_id, binding_id)
         now_lock = db.scalar(select(func.clock_timestamp()))
         if body.incident_id is not None:
-            incident = read_incident(db, project_id, body.incident_id)
+            incident = require_hook("operations.read_incident")(db, project_id, body.incident_id)
             if incident.binding_id != binding_id:
                 raise TaskBoundaryError("restart_incident_mismatch", status_code=409)
             if incident.status != "closed" and (
@@ -803,7 +789,7 @@ def quick_approve_restart(
             ):
                 if not should_respond:
                     delivery_context(uow, actor, project_id, "incident.respond")
-                ensure_claimed_and_acknowledged_in_uow(
+                require_hook("operations.ensure_claimed_and_acknowledged_in_uow")(
                     db, incident, user_id=auth.caller.subject_id, command_id=envelope.command_id, now=now_lock,
                 )
 
@@ -848,7 +834,7 @@ def quick_approve_restart(
             event_command_id=envelope.command_id,
         )
         if body.incident_id is not None:
-            record_incident_response(
+            require_hook("operations.record_incident_response")(
                 db,
                 incident_id=body.incident_id,
                 project_id=project_id,
@@ -887,7 +873,7 @@ def list_restarts(
         auth = delivery_context(uow, actor, project_id, "resource.read").authorization.envelope
         _ensure_binding_exists(db, project_id, binding_id)
         if incident_id is not None:
-            incident = read_incident(db, project_id, incident_id)
+            incident = require_hook("operations.read_incident")(db, project_id, incident_id)
             if incident.binding_id != binding_id:
                 raise TaskBoundaryError("restart_incident_mismatch", status_code=404)
         now = db.scalar(select(func.clock_timestamp()))

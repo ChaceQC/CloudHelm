@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from contextlib import closing
 from datetime import UTC, datetime
-from importlib import import_module
 from typing import Literal
 from uuid import uuid4
 
@@ -14,12 +13,13 @@ from sqlalchemy import func, select, update
 from database.commands import lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork, require_transaction
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
+from modules.execution import engineering_registry
 from modules.execution.operation_index import register_operation
 from modules.identity.actors import AuthoritativeResource, actor_for_command, validate_actor
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
-from modules.integration.merge_tables import merge_queue
+from modules.common.errors import IdentityError
+from modules.projects.repository_sync import update_project_repository_state_in_uow
 from modules.projects.tables import project_deliveries, projects
 from modules.repositories.credentials import check_git_credential_in_uow
 from modules.repositories.push_git import push_or_reconcile
@@ -27,9 +27,10 @@ from modules.repositories.revisions import read_repository_row
 from modules.repositories.tables import repositories
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
+from modules.workflow.hooks import call_hook, require_hook
 from modules.workflow.tables import workflow_bindings
-from modules.workspaces.git_objects import GitObjectStore
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.git_objects import GitObjectStore
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.projects.sources import (
@@ -232,10 +233,11 @@ def update_git_push_config(
                 raise TaskBoundaryError(err, status_code=409)
         remote_branch = request.remote_branch or _short_branch(stored["target_branch"])
         new_revision = int(project["revision"]) + 1
-        uow.connection.execute(
-            update(projects)
-            .where(projects.c.project_id == project_id, projects.c.revision == project["revision"])
-            .values(revision=new_revision)
+        update_project_repository_state_in_uow(
+            uow.connection,
+            project_id=project_id,
+            expected_revision=project["revision"],
+            new_revision=new_revision,
         )
         uow.invalidate_auth_cache(project_id=project_id)
         prev_ver, _ = read_push_config_in_uow(uow.connection, project_id, repository_id)
@@ -347,29 +349,30 @@ def accept_git_source_push(
 
     attempt_id = task_id = None
     if code is None and request.delivery_id is not None:
-        d, m, e = project_deliveries.c, merge_queue.c, event_log.c
-        merged = uow.connection.execute(select(
-            m.target_branch, e.event_id, e.payload["snapshot"]["candidate_commit"].astext.label("commit"), d.task_id,
-        ).select_from(project_deliveries.join(merge_queue, m.task_id == d.task_id)
-                      .join(event_log, e.event_id == m.record_json["attempt_id"].astext)).where(
-            d.delivery_id == request.delivery_id, d.project_id == project_id, d.source_id == source.source_id,
-            m.project_id == project_id, m.source_id == d.source_id, m.target_branch == d.target_branch,
-            m.state == "merged", e.project_id == project_id, e.event_type == "integration.prepared",
-        ).order_by(m.position.desc()).limit(1)).one_or_none()
-        if merged is None or (request.source_branch and request.source_branch != merged.target_branch):
+        merged = require_hook("integration.read_merged_delivery_push_target")(
+            uow.connection,
+            project_id=project_id,
+            delivery_id=request.delivery_id,
+            source_id=source.source_id,
+        )
+        if merged is None or (request.source_branch and request.source_branch != merged[0]):
             code = "git_push_delivery_mismatch"
         else:
             source_branch, attempt_id, source_commit, task_id = merged
     elif code is None:
         source_branch = request.source_branch or source.target_branch
-        registry = import_module("services.dev-runner.engineering_registry")
         try:
             with (
-                registry.EngineeringRegistry(engineering_registration).admit(0) as storage,
+                engineering_registry.EngineeringRegistry(engineering_registration).admit(0) as storage,
                 closing(GitObjectStore(storage.git_root)) as git,
             ):
                 head = git.read_commit_metadata(source, commit=source_branch)
-        except (registry.DevelopmentStorageError, registry.EngineeringRegistryError, WorkspaceFileError, OSError):
+        except (
+            engineering_registry.DevelopmentStorageError,
+            engineering_registry.EngineeringRegistryError,
+            WorkspaceFileError,
+            OSError,
+        ):
             raise TaskBoundaryError("git_source_storage_unavailable") from None
         if head is None:
             code = "git_push_branch_missing"
@@ -401,10 +404,11 @@ def accept_git_source_push(
         assert source is not None and repository_url is not None
         new_revision = int(project["revision"]) + 1
         operation_id = "source-push-" + envelope.command_id
-        uow.connection.execute(
-            update(projects)
-            .where(projects.c.project_id == project_id, projects.c.revision == project["revision"])
-            .values(revision=new_revision)
+        update_project_repository_state_in_uow(
+            uow.connection,
+            project_id=project_id,
+            expected_revision=project["revision"],
+            new_revision=new_revision,
         )
         uow.invalidate_auth_cache(project_id=project_id)
         payload = _PushIntentPayload(
@@ -544,10 +548,11 @@ def enqueue_auto_push_after_merge_in_uow(
     ):
         return operation_id
     new_revision = int(project["revision"]) + 1
-    uow.connection.execute(
-        update(projects)
-        .where(projects.c.project_id == project_id, projects.c.revision == project["revision"])
-        .values(revision=new_revision)
+    update_project_repository_state_in_uow(
+        uow.connection,
+        project_id=project_id,
+        expected_revision=project["revision"],
+        new_revision=new_revision,
     )
     uow.invalidate_auth_cache(project_id=project_id)
     append_event(
@@ -731,9 +736,8 @@ def execute_source_push(runtime, operation_id: str) -> dict:
         progress = _record_push_progress(uow.connection, intent, latest, *result)
         if (latest.event_type != PUSH_FINISHED_EVENT and progress["state"] == "pushed"
                 and intent.project_destination and runtime.client is not None):
-            from modules.releases.requests import resume_after_push_in_uow
-
-            resume_after_push_in_uow(
+            call_hook(
+                "releases.resume_after_push_in_uow",
                 uow,
                 runtime.client,
                 project_id=intent.project_id,

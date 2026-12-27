@@ -11,19 +11,22 @@ from uuid import uuid4
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.collaboration.task_source import task_source
+from modules.repositories.task_source import task_source
+from modules.execution import engineering_registry as registry_module
 from modules.repositories.commands import RepositoryApplication
 from modules.repositories.operations import SourceImportAlreadyFailed, SourceImportVerificationError
 from modules.repositories.tables import repositories
+from modules.workflow.hooks import register_hook
 from modules.workspaces.application import WorkspaceApplication
 from modules.workspaces.candidate_freeze import CandidateFreezeController
 from modules.workspaces.candidate_store import CandidateStore
 from modules.workspaces.candidate_writers import process_start_ticks
 from modules.workspaces.file_operations import WorkspaceFileService
-from modules.workspaces.git_objects import GitObjectStore
+from modules.common.git_objects import GitObjectStore
 from modules.workspaces.handoffs import WorkspaceHandoffApplication
 from modules.workspaces.operations import resolve_workspace_operation_in_uow
-from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, exists_at
+from modules.common.safe_paths import PrivateRoot, exists_at
+from modules.common.errors import WorkspaceFileError
 from modules.workspaces.workfiles import WorkfileStore, _storage_id
 from packages.contracts.agent.runtime import ContextSourceRead
 from packages.contracts.tasks.work_items import WorkItemRunHandoff
@@ -33,7 +36,43 @@ from packages.contracts.workspaces.records import workspace_metadata_digest
 
 from .engineering_development import EngineeringDevelopmentRuntime
 
-registry_module = importlib.import_module("services.dev-runner.engineering_registry")
+
+def _create_candidate_verifier_hook(**kwargs):
+    verify_mod = importlib.import_module("services.dev-runner.candidate_verification")
+    return verify_mod.CandidateVerification(**kwargs)
+
+
+def _reclaim_stopped_candidate_data_hook(admission, operation_id: str, resource_binding: str) -> None:
+    verify_mod = importlib.import_module("services.dev-runner.candidate_verification")
+    stack_mod = importlib.import_module("services.dev-runner.candidate_stack")
+    stack_mod.reclaim_stopped_data(
+        admission,
+        verify_mod.CandidateVerification.operation_prefix,
+        operation_id,
+        resource_binding,
+    )
+
+
+def _execute_local_release_validation_hook(
+    resources, storage, group, operation_id, build, configuration, progress,
+):
+    validation_mod = importlib.import_module("services.remote-agent.release_validation")
+    return validation_mod.run(resources, storage, group, operation_id, build, configuration, progress)
+
+
+def register_engineering_hooks() -> None:
+    """注册业务域基础钩子以及工程运行时提供的本地执行器与资源上下文钩子。"""
+    from modules.bootstrap_hooks import register_all_hooks
+
+    register_all_hooks()
+    context_mod = importlib.import_module("services.dev-runner.resource_context")
+    register_hook("execution.current_resource_group", context_mod.current_group)
+    register_hook("verification.create_candidate_verifier", _create_candidate_verifier_hook)
+    register_hook("verification.reclaim_stopped_candidate_data", _reclaim_stopped_candidate_data_hook)
+    register_hook("releases.execute_local_validation", _execute_local_release_validation_hook)
+
+
+register_engineering_hooks()
 
 
 def _result(operation_id, state, code, **payload):
@@ -45,7 +84,7 @@ _CODE_SNIPPET_LIMIT = 240
 
 
 def _read_commit_text(read_file, entry) -> str:
-    from modules.agent_runtime.source_context import safe_context_text
+    from modules.common.text_safety import safe_context_text
 
     if entry.size_bytes > _CODE_FILE_LIMIT:
         raise WorkspaceFileError("workspace_code_file_too_large")
@@ -61,7 +100,7 @@ def _read_commit_text(read_file, entry) -> str:
 
 def _code_list_files(tree, query, base: dict) -> dict:
     from modules.agent_runtime.code_reading import _append_page
-    from modules.agent_runtime.source_context import secret_context_path
+    from modules.common.text_safety import secret_context_path
 
     prefix = f"{query.path}/" if query.path else ""
     if prefix and not any(entry.path.startswith(prefix) for entry in tree.files):
@@ -100,7 +139,7 @@ def _code_list_files(tree, query, base: dict) -> dict:
 
 def _code_search(tree, read_file, query, base: dict) -> dict:
     from modules.agent_runtime.code_reading import _append_page, _glob_matches
-    from modules.agent_runtime.source_context import secret_context_path
+    from modules.common.text_safety import secret_context_path
 
     if query.path and not any(entry.path == query.path or entry.path.startswith(query.path + "/")
                               for entry in tree.files):
@@ -157,7 +196,7 @@ def _code_search(tree, read_file, query, base: dict) -> dict:
 def _code_repo_map(tree, read_file, query, base: dict) -> dict:
     from modules.agent_runtime.code_reading import _append_page
     from modules.agent_runtime.repo_map import extract_file_symbols
-    from modules.agent_runtime.source_context import secret_context_path
+    from modules.common.text_safety import secret_context_path
 
     if query.path and not any(entry.path == query.path or entry.path.startswith(query.path + "/")
                               for entry in tree.files):
@@ -195,6 +234,7 @@ def _code_repo_map(tree, read_file, query, base: dict) -> dict:
 class EngineeringRuntime:
     def __init__(self, engine, control_engine, registry, *, development_controller_factory=None, client=None,
                  preview_installation=None):
+        register_engineering_hooks()
         self.engine, self.control_engine, self.registry = engine, control_engine, registry
         self.client = client
         self.preview_installation = preview_installation
@@ -212,8 +252,8 @@ class EngineeringRuntime:
             enqueue_operation=engineering_enqueuer(client, "integration") if client is not None else None,
             client=client)
         if client is not None:
-            from modules.collaboration.agent_waits import notify_operation_in_uow
-            from modules.collaboration.development_workflow import enqueue_candidate_progress_in_uow
+            from modules.agent_runtime.agent_waits import notify_operation_in_uow
+            from modules.orchestration.development_workflow import enqueue_candidate_progress_in_uow
 
             notify = lambda uow, operation_id: notify_operation_in_uow(uow, client, operation_id,
                 engineering_registration=registry.registration, preview_installation=self.preview_installation)
@@ -238,7 +278,7 @@ class EngineeringRuntime:
             from modules.workflow.engineering_enqueuers import development_environment_enqueuer
 
             def notify_disposed(uow, operation_id, observation):
-                from modules.integration.autopilot_handlers import enqueue_after_dev_env_disposed_in_uow
+                from modules.orchestration.integration_handlers import enqueue_after_dev_env_disposed_in_uow
 
                 return enqueue_after_dev_env_disposed_in_uow(uow, client, operation_id, observation)
 
@@ -258,7 +298,7 @@ class EngineeringRuntime:
     def read_source_code(self, source: RegisteredGitSource, commit: str, name: str, query) -> dict:
         """协调员只读查询基准提交源码，自动过滤敏感路径与脱敏文本。"""
         from modules.agent_runtime.code_reading import _text_range
-        from modules.agent_runtime.source_context import secret_context_path
+        from modules.common.text_safety import secret_context_path
 
         if getattr(query, "path", "") and secret_context_path(query.path):
             raise WorkspaceFileError("workspace_code_secret_path")
@@ -304,7 +344,7 @@ class EngineeringRuntime:
 
             return read_workspace_diff(self, spec, query)
         if name == "workspace.status":
-            from modules.agent_runtime.source_context import secret_context_path
+            from modules.common.text_safety import secret_context_path
 
             with self.registry.admit(0) as storage:
                 service = WorkspaceFileService(storage.workspace_root, None, lambda _: spec)
@@ -427,7 +467,7 @@ class EngineeringRuntime:
             from modules.repositories.push import execute_source_push
 
             return execute_source_push(self, operation_id)
-        from modules.workspaces.git_url_import import ExternalGitImportSpec, ExternalGitSourceImporter
+        from modules.repositories.git_url_import import ExternalGitImportSpec, ExternalGitSourceImporter
 
         with self.registry.admit(MAX_SOURCE_BYTES) as storage:
             try:

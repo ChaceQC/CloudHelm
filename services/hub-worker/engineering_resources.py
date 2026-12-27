@@ -7,11 +7,13 @@ from importlib import import_module
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.execution.application import ResourceApplication
+from modules.runner_gateway.application import ResourceApplication
 from modules.execution.commands import reserve_in_uow
 from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.operation_index import read_operation, register_operation
 from modules.execution.registry import read_runner
+from modules.execution.reservations import engineering_storage_reservation_id
+from modules.execution.resource_envelopes import ENVELOPE, PREVIEW_ENVELOPE
 from modules.execution.tables import resource_reservations
 from modules.identity.actors import actor_for_command
 from modules.operations.priority import build_deadline
@@ -22,7 +24,6 @@ from packages.contracts.execution.protocol import (
     STORAGE_BACKEND,
     canonical_digest,
     engineering_group_id,
-    engineering_reservation_id as _reservation_id,
     match_runner,
     resource_request_digest,
     storage_operation_id,
@@ -103,7 +104,7 @@ class EngineeringResources:
         return ResourceDispatcher(self.application, channel)
 
     def _reserve(self, process, backing, operation_id, vector, deadline, conflicts, disk_bytes):
-        reservation_id = _reservation_id(operation_id, process.storage)
+        reservation_id = engineering_storage_reservation_id(operation_id, process.storage)
         owner_id = process.storage_owner_reservation_id
         with UnitOfWork(self.application.engine) as uow:
             db = uow.connection
@@ -164,12 +165,11 @@ class EngineeringResources:
 
     def binding(self, *, operation_id, deadline, storage, start, preview=False, conflict_keys=None):
         process, backing = self._configuration()
-        identity = _reservation_id(operation_id, process.storage)
+        identity = engineering_storage_reservation_id(operation_id, process.storage)
         existing = self._existing(identity)
         if existing is None and not start:
             return None
-        profiles = import_module(runner_module + "resource_development")
-        envelope = profiles.PREVIEW_ENVELOPE if preview else profiles.ENVELOPE
+        envelope = PREVIEW_ENVELOPE if preview else ENVELOPE
         if existing is None:
             conflicts = conflict_keys if conflict_keys is not None else (engineering_group_id(operation_id),)
             request, allocation = self._reserve(process, backing, operation_id, envelope, deadline, conflicts,
@@ -214,7 +214,7 @@ class EngineeringResources:
     def build(self, record):
         """Find the original operation's group without admission or executor I/O."""
         storage = self.registry.registration.storage
-        reservation_id = _reservation_id(record.operation_id, storage)
+        reservation_id = engineering_storage_reservation_id(record.operation_id, storage)
         resource = resource_reservations.c
         with UnitOfWork(self.application.control_engine) as uow:
             row = uow.connection.execute(select(resource_reservations).where(
@@ -240,8 +240,7 @@ class EngineeringResources:
         process, backing = self._configuration()
         with UnitOfWork(self.application.control_engine) as uow:
             deadline = build_deadline(uow.connection, record)
-        profiles = import_module(runner_module + "resource_development")
-        self._reserve(process, backing, record.operation_id, profiles.ENVELOPE, deadline,
+        self._reserve(process, backing, record.operation_id, ENVELOPE, deadline,
                       (_scoped_conflict_key("build-op", record.operation_id),),
                       storage.admission.snapshot.accounted_backing_bytes)
         self._storage_owner(process, backing, storage)

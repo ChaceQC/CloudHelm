@@ -1,25 +1,31 @@
 """Current work item support, without probing physical execution or deciding readiness."""
 
 from collections.abc import Mapping, Sequence
-from importlib import import_module
 from typing import Any, Protocol
 
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import task_resource
-from modules.collaboration.records import read_fact_source, read_registered_reference
-from modules.collaboration.task_source import matches_task_source
-from modules.collaboration.writable_paths import assigned_paths
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import task_resource
+from modules.tasks.records import read_fact_source, read_registered_reference
+from modules.repositories.task_source import matches_task_source
+from modules.tasks.writable_paths import assigned_paths
+from modules.execution.resource_envelopes import ENVELOPE, PREVIEW_ENVELOPE
 from modules.execution.tables import resource_pools, resource_runners
 from modules.identity.actors import Actor, AuthoritativeResource
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.repositories.operations import SourceImportError
 from modules.repositories.receipts import latest_registered_import_row, read_source_registration
 from modules.sandboxes.preview_environments import PreviewInstallation
+from modules.sandboxes.preview_support import (
+    EngineeringRegistrationLike as _EngineeringRegistration,
+    formal_preview_support,
+    registered_preview_runner,
+    supports_envelope as _supports_envelope,
+)
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.execution.protocol import (
     DEVELOPMENT_BACKEND,
@@ -34,16 +40,6 @@ from packages.contracts.projects.descriptor import ProjectDescriptor
 from packages.contracts.sandboxes.preview_policy import check_client_route
 from packages.contracts.tasks.facts import HumanPolicyMetadata, ResourcePolicyMetadata
 from packages.contracts.tasks.work_items import WorkItemCapabilities, WorkItemCapability, WorkItemRequirements
-
-
-class _EngineeringRegistration(Protocol):
-    """Subset of the trusted, validated installation registry used by the Hub."""
-
-    scope: str
-    storage: DevelopmentStorageRef
-    resource_runner_id: str | None
-    storage_runner_id: str | None
-    storage_owner_reservation_id: str | None
 
 
 def _current_permission(uow: UnitOfWork, actor: Actor, resource: AuthoritativeResource, action: Action) -> bool:
@@ -73,69 +69,6 @@ def _registered_source_reason(connection, task, source_ref: EngineeringRef) -> s
     return "managed_source_registered"
 
 
-def _registered_runner(
-    uow: UnitOfWork, registration: _EngineeringRegistration | None,
-) -> tuple[RunnerRegistration, PoolRegistration] | None:
-    if registration is None or registration.resource_runner_id is None:
-        return None
-    rows = uow.connection.execute(select(
-        resource_runners.c.executor_instance_id,
-        resource_runners.c.registration_json,
-        resource_pools.c.registration_json.label("pool_json"),
-    ).select_from(resource_runners.join(resource_pools)).where(resource_runners.c.executor_instance_id.in_(
-        (registration.resource_runner_id, registration.storage_runner_id),
-    ))).mappings()
-    registered = {row["executor_instance_id"]: row for row in rows}
-    process_row = registered.get(registration.resource_runner_id)
-    storage_row = registered.get(registration.storage_runner_id)
-    if process_row is None or storage_row is None:
-        return None
-    process = RunnerRegistration.model_validate(process_row["registration_json"])
-    storage = RunnerRegistration.model_validate(storage_row["registration_json"])
-    pool = PoolRegistration.model_validate(process_row["pool_json"])
-    if (process.backend != DEVELOPMENT_BACKEND or storage.backend != STORAGE_BACKEND
-            or process.storage != registration.storage or storage.storage != registration.storage
-            or process.storage_owner_reservation_id != registration.storage_owner_reservation_id
-            or process.host_resource_pool_id != storage.host_resource_pool_id
-            or any(r.executor_instance_id not in pool.pool.executor_instance_ids
-                   or r.physical_host_id != pool.pool.physical_host_id
-                   or r.hub_incarnation != pool.hub_incarnation
-                   or r.resource_generation != pool.resource_generation for r in (process, storage))):
-        return None
-    return process, pool
-
-
-def _supports_envelope(
-    registration: tuple[RunnerRegistration, PoolRegistration], *, preview: bool,
-) -> bool:
-    # The worker requests these same fixed envelopes. No current allocation is read.
-    profiles = import_module("services.dev-runner.resource_development")
-    envelope = profiles.PREVIEW_ENVELOPE if preview else profiles.ENVELOPE
-    runner, pool = registration
-    return all(ceiling is not None
-               and all(getattr(envelope, key) <= getattr(ceiling, key) for key in ResourceVector.model_fields)
-               for ceiling in (runner.maximum, pool.pool.configured_budget, pool.pool.measured_allocatable_capacity))
-
-
-def _formal_preview_support(
-    installation: PreviewInstallation | None, runner: tuple[RunnerRegistration, PoolRegistration] | None,
-) -> WorkItemCapability:
-    if installation is None:
-        return WorkItemCapability(available=False, reason="formal_preview_not_registered")
-    route = installation.client_route
-    try:
-        check_client_route(route)
-    except ValueError:
-        return WorkItemCapability(available=False, reason="formal_preview_isolation_evidence_invalid")
-    if runner is None:
-        return WorkItemCapability(available=False, reason="formal_preview_runner_not_registered")
-    if not _supports_envelope(runner, preview=True):
-        return WorkItemCapability(available=False, reason="formal_preview_runner_limits_unsupported")
-    return WorkItemCapability(available=True, reason="formal_preview_support_registered",
-                              evidence_refs=tuple(item.evidence_ref for item in route.isolation_evidence),
-                              runner_evidence_ref=runner[0].capability_evidence_ref)
-
-
 def require_formal_preview_in_uow(
     uow: UnitOfWork, requirements: WorkItemRequirements, *,
     engineering_registration: _EngineeringRegistration | None, preview_installation: PreviewInstallation | None,
@@ -143,8 +76,8 @@ def require_formal_preview_in_uow(
     """Check installation support only when the work item explicitly requires it."""
     if not requirements.formal_preview_required:
         return
-    runner = _registered_runner(uow, engineering_registration) if preview_installation is not None else None
-    support = _formal_preview_support(preview_installation, runner)
+    runner = registered_preview_runner(uow, engineering_registration) if preview_installation is not None else None
+    support = formal_preview_support(preview_installation, runner)
     if not support.available:
         raise TaskBoundaryError(support.reason)
 
@@ -216,9 +149,9 @@ def project_work_items_capabilities_in_uow(
         managed_source = WorkItemCapability(available=False, reason=source_reason)
     else:
         managed_source = WorkItemCapability(available=True, reason=source_reason, evidence_refs=(declaration.source_ref,))
-    runner = _registered_runner(uow, engineering_registration)
+    runner = registered_preview_runner(uow, engineering_registration)
     build = _build_support(uow, actor, resource, declaration, source_reason, engineering_registration, runner, policy)
-    preview = _formal_preview_support(preview_installation, runner)
+    preview = formal_preview_support(preview_installation, runner)
     human_ref = declaration.human_test_policy_ref
     human_policy = _product_policy(uow.connection, project_id, human_ref, HumanPolicyMetadata)
     human_required = human_policy is not None and human_policy.is_completion_gate

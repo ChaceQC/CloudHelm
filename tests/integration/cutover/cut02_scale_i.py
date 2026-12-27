@@ -15,7 +15,7 @@ from sqlalchemy import select
 
 from database.connection import create_business_pools, create_engine_from_settings
 from database.uow import UnitOfWork
-from modules.collaboration.tables import work_items as work_items_tbl
+from modules.tasks.tables import work_items as work_items_tbl
 from modules.identity.authentication import authenticate_current
 from packages.contracts.identity.sessions import GrantProjectRoleRequest, RevokeProjectRoleRequest
 from packages.contracts.projects.settings import CreateProjectApiRequest, RenameProjectRequest

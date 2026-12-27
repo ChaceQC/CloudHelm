@@ -3,13 +3,13 @@
 from contextlib import closing
 
 from database.uow import UnitOfWork
-from modules.collaboration.writable_paths import is_path_allowed
+from modules.tasks.writable_paths import is_path_allowed
 from modules.identity.actors import actor_for_command
 from modules.integration.combine_files import CombinedFiles
 from modules.workspaces.file_operations import WorkspaceFileService
 from modules.workspaces.operations import WorkspaceError
 from modules.workspaces.queries import workspace_read_spec_in_uow
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.errors import WorkspaceFileError
 from modules.workspaces.workspace_views import FileObservation, observe
 from packages.contracts.integration.composition import CompositionView
 from packages.contracts.workspaces.git import CandidateSnapshot, RegisteredGitSource, content_digest

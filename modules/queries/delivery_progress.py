@@ -9,13 +9,10 @@ from database.json_access import json_bool, json_path, json_text
 from database.uow import UnitOfWork
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.builds.tables import build_runs
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import task_resource
-from modules.collaboration.tables import tasks
-from modules.collaboration.task_stage import (
-    classify_agent_run_outcome,
-    initial_permission_attention,
-)
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import task_resource
+from modules.tasks.tables import tasks
+from modules.queries.task_stage import classify_agent_run_outcome, initial_permission_attention
 from modules.identity.actors import Actor, AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.integration.human_test_tables import human_test_sessions

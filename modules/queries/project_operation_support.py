@@ -10,8 +10,8 @@ from typing import Any
 from sqlalchemy import and_, select
 from sqlalchemy.engine import RowMapping
 
-from modules.agent_runtime.source_context import safe_context_text
-from modules.collaboration.tables import task_declarations, tasks
+from modules.common.text_safety import safe_context_text
+from modules.tasks.tables import task_declarations, tasks
 from modules.delivery.deployment_tables import environment_bindings
 from modules.execution.tables import resource_reservations
 from modules.projects.tables import projects

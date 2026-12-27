@@ -1,6 +1,6 @@
 # Hub 基础开发与维护
 
-Hub API 与单个 Worker 共用同一个 PostgreSQL 16 数据库：业务表位于 `cloudhelm` schema，DBOS 系统表位于 `dbos` schema。当前软件版本 `0.35.0`，工作流应用 `cloudhelm-hub/0.21.0`，DBOS SDK `3.2.0`，对外接口协议 `hub-api-r37`（209 条路径、255 个操作、519 个 Schema）。客户端说明见[Desktop 客户端说明](desktop.md)，工程与构建说明见[Git、工作区与通用构建](engineering.md)，运行形态与验证覆盖见[支持矩阵](../acceptance/support-matrix.md)。
+Hub API 与单个 Worker 共用同一个 PostgreSQL 16 数据库：业务表位于 `cloudhelm` schema，DBOS 系统表位于 `dbos` schema。当前软件版本 `0.35.0`，工作流应用 `cloudhelm-hub/0.21.0`，DBOS SDK `3.2.0`，对外接口协议 `hub-api-r38`（209 条路径、255 个操作、520 个 Schema）。客户端说明见[Desktop 客户端说明](desktop.md)，工程与构建说明见[Git、工作区与通用构建](engineering.md)，运行形态与验证覆盖见[支持矩阵](../acceptance/support-matrix.md)。
 
 从旧备份还原控制库时，先按[备份与恢复](backup.md)准备新库，再按[Worker 说明](../../services/hub-worker/README.md)核对并恢复派发。排查任务资源占用时，可调用 `GET /api/tasks/{task_id}/resource-reservations`（需 `resource.read`，最多返回 128 条，未释放记录优先），核对资源池、执行器、来源操作、计入额度和磁盘回收状态；执行器失联时按[Runner 资源账本手册](runner-ledger.md)核查。
 
@@ -65,17 +65,20 @@ L3 档位在同一 HTTPS 端口提供 `/runner/v1` 与 `/remote/v1`，两个通�
 
 API 与 Worker 均无建库、建角色或 DDL 权限；Runner 与 Remote Agent 不持有任何 Hub 数据库凭据。
 
-## 2. 数据库初始化与 10 个 DBOS 队列
+## 2. 数据库初始化、增量迁移与 10 个 DBOS 队列
 
-开发阶段各组件同版配对，从空库安装当前版。初装脚本位于 [`database/migrations/versions/`](../../database/migrations/versions/) 的 `0001_hub_baseline`（对应 `database/migrations/hub_baseline.sql`），共包含 **123 张业务表、104 个索引**（涵盖 `interface_change_proposals`、`interface_change_notices` 等多 Agent 协作提案表，并为 `event_log`、`commands`、`project_deliveries`、`deployment_plans`、`deployment_approvals`、`environment_bindings`、`evidence_logs`/`evidence_metrics` 及各高频清理表补齐查询与时间索引，高频过滤字段均设有独立列）：
+平台数据库采用标准 Alembic 线性迁移链（位于 [`database/migrations/versions/`](../../database/migrations/versions/)），以 `0001_hub_baseline`（对应冻结的 `database/migrations/hub_baseline.sql`）为初装基线，当前最新版本为 `0002_schema_migration_history`，共包含 **124 张业务表、105 个索引**（新增 `schema_migration_history` 迁移历史表与 `runtime_baseline.upgraded_at` 列，后续任何表结构变更统一通过顺序 Alembic 迁移脚本平滑升级，不再清空重装）：
 
 ```bash
 uv sync --locked
 uv run --locked python -m database.manage status
-uv run --locked python -m database.manage initialize
+uv run --locked python -m database.manage initialize   # 空库按 0001 -> head 初始化并授予最小权限
+uv run --locked python -m database.manage upgrade      # 已有旧版库平滑增量升级至最新 head，保留原业务数据
+uv run --locked python -m database.manage history      # 查看已记录的迁移历史
 ```
 
-- 已就绪的同版库重复运行 `initialize` 会直接返回当前安装信息；中途失败时先用 `status` 查原操作 ID，再用 `initialize --operation-id` 续跑。结构不匹配或处于恢复锁定时进程会拒绝启动（退出码 `2` 并输出脱敏错误码 JSON）。
+- 已就绪的同版库重复运行 `initialize` 或 `upgrade` 都是幂等的，会直接核对权限并返回当前安装信息；若初始化或升级中途失败，先用 `status` 查看原操作 ID，再用 `--operation-id` 续跑。
+- 当数据库版本落后于当前代码迁移头时，服务启动检查会明确返回 `database_upgrade_required`（退出码 `2`），使用 `bash scripts/cloudhelm.sh up` 启动时若 `hub-worker` 未运行会自动调用 `database.manage upgrade` 完成平滑升级并保留原有数据；结构不匹配或处于恢复锁定时进程会拒绝启动。
 - 若需加密托管模型 API Key、环境密钥或通知渠道密钥，请让 Hub API 与 Worker 共用 `0600` 权限的主密钥文件（`CLOUDHELM_MODEL_SECRET_KEY_FILE`，以及可选的 `CLOUDHELM_DELIVERY_SECRET_KEY_FILE`、`CLOUDHELM_NOTIFICATION_SECRET_KEY_FILE`）。API 数据库角色无法读取密文表，仅 Worker 在真正外发前即时解密。
 
 单个 Worker 注册并消费以下 **10 个 DBOS 队列**（定义见 [version.py](../../modules/workflow/version.py)、[preflight.py](../../modules/workflow/preflight.py) 与 [runtime.py](../../services/hub-worker/runtime.py)）：
@@ -154,7 +157,7 @@ API 启动校验 socket 父目录 `0700`、文件 `0600` 且位于 Linux 原生�
 
 HTTP 接口调用规则：
 
-- **认证与协议头**：`Authorization: Bearer <token>`；JSON 写请求带 `Content-Type: application/json`、`Idempotency-Key` 与 `X-CloudHelm-Api-Schema: hub-api-r37`。旧协议版本报 `api_schema_not_supported`，重复 JSON 键、未知字段与超长正文均拒收。
+- **认证与协议头**：`Authorization: Bearer <token>`；JSON 写请求带 `Content-Type: application/json`、`Idempotency-Key` 与 `X-CloudHelm-Api-Schema: hub-api-r38`。旧协议版本报 `api_schema_not_supported`，重复 JSON 键、未知字段与超长正文均拒收。
 - **完整接口定义**：见 [hub.json](../../packages/contracts/openapi/hub.json) 与[契约目录总览](contracts-overview.md)。所有核心写接口校验预期版本号与 `control_revision`；HTTP `202` 仅表示请求已受理，业务完成状态以对应查询接口或完成报告为准。
 
 | 功能域 | 常用接口入口 |

@@ -250,8 +250,8 @@ def _parse_san_hosts(raw: str) -> tuple[str, ...]:
 def _try_resolve_l3_artifact_dir(eng_reg: str) -> Path | None:
     if not Path(eng_reg).is_file():
         return None
-    engineering = runner("engineering_registry")
-    storage_mod = runner("development_storage")
+    from modules.execution import development_storage as storage_mod, engineering_registry as engineering
+
     try:
         registration = engineering.load_registration(eng_reg)
         if registration is None:

@@ -8,7 +8,7 @@ from sqlalchemy import exists, or_, select
 from database.uow import UnitOfWork
 from modules.identity.actors import Actor, AuthenticatedActor, AuthoritativeResource
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.identity.locking import lock_current_subject
 from modules.identity.tables import role_bindings
 from modules.projects.tables import projects

@@ -3,9 +3,9 @@
 from sqlalchemy import BigInteger, select
 from sqlalchemy.engine import Connection
 
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.records import read_registered_reference, reference_key
-from modules.collaboration.tables import task_inputs, work_items
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.records import read_registered_reference, reference_key
+from modules.tasks.tables import task_inputs, work_items
 from modules.integration.merge_builds import candidate_source_input_is_current, read_registered_candidate_source
 from modules.workspaces.operations import read_workspace_operation
 from modules.workspaces.queries import read_task_candidate_snapshot

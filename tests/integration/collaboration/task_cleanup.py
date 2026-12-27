@@ -15,7 +15,7 @@ from database.uow import UnitOfWork
 from modules.execution.operation_index import register_operation
 from modules.integration.check_execution import maintain_verification_cleanup
 from modules.integration.product_checks import record_check
-from modules.projects.deployment_adoption import create_project_task
+from modules.orchestration.deployment_adoption import create_project_task
 from modules.sandboxes.preview_access import PreviewAccessApplication
 from modules.sandboxes.preview_access_tables import preview_authorizations, preview_environments
 from modules.sandboxes.preview_environment_tables import preview_environment_intents

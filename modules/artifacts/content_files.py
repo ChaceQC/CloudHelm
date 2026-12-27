@@ -11,7 +11,7 @@ import sys
 from contextlib import contextmanager
 from typing import BinaryIO, Iterator
 
-from modules.artifacts.errors import ArtifactContentError
+from modules.common.errors import ArtifactContentError
 
 
 def file_shape(info: os.stat_result) -> tuple[int, ...]:

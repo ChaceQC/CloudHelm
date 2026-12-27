@@ -6,10 +6,9 @@ import socket
 import time
 from datetime import UTC, datetime
 
-from modules.agent_runtime.source_context import safe_context_text
+from modules.common.text_safety import safe_context_text
+from modules.builds.toolchain import ProbeFailure
 from modules.execution.docker_endpoint import socket_path
-
-from .toolchain import ProbeFailure
 
 _WINDOW_SECONDS = 1.0
 _MAX_HEADER_BYTES = 8192

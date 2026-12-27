@@ -297,7 +297,7 @@ Desktop 显示候选版本、自动检查结果、指定测试人员和有效期
 
 ## 10. 升级、卸载与验证
 
-开发阶段 Hub、Desktop、Runner 和 Remote Agent 同版配对，Hub 从空库安装当前业务结构，DBOS 系统表按锁定 SDK 初始化，启动时校验版本。平台升级和业务项目迁移各自独立。
+Hub、Desktop、Runner 和 Remote Agent 保持同版配对。Hub 业务表采用线性 Alembic 迁移链管理，支持空库初始化以及已有库的平滑增量升级，DBOS 系统表按锁定 SDK 同步初始化，启动时校验版本。平台升级和业务项目迁移各自独立。
 
 默认不装 Conductor；以后要加需单独核验许可、认证、权限、失联处理和资源开销。卸载单个业务项目只清本环境绑定的平台资源，默认保留需手工确认或用于恢复的数据卷和历史，不动 Hub、`Remote Agent` 或共享审计。
 
@@ -307,14 +307,14 @@ Desktop 显示候选版本、自动检查结果、指定测试人员和有效期
 
 平台支持按 `command_id`、`Task`、`Run`、`ModelRequestRecord`、`Operation` 和 `workflow_id` 导出脱敏诊断包，默认不含完整对话历史、源码仓库、密钥或可复用凭据。执行回放区分“只读看轨迹”和“隔离行为复现”：后者用脱敏记录、隔离库、模拟适配器和可控时钟输入，绝不碰真实目标和生产凭据，也不能借回放复用旧许可。
 
-### 10.2 开发版切换
+### 10.2 版本升级与切换
 
-1. 停收新任务，核对运行中的工程和部署操作；结果不明的保持原操作和资源占用。
-2. 用同一源码构建 Hub、Desktop 和执行端，在新空库初始化结构，确认旧 worker 退出后再启动新环境。
-3. 核对查询、写命令事务、入队和恢复、执行器通信与权限，通过后再用。正式运行环境的跨版升级另行设计与验证。
+1. 停收新任务，核对运行中的工程和部署操作；结果不明的保持原操作和资源占用，确认旧版 Worker 已完全退出。
+2. 用新版源码部署 Hub、Desktop 和执行端；在维护锁下运行 `database.manage upgrade`（或由 `scripts/cloudhelm.sh up` 自动触发）沿线性 Alembic 迁移链升级表结构、同步权限并保留已有项目、任务和运行记录。
+3. 核对查询、写命令事务、入队和恢复、执行器通信与权限，确认通过后再对外提供服务。
 
-### 10.3 引导秘密通道、数据库初始化与底座健康观测
+### 10.3 引导秘密通道、数据库迁移与底座健康观测
 
 1. **引导秘密通道**：Desktop 原生桥把携带一次性 SSH 私钥、口令和 sudo 密码的探测、引导安装与重启重登记路由划进 `is_secret_route`，单次直传，绝不写本地 `commands.sqlite3`、缓存、事件流、审计或日志；服务端调子进程时只用临时 `0600` 文件并在 `finally` 立刻删除。
-2. **数据库初始化与最小权限**：`database.manage initialize` 由 `cloudhelm_migrator` 在维护锁下建当前业务表、初始化 DBOS、写 `runtime_baseline` 并赋最小表/列权限，API 和 Worker 角色没有 DDL 权限。
+2. **数据库初始化、增量迁移与最小权限**：`database.manage initialize` 与 `database.manage upgrade` 均由 `cloudhelm_migrator` 在维护锁下执行线性 Alembic 迁移、同步 DBOS、更新 `runtime_baseline`、写入 `schema_migration_history` 并重新授予 API 与 Worker 最小表/列权限；API 和 Worker 角色始终没有 DDL 权限。
 3. **底座健康汇总**：`GET /api/health/stack` 只读汇总数据库版本、单 Worker 锁与在线状态、`ResourceHost` 连通性和项目远端节点心跳新鲜度，避免底层挂了客户端还对着 `202 Accepted` 干等（只做基础设施健康提示，不代表具体业务状态）。

@@ -6,7 +6,8 @@ from contextlib import ExitStack, closing, contextmanager, nullcontext
 
 from database.commands import get_by_id
 from database.uow import UnitOfWork
-from modules.agent_runtime.source_context import safe_context_text
+from modules.common.text_safety import safe_context_text
+from modules.builds import definition as build_definition
 from modules.builds.commands import resolve_build_operation_in_uow
 from modules.builds.queries import build_view, read_build_execution, read_build_intent
 from modules.builds.receipts import (
@@ -15,14 +16,17 @@ from modules.builds.receipts import (
     verify_build_content,
     verify_build_observation,
 )
-from modules.collaboration.command_support import lock_task_access
+from modules.builds.toolchain import ProbeFailure
+from modules.tasks.command_support import lock_task_access
+from modules.execution.development_storage import DevelopmentStorageError
 from modules.execution.operation_index import read_operation
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.integration.merge_builds import is_integration_build, read_integration_bytes
 from modules.repositories.revisions import read_source_revision
-from modules.workspaces.safe_paths import PrivateRoot, WorkspaceFileError, directory_at, exists_at, read_regular
+from modules.common.safe_paths import PrivateRoot, directory_at, exists_at, read_regular
+from modules.common.errors import WorkspaceFileError
 from modules.workspaces.workspace_views import observe
 from packages.contracts.releases.build_records import BuildArtifactLocator
 from packages.contracts.tasks.results import TaskCommandResult
@@ -141,19 +145,17 @@ def definition_for_snapshot(
     network_mode: str = "online_cached",
     build_args=None,
 ):
-    definitions = importlib.import_module("services.dev-runner.engineering_definition")
-    probe_failure = importlib.import_module("services.dev-runner.toolchain").ProbeFailure
     with runtime.registry.admit(0) as storage:
         files = _workspace_candidate_bytes(runtime, storage, snapshot)
         try:
-            return definitions.definition_for_candidate(
+            return build_definition.definition_for_candidate(
                 files,
                 acceptance_ref,
                 platform=platform,
                 network_mode=network_mode,
                 build_args=build_args,
             )
-        except probe_failure as failure:
+        except ProbeFailure as failure:
             raise WorkspaceFileError(failure.category) from None
 
 
@@ -167,8 +169,6 @@ def definition_for_source_revision(
     build_args=None,
 ):
     """按只读源码版本解析构建定义，全程不读取开发任务。"""
-    definitions = importlib.import_module("services.dev-runner.engineering_definition")
-    probe_failure = importlib.import_module("services.dev-runner.toolchain").ProbeFailure
     with UnitOfWork(runtime.control_engine) as uow:
         resolved = read_source_revision(uow.connection, project_id, source_revision_id)
     rev = resolved.record
@@ -178,13 +178,13 @@ def definition_for_source_revision(
                 raise WorkspaceFileError("build_source_content_mismatch")
             files = {entry.path: read_file(entry) for entry in tree.files}
         try:
-            return definitions.definition_for_source_revision(
+            return build_definition.definition_for_source_revision(
                 files,
                 platform=platform,
                 network_mode=network_mode,
                 build_args=build_args,
             )
-        except probe_failure as failure:
+        except ProbeFailure as failure:
             raise WorkspaceFileError(failure.category) from None
 
 
@@ -282,8 +282,7 @@ def execute_build(runtime, operation_id, *, recovery_runner_id=None):
 
 def _prepare_build(runtime, storage, record, gate, runner_module):
     if storage.observe().allocatable_bytes < 2 * 1024**3:
-        development_storage = importlib.import_module("services.dev-runner.development_storage")
-        raise development_storage.DevelopmentStorageError("storage_capacity_unavailable")
+        raise DevelopmentStorageError("storage_capacity_unavailable")
     gate()
 
     def registered(previous, observation):
@@ -295,9 +294,8 @@ def _prepare_build(runtime, storage, record, gate, runner_module):
             return head is not None and head.observation == observation
 
     runner_module.check_previous_builds(storage, record, registered)
-    definitions = importlib.import_module("services.dev-runner.engineering_definition")
     definition = record.fixed_inputs.definition
-    prepared = definitions.prepare_build(
+    prepared = build_definition.prepare_build(
         _source_bytes(runtime, storage, record),
         definition.acceptance_assets_ref,
         platform=definition.platform,
@@ -347,7 +345,7 @@ def _register_inspection(runtime, record, runner, group, inspection, *, actor=No
             register_verified_build_content(uow, operation_id, content, actor=actor)
         register_verified_build_observation(uow, operation_id, physical, actor=actor)
         if runtime.client is not None and record.task_id is not None:
-            from modules.collaboration.agent_waits import notify_operation_in_uow
+            from modules.agent_runtime.agent_waits import notify_operation_in_uow
 
             notify_operation_in_uow(
                 uow,

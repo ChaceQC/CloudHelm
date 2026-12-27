@@ -10,10 +10,10 @@ from typing import Any
 from sqlalchemy import and_, func, select
 
 from database.json_access import json_text
-from modules.agent_runtime.source_context import safe_context_text
+from modules.common.text_safety import safe_context_text
 from modules.agent_runtime.tables import agent_runs, agent_sessions
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.tables import task_declarations, tasks
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.tables import task_declarations, tasks
 from modules.delivery.closeout_application import closeout_matches_results
 from modules.delivery.deployment_prepare import latest_plan_readiness
 from modules.delivery.deployment_store import (
@@ -34,7 +34,7 @@ from modules.delivery.target_facts import latest_observation
 from modules.identity.tables import users
 from modules.projects.tables import project_deliveries
 from modules.releases.tables import releases
-from modules.releases.validation_recipe import delivery_digest
+from modules.compose.validation_recipe import delivery_digest
 from modules.releases.validity import check_releases_validity_batch
 from modules.repositories.tables import source_revisions
 from modules.sync.tables import event_log

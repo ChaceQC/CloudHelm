@@ -18,18 +18,18 @@ from database.uow import UnitOfWork
 from modules.agent_runtime import application as runtime
 from modules.agent_runtime.context import read_context_spec_in_uow
 from modules.agent_runtime.model_config_application import ModelConfigApplication
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import read_task
-from modules.collaboration.records import read_registered_reference
-from modules.collaboration.tables import task_inputs, tasks, work_items
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import read_task
+from modules.tasks.records import read_registered_reference
+from modules.tasks.tables import task_inputs, tasks, work_items
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.identity.bootstrap import IdentityMaintenance
-from modules.operations.repair_source import register_task_commit
+from modules.collaboration.repair_source import register_task_commit
 from modules.projects.deployment_tables import deployment_adoptions
 from modules.projects.tables import projects
 from modules.workflow.tables import workflow_bindings
-from modules.workspaces.git_objects import managed_repository_slot
+from modules.common.git_objects import managed_repository_slot
 from modules.workspaces.tables import workspaces
 from packages.contracts.agent.model_configs import UpsertModelConfigRequest
 from packages.contracts.agent.sessions import StartTaskAgentRequest
@@ -90,7 +90,7 @@ def exercise(hub, worker, maintenance):
 
     agent = runtime.AgentRuntimeApplication(hub.worker.normal, hub.client, control_engine=hub.worker.control,
                                            deployment_loader=worker.load_deployment_materials)
-    registry = import_module("services.dev-runner.engineering_registry")
+    registry = import_module("modules.execution.engineering_registry")
     with closing(TestClient(app)) as http, patch.object(registry, "EngineeringRegistry", return_value=worker.registry), \
             patch.object(runtime, "run_turn", partial(runtime.run_turn, transport=httpx.MockTransport(reply))):
         base = "/api/projects/handbook/deployment-analyses"

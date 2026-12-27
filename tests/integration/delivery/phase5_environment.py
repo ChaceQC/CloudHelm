@@ -45,20 +45,20 @@ from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
 from modules.agent_runtime.application import AgentRuntimeApplication
 from modules.collaboration.application import TaskApplication
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.autopilot import enqueue_autopilot
 from modules.delivery.cancel_application import cancel_deployment, cancellation_status
 from modules.delivery.deployment_application import DeliveryApplication
-from modules.delivery.deployment_planning import SUPPORTED_STEPS
+from modules.compose.step_planning import SUPPORTED_STEPS
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import (
     delivery_targets,
     environment_bindings,
     target_observations,
 )
-from modules.delivery.remote_application import RemoteApplication
+from modules.orchestration.remote_application import RemoteApplication
 from modules.delivery.remote_auth import enroll_remote
-from modules.delivery.remote_http import create_app as create_remote_http_app
+from modules.orchestration.remote_http import create_app as create_remote_http_app
 from modules.delivery.remote_tables import remote_results
 from modules.delivery.target_facts import (
     ExecutorReconcileSelection,
@@ -70,7 +70,7 @@ from modules.delivery.target_facts import (
 )
 from modules.identity.actors import RecordedCommandActor, _COMMAND_PROOF, _authenticated_actor
 from modules.identity.bootstrap import IdentityMaintenance
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.identity.tables import project_policies
 from modules.maintenance.application import poll_maintenance_work
 from modules.maintenance.backups import (
@@ -185,7 +185,7 @@ from tests.fixtures.hub import isolated_hub, seed_release_in_uow, services
 from tests.fixtures.workspace import engineering
 
 API_SCHEMA = import_module("services.hub-api.contracts").API_SCHEMA_REVISION
-DEFINITION_MOD = import_module("services.dev-runner.engineering_definition")
+DEFINITION_MOD = import_module("modules.builds.definition")
 REMOTE_CHANNEL_MOD = import_module("services.remote-agent.channel")
 REMOTE_CONTAINERS_MOD = import_module("services.remote-agent.containers")
 REMOTE_LEDGER_MOD = import_module("services.remote-agent.ledger")

@@ -24,7 +24,10 @@ from database.maintenance import initialize_database
 from database.permissions import DBOS_RUNTIME_ROLE
 from database.readiness import ROLE_CONNECTION_LIMITS, ROLE_NAMES, RuntimeBaseline
 from database.settings import DatabaseRole, DatabaseSettings, load_database_settings
+from modules.bootstrap_hooks import register_all_hooks
 from modules.platform_paths import state_path
+
+register_all_hooks()
 
 _ROOT = Path(__file__).resolve().parents[2]
 _RUNTIME_ROOT = state_path("test-postgres")

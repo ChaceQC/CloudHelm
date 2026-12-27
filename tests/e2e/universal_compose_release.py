@@ -56,15 +56,15 @@ import uvicorn
 
 from database.uow import UnitOfWork
 from modules.delivery.cancel_application import cancel_deployment
-from modules.delivery.compose import bind_environment_config
-from modules.delivery.compose_compiler import compile_source_compose_to_release, validate_compose_source
+from modules.compose.compose import bind_environment_config
+from modules.compose.compose_compiler import compile_source_compose_to_release, validate_compose_source
 from modules.delivery.deployment_application import DeliveryApplication, delivery_context
-from modules.delivery.deployment_planning import SUPPORTED_STEPS
+from modules.compose.step_planning import SUPPORTED_STEPS
 from modules.releases.validation import build_validation_configuration
-from modules.delivery.remote_application import RemoteApplication
+from modules.orchestration.remote_application import RemoteApplication
 from modules.delivery.remote_auth import enroll_remote
 from modules.delivery.remote_capacity import remaining_target_capacity
-from modules.delivery.remote_http import create_app as create_remote_app
+from modules.orchestration.remote_http import create_app as create_remote_app
 from modules.delivery.secret_tables import environment_secret_payloads, registry_credential_payloads
 from modules.delivery.target_facts import collect_target_registration, register_target
 from modules.projects.commands import ProjectApplication

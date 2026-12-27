@@ -7,17 +7,17 @@ from sqlalchemy import select
 from database.commands import save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_task
-from modules.collaboration.guards import MAX_REVISION, check_task_revisions, require_ordinary_progress
-from modules.collaboration.tables import work_items
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_task
+from modules.tasks.guards import MAX_REVISION, check_task_revisions, require_ordinary_progress
+from modules.tasks.tables import work_items
 from modules.identity.actors import validate_actor
 from modules.sandboxes.development_commands import (
     development_command_result, development_operation_request, prepare_development_command_context,
     prepared_development_spec, store_development_operation, validated_development_request,
 )
 from modules.sandboxes.development_queries import (
-    WorkspaceDevelopmentError, list_task_development_environments,
+    WorkspaceDevelopmentError, current_task_input_set_ref, list_task_development_environments,
     pending_development_operations, query_development_environment_in_uow,
     query_development_operation_in_uow, read_development_environment, read_development_operation_record,
 )
@@ -39,9 +39,6 @@ def _workspace_binding(context, request, workspace_id, *, environment=None):
     if workspace["task_id"] != task["task_id"] or workspace["project_id"] != task["project_id"]:
         raise WorkspaceDevelopmentError("workspace_development_workspace_not_found", status_code=404)
     binding = WorkspaceBinding.model_validate(workspace["binding_json"])
-    if (binding.workspace_revision != request.expected_workspace_revision
-            or binding.write_generation != request.expected_write_generation):
-        raise WorkspaceDevelopmentError("workspace_development_workspace_generation_conflict")
     if request.action not in {"suspend", "dispose"}:
         from modules.workspaces.handoff_gates import require_workspace_writer
 
@@ -68,17 +65,18 @@ def _guard(context, request, workspace_id, *, environment=None):
         check_task_revisions(
             task, expected_version=request.expected_version,
             expected_control_revision=request.expected_control_revision,
-            expected_input_validity_revision=request.expected_input_validity_revision,
         )
     else:
         task = require_ordinary_progress(
             connection, task["task_id"], expected_version=request.expected_version,
             expected_control_revision=request.expected_control_revision,
-            expected_input_validity_revision=request.expected_input_validity_revision,
+            expected_input_validity_revision=task["input_validity_revision"],
             allowed_states=("draft", "active"),
         )
         context.task = task
-        registration = current_engineering_input(connection, task, request.input_set_ref)
+        registration = current_engineering_input(
+            connection, task, current_task_input_set_ref(connection, task),
+        )
     workspace, binding = _workspace_binding(context, request, workspace_id, environment=environment)
     if not cleanup:
         source = registration.source
@@ -101,12 +99,6 @@ def _guard_environment_control(request, environment):
         raise WorkspaceDevelopmentError("workspace_development_environment_disposed")
     if request.expected_environment_revision != environment["environment_revision"]:
         raise WorkspaceDevelopmentError("workspace_development_revision_conflict")
-    if (request.expected_data_revision is not None
-            and request.expected_data_revision != environment["data_revision"]):
-        raise WorkspaceDevelopmentError("workspace_development_data_revision_conflict")
-    if (request.expected_data_generation is not None
-            and request.expected_data_generation != environment["data_generation"]):
-        raise WorkspaceDevelopmentError("workspace_development_data_revision_conflict")
     allowed = {
         "suspend": {"ready", "failed", "preparing"},
         "resume": {"ready", "suspended", "failed"},

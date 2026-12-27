@@ -2,10 +2,10 @@
 
 from sqlalchemy import select
 
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.records import contract_digest
-from modules.collaboration.tables import work_items
-from modules.collaboration.work_item_run import WorkItemRunInputs, read_work_item_run_inputs
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.records import contract_digest
+from modules.tasks.tables import work_items
+from modules.agent_runtime.work_item_run import WorkItemRunInputs, read_work_item_run_inputs
 from packages.contracts.agent.runtime import RuntimeStartRequest
 
 

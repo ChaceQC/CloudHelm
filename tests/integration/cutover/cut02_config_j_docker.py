@@ -26,12 +26,12 @@ from modules.delivery.autopilot import enqueue_delivery_advance
 from modules.delivery.deployment_application import DeliveryApplication
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import delivery_config_todos, deployment_plans, environment_configs
-from modules.delivery.permit_clock import ExecutorClock
+from modules.compose.permit_clock import ExecutorClock
 from modules.delivery.preauthorization import environment_authorization
-from modules.delivery.remote_application import RemoteApplication
-from modules.delivery.remote_http import create_app as create_remote_http_app
+from modules.orchestration.remote_application import RemoteApplication
+from modules.orchestration.remote_http import create_app as create_remote_http_app
 from modules.projects.commands import ProjectApplication
-from modules.projects.deployment_adoption import create_project_task
+from modules.orchestration.deployment_adoption import create_project_task
 from modules.projects.tables import project_deliveries, projects
 from modules.releases.tables import release_validations
 from packages.contracts.deployments.preauthorization import EnvironmentScope, SetEnvironmentAuthorization
@@ -51,7 +51,7 @@ from tests.integration.delivery import phase5_environment as p5
 from tests.integration.operations import phase6_operations as p6
 from tests.integration.queries import _support as qsup
 
-AUTH_MOD, ENG_REG_MOD, WORKER_RT = (import_module("services.hub-api.auth"), import_module("services.dev-runner.engineering_registry"), import_module("services.hub-worker.runtime"))
+AUTH_MOD, ENG_REG_MOD, WORKER_RT = (import_module("services.hub-api.auth"), import_module("modules.execution.engineering_registry"), import_module("services.hub-worker.runtime"))
 REMOTE_BACKEND, REMOTE_CONTAINERS = import_module("services.remote-agent.backend"), import_module("services.remote-agent.containers")
 REMOTE_DOCKER, REMOTE_LEDGER, REMOTE_RUNTIME = (import_module("services.remote-agent.docker_io"), import_module("services.remote-agent.ledger"), import_module("services.remote-agent.runtime"))
 

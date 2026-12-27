@@ -8,7 +8,7 @@ import sys
 
 from packages.contracts.common.primitives import delivery_digest
 from modules.identity.cli import SafeArgumentParser
-from modules.workflow.recovery_compare import TargetInventory, TargetRequest
+from modules.recovery.recovery_compare import TargetInventory, TargetRequest
 from packages.contracts.deployments.records import TargetRegistration
 from packages.contracts.maintenance.emergency import EmergencyReport
 

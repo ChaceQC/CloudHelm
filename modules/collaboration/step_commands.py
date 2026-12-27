@@ -6,20 +6,23 @@ from sqlalchemy import select
 
 from database.commands import get_by_id, lock_and_get, save_result
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import (
+from modules.tasks.command_support import (
     TASK_PAUSE_SCHEMA,
     TASK_RECONCILE_SCHEMA,
     TASK_START_SCHEMA,
-    TaskCommandContext, assert_result_read_access, lock_task_access,
-    normalized_request, rejected_result,
+    TaskCommandContext,
+    assert_result_read_access,
+    lock_task_access,
+    normalized_request,
+    rejected_result,
 )
 from modules.collaboration.control_commands import advance_control
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import read_task, task_resource
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_task, task_resource
 from modules.collaboration.lifecycle_commands import advance_initial
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from modules.workflow.tables import workflow_bindings

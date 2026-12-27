@@ -7,11 +7,16 @@ from uuid import uuid4
 
 import rfc8785
 
-from modules.workspaces.git_objects import GitObjectStore
-from modules.workspaces.safe_paths import (
-    PrivateRoot, WorkspaceFileError, directory_at, exists_at, read_regular,
-    remove_staging, write_new_file,
+from modules.common.git_objects import GitObjectStore
+from modules.common.safe_paths import (
+    PrivateRoot,
+    directory_at,
+    exists_at,
+    read_regular,
+    remove_staging,
+    write_new_file,
 )
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.workspaces.git import (
     WorkspaceBinding,
     WorkspaceFiles,

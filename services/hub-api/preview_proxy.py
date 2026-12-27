@@ -13,7 +13,7 @@ from pydantic import SecretStr
 from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import ConnectionClosed
 
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.workspaces.operations import WorkspaceError
 from modules.sandboxes.preview_timing import PreviewClock
 from packages.contracts.sandboxes.preview_policy import CONNECTION_CLEANUP_MS, CONTROL_MAX_GAP_MS

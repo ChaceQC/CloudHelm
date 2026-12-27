@@ -10,25 +10,25 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import task_resource
-from modules.collaboration.records import read_registered_reference
+from modules.tasks.command_support import lock_task_access
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import task_resource
+from modules.tasks.records import read_registered_reference
 from modules.builds.queries import read_build_intent
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.identity.policy import OWNER_ACTIONS, ROLE_ACTIONS
 from modules.identity.tables import role_bindings, users
-from modules.integration.candidates import _read
+from modules.integration.candidates import read_candidate_record
 from modules.integration.merge_validity import (
     build_completion_projection, latest_merged_build_entry, require_merged_build, require_merged_report,
     task_acceptance_mode, verified_final_build,
 )
 from modules.integration.validity import selected_verification
 from modules.projects.tables import projects
-from modules.sandboxes.preview_access import _environment
-from modules.sandboxes.preview_profiles import describe_preview_profile
+from modules.sandboxes.preview_access import read_preview_environment_row
+from modules.builds.preview_profiles import describe_preview_profile
 from packages.contracts.common.primitives import Identifier
 from packages.contracts.integration.human_tests import (
     AvailableTester,
@@ -162,7 +162,7 @@ def human_options(request: Request, task_id: Identifier, actor: Control):
         if selected is not None and selected.usable:
             try:
                 require_merged_report(uow.connection, task, selected)
-                candidate = _read(uow.connection, task, selected.report.candidate_id)
+                candidate = read_candidate_record(uow.connection, task, selected.report.candidate_id)
                 profile = describe_preview_profile(uow.connection, candidate)
             except TaskBoundaryError as error:
                 if error.code not in _HUMAN_OPTION_SOFT_ERRORS:
@@ -312,7 +312,7 @@ def stop_preview(request: Request, environment_id: Identifier, actor: Normal, id
 def access_parameters(request: Request, environment_id: Identifier, actor: Control):
     runtime = get_runtime(request)
     with UnitOfWork(runtime.pools.control) as uow:
-        initial = _environment(uow.connection, environment_id)
+        initial = read_preview_environment_row(uow.connection, environment_id)
         task, _ = lock_task_access(uow, actor, initial.task_id, "resource.read")
         environment = runtime.preview_environments.refresh_in_uow(uow, environment_id)
         return PreviewAccessRequest(expected_version=task["version"], expected_control_revision=task["control_revision"],

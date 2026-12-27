@@ -11,18 +11,20 @@ from database.notifications import PostgresNotificationHub
 from database.readiness import DatabaseNotReady, assert_runtime_ready
 from database.settings import DatabaseConfigurationError, DatabaseSettings, load_database_settings
 from database.uow import DatabaseFailure, UnitOfWork
+from modules.bootstrap_hooks import register_all_hooks
 from modules.projects.commands import ProjectApplication
 from modules.agent_runtime.model_config_application import ModelConfigApplication
-from modules.agent_runtime.task_entry import TaskAgentApplication
-from modules.agent_runtime.task_files import read_task_workspace_descriptor, read_task_workspace_diff
+from modules.collaboration.task_entry import TaskAgentApplication
+from modules.workspaces.workspace_views import read_task_workspace_descriptor
+from modules.agent_runtime.task_files import read_task_workspace_diff
 from modules.collaboration.rework import ReworkApplication
-from modules.execution.application import ResourceApplication
+from modules.runner_gateway.application import ResourceApplication
 from modules.integration.candidates import FixedCandidateApplication
 from modules.integration.verification import VerificationApplication
 from modules.integration.validity import VerificationImpactApplication
 from modules.workspaces.handoffs import WorkspaceHandoffApplication
 from modules.integration.merge_queue import MergeQueueApplication
-from modules.integration.human_test_wiring import human_test_application
+from modules.collaboration.human_test_wiring import human_test_application
 from modules.sandboxes.preview_access import PreviewAccessApplication
 from modules.sandboxes.preview_environments import PreviewEnvironmentApplication
 from modules.sandboxes.preview_timing import PreviewClock
@@ -113,6 +115,7 @@ def _cleanup(pools, client, notifier=None, dbos_client_engine=None) -> None:
 
 def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: PreviewClock | None = None) -> ApiRuntime:
     """Called by lifespan only; imports and OpenAPI export do not invoke this."""
+    register_all_hooks()
     pools, client, notifier, dbos_client_engine = None, None, None, None
     try:
         from dbos import DBOSClient, DBOSPortableJSONSerializer
@@ -122,13 +125,13 @@ def start_runtime(settings: DatabaseSettings | None = None, *, preview_clock: Pr
         from modules.repositories.commands import RepositoryApplication
         from modules.workflow.engineering_enqueuers import build_enqueuer, engineering_enqueuer
         from modules.workflow.engineering_enqueuers import development_environment_enqueuer
+        from modules.execution import engineering_registry
         from modules.workspaces.application import WorkspaceApplication
         from modules.sandboxes.development_application import WorkspaceDevelopmentApplication
         from packages.contracts.workspaces.candidates import workspace_runtime_scope_id
         from importlib import import_module
 
         development_registry = import_module("services.dev-runner.workspace_development_registry")
-        engineering_registry = import_module("services.dev-runner.engineering_registry")
 
         selected = settings if settings is not None else load_database_settings("api")
         if selected.role != "api":

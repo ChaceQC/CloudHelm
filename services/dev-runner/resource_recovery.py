@@ -6,7 +6,7 @@ from pathlib import Path
 from modules.execution.docker_endpoint import use_socket
 from packages.contracts.execution.protocol import BACKEND, DEVELOPMENT_BACKEND, STORAGE_BACKEND
 
-from . import development_storage
+from modules.execution import development_storage
 from .artifact_environment_docker import engine
 from .resource_development import runtime_directory
 from .resource_limits import LABEL

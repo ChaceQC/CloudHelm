@@ -6,19 +6,19 @@ from modules.artifacts.locations import (
     check_planned_artifact_routes,
     verify_registry_artifacts_registered,
 )
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.closeout_application import require_open_operation
 from modules.delivery.deployment_control import begin_deployment, check_approval_current, check_entry_ports, check_target_binding
 from modules.delivery.deployment_planning import validate_registry_credentials
 from modules.delivery.deployment_store import lock_binding, read_object
 from modules.delivery.environment_secrets import validate_binding_references
-from modules.releases.validation_recipe import delivery_digest
+from modules.compose.validation_recipe import delivery_digest
 from modules.delivery.remote_store import approved_operation, save_projection, step_results
 from modules.delivery.remote_capacity import reserve_target_capacity
 from modules.delivery.remote_tables import remote_grants, remote_samples
 from modules.delivery.target_facts import fresh_target, lock_target_execution, target_reconciliation_pending
-from modules.maintenance.conflicts import environment_operation_conflict
 from modules.releases.validity import check_release_validity
+from modules.workflow.hooks import require_hook
 from packages.contracts.deployments.permits import (
     GRANT_LIFETIME_US,
     MAX_SAMPLE_AGE_US,
@@ -82,7 +82,7 @@ def issue_permit(uow, credential, request, clock):
         if row["active_operation_id"] in (plan.value.recovery_of, request.operation_id)
         else row["active_operation_id"]
     )
-    if environment_operation_conflict(
+    if require_hook("maintenance.environment_operation_conflict")(
         uow.connection,
         binding.binding_id,
         active_deployment_operation_id=active_dep,

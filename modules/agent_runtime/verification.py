@@ -10,19 +10,19 @@ from sqlalchemy import select
 
 from database.commands import CommandConflict, commands, get_by_id
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.records import read_registered_reference, reference_key
+from modules.tasks.command_support import lock_task_access
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.records import read_registered_reference, reference_key
 from modules.builds.queries import read_build_intent
 from modules.identity.actors import actor_for_command
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.integration.candidate_read import read_current_candidate_spec
-from modules.integration.candidates import _current_input, _operation_access, _read, _ref
+from modules.integration.candidates import current_candidate_input, candidate_operation_access, read_candidate_record, candidate_reference
 from modules.integration.validity import verification_view
 from modules.integration.verification import (
     VerificationApplication,
     VerificationSpec,
-    _assets,
+    read_verification_assets,
     check_verification_asset_records,
     read_verification_asset_records,
     verification_phases,
@@ -30,7 +30,7 @@ from modules.integration.verification import (
 )
 from modules.integration.verification_readable import verification_headline, verification_report_path
 from modules.sync.tables import event_log
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.integration.candidates import FixedCandidateRecord
 from packages.contracts.integration.verification import (
@@ -41,8 +41,9 @@ from packages.contracts.integration.verification import (
     VerificationPhaseRequest,
 )
 from packages.contracts.tasks.facts import RegisteredReference
-from .admission import RunDisqualified, current_run
-from .source_context import safe_context_text
+from modules.common.errors import RunDisqualified
+from modules.agent_runtime.admission import current_run
+from modules.common.text_safety import safe_context_text
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,13 +60,13 @@ class VerificationContextSpec:
 
 def read_verification_candidate_in_uow(uow, actor, task, request):
     binding = request.context.verification or request.context.review
-    candidate = _read(uow.connection, task, binding.candidate_id)
+    candidate = read_candidate_record(uow.connection, task, binding.candidate_id)
     lock_task_access(uow, actor, task["task_id"], "resource.read")
-    _operation_access(uow, actor, task, candidate.build_operation_id)
+    candidate_operation_access(uow, actor, task, candidate.build_operation_id)
     if (candidate.source_input_set_ref != request.context.input_set_ref
             or candidate.control_revision != task["control_revision"]
             or candidate.input_validity_revision != task["input_validity_revision"]
-            or _current_input(uow.connection, task) != reference_key(task["project_id"], candidate.source_input_set_ref)
+            or current_candidate_input(uow.connection, task) != reference_key(task["project_id"], candidate.source_input_set_ref)
             or any(ref not in candidate.input_set.references for ref in (
                 request.context.requirement_ref, request.context.acceptance_assets_ref, request.context.source_ref))):
         raise TaskBoundaryError("agent_verification_candidate_not_current")
@@ -157,7 +158,7 @@ def verification_summary(view, *, human_summary=None):
         "candidate_id": report.candidate_id,
         "candidate_commit": report.source_ref.revision,
         "round_id": report.round_id,
-        "input_set_ref": _ref(
+        "input_set_ref": candidate_reference(
             "input_set", report.input_set.input_set_id,
             report.schema_revision, "integration", report.input_set,
         ).model_dump(mode="json"),
@@ -196,7 +197,7 @@ def resolve_verification_handoff_in_uow(uow, run, request, handoff):
     task, _ = lock_task_access(uow, actor, request.runtime_input.task_id, "resource.read")
     candidate, _ = read_verification_candidate_in_uow(uow, actor, task, request)
     view = verification_view(uow.connection, task, handoff["report_id"])
-    _operation_access(uow, actor, task, view.report.build_operation_id)
+    candidate_operation_access(uow, actor, task, view.report.build_operation_id)
     if (view.report.candidate_id != candidate.candidate_id
             or view.report.round_id != request.context.verification.round_id
             or view.applicability != "valid"):
@@ -301,7 +302,7 @@ class VerificationGateway:
                         raise TaskBoundaryError("agent_verification_report_binding_mismatch")
                     return verification_summary(view)
                 lock_task_access(uow, actor, task["task_id"], "fact.archive")
-                spec, acceptance, _ = _assets(uow.connection, task["project_id"], candidate, build)
+                spec, acceptance, _ = read_verification_assets(uow.connection, task["project_id"], candidate, build)
                 revisions = dict(
                     expected_version=task["version"],
                     expected_control_revision=task["control_revision"],

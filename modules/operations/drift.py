@@ -18,7 +18,7 @@ from modules.delivery.environment_state import resolve_environment_runtime
 from modules.delivery.remote_store import step_results
 from modules.delivery.target_facts import current_executor_observation
 from modules.operations.tables import drift_records
-from modules.releases.validation_recipe import delivery_digest
+from modules.compose.validation_recipe import delivery_digest
 from modules.sync.tables import event_log
 from packages.contracts.deployments.records import DeploymentPlan, EnvironmentState, ObservedService
 from packages.contracts.operations.drift import DriftDifference, DriftRecord

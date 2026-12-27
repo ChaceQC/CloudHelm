@@ -5,8 +5,9 @@ from __future__ import annotations
 import ast
 import re
 
-from modules.agent_runtime.source_context import secret_context_path
-from modules.workspaces.safe_paths import WorkspaceFileError, directory_at
+from modules.common.text_safety import secret_context_path
+from modules.common.errors import WorkspaceFileError
+from modules.common.safe_paths import directory_at
 
 
 _JS_SYMBOL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (

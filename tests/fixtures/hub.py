@@ -14,8 +14,11 @@ from sqlalchemy import func, insert, select
 from database.commands import save_result
 from database.connection import create_business_pools, create_engine_from_settings
 from database.uow import UnitOfWork
+from modules.bootstrap_hooks import register_all_hooks
 from modules.agent_runtime.inbox import InboxGateway
-from modules.agent_runtime.task_entry import TaskAgentApplication
+
+register_all_hooks()
+from modules.collaboration.task_entry import TaskAgentApplication
 from modules.artifacts.registry_store import register_artifact_location_in_uow
 from modules.builds.commands import accept_build
 from modules.builds.queries import read_build_intent
@@ -38,7 +41,7 @@ from modules.releases.acceptance import record_source_acceptance, source_accepta
 from modules.releases.commands import create_release
 from modules.releases.tables import release_validations
 from modules.releases.validation import RELEASE_VALIDATION_SCHEMA, build_validation_configuration
-from modules.releases.validation_recipe import (
+from modules.compose.validation_recipe import (
     artifacts_digest,
     compile_release_bundle,
     runtime_verification_digest,

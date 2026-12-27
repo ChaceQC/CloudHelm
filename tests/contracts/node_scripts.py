@@ -283,7 +283,7 @@ def test_node_builder() -> None:
             return subprocess.CompletedProcess(args=cmd, returncode=0)
 
         with (
-            patch("scripts.stack.node_builder.runner", return_value=fake_tool),
+            patch("scripts.stack.node_builder.toolchain_mod", fake_tool),
             patch("scripts.stack.node_builder.resolve_tools_dir", return_value=tools_dir),
             patch("scripts.stack.node_builder.resolve_state_root", return_value=state_dir),
             patch("scripts.stack.node_builder.use_socket", return_value=nullcontext()),

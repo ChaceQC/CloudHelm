@@ -11,8 +11,8 @@ from sqlalchemy import select
 from database.readiness import assert_schema_ready
 from database.uow import require_transaction
 from modules.artifacts.content_store import ArtifactStore
-from modules.artifacts.errors import ArtifactContentError
-from modules.builds.errors import BuildBoundaryError
+from modules.common.errors import ArtifactContentError
+from modules.common.errors import BuildBoundaryError
 from modules.builds.queries import (
     BUILD_CONTENT_EVENT_SCHEMA,
     BUILD_OBSERVATION_EVENT_SCHEMA,
@@ -22,9 +22,9 @@ from modules.builds.queries import (
     read_build_execution,
     read_build_intent,
 )
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.tables import task_inputs
+from modules.tasks.command_support import lock_task_access
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.tables import task_inputs
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.projects.tables import projects

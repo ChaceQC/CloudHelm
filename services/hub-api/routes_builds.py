@@ -6,8 +6,8 @@ from fastapi import APIRouter, Depends, Header, Query, Request
 from starlette.responses import JSONResponse
 
 from modules.agent_runtime.deployment import safe_deployment_text
-from modules.delivery.compose import is_secret_env_name
-from modules.delivery.deployment_requirements import inspect_compose
+from modules.compose.compose import is_secret_env_name
+from modules.compose.deployment_requirements import inspect_compose
 from modules.identity.actors import AuthenticatedActor
 from packages.contracts.common.primitives import Identifier
 from packages.contracts.releases.build_records import BuildListView, BuildView

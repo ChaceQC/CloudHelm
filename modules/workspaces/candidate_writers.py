@@ -1,8 +1,6 @@
 """Kernel identities for the supported trusted writer and read-only readers."""
 
-from pathlib import PurePosixPath
-
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.errors import WorkspaceFileError
 
 
 def process_start_ticks(pid):
@@ -11,11 +9,6 @@ def process_start_ticks(pid):
             return int(stream.read(8192).rsplit(")", 1)[1].split()[19])
     except (OSError, ValueError, IndexError):
         raise WorkspaceFileError("workspace_writer_identity_unavailable") from None
-
-
-def overlaps(left, right):
-    left, right = PurePosixPath(left), PurePosixPath(right)
-    return left == right or left in right.parents or right in left.parents
 
 
 def _read(path, limit):

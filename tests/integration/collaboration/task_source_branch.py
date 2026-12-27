@@ -7,12 +7,12 @@ from unittest.mock import patch
 
 from sqlalchemy import select
 
-from modules.collaboration.guards import read_task
-from modules.collaboration.records import read_registered_reference
-from modules.collaboration.task_source import task_source
-from modules.projects.deployment_adoption import create_project_task
+from modules.tasks.guards import read_task
+from modules.tasks.records import read_registered_reference
+from modules.repositories.task_source import task_source
+from modules.orchestration.deployment_adoption import create_project_task
 from modules.projects.tables import project_deliveries, projects
-from modules.workspaces.git_objects import managed_repository_slot
+from modules.common.git_objects import managed_repository_slot
 from modules.workspaces.operations import current_engineering_input
 from packages.contracts.tasks.requests import CreateProjectTask, CreateTaskRequest
 from tests.fixtures.samples.__main__ import export, git, start
@@ -71,7 +71,7 @@ def check(hub):
 
 
 if __name__ == "__main__":
-    registry = import_module("services.dev-runner.engineering_registry")
+    registry = import_module("modules.execution.engineering_registry")
     with isolated_hub() as (fixture, session), services(fixture, session) as hub:
         storage = TemporaryRegistry(hub.directory)
         storage.endpoint_context = nullcontext

@@ -7,10 +7,16 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from uuid import uuid4
 
-from modules.workspaces.git_objects import (
-    _OPERATION_SECONDS, GitObjectStore, GitTreeEntry, _object_id, _read_object, read_commit_entries,
+from modules.common.git_objects import (
+    GIT_OPERATION_SECONDS,
+    GitObjectStore,
+    GitTreeEntry,
+    git_object_id,
+    read_git_object,
+    read_commit_entries,
 )
-from modules.workspaces.safe_paths import WorkspaceFileError, directory_at, exists_at, read_regular, write_new_file
+from modules.common.errors import WorkspaceFileError
+from modules.common.safe_paths import directory_at, exists_at, read_regular, write_new_file
 from packages.contracts.workspaces.git import (
     CandidateSnapshot,
     GitFile,
@@ -57,7 +63,7 @@ class CandidateView:
     def _read_blob(self, oid: str, limit: int) -> bytes:
         if self._directory < 0:
             raise WorkspaceFileError("git_file_scope_mismatch")
-        return _read_object(self._directory, "blob", oid, min(limit, MAX_FILE_BYTES), self._deadline)
+        return read_git_object(self._directory, "blob", oid, min(limit, MAX_FILE_BYTES), self._deadline)
 
     def read_file(self, path: str, limit: int) -> bytes:
         entry = self.files.get(path)
@@ -91,10 +97,10 @@ def open_candidate_view(
         source.project_id, source.source_id, source.source_revision,
     ):
         raise WorkspaceFileError("candidate_source_binding_mismatch")
-    commit = _object_id(snapshot.candidate_commit, source.object_format)
-    parent = _object_id(snapshot.parent_commit, source.object_format)
+    commit = git_object_id(snapshot.candidate_commit, source.object_format)
+    parent = git_object_id(snapshot.parent_commit, source.object_format)
     with git.integration_repository(source) as directory:
-        deadline = time.monotonic() + _OPERATION_SECONDS
+        deadline = time.monotonic() + GIT_OPERATION_SECONDS
         raw = read_regular(directory, f"{_MANIFEST_DIRECTORY}/{snapshot.manifest_digest[7:]}.json", _MANIFEST_LIMIT)
         if content_digest(raw) != snapshot.manifest_digest:
             raise WorkspaceFileError("candidate_manifest_mismatch")

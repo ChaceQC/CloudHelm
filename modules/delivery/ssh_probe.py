@@ -3,7 +3,7 @@
 from pathlib import Path
 import shlex
 
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.ssh_https import channel_available
 from modules.delivery.ssh_transport import SshSession
 from packages.contracts.nodes.remote_bootstrap import (

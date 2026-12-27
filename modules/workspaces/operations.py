@@ -9,15 +9,15 @@ from sqlalchemy import func, select
 
 from database.commands import get_by_id
 from database.uow import require_transaction
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import check_ordinary_progress
-from modules.collaboration.initial_inputs import validate_initial_input_set
-from modules.collaboration.records import read_fact_source, read_registered_reference, reference_key
-from modules.collaboration.tables import task_inputs
-from modules.collaboration.task_source import matches_task_source, task_source
-from modules.collaboration.work_item_mutations import workspace_operation_item
-from modules.collaboration.writable_paths import DEFAULT_PROTECTED_GLOBS, is_path_allowed
+from modules.tasks.command_support import lock_task_access
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import check_ordinary_progress
+from modules.tasks.initial_inputs import validate_initial_input_set
+from modules.tasks.records import read_fact_source, read_registered_reference, reference_key
+from modules.tasks.tables import task_inputs
+from modules.repositories.task_source import matches_task_source, task_source
+from modules.tasks.work_item_mutations import workspace_operation_item
+from modules.tasks.writable_paths import DEFAULT_PROTECTED_GLOBS, is_path_allowed
 from modules.execution.operation_index import engineering_operations
 from modules.identity.actors import actor_for_command
 from modules.repositories.receipts import latest_registered_import_row, read_source_registration
@@ -298,10 +298,12 @@ def resolve_workspace_operation_in_uow(uow, operation_id, *, reconciliation=Fals
         if item is None:
             raise WorkspaceError("work_item_revision_conflict")
         if intent.composition_command_id:
-            from modules.integration.composition import require_composition_workspace
+            from modules.workflow.hooks import require_hook
 
-            require_composition_workspace(uow.connection, task, intent.result.binding, intent.composition_command_id,
-                                          path=intent.request.path if intent.request.kind == "mutate" else None)
+            require_hook("integration.require_composition_workspace")(
+                uow.connection, task, intent.result.binding, intent.composition_command_id,
+                path=intent.request.path if intent.request.kind == "mutate" else None,
+            )
         elif intent.request.kind == "mutate":
             require_assigned_path(
                 (registration.writable_globs, registration.protected_globs), item["run_requirements_json"],

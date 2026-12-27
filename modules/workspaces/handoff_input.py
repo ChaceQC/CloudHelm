@@ -7,13 +7,13 @@ from sqlalchemy.engine import Engine
 
 from database.commands import lock_and_get, save_result
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import TaskCommandContext
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import check_task_revisions, task_resource
-from modules.collaboration.input_commands import advance_reviewed_handoff_input
-from modules.collaboration.tables import work_items
-from modules.collaboration.work_item_mutations import continue_handoff_submissions
-from modules.collaboration.writable_paths import read_writable_policy
+from modules.tasks.command_support import TaskCommandContext
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import check_task_revisions, task_resource
+from modules.tasks.input_commands import advance_reviewed_handoff_input
+from modules.tasks.tables import work_items
+from modules.tasks.work_item_mutations import continue_handoff_submissions
+from modules.tasks.writable_paths import read_writable_policy
 from modules.identity.actors import Actor
 from modules.identity.authorization import authorize_current
 from modules.sync.events import append_event
@@ -114,7 +114,7 @@ def confirm_handoff_input(
             aggregate_kind="task", aggregate_id=task["task_id"], aggregate_version=result.version,
             event_type="task.handoff_input_confirmed", schema_version=_SCHEMA, payload=result)
         if client is not None and context.task["state"] == "active":
-            from modules.collaboration.autopilot import enqueue_autopilot
+            from modules.tasks.autopilot import enqueue_autopilot
 
             enqueue_autopilot(
                 uow, client, "task.resume_progress",

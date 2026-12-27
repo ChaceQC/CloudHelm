@@ -6,28 +6,25 @@ import json
 import rfc8785
 
 from database.uow import UnitOfWork
+from modules.common.text_safety import safe_context_value
 from modules.identity.actors import actor_for_command
+from modules.workflow.hooks import require_hook
 from packages.contracts.agent.runtime import ReadonlyContext
 from packages.contracts.agent.tool_protocol import (
     DEPLOYMENT_TOOL_PROTOCOL_REVISION,
     NAMED_TOOL_PROTOCOLS,
     OPERATOR_TOOL_PROTOCOL_REVISION,
 )
-from .context import safe_context_value
 
 
 def readonly_owner(uow, command_id, incoming):
     actor = actor_for_command(uow, command_id)
     if incoming.analysis_id:
-        from modules.projects.deployment_analysis import authorize_analysis
-
-        row, decision = authorize_analysis(uow, actor, incoming.analysis_id)
+        row, decision = require_hook("orchestration.authorize_deployment_analysis")(uow, actor, incoming.analysis_id)
         protocol = DEPLOYMENT_TOOL_PROTOCOL_REVISION
         keys = ("analysis_id", "source_ref_json", "app_directory", "reason", "binding_id", "result_id")
     else:
-        from modules.operations.investigation import authorize_investigation
-
-        row, decision = authorize_investigation(uow, actor, incoming.incident_id)
+        row, decision = require_hook("operations.authorize_investigation")(uow, actor, incoming.incident_id)
         protocol = OPERATOR_TOOL_PROTOCOL_REVISION
         keys = ("incident_id", "release_id", "report_json")
     digest = sha256(rfc8785.dumps({key: row[key] for key in keys})).hexdigest()
@@ -72,12 +69,12 @@ def prepare_readonly_turn(engine, request, owner, deployment_loader):
             with UnitOfWork(engine) as uow:
                 row, _, _, _, now = current_run(uow, incoming.run_id)
                 if incoming.analysis_id:
-                    from .deployment_results import read_selected
-
-                    return read_selected(uow.connection, row["project_id"], row, arguments, materials.observed_refs)
-                from modules.operations.investigation_gateway import read_investigation_tool
-
-                return safe_context_value(read_investigation_tool(uow.connection, row, route, arguments, now))
+                    return require_hook("orchestration.read_deployment_selected")(
+                        uow.connection, row["project_id"], row, arguments, materials.observed_refs,
+                    )
+                return safe_context_value(require_hook("operations.read_investigation_tool")(
+                    uow.connection, row, route, arguments, now,
+                ))
 
         routes[name] = read
     return materials, json.dumps(payload, ensure_ascii=False), instructions, routes

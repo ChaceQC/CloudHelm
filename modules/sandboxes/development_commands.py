@@ -5,7 +5,7 @@ import re
 from sqlalchemy import func, insert, update
 
 from database.commands import save_result
-from modules.collaboration.command_support import TaskCommandContext, update_task
+from modules.tasks.command_support import TaskCommandContext, update_task
 from modules.execution.operation_index import register_operation
 from modules.sync.events import append_event
 from modules.sandboxes.development_queries import (
@@ -66,8 +66,8 @@ def prepare_development_command_context(
     uow, actor, task_id, request, idempotency_key, command_id, *, workspace_id=None, environment_id=None,
 ):
     from database.commands import CommandConflict, lock_and_get
-    from modules.collaboration.command_support import lock_task_access
-    from modules.collaboration.guards import task_resource
+    from modules.tasks.command_support import lock_task_access
+    from modules.tasks.guards import task_resource
     from modules.identity.actors import AuthoritativeResource
     from modules.identity.authorization import authorize_current
     from modules.sandboxes.development_queries import DEVELOPMENT_OPERATION_ACTION
@@ -172,8 +172,8 @@ def development_operation_request(request, command_id, environment_id, binding, 
         )
     values = dict(
         **common, expected_environment_revision=request.expected_environment_revision,
-        expected_data_revision=request.expected_data_revision,
-        expected_data_generation=request.expected_data_generation,
+        expected_data_revision=environment["data_revision"],
+        expected_data_generation=environment["data_generation"],
     )
     if request.action == "suspend":
         return SuspendWorkspaceDevelopmentEnvironment(**values)

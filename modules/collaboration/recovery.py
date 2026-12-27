@@ -6,11 +6,12 @@ from sqlalchemy import insert, select, update
 
 from database.commands import get_by_id, lock_and_get, save_result
 from database.readiness import DatabaseNotReady
-from modules.collaboration.command_support import TaskCommandContext, lock_task_access
+from modules.tasks.command_support import TaskCommandContext, lock_task_access
 from modules.collaboration.control_commands import _completion_command, fence_dependents
 from modules.collaboration.facts import load_task_control_facts
-from modules.collaboration.records import contract_digest
-from modules.collaboration.tables import task_completion_reports, tasks
+from modules.tasks.records import contract_digest
+from modules.tasks.store import insert_completion_report_in_uow, restore_task_completed_in_uow
+from modules.tasks.tables import task_completion_reports, tasks
 from modules.identity.actors import actor_for_command
 from modules.identity.audit import record_restored_authorization
 from modules.identity.tables import audit_records
@@ -21,7 +22,7 @@ from modules.integration.merge_validity import (
 from modules.integration.validity import selected_verification
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from modules.workspaces.git_objects import GitObjectStore
+from modules.common.git_objects import GitObjectStore
 from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.identity.auth import AuthorizationEnvelope
 from packages.contracts.tasks.control import TaskCompletionReport, decide_completion
@@ -109,14 +110,17 @@ def restore_completion(uow, record, git_root):
         if not merged or merged.apply_state != "applied" or merged.integrated_commit != commit:
             raise DatabaseNotReady("recovery_completion_git_mismatch")
 
-    context.task = db.execute(update(tasks).where(tasks.c.task_id == report.task_id).values(
-        version=report.committed_version, control_revision=report.committed_control_revision,
-        state="completed", ordinary_progress_closed=True, completion_report_id=report.report_id,
-    ).returning(*tasks.c)).mappings().one()
-    db.execute(insert(task_completion_reports).values(
-        report_id=report.report_id, task_id=report.task_id, command_id=result.command_id,
-        report_json=report.model_dump(mode="json"), report_digest=contract_digest(report),
-    ))
+    context.task = restore_task_completed_in_uow(
+        db,
+        task_id=report.task_id,
+        version=report.committed_version,
+        control_revision=report.committed_control_revision,
+        completion_report_id=report.report_id,
+    )
+    insert_completion_report_in_uow(db, {
+        "report_id": report.report_id, "task_id": report.task_id, "command_id": result.command_id,
+        "report_json": report.model_dump(mode="json"), "report_digest": contract_digest(report),
+    })
     fence_dependents(context)
     append_event(db, event_id=record.event_id, command_id=result.command_id, project_id=task["project_id"],
         aggregate_kind="task", aggregate_id=report.task_id, aggregate_version=report.committed_version,

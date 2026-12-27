@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 import rfc8785
 
-from modules.agent_runtime.source_context import safe_context_text
+from modules.common.text_safety import safe_context_text
 from packages.contracts.integration.verification import VerificationCheckResult
 from packages.contracts.projects.descriptor import ProjectCommandSpec, ProjectHttpCheck
 

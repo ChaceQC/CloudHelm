@@ -1,13 +1,20 @@
 """Exact typed reads and immutable writes inside the caller's transaction."""
 
 from sqlalchemy import insert, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from modules.collaboration.errors import TaskBoundaryError
+from database.uow import require_transaction
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_tables import (
-    deployment_approvals, deployment_closeouts, deployment_plans, environment_bindings, environment_configs,
+    delivery_archive_stores,
+    deployment_approvals,
+    deployment_closeouts,
+    deployment_plans,
+    environment_bindings,
+    environment_configs,
 )
 from modules.releases.tables import releases
-from modules.releases.validation_recipe import delivery_digest
+from modules.compose.validation_recipe import delivery_digest
 from modules.execution.operation_index import register_operation
 from packages.contracts.deployments.closeout import DeploymentCloseout
 from packages.contracts.deployments.records import (
@@ -19,12 +26,16 @@ from packages.contracts.deployments.records import (
     ReleaseManifest,
 )
 
-OBJECTS = {
-    "release": (releases, "release_id", ReleaseManifest),
+WRITABLE_OBJECTS = {
     "configuration": (environment_configs, "config_revision_id", EnvironmentConfigRevision),
     "plan": (deployment_plans, "plan_id", DeploymentPlan),
     "approval": (deployment_approvals, "plan_id", DeploymentApproval),
     "closeout": (deployment_closeouts, "operation_id", DeploymentCloseout),
+}
+
+OBJECTS = {
+    "release": (releases, "release_id", ReleaseManifest),
+    **WRITABLE_OBJECTS,
 }
 
 
@@ -46,7 +57,9 @@ def read_object(connection, project_id, kind, object_id):
 
 
 def write_object(context, kind, object_id, value, *, task_id=None, delivery_id=None):
-    table, key, schema = OBJECTS[kind]
+    if kind not in WRITABLE_OBJECTS:
+        raise TaskBoundaryError("delivery_object_write_forbidden")
+    table, key, schema = WRITABLE_OBJECTS[kind]
     value = schema.model_validate(value.model_dump(mode="python"))
     digest = delivery_digest(value)
     existing = context.uow.connection.execute(select(table.c.digest).where(table.c[key] == object_id)).scalar_one_or_none()
@@ -135,3 +148,24 @@ def lock_binding(connection, project_id, binding_id):
         environment_bindings.c.binding_id == binding_id, environment_bindings.c.project_id == project_id,
     ).with_for_update()).mappings().one_or_none()
     return _parse_binding_row(row, project_id, binding_id)
+
+
+def ensure_archive_store_in_uow(
+    connection,
+    *,
+    archive_store_id: str,
+    physical_host_id: str,
+    runner_id: str,
+) -> str | None:
+    """登记 Runner 关联的交付归档存储，已存在冲突记录时返回 None。"""
+    require_transaction(connection)
+    return connection.scalar(
+        pg_insert(delivery_archive_stores)
+        .values(
+            archive_store_id=archive_store_id,
+            physical_host_id=physical_host_id,
+            runner_id=runner_id,
+        )
+        .on_conflict_do_nothing()
+        .returning(delivery_archive_stores.c.archive_store_id)
+    )

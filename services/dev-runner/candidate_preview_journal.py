@@ -6,7 +6,7 @@ import secrets
 import stat
 from pathlib import Path
 
-from .toolchain import ProbeFailure
+from modules.builds.toolchain import ProbeFailure
 
 
 def write(path: Path, value: dict):

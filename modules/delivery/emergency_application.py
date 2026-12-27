@@ -7,7 +7,7 @@ from sqlalchemy import insert, select, update
 from database.commands import lock_and_get, save_result
 from database.json_access import json_text
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_tables import delivery_targets, environment_bindings, environment_revisions
 from modules.delivery.emergency_reconciliation import lock_original, reconcile_original, reconcile_services
@@ -200,7 +200,7 @@ def receive_receipt(connection, credential, receipt, incarnation, *, post_commit
         event_type="maintenance.unlocked", schema_version="maintenance-receipt-r1",
         correlation_id=report_key(project_id, handback.maintenance_id), payload=receipt)
     if post_commit_wakes is not None:
-        from modules.delivery.waking import EnvironmentWakeRequest
+        from modules.workflow.waking import EnvironmentWakeRequest
 
         post_commit_wakes.append(
             EnvironmentWakeRequest(

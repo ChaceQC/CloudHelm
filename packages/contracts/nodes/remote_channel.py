@@ -76,7 +76,7 @@ RemoteStepReason = Literal[
     "remote_actual_state_drift", "remote_artifact_store_unavailable", "remote_channel_unavailable",
     "remote_secret_file_permissions_invalid", "remote_secret_mount_ownership_unverified",
     "remote_bundle_scope_invalid", "database_prepare_failed", "database_credentials_unverified",
-    "database_migration_version_mismatch",
+    "database_migration_version_mismatch", "remote_worker_drain_timeout",
 ]
 
 

@@ -3,10 +3,10 @@
 from sqlalchemy import select
 
 from modules.builds.tables import build_runs
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.records import reference_key
-from modules.collaboration.task_source import task_source
-from modules.integration.candidates import _current_input
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.records import reference_key
+from modules.repositories.task_source import task_source
+from modules.integration.candidates import current_candidate_input
 from modules.integration.merge_records import read_attempt
 from modules.integration.merge_tables import merge_queue
 from modules.integration.merge_validity import (
@@ -65,7 +65,7 @@ def _workspace_candidate(connection, task, candidate_id):
             or source.source_id != candidate.binding.source_id
             or source.source_revision != candidate.binding.source_revision
             or source.source_prefix != resolved.record.subdirectory
-            or _current_input(connection, task) != reference_key(task["project_id"], accepted.result.input_set_ref)
+            or current_candidate_input(connection, task) != reference_key(task["project_id"], accepted.result.input_set_ref)
             or accepted.request.expected_control_revision != task["control_revision"]
             or accepted.request.expected_input_validity_revision != task["input_validity_revision"]):
         raise TaskBoundaryError("merge_source_input_mismatch")

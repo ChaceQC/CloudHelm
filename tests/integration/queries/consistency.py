@@ -43,13 +43,13 @@ from modules.builds.receipts import (
     register_verified_build_content,
     register_verified_build_observation,
 )
-from modules.collaboration.command_support import TaskCommandContext, lock_task_access
-from modules.collaboration.guards import read_task
+from modules.tasks.command_support import TaskCommandContext, lock_task_access
+from modules.tasks.guards import read_task
 from modules.collaboration.project_inputs import create_bound_task, project_checks, register_project_inputs
-from modules.collaboration.records import contract_digest, reference_key, register_fact_source, register_reference
+from modules.tasks.records import contract_digest, reference_key, register_fact_source, register_reference
 from modules.collaboration.rework import ReworkApplication, record_feedback_in_uow
-from modules.collaboration.tables import task_inputs, task_operation_links, tasks, work_items
-from modules.collaboration.task_stage import load_task_stage_inputs
+from modules.tasks.tables import task_inputs, task_operation_links, tasks, work_items
+from modules.queries.task_stage import load_task_stage_inputs
 from modules.delivery.cancel_application import cancel_deployment
 from modules.delivery.deployment_application import DeliveryApplication
 from modules.delivery.deployment_queries import (
@@ -64,7 +64,7 @@ from modules.delivery.deployment_tables import (
     deployment_plans,
     environment_bindings,
 )
-from modules.delivery.remote_application import RemoteApplication
+from modules.orchestration.remote_application import RemoteApplication
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.integration.human_test_conclusions import archive_conclusion
@@ -81,7 +81,7 @@ from modules.releases.tables import release_validations, releases, source_accept
 from modules.releases.validity import check_release_validity
 from modules.repositories.revisions import source_revision_digest
 from modules.repositories.tables import repositories, source_revisions
-from modules.sandboxes.preview_profiles import describe_preview_profile
+from modules.builds.preview_profiles import describe_preview_profile
 from modules.sync.tables import event_log
 from modules.workflow.tables import autopilot_jobs
 from modules.workspaces.tables import workspaces
@@ -170,7 +170,7 @@ from tests.integration.queries._support import (
     register_synthetic_source,
 )
 
-DEFINITION_MOD = importlib.import_module("services.dev-runner.engineering_definition")
+DEFINITION_MOD = importlib.import_module("modules.builds.definition")
 AUTH_MOD = importlib.import_module("services.hub-api.auth")
 
 COMPOSE_SIMPLE = """\

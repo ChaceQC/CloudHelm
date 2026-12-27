@@ -9,7 +9,7 @@ from sqlalchemy import and_, func, or_, select
 
 from database.json_access import json_path, json_text
 from database.uow import UnitOfWork
-from modules.collaboration.tables import tasks
+from modules.tasks.tables import tasks
 from modules.delivery.deployment_queries import project_deployments_batch
 from modules.delivery.deployment_store import (
     approval_operation_id,

@@ -2,12 +2,12 @@
 
 from uuid import uuid4
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import func, insert, select
 
 from database.commands import lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.cancel_application import cancellation_status, request_stop
 from modules.delivery.closeout_application import operation_closed
 from modules.delivery.deployment_store import lock_binding, read_object
@@ -18,12 +18,10 @@ from modules.delivery.deployment_tables import (
 )
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource
 from modules.identity.authorization import authorize_current
-from modules.maintenance.tables import environment_backups, environment_restarts
-from modules.operations.repair_tables import incident_repairs
-from modules.operations.tables import incidents
 from modules.projects.tables import project_deliveries, projects
 from modules.repositories.tables import repositories, source_revisions
 from modules.sync.events import append_event
+from modules.workflow.hooks import require_hook
 from packages.contracts.deployments.preauthorization import EnvironmentAuthorization
 from packages.contracts.deployments.requests import DeliveryCommandBody
 from packages.contracts.execution.resources import ResourceVector
@@ -95,30 +93,13 @@ def _intercept_uncovered_active_operations_in_uow(
                         )
 
     allowed_actions = set(new_grant.scope.actions) if new_grant.scope is not None else set()
-    if "restart" not in allowed_actions:
-        r = environment_restarts.c
-        db.execute(
-            update(environment_restarts)
-            .where(
-                r.project_id == project_id,
-                r.binding_id == binding_id,
-                r.status == "approved",
-                r.preauthorization_revision.is_not(None),
-            )
-            .values(status="invalidated", updated_at=now)
-        )
-    if "backup" not in allowed_actions:
-        b = environment_backups.c
-        db.execute(
-            update(environment_backups)
-            .where(
-                b.project_id == project_id,
-                b.binding_id == binding_id,
-                b.status == "approved",
-                b.preauthorization_revision.is_not(None),
-            )
-            .values(status="invalidated")
-        )
+    require_hook("maintenance.cancel_pending_maintenance_on_preauth_change_in_uow")(
+        db,
+        project_id=project_id,
+        binding_id=binding_id,
+        allowed_actions=allowed_actions,
+        now=now,
+    )
 
 
 def environment_authorization(engine, actor, project_id, binding_id, request=None, key=None):
@@ -237,36 +218,21 @@ def _incident_repair_matches_scope(connection, grant, row, scope, *, require_bin
     if row.source_id != scope.source_id or not str(row.target_branch or "").startswith(_REPAIR_BRANCH_PREFIX):
         return False
 
-    incident_id = row.incident_id
-    repair_row = None
-    if row.task_id is not None:
-        repair_row = connection.execute(
-            select(incident_repairs.c.incident_id, incident_repairs.c.repository_id, incident_repairs.c.value_json).where(
-                incident_repairs.c.project_id == grant.project_id,
-                incident_repairs.c.task_id == row.task_id,
-            )
-        ).mappings().one_or_none()
-    if repair_row is None:
-        repair_row = connection.execute(
-            select(incident_repairs.c.incident_id, incident_repairs.c.repository_id, incident_repairs.c.value_json).where(
-                incident_repairs.c.project_id == grant.project_id,
-                incident_repairs.c.delivery_id == row.delivery_id,
-            )
-        ).mappings().one_or_none()
-    if incident_id is None and repair_row is not None:
-        incident_id = repair_row["incident_id"]
+    repair_info = require_hook("operations.read_preauth_incident_repair_info")(
+        connection,
+        project_id=grant.project_id,
+        task_id=row.task_id,
+        delivery_id=row.delivery_id,
+        incident_id=row.incident_id,
+    )
+    incident_id = repair_info["incident_id"]
     if not incident_id:
         return False
-    if repair_row is not None and repair_row["repository_id"] != scope.source_id:
+    if repair_info["repository_id"] is not None and repair_info["repository_id"] != scope.source_id:
         return False
 
     if require_binding_match:
-        incident_binding_id = connection.scalar(
-            select(incidents.c.binding_id).where(
-                incidents.c.project_id == grant.project_id,
-                incidents.c.incident_id == incident_id,
-            )
-        )
+        incident_binding_id = repair_info["incident_binding_id"]
         if incident_binding_id is None or grant.binding_id != incident_binding_id:
             return False
         binding_ids = list(row.binding_ids or ())
@@ -298,10 +264,7 @@ def _incident_repair_matches_scope(connection, grant, row, scope, *, require_bin
         parent_id = parent.parent_delivery_id
 
     # 2. 回退核对源码修订记录上的原分支；若原修订本身也在维护分支上则核对仓库受管主分支。
-    source_rev_id = row.source_revision_id
-    if not source_rev_id and repair_row is not None:
-        source_json = (repair_row["value_json"] or {}).get("source") or {}
-        source_rev_id = source_json.get("source_revision_id")
+    source_rev_id = row.source_revision_id or repair_info["source_revision_id"]
     if source_rev_id:
         rev = connection.execute(
             select(source_revisions.c.repository_id, source_revisions.c.branch).where(

@@ -11,14 +11,14 @@ from sqlalchemy import select
 from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
 from modules.agent_runtime.tables import agent_runs
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.releases import validation as release_validation
-from modules.execution.application import ResourceApplication
+from modules.runner_gateway.application import ResourceApplication
 from modules.execution.operation_index import read_operation
-from modules.integration.human_test_wiring import human_test_application
+from modules.collaboration.human_test_wiring import human_test_application
 from modules.queries.operations import get_project_operation, list_project_operations
 from modules.sandboxes.preview_environments import PreviewEnvironmentApplication, PreviewInstallation
-from modules.sandboxes.preview_profiles import describe_preview_profile
+from modules.builds.preview_profiles import describe_preview_profile
 from modules.sync.tables import event_log
 from modules.workflow.engineering_enqueuers import preview_environment_enqueuer
 from packages.contracts.execution.protocol import LIFECYCLE_PROTOCOL, ExecutorReceipt

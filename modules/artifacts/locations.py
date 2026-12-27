@@ -10,15 +10,10 @@ from typing import Any
 from sqlalchemy import and_, select
 
 from modules.artifacts.content_store import ArtifactStore
-from modules.artifacts.errors import ArtifactContentError
+from modules.common.errors import ArtifactContentError
 from modules.artifacts.registry_store import verify_local_artifact_content
 from modules.artifacts.tables import artifact_contents, artifact_locations
-from modules.delivery.deployment_tables import (
-    delivery_archive_stores,
-    delivery_targets,
-    project_build_bindings,
-)
-from modules.execution.tables import resource_runners
+from modules.workflow.hooks import require_hook
 from packages.contracts.releases.artifacts import (
     ArtifactContent,
     ArtifactDeliveryResolution,
@@ -61,60 +56,21 @@ def _readable_node_stores(
     installation_id: str,
     target_platform: str,
 ) -> dict[str, _ReadableNodeStore]:
-    """根据项目构建绑定、目标安装和归档库记录，找出目标安装有权只读的同机归档库。"""
-    binding = project_build_bindings.c
-    target = delivery_targets.c
-    store = delivery_archive_stores.c
-    runner = resource_runners.c
-
-    rows = connection.execute(
-        select(
-            binding.archive_store_id,
-            binding.runner_id,
-            target.physical_host_id.label("target_host"),
-            store.physical_host_id.label("store_host"),
-            store.runner_id.label("store_runner_id"),
-            runner.registration_json.label("runner_registration"),
+    """通过交付模块注册的钩子查询目标安装有权只读的同机节点归档库。"""
+    raw = require_hook("delivery.readable_node_stores")(
+        connection,
+        project_id=project_id,
+        installation_id=installation_id,
+        target_platform=target_platform,
+    )
+    return {
+        store_id: _ReadableNodeStore(
+            archive_store_id=info["archive_store_id"],
+            runner_id=info["runner_id"],
+            physical_host_id=info["physical_host_id"],
         )
-        .select_from(project_build_bindings)
-        .join(
-            delivery_targets,
-            and_(
-                target.project_id == binding.project_id,
-                target.target_id == binding.target_id,
-                target.installation_id == binding.installation_id,
-            ),
-        )
-        .join(delivery_archive_stores, store.archive_store_id == binding.archive_store_id)
-        .outerjoin(resource_runners, runner.executor_instance_id == binding.runner_id)
-        .where(
-            binding.project_id == project_id,
-            binding.installation_id == installation_id,
-            binding.platform == target_platform,
-            binding.archive_store_id.is_not(None),
-        )
-    ).mappings().all()
-
-    readable: dict[str, _ReadableNodeStore] = {}
-    for row in rows:
-        store_id = row["archive_store_id"]
-        target_host = row["target_host"]
-        if not store_id or row["store_host"] != target_host or row["store_runner_id"] != row["runner_id"]:
-            continue
-        reg = row["runner_registration"]
-        if isinstance(reg, Mapping):
-            runner_host = reg.get("physical_host_id")
-            if runner_host is not None and runner_host != target_host:
-                continue
-            runner_store = reg.get("archive_store_id")
-            if runner_store is not None and runner_store != store_id:
-                continue
-        readable[store_id] = _ReadableNodeStore(
-            archive_store_id=store_id,
-            runner_id=row["runner_id"],
-            physical_host_id=target_host,
-        )
-    return readable
+        for store_id, info in raw.items()
+    }
 
 
 def _matches_node_store(location: ArtifactLocationRecord, readable: dict[str, _ReadableNodeStore]) -> _ReadableNodeStore | None:

@@ -16,19 +16,19 @@ from sqlalchemy import event, func, select
 from database.commands import commands
 from database.connection import create_engine_from_settings
 from database.uow import DatabaseFailure, UnitOfWork
-from modules.collaboration import development_workflow
+from modules.orchestration import development_workflow
 from modules.agent_runtime.admission import RuntimeAdmission
 from modules.agent_runtime.application import AgentRuntimeApplication
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.collaboration.application import TaskApplication
-from modules.collaboration.tables import tasks, work_items
+from modules.tasks.tables import tasks, work_items
 from modules.identity.actors import _authenticated_actor
 from modules.identity.bootstrap import IdentityMaintenance
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.projects.commands import ProjectApplication
 from modules.queries.application import QueryApplication
 from modules.queries.delivery_progress import delivery_progress
-from modules.projects.deployment_adoption import create_project_task
+from modules.orchestration.deployment_adoption import create_project_task
 from modules.projects.queries import get_project
 from modules.projects.tables import project_deliveries
 from modules.sync.tables import event_log, outbox
@@ -219,7 +219,7 @@ def _check_late_result(hub, tasks_app, agents, task_id, run_id):
 def _check_run_progress(hub, body):
     worker = TaskApplication(hub.worker.normal, hub.worker.control, hub.client)
     agents = AgentRuntimeApplication(hub.worker.normal, hub.client, control_engine=hub.worker.control)
-    registry = import_module("services.dev-runner.engineering_registry")
+    registry = import_module("modules.execution.engineering_registry")
     with engineering(hub) as executor, patch.object(registry, "EngineeringRegistry", return_value=executor.registry):
         for reason, state in (("agent_human_decision_required", "waiting_user"), ("model_request_failed", "failed")):
             created = create_project_task(hub.agents, hub.actor, PROJECT, body, reason)

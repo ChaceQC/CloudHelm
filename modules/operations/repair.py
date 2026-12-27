@@ -10,13 +10,13 @@ from sqlalchemy import func, insert, select, update
 
 from database.commands import lock_and_get, save_result
 from database.uow import UnitOfWork
-from modules.agent_runtime.source_context import safe_context_text
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import read_task
-from modules.collaboration.input_commands import bind_initial_input_in_uow
+from modules.common.text_safety import safe_context_text
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_task
+from modules.tasks.input_commands import bind_initial_input_in_uow
 from modules.collaboration.lifecycle_commands import create_task, insert_task_in_uow, start_task_in_uow
 from modules.collaboration.project_inputs import project_checks
-from modules.collaboration.writable_paths import DEFAULT_PROTECTED_GLOBS
+from modules.tasks.writable_paths import DEFAULT_PROTECTED_GLOBS
 from modules.delivery.deployment_application import delivery_context
 from modules.delivery.deployment_store import lock_binding
 from modules.identity.actors import actor_for_command
@@ -28,17 +28,17 @@ from modules.operations.repair_live import (
     resolve_live_source,
     verified_repository,
 )
-from modules.operations.repair_source import (
+from modules.collaboration.repair_source import (
     bind_standalone_task_inputs,
     register_task_commit,
     standalone_repair_declaration_and_inputs,
 )
 from modules.operations.repair_tables import incident_repairs
 from modules.operations.responses import record_incident_response
-from modules.projects.deliveries import record_delivery
+from modules.projects.deliveries import record_delivery, update_project_delivery_in_uow
 from modules.projects.tables import project_deliveries, projects
 from modules.releases.tables import releases
-from modules.releases.validation_recipe import delivery_digest
+from modules.compose.validation_recipe import delivery_digest
 from modules.sync.events import append_event
 from packages.contracts.deployments.requests import DeliveryCommandBody
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
@@ -331,10 +331,10 @@ def _create(
         delivery_updates["source_deployment_id"] = effective_source_deployment_id
     if rework_limit is not None:
         delivery_updates["rework_limit"] = rework_limit
-    db.execute(
-        update(project_deliveries)
-        .where(project_deliveries.c.delivery_id == delivery_id)
-        .values(**delivery_updates)
+    update_project_delivery_in_uow(
+        db,
+        delivery_id=delivery_id,
+        **delivery_updates,
     )
 
     now = db.scalar(select(func.clock_timestamp()))

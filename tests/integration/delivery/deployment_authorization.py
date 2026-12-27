@@ -24,20 +24,20 @@ from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
 from modules.agent_runtime.application import AgentRuntimeApplication
 from modules.collaboration.application import TaskApplication
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.autopilot import enqueue_autopilot
 from modules.delivery.deployment_application import DeliveryApplication
-from modules.delivery.deployment_planning import SUPPORTED_STEPS
+from modules.compose.step_planning import SUPPORTED_STEPS
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import environment_revisions
 from modules.delivery.preauthorization import covers_plan
 from packages.contracts.common.primitives import delivery_digest
-from modules.delivery.remote_application import RemoteApplication
+from modules.orchestration.remote_application import RemoteApplication
 from modules.delivery.remote_auth import enroll_remote
 from modules.delivery.remote_tables import remote_grants
 from modules.delivery.target_facts import collect_target_registration, register_target
 from modules.projects.commands import ProjectApplication
-from modules.projects.deployment_adoption import create_project_task
+from modules.orchestration.deployment_adoption import create_project_task
 from modules.queries.application import QueryApplication
 from modules.queries.delivery_progress import _summary
 from modules.projects.queries import get_project

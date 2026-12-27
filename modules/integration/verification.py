@@ -12,12 +12,12 @@ from sqlalchemy import insert, select
 
 from database.commands import lock_and_get, save_result
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import TaskCommandContext, lock_task_access, update_task
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import check_task_revisions, require_ordinary_progress, task_resource
-from modules.collaboration.records import read_fact_source, read_registered_reference, reference_key, register_reference
+from modules.tasks.command_support import TaskCommandContext, lock_task_access, update_task
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import check_task_revisions, require_ordinary_progress, task_resource
+from modules.tasks.records import read_fact_source, read_registered_reference, reference_key, register_reference
 from packages.contracts.common.primitives import delivery_digest
-from modules.integration.candidates import _current_input, _operation_access, _read, _ref
+from modules.integration.candidates import current_candidate_input, candidate_operation_access, read_candidate_record, candidate_reference
 from modules.integration.reference_acceptance import CollectedPhase, collect_candidate_phase
 from modules.integration.tables import verification_dependencies
 from modules.integration.verification_readable import VerificationPublication, publish_verification
@@ -212,7 +212,7 @@ def check_verification_asset_records(spec: VerificationSpec, acceptance: Registe
         raise TaskBoundaryError("verification_asset_revision_unsupported")
 
 
-def _assets(connection, project_id, candidate, build=None):
+def read_verification_assets(connection, project_id, candidate, build=None):
     acceptance, method = read_verification_asset_records(connection, project_id, candidate)
     if build is None:
         from modules.builds.queries import read_build_intent
@@ -228,7 +228,7 @@ def report_evidence_ref(report: VerificationReport):
         evidence=report.evidence, role="verification",
         check_ids=report.expected_check_ids, acceptance_assets_ref=report.acceptance_assets_ref,
     )
-    return _ref("evidence", report.report_id, VERIFICATION_SCHEMA, "integration", metadata)
+    return candidate_reference("evidence", report.report_id, VERIFICATION_SCHEMA, "integration", metadata)
 
 
 def _node_phase(spec: VerificationSpec, phase: str, result: NodePhase) -> CollectedPhase:
@@ -292,8 +292,8 @@ class VerificationApplication:
             task, authorization, command, existing = _prepare(uow, actor, task_id, request, idempotency_key)
             if existing is not None:
                 phase_id = "verification-phase-" + existing.envelope.command_id
-                candidate = _read(uow.connection, task, request.candidate_id)
-                _operation_access(uow, actor, task, candidate.build_operation_id)
+                candidate = read_candidate_record(uow.connection, task, request.candidate_id)
+                candidate_operation_access(uow, actor, task, candidate.build_operation_id)
                 result = _event(uow.connection, phase_id, "verification.phase_finished", VerificationPhase)
                 if result is None:
                     raise TaskBoundaryError("verification_phase_outcome_unknown", object_ids=(phase_id,))
@@ -303,14 +303,14 @@ class VerificationApplication:
                 expected_control_revision=request.expected_control_revision,
                 expected_input_validity_revision=request.expected_input_validity_revision,
             )
-            candidate = _read(uow.connection, task, request.candidate_id)
-            _operation_access(uow, actor, task, candidate.build_operation_id)
+            candidate = read_candidate_record(uow.connection, task, request.candidate_id)
+            candidate_operation_access(uow, actor, task, candidate.build_operation_id)
             if (candidate.control_revision != task["control_revision"]
                     or candidate.input_validity_revision != task["input_validity_revision"]
-                    or _current_input(uow.connection, task) != reference_key(
+                    or current_candidate_input(uow.connection, task) != reference_key(
                         task["project_id"], candidate.source_input_set_ref)):
                 raise TaskBoundaryError("verification_candidate_not_current")
-            spec, _, _ = _assets(uow.connection, task["project_id"], candidate)
+            spec, _, _ = read_verification_assets(uow.connection, task["project_id"], candidate)
             if request.phase not in spec.phases:
                 raise TaskBoundaryError("verification_phase_mismatch")
             setup = read_registered_reference(uow.connection, task["project_id"], request.setup_evidence_ref)
@@ -323,9 +323,9 @@ class VerificationApplication:
             })
             if (read_fact_source(uow.connection, task["project_id"], setup.source_id).purpose != "product"
                     or not isinstance(proof, EvidenceMetadata) or proof.evidence.result != "passed"
-                    or proof.evidence.subject_ref != _ref(
+                    or proof.evidence.subject_ref != candidate_reference(
                         "candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate)
-                    or proof.evidence.input_set_ref != _ref(
+                    or proof.evidence.input_set_ref != candidate_reference(
                         "input_set", candidate.input_set.input_set_id, candidate.schema_revision,
                         "integration", candidate.input_set)
                     or proof.evidence.environment_ref != candidate.environment_ref
@@ -373,19 +373,19 @@ class VerificationApplication:
             task, authorization, command, existing = _prepare(uow, actor, task_id, request, idempotency_key)
             if existing is not None:
                 report = VerificationReport.model_validate(existing.result)
-                _operation_access(uow, actor, task, report.build_operation_id)
+                candidate_operation_access(uow, actor, task, report.build_operation_id)
                 return report
             check_task_revisions(
                 task, expected_version=request.expected_version,
                 expected_control_revision=request.expected_control_revision,
                 expected_input_validity_revision=request.expected_input_validity_revision,
             )
-            candidate = _read(uow.connection, task, request.candidate_id)
-            _operation_access(uow, actor, task, candidate.build_operation_id)
+            candidate = read_candidate_record(uow.connection, task, request.candidate_id)
+            candidate_operation_access(uow, actor, task, candidate.build_operation_id)
             from modules.builds.queries import read_build_intent
 
             _, build = read_build_intent(uow.connection, candidate.build_operation_id)
-            spec, acceptance, method = _assets(uow.connection, task["project_id"], candidate, build)
+            spec, acceptance, method = read_verification_assets(uow.connection, task["project_id"], candidate, build)
             phases: list[VerificationPhase] = []
             errors: list[str] = []
             for phase_id in request.phase_ids:
@@ -413,14 +413,14 @@ class VerificationApplication:
                 "passed"
             )
             report_id = "verification-" + command.command_id
-            source_ref = _ref(
+            source_ref = candidate_reference(
                 "source", "candidate-source-" + candidate.candidate_id,
                 build.fixed_inputs.candidate.candidate_commit, "integration",
                 SourceMetadata(commit=build.fixed_inputs.candidate.candidate_commit),
             )
             refs = (
                 *candidate.input_set.references, source_ref,
-                _ref("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate),
+                candidate_reference("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate),
                 *(phase.setup_evidence_ref for phase in phases),
             )
             refs = tuple({ref.model_dump_json(): ref for ref in refs}.values())
@@ -428,8 +428,8 @@ class VerificationApplication:
             inputs = InputSet(input_set_id="verification-inputs-" + digest[7:], references=refs, set_digest=digest)
             evidence = EvidenceRecord(
                 evidence_id=report_id,
-                subject_ref=_ref("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate),
-                input_set_ref=_ref("input_set", inputs.input_set_id, VERIFICATION_SCHEMA, "integration", inputs),
+                subject_ref=candidate_reference("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate),
+                input_set_ref=candidate_reference("input_set", inputs.input_set_id, VERIFICATION_SCHEMA, "integration", inputs),
                 method_ref=method.reference, environment_ref=candidate.environment_ref,
                 result=result, observed_at=datetime.now(UTC), support_scope=verification_scope(spec),
             )
@@ -508,7 +508,7 @@ class VerificationApplication:
                 expected_input_validity_revision=request.expected_input_validity_revision,
             )
             view = require_verified_report(uow.connection, task, request.report_id)
-            _operation_access(uow, actor, task, view.report.build_operation_id)
+            candidate_operation_access(uow, actor, task, view.report.build_operation_id)
             context = TaskCommandContext(uow, actor, task, authorization, command)
             update_task(context)
             result = VerificationSelection(
@@ -530,7 +530,7 @@ class VerificationApplication:
         with UnitOfWork(self.control_engine) as uow:
             task, _ = lock_task_access(uow, actor, task_id, "resource.read")
             view = verification_view(uow.connection, task, report_id)
-            _operation_access(uow, actor, task, view.report.build_operation_id)
+            candidate_operation_access(uow, actor, task, view.report.build_operation_id)
             return view
 
     def list_reports(self, actor, task_id) -> VerificationListView:
@@ -552,7 +552,7 @@ class VerificationApplication:
             for row in rows:
                 try:
                     view = verification_view(uow.connection, task, row["event_id"])
-                    _operation_access(uow, actor, task, view.report.build_operation_id)
+                    candidate_operation_access(uow, actor, task, view.report.build_operation_id)
                 except TaskBoundaryError:
                     continue
                 items.append(VerificationSummaryItem(

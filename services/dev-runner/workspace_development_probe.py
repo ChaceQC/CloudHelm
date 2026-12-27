@@ -9,7 +9,7 @@ from pathlib import Path
 from modules.workspaces.candidate_writers import process_start_ticks
 from packages.contracts.workspaces.git import content_digest
 
-from .toolchain import DockerClient, ProbeFailure
+from modules.builds.toolchain import DockerClient, ProbeFailure
 from .workspace_development_inputs import ResolvedDevService
 
 MAX_PROBE_RESPONSE_BYTES = 8192

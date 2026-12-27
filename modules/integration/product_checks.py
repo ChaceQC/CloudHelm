@@ -6,13 +6,13 @@ from sqlalchemy import select
 
 from database.commands import lock_and_get, save_result
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.guards import task_resource
+from modules.tasks.command_support import lock_task_access
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import task_resource
 from modules.execution.operation_index import register_operation
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.integration.merge_builds import verify_integration_snapshot
 from modules.integration.merge_records import queue_head, read_attempt, read_entry
 from modules.sync.events import append_event

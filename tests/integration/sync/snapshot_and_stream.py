@@ -26,20 +26,20 @@ from database.connection import create_business_pools, create_engine_from_settin
 from database.notifications import PostgresNotificationHub, SYNC_EVENTS_CHANNEL
 from database.uow import UnitOfWork
 from modules.collaboration.application import TaskApplication
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.collaboration.project_inputs import project_checks, register_project_inputs
-from modules.collaboration.records import contract_digest, register_fact_source, register_reference
+from modules.tasks.records import contract_digest, register_fact_source, register_reference
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authentication import authenticate_current
 from modules.identity.authorization import authorize_current
 from modules.identity.bootstrap import IdentityMaintenance
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.identity.tables import project_policies
 from modules.projects.commands import ProjectApplication
 from modules.queries.application import QueryApplication
 from modules.sync.application import SyncApplication
 from modules.sync.dispatch import dispatch_pending, stream_head
-from modules.sync.errors import SyncBoundaryError
+from modules.common.errors import SyncBoundaryError
 from modules.sync.tables import dispatch_events, event_log, outbox, streams
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.identity.sessions import (

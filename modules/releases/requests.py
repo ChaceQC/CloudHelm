@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from contextlib import closing
-from importlib import import_module
 from uuid import uuid4
 
 from sqlalchemy import insert, or_, select
@@ -11,18 +10,19 @@ from sqlalchemy import insert, or_, select
 from database.commands import CommandConflict, commands, lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork, require_transaction
+from modules.builds import definition as build_definition, toolchain as build_toolchain
 from modules.builds.commands import accept_build
 from modules.builds.queries import find_reusable_build, read_build_intent
 from modules.builds.tables import build_runs
-from modules.collaboration.autopilot import enqueue_autopilot
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.tables import task_completion_reports, tasks
-from modules.delivery.deployment_tables import environment_bindings
-from modules.delivery.target_build import resolve_build_runner
+from modules.tasks.autopilot import enqueue_autopilot
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.tables import task_completion_reports, tasks
+from modules.execution import engineering_registry
 from modules.identity.actors import AuthoritativeResource, validate_actor
 from modules.identity.authorization import authorize_current
 from modules.identity.autopilot import source_permission_revision
 from modules.integration.merge_tables import merge_queue
+from modules.projects.deliveries import insert_project_delivery_in_uow
 from modules.projects.tables import project_deliveries, projects
 from modules.releases.tables import releases
 from modules.releases.validation import (
@@ -35,8 +35,9 @@ from modules.repositories.revisions import read_source_revision
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from modules.workflow.autopilot import bind_autopilot_job
-from modules.workspaces.git_objects import GitObjectStore
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.workflow.hooks import require_hook
+from modules.common.git_objects import GitObjectStore
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.deployments.records import ReleaseManifest
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
@@ -279,13 +280,10 @@ def load_source_revision_definition(
     build_args: dict[str, str] | None = None,
 ) -> BuildDefinition:
     """从托管裸仓库读取只读源码版本并解析构建定义。"""
-    registry_mod = import_module("services.dev-runner.engineering_registry")
-    definitions = import_module("services.dev-runner.engineering_definition")
-    probe_failure = import_module("services.dev-runner.toolchain").ProbeFailure
     rev = resolved.record
     try:
         with (
-            registry_mod.EngineeringRegistry(registration).admit(0) as storage,
+            engineering_registry.EngineeringRegistry(registration).admit(0) as storage,
             closing(GitObjectStore(storage.git_root)) as git,
         ):
             git.register_source(resolved.source)
@@ -293,27 +291,23 @@ def load_source_revision_definition(
                 if tree.tree_id != rev.tree_id or tree.manifest_digest != rev.file_manifest_digest:
                     raise TaskBoundaryError("build_source_content_mismatch")
                 files = {entry.path: read_file(entry) for entry in tree.files}
-        return definitions.definition_for_source_revision(
+        return build_definition.definition_for_source_revision(
             files,
             platform=platform,
             build_args=build_args,
         )
-    except probe_failure as failure:
+    except build_toolchain.ProbeFailure as failure:
         raise TaskBoundaryError(failure.category) from None
     except WorkspaceFileError as error:
         raise TaskBoundaryError(error.code) from None
-    except (OSError, registry_mod.DevelopmentStorageError, registry_mod.EngineeringRegistryError):
+    except (OSError, engineering_registry.DevelopmentStorageError, engineering_registry.EngineeringRegistryError):
         raise TaskBoundaryError("source_storage_unavailable", status_code=503) from None
 
 
 def _resolve_binding_ids(db, project_id: str, project_row, requested: tuple[str, ...]) -> tuple[str, ...]:
     if not requested:
         return tuple(project_row["default_deployment_binding_ids"] or ())
-    existing = set(db.scalars(select(environment_bindings.c.binding_id).where(
-        environment_bindings.c.project_id == project_id,
-        environment_bindings.c.binding_id.in_(requested),
-    )))
-    if len(existing) != len(requested):
+    if not require_hook("delivery.check_deployment_bindings")(db, project_id, requested):
         raise TaskBoundaryError("environment_binding_not_found", status_code=404)
     return requested
 
@@ -410,7 +404,8 @@ def start_project_delivery(
         manifest = ReleaseManifest.model_validate(rel_row["value_json"])
         resolved_rev = read_source_revision(db, project_id, manifest.source_revision_id)
 
-        db.execute(insert(project_deliveries).values(
+        insert_project_delivery_in_uow(
+            db,
             delivery_id=delivery_id,
             project_id=project_id,
             task_id=None,
@@ -423,8 +418,8 @@ def start_project_delivery(
             release_id=manifest.release_id,
             project_revision=int(project_row["revision"]),
             policy_json=policy.model_dump(mode="json"),
-            binding_ids=list(binding_ids),
-        ))
+            binding_ids=binding_ids,
+        )
         result = ProjectDeliveryCommandResult(
             command_id=envelope.command_id,
             project_id=project_id,
@@ -468,7 +463,7 @@ def start_project_delivery(
     assert request.source_revision_id is not None
     resolved = read_source_revision(db, project_id, request.source_revision_id)
     rev = resolved.record
-    target = resolve_build_runner(project_id, connection=db)
+    target = require_hook("delivery.resolve_build_runner")(project_id, connection=db)
     platform = target.platform if target is not None else "linux/amd64"
 
     resolved_definition = definition
@@ -511,7 +506,8 @@ def start_project_delivery(
             db, project_id, rev.source_revision_id, dict(request.build_args),
         )
 
-    db.execute(insert(project_deliveries).values(
+    insert_project_delivery_in_uow(
+        db,
         delivery_id=delivery_id,
         project_id=project_id,
         task_id=None,
@@ -524,8 +520,8 @@ def start_project_delivery(
         release_id=None,
         project_revision=int(project_row["revision"]),
         policy_json=policy.model_dump(mode="json"),
-        binding_ids=list(binding_ids),
-    ))
+        binding_ids=binding_ids,
+    )
 
     reused_build_op_id: str | None = None
     build_op_id: str | None = None
@@ -675,7 +671,7 @@ def notify_delivery_after_build_in_uow(
                 matched.append((delivery_id, source_command_id))
 
     enqueued = 0
-    from modules.delivery.autopilot import make_bounded_dedupe_key
+    from modules.common.outcomes import make_bounded_dedupe_key
 
     for delivery_id, source_command_id in matched:
         cmd_ok = db.scalar(

@@ -7,7 +7,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 
 from database.metadata import metadata
-from modules.collaboration.tables import tasks
+from modules.tasks.tables import tasks
 
 
 workspaces = Table(

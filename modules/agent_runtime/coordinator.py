@@ -2,14 +2,14 @@
 
 from sqlalchemy import select
 
-from modules.collaboration.fact_reads import bounded_rows
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.interface_proposals import list_interface_proposals
-from modules.collaboration.messages import task_messages
-from modules.collaboration.rework_records import unresolved_rework
-from modules.collaboration.tables import work_items
-from modules.collaboration.work_dependencies import current_submissions, waiting_for
-from modules.collaboration.writable_paths import read_writable_paths
+from modules.tasks.fact_reads import bounded_rows
+from modules.tasks.guards import read_declaration
+from modules.tasks.interface_proposals import list_interface_proposals
+from modules.tasks.messages import task_messages
+from modules.tasks.rework_records import unresolved_rework
+from modules.tasks.tables import work_items
+from modules.tasks.work_dependencies import current_submissions, waiting_for
+from modules.tasks.writable_paths import read_writable_paths
 from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.tasks.work_items import WorkItemRequirements
 
@@ -39,8 +39,8 @@ COORDINATOR_INSTRUCTIONS = (
 
 def read_work_plan(connection, task):
     """Read the shared interface once and distinguish stale submissions from usable dependencies."""
-    from modules.collaboration.work_plan import written_paths
-    from .task_summary import _read_budgets
+    from modules.workspaces.queries import written_paths
+    from modules.agent_runtime.billing_totals import read_task_budgets
 
     rows = bounded_rows(connection, select(work_items).where(
         work_items.c.task_id == task["task_id"],
@@ -49,7 +49,7 @@ def read_work_plan(connection, task):
     submitted = current_submissions(items)
     shared = next((item.assignment for item in items if item.assignment and item.assignment.key == "integration"), None)
     declaration = read_declaration(connection, task)
-    budget, _ = _read_budgets(connection, task["task_id"], declaration.budget, {})
+    budget, _ = read_task_budgets(connection, task["task_id"], declaration.budget, {})
     solo = None if shared else connection.scalar(select(workspaces.c.workspace_id).where(
         workspaces.c.task_id == task["task_id"]))
     progress = []

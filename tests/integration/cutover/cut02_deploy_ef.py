@@ -21,8 +21,8 @@ from database.uow import UnitOfWork
 from modules.delivery.cancel_application import cancel_deployment, stop_receipt
 from modules.delivery.deployment_application import DeliveryApplication
 from modules.delivery.deployment_tables import deployment_closeouts, environment_bindings
-from modules.delivery.remote_application import RemoteApplication
-from modules.delivery.remote_http import create_app as create_remote_http_app
+from modules.orchestration.remote_application import RemoteApplication
+from modules.orchestration.remote_http import create_app as create_remote_http_app
 from modules.delivery.remote_store import step_results
 from modules.maintenance.tables import environment_restarts
 from modules.operations.drift import latest_drift
@@ -45,7 +45,7 @@ from tests.integration.delivery import phase5_environment as p5
 from tests.integration.operations import phase6_operations as p6
 from tests.integration.queries import _support as qsup
 
-AUTH_MOD, ENG_REG_MOD = import_module("services.hub-api.auth"), import_module("services.dev-runner.engineering_registry")
+AUTH_MOD, ENG_REG_MOD = import_module("services.hub-api.auth"), import_module("modules.execution.engineering_registry")
 REMOTE_ARCHIVES, REMOTE_BACKEND = import_module("services.remote-agent.archives"), import_module("services.remote-agent.backend")
 REMOTE_CONTAINERS, REMOTE_LEDGER = import_module("services.remote-agent.containers"), import_module("services.remote-agent.ledger")
 REMOTE_MIGRATION, REMOTE_RUNTIME = import_module("services.remote-agent.migration"), import_module("services.remote-agent.runtime")

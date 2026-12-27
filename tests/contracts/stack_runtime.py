@@ -325,8 +325,9 @@ def _check_shared_ca_and_tls(root: Path, checks: list[str]) -> None:
 
 
 def _check_resource_host_builder(checks: list[str]) -> None:
+    from modules.execution import engineering_registry as eng_mod
+
     host_mod = runner("resource_host")
-    eng_mod = runner("engineering_registry")
     storage_ref = DevelopmentStorageRef(
         storage_id="dev-storage-" + "a" * 32,
         instance_revision="b" * 32,
@@ -557,8 +558,10 @@ def _check_cmd_up_rejects_root(root: Path, checks: list[str]) -> None:
 
 
 def _check_candidate_stack_authority(checks: list[str]) -> None:
+    from modules.builds.toolchain import ProbeFailure
+
     candidate_stack = runner("candidate_stack")
-    probe_failure = runner("toolchain").ProbeFailure
+    probe_failure = ProbeFailure
 
     class _Dumpable:
         def __init__(self, payload: dict, **attrs):

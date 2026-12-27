@@ -5,12 +5,12 @@ from sqlalchemy import select
 
 from database.commands import get_by_id
 from database.uow import UnitOfWork, require_transaction
-from modules.collaboration.tables import task_reference_records
+from modules.tasks.tables import task_reference_records
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.repositories.producer import source_import_producer_id
 from modules.repositories.tables import repository_operations
-from modules.workspaces.git_url_import import ExternalGitImportSpec, external_git_import_digest
+from modules.repositories.git_url_import import ExternalGitImportSpec, external_git_import_digest
 from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.identity.auth import CommandIntent, ResourceScope, request_digest

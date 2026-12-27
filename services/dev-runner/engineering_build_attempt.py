@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from pydantic import model_validator
 
-from modules.workspaces.safe_paths import exists_at, read_regular, write_new_file
+from modules.common.safe_paths import exists_at, read_regular, write_new_file
 from packages.contracts.common.primitives import Contract, Digest, Identifier
 from packages.contracts.common.references import UtcTimestamp
 from packages.contracts.execution.protocol import (
@@ -22,7 +22,7 @@ from packages.contracts.execution.protocol import (
 from packages.contracts.execution.resources import AllocationIdentity
 from packages.contracts.releases.build_records import BuildExecutionObservation, BuildRunRecord
 
-from .toolchain import ProbeFailure
+from modules.builds.toolchain import ProbeFailure
 
 MAX_JOURNAL_BYTES = 1024**2
 

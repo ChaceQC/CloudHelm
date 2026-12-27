@@ -10,6 +10,8 @@ GitHub Actions 工作流 [.github/workflows/check.yml](../../.github/workflows/c
 | --- | --- |
 | `uv sync --locked` | 核对根目录 `pyproject.toml` 与 `uv.lock` 一致 |
 | `uv run --frozen python -m tests.contracts.rules` | 校验 `packages/contracts/` 源码语法及 `identity`、`resources`、`task`、`permits`、`preview` 五组核心契约规则 |
+| `uv run --frozen python -m tests.contracts.architecture_boundaries` | 校验 `modules/` 零反向导入 `services`、零跨域导入私有符号、零跨域直写他域表、零业务域双向循环依赖及全局无环 DAG 拓扑约束 |
+| `uv run --frozen python -m tests.contracts.database_migrations` | 校验 Alembic 迁移脚本线性单链（单根、单 head 且与 `BUSINESS_REVISION` 一致）及迁移表/索引与 SQLAlchemy 元数据一致 |
 | `uv run --frozen python -m tests.contracts.public_openapi` | 校验 Hub API、Remote Agent 与 Runner 三份 OpenAPI 快照（`packages/contracts/openapi/{hub,remote,runner}.json`）与现行代码完全一致 |
 | `uv run --frozen python -m tests.contracts.workspace_git` | 校验 Git 文件视图、安全路径、符号链接防护与读取大小上限 |
 | `uv run --frozen python -m tests.contracts.artifact_content` | 校验 OCI 归档结构、摘要计算、成员路径与超限拒绝规则 |
@@ -34,6 +36,7 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | 领域 | 模块路径 | 覆盖内容 |
 | --- | --- | --- |
 | 数据库 | `tests.integration.database.init_and_roles` | 空库 Alembic 初始化、`api`/`worker` 角色权限隔离、并发互斥与事务回滚 |
+| 数据库增量迁移 | `tests.integration.database.incremental_migration` | 从 `0001_hub_baseline` 写入真实业务数据后执行 `upgrade_database` 升至最新 head，核对数据保留、表/列/索引对齐、权限刷新、幂等重入与断点续跑 |
 | 实时同步 | `tests.integration.sync.snapshot_and_stream` | 项目首屏概览（`overview-r1`）、增量游标分发（`sync-r1`）、`modules/sync/` 零反向依赖、权限重建与 SSE |
 | 查询一致性与索引 | `tests.integration.queries.consistency` | 交叉验证任务/概览/待办/交付/部署/Release 与单对象详情一致、收件箱截断提示、部署按状态 SQL 游标分页及核心表 `EXPLAIN ANALYZE` 走索引 |
 | 查询与联验 | `tests.integration.queries.phase7_queries_and_auto06` | 大规模分页与双版本配置待办、空闲/活跃日志 SSE 与 1 vs 8 工作区 SQL 实测、全链路 `delivery_id` 反查、7 类等待唤醒及 3 组无人值守端到端场景（含重启 Worker） |
@@ -47,6 +50,7 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | 执行与资源 | `tests.integration.execution.host_capacity` / `resource_access` | 共享宿主机物理容量核算、跨项目占用隔离与资源查询权限 |
 | 执行与资源 | `tests.integration.execution.operation_isolation` / `runner_binding` / `runner_ledger` | 操作隔离、独立 Runner 绑定、资源预留账本与停止核对 |
 | 交付与部署 | `tests.integration.releases.phase4_pipeline` | 独立仓库与 `SourceRevision`、零任务构建与复用、多副本制品切换、发布验证与测试配置隔离、独立 Release 与证据撤销、三路失败分流及按序部署续跑 |
+| 交付与部署 | `tests.integration.delivery.worker_orchestration` | 持久队列持久化卷与 healthcheck 校验、非 HTTP Worker 心跳/exec 就绪探针、在途消息排空、先停旧后启新零重叠交接及排空超时拦停 |
 | 交付与部署 | `tests.integration.delivery.phase5_environment` | 逐服务线上版本与三态密钥、统一回滚计划与迁移兼容拦截、按步骤最小化下发密钥与机密文件 `0400`/`0440` 属主校验、独立维护权限与在线许可、分批探针与异步采证、预授权撤权停止与首轮监测唤醒 |
 | 交付与部署 | `tests.integration.delivery.deployment_requirements` / `deployment_materials` / `deployment_analysis` | 静态部署要求检查、分析材料脱敏、只读 AI 部署分析与建议采纳 |
 | 交付与部署 | `tests.integration.delivery.deployment_authorization` / `release_preview` / `release_request_order` | 环境预授权、发布前验证与请求排序 |

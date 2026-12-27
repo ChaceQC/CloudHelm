@@ -17,9 +17,9 @@ from pydantic import SecretStr
 from sqlalchemy import insert, select, update
 
 from database.uow import UnitOfWork
-from modules.collaboration.guards import read_task
+from modules.tasks.guards import read_task
 from modules.delivery.deployment_application import DeliveryApplication
-from modules.delivery.remote_application import RemoteApplication
+from modules.orchestration.remote_application import RemoteApplication
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.integration.merge_tables import merge_queue as mq_table
@@ -27,7 +27,7 @@ from modules.maintenance.tables import environment_restarts
 from modules.operations import notifications as ops_notifications
 from modules.operations.backmerge import BackmergeSource, create_backmerge
 from modules.operations.tables import incidents, probe_policies, probe_schedules
-from modules.workspaces.git_objects import managed_repository_slot
+from modules.common.git_objects import managed_repository_slot
 from packages.contracts.deployments.records import EnvironmentState
 from packages.contracts.deployments.requests import CreateEnvironmentConfigRequest
 from packages.contracts.maintenance.restart import RestartRequest
@@ -44,7 +44,7 @@ from tests.integration.operations import phase6_operations as p6
 from tests.integration.queries import _support as qsup
 
 AUTH_MOD = import_module("services.hub-api.auth")
-ENG_REG_MOD = import_module("services.dev-runner.engineering_registry")
+ENG_REG_MOD = import_module("modules.execution.engineering_registry")
 MAIN_ONLY_FILE, MAIN_ONLY_MARKER = "main_only_feature_b.txt", "MAIN_ONLY_FEATURE_B"
 
 

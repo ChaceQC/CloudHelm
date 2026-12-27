@@ -1,6 +1,5 @@
 """Worker 执行任务级最终集成构建与验收。恢复时只补录已存在的报告或清理残留实例。"""
 
-from importlib import import_module
 from pathlib import Path
 import re
 
@@ -9,24 +8,24 @@ from sqlalchemy import and_, or_, select
 
 from database.connection import BusinessPools
 from database.uow import UnitOfWork
+from modules.builds import definition as build_definition
 from modules.builds.commands import accept_build
 from modules.builds.queries import build_view, read_build_intent
-from modules.collaboration.autopilot import enqueue_autopilot
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.tables import tasks as tasks_table
-from modules.delivery.target_build import resolve_build_runner
-from modules.execution.node_checks import recover_node_check
+from modules.tasks.autopilot import enqueue_autopilot
+from modules.tasks.command_support import lock_task_access
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_declaration
+from modules.tasks.tables import tasks as tasks_table
 from modules.identity.actors import actor_for_command
 from modules.integration.merge_builds import read_snapshot_bytes
 from modules.integration.product_checks import final_inputs, last_check, record_check
 from modules.integration.verification import VerificationApplication
 from modules.integration.verification_cleanup import latest_final_checks
-from modules.releases.validation_recipe import build_runtime
+from modules.compose.validation_recipe import build_runtime
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from modules.workflow.engineering_enqueuers import build_enqueuer
+from modules.workflow.hooks import call_hook, require_hook
 from packages.contracts.integration.product_checks import CandidateConfiguration
 from packages.contracts.integration.verification import VERIFICATION_SCHEMA, FinalizeVerificationRequest
 from packages.contracts.releases.build_requests import RequestBuildRequest
@@ -37,12 +36,11 @@ def _submit_build(runtime, run, actor):
         task, _ = lock_task_access(uow, actor, run.task_id, "operation.request")
         entry, snapshot = final_inputs(uow.connection, task, run.request)
         declaration = read_declaration(uow.connection, task)
-        target = resolve_build_runner(task["project_id"], connection=uow.connection)
+        target = require_hook("delivery.resolve_build_runner")(task["project_id"], connection=uow.connection)
         platform = target.platform if target is not None else "linux/amd64"
-    definitions = import_module("services.dev-runner.engineering_definition")
     with runtime.registry.admit(0) as storage:
         files = read_snapshot_bytes(runtime, storage, entry, snapshot)
-        definition = definitions.definition_for_candidate(
+        definition = build_definition.definition_for_candidate(
             files,
             declaration.acceptance_assets_ref,
             platform=platform,
@@ -117,7 +115,7 @@ def _recover(runtime, run, actor, progress):
         return dict(state="failed", reason_code="verification_round_interrupted")
     if run.stage != "cleanup":
         progress("cleanup")
-    if not recover_node_check(runtime.resources, run, progress):
+    if not require_hook("runner_gateway.recover_node_check")(runtime.resources, run, progress):
         finish_verification_group(
             runtime.resources,
             dict(operation_id=run.operation_id, storage=None, deadline=None),
@@ -181,9 +179,9 @@ def execute_check(runtime, command_id):
                     tasks_table.c.deleted_at.is_(None),
                 ).with_for_update()).mappings().one_or_none()
                 if task_row is not None:
-                    from modules.collaboration.autopilot_completion import enqueue_after_cleanup_in_uow
-
-                    resumed = enqueue_after_cleanup_in_uow(uow, runtime.client, task_row, command_id)
+                    resumed = bool(call_hook(
+                        "orchestration.enqueue_after_cleanup_in_uow", uow, runtime.client, task_row, command_id, default=False,
+                    ))
                     if not resumed and task_row["state"] == "active" and not task_row["ordinary_progress_closed"]:
                         enqueue_autopilot(
                             uow,

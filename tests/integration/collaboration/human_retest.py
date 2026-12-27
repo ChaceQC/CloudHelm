@@ -9,10 +9,10 @@ from unittest.mock import patch
 from sqlalchemy import select
 
 from modules.collaboration.rework import ReworkApplication
-from modules.collaboration.tables import task_completion_reports
+from modules.tasks.tables import task_completion_reports
 from modules.integration.human_tests import HumanTestApplication
 from modules.integration.merge_tables import merge_queue
-from modules.sandboxes.preview_profiles import describe_preview_profile
+from modules.builds.preview_profiles import describe_preview_profile
 from modules.sync.tables import event_log
 from modules.workflow.tables import autopilot_jobs
 from modules.workspaces.tables import workspaces

@@ -13,20 +13,22 @@ from time import monotonic
 from uuid import uuid4
 
 from modules.artifacts.content_store import ArtifactStore
-from modules.releases.validation_recipe import build_runtime
+from modules.builds.toolchain import DOCKER, ProbeFailure, private_directory
+from modules.execution.development_storage import StorageAdmission
 from modules.execution.docker_endpoint import socket_path
+from modules.execution.resource_envelopes import ENVELOPE
 from modules.integration.verification import verification_spec
 from modules.platform_paths import state_path
+from modules.compose.validation_recipe import build_runtime
+from modules.workflow.hooks import register_hook
 from packages.contracts.integration.candidates import FixedCandidateRecord
 from packages.contracts.releases.build_records import BuildView
 from packages.contracts.workspaces.git import workspace_path
 
 from .artifact_environment_docker import ENVIRONMENT, METHOD, engine, metadata
 from .candidate_preview_docker import CandidatePreviewDocker
+from . import candidate_stack
 from .candidate_stack import CandidateStackLifecycle
-from .development_storage import StorageAdmission
-from .resource_development import ENVELOPE
-from .toolchain import DOCKER, ProbeFailure, private_directory
 
 _EPHEMERAL_MEMORY = 1024 * 1024**2
 _EPHEMERAL_CPU_QUOTA = 100000
@@ -393,3 +395,24 @@ class CandidateVerification:
                     pass
             if src_dir is not None and src_dir.exists():
                 shutil.rmtree(src_dir, ignore_errors=True)
+
+
+def _create_candidate_verifier(**kwargs) -> CandidateVerification:
+    return CandidateVerification(**kwargs)
+
+
+def _reclaim_stopped_candidate_data(
+    admission: StorageAdmission,
+    operation_id: str,
+    resource_binding: str,
+) -> None:
+    candidate_stack.reclaim_stopped_data(
+        admission,
+        CandidateVerification.operation_prefix,
+        operation_id,
+        resource_binding,
+    )
+
+
+register_hook("verification.create_candidate_verifier", _create_candidate_verifier)
+register_hook("verification.reclaim_stopped_candidate_data", _reclaim_stopped_candidate_data)

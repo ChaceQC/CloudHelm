@@ -2,19 +2,19 @@
 
 from sqlalchemy import select
 
-from modules.collaboration.command_support import TaskCommandContext, command_result, update_task
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import check_ordinary_progress, task_resource
-from modules.collaboration.records import contract_digest
-from modules.collaboration.tables import work_items
-from modules.collaboration.work_dependencies import current_submissions, select_composition_inputs
-from modules.collaboration.writable_paths import assigned_paths, is_path_allowed, read_writable_policy
+from modules.tasks.command_support import TaskCommandContext, command_result, update_task
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import check_ordinary_progress, task_resource
+from modules.tasks.records import contract_digest
+from modules.tasks.tables import work_items
+from modules.tasks.work_dependencies import current_submissions, select_composition_inputs
+from modules.tasks.writable_paths import assigned_paths, is_path_allowed, read_writable_policy
 from modules.identity.authorization import authorize_current
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
-from modules.workspaces.commands import _create
+from modules.workspaces.commands import create_workspace_in_uow
 from modules.workspaces.operations import current_engineering_input, pending_workspace_operations
 from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.integration.composition import CompositionSource, CompositionView
@@ -123,7 +123,7 @@ def select_composition(context, request, client):
         creation = TaskCommandContext(uow, context.actor, task, grant, context.envelope)
         checkout = CreateWorkspaceRequest(expected_version=task["version"], input_set_ref=input_ref,
             expected_control_revision=task["control_revision"], expected_input_validity_revision=task["input_validity_revision"])
-        result, _ = _create(creation, checkout, current_engineering_input(uow.connection, task, input_ref), work_item=row)
+        result, _ = create_workspace_in_uow(creation, checkout, current_engineering_input(uow.connection, task, input_ref), work_item=row)
         context.task, workspace_id = creation.task, result.workspace_id
     else:
         update_task(context)

@@ -19,7 +19,7 @@ from fastapi import FastAPI
 import httpx
 import uvicorn
 
-from modules.releases.validation_recipe import compile_release_runtime
+from modules.compose.validation_recipe import compile_release_runtime
 from packages.contracts.projects.descriptor import ProjectDescriptor, ProjectPreviewConfig, ProjectPreviewEntry
 from packages.contracts.sandboxes.preview_policy import PreviewProxyIdentity
 from packages.contracts.sandboxes.previews import PreviewEntryEndpoint, PreviewUpstream

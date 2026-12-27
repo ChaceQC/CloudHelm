@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
+from database.uow import require_transaction
 from modules.maintenance.tables import (
     environment_backups,
     environment_restarts,
@@ -128,3 +130,39 @@ def environment_operation_conflict(
     return active_maintenance_operation(
         connection, binding_id, now=now, exclude_operation_id=exclude_operation_id,
     )
+
+
+def cancel_pending_maintenance_on_preauth_change_in_uow(
+    connection,
+    *,
+    project_id: str,
+    binding_id: str,
+    allowed_actions: Collection[str],
+    now: datetime,
+) -> None:
+    """预授权变更或撤销时，在同一事务内作废不再受覆盖的已批准待执行重启和备份。"""
+    require_transaction(connection)
+    if "restart" not in allowed_actions:
+        r = environment_restarts.c
+        connection.execute(
+            update(environment_restarts)
+            .where(
+                r.project_id == project_id,
+                r.binding_id == binding_id,
+                r.status == "approved",
+                r.preauthorization_revision.is_not(None),
+            )
+            .values(status="invalidated", updated_at=now)
+        )
+    if "backup" not in allowed_actions:
+        b = environment_backups.c
+        connection.execute(
+            update(environment_backups)
+            .where(
+                b.project_id == project_id,
+                b.binding_id == binding_id,
+                b.status == "approved",
+                b.preauthorization_revision.is_not(None),
+            )
+            .values(status="invalidated")
+        )

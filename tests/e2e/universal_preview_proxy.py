@@ -64,13 +64,17 @@ from websockets.exceptions import ConnectionClosed
 from database.uow import UnitOfWork
 from modules.artifacts.content_store import ArtifactStore
 from modules.collaboration.application import TaskApplication
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import read_task
-from modules.collaboration.records import (
-    contract_digest, read_fact_source, read_registered_reference, reference_key, register_fact_source,
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import read_task
+from modules.tasks.records import (
+    contract_digest,
+    read_fact_source,
+    read_registered_reference,
+    reference_key,
+    register_fact_source,
 )
-from modules.collaboration.tables import task_completion_reports, task_inputs, tasks as tasks_table, work_items
+from modules.tasks.tables import task_completion_reports, task_inputs, tasks as tasks_table, work_items
 from modules.builds.commands import BuildApplication
 from modules.builds.queries import build_view, read_build_intent
 from modules.builds.receipts import (
@@ -78,15 +82,15 @@ from modules.builds.receipts import (
     register_verified_build_content, register_verified_build_observation,
 )
 from modules.delivery.deployment_application import DeliveryApplication
-from modules.delivery.deployment_planning import SUPPORTED_STEPS
+from modules.compose.step_planning import SUPPORTED_STEPS
 from modules.delivery.environment_secrets import create_environment_secret
 from modules.delivery.target_facts import collect_target_registration, register_target
 from modules.execution.docker_endpoint import use_socket
 from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.integration import final_verification
-from modules.integration.autopilot_rework import final_check_failure_details, final_check_failure_targets
-from modules.integration.candidates import FixedCandidateApplication, _ref, archive_reference
+from modules.orchestration.integration_rework import final_check_failure_details, final_check_failure_targets
+from modules.integration.candidates import FixedCandidateApplication, candidate_reference, archive_reference
 from modules.integration.git_merge import MergeGitStore
 from modules.integration.human_tests import HumanTestApplication
 from modules.integration.merge_execution import execute_merge
@@ -100,22 +104,22 @@ from modules.integration.verification import (
     VerificationApplication, verification_phases, verification_scope, verification_spec,
 )
 from modules.projects.commands import ProjectApplication
-from modules.projects.deployment_adoption import create_project_task
+from modules.orchestration.deployment_adoption import create_project_task
 from modules.repositories.commands import RepositoryApplication as SourceImportApplication
 from modules.repositories.tables import repositories as project_git_sources
 from modules.projects.tables import projects
 from modules.sync.tables import event_log
 from modules.workspaces.application import WorkspaceApplication
 from modules.workspaces.file_operations import WorkspaceFileService
-from modules.workspaces.git_objects import GitObjectStore, managed_repository_slot
-from modules.workspaces.git_store import _write_object
-from modules.workspaces.git_url_import import ExternalGitSourceImporter
+from modules.common.git_objects import GitObjectStore, managed_repository_slot
+from modules.common.git_store import write_git_object
+from modules.repositories.git_url_import import ExternalGitSourceImporter
 from modules.workspaces.operations import pending_workspace_operations
 from modules.sandboxes.preview_access import PreviewAccessApplication
 from modules.sandboxes.preview_access_tables import preview_authorizations, preview_environments
 from modules.sandboxes.preview_environment_tables import preview_environment_intents
 from modules.sandboxes.preview_environments import PreviewEnvironmentApplication, PreviewInstallation
-from modules.sandboxes.preview_profiles import describe_preview_profile, resolve_preview_profile
+from modules.builds.preview_profiles import describe_preview_profile, resolve_preview_profile
 from modules.sandboxes.preview_timing import PreviewClock
 from modules.workspaces.tables import workspaces
 from packages.contracts.common.references import EngineeringRef
@@ -176,15 +180,15 @@ from packages.contracts.workspaces.requests import (
 )
 from tests.fixtures.hub import ROOT, guard, isolated_hub, services
 
-_ENG_REGISTRY_MOD = importlib.import_module("services.dev-runner.engineering_registry")
+_ENG_REGISTRY_MOD = importlib.import_module("modules.execution.engineering_registry")
 _ENG_RUNTIME_MOD = importlib.import_module("services.hub-worker.engineering_runtime")
 _ENG_BUILD_MOD = importlib.import_module("services.hub-worker.engineering_build")
-_ENG_DEF_MOD = importlib.import_module("services.dev-runner.engineering_definition")
+_ENG_DEF_MOD = importlib.import_module("modules.builds.definition")
 _ENG_PREVIEWS_MOD = importlib.import_module("services.hub-worker.engineering_previews")
 _BUILD_RUNNER_MOD = importlib.import_module("services.dev-runner.engineering_build_runner")
 _BUILD_ATTEMPT_MOD = importlib.import_module("services.dev-runner.engineering_build_attempt")
 _BUILD_OBS_MOD = importlib.import_module("services.dev-runner.engineering_build_observation")
-_DEV_STORAGE_MOD = importlib.import_module("services.dev-runner.development_storage")
+_DEV_STORAGE_MOD = importlib.import_module("modules.execution.development_storage")
 _RES_CTX_MOD = importlib.import_module("services.dev-runner.resource_context")
 _RES_DEV_MOD = importlib.import_module("services.dev-runner.resource_development")
 _CAND_PREVIEW_MOD = importlib.import_module("services.dev-runner.candidate_preview")
@@ -1179,7 +1183,7 @@ def _materialize_and_edit_candidate(
 
     if workspace_id is None:
         from database.commands import save_result
-        from modules.workspaces.commands import _create, _guard, _prepare
+        from modules.workspaces.commands import create_workspace_in_uow, _guard, _prepare
         from packages.contracts.workspaces.requests import CreateWorkspaceRequest
 
         create_req = CreateWorkspaceRequest(
@@ -1194,7 +1198,7 @@ def _materialize_and_edit_candidate(
                 work_items.c.work_item_id == work_item.work_item_id,
             ).with_for_update()).mappings().one()
             assert wi_row["state"] == "ready"
-            created_ws, status_code = _create(ctx, create_req, reg, work_item=wi_row)
+            created_ws, status_code = create_workspace_in_uow(ctx, create_req, reg, work_item=wi_row)
             save_result(uow.connection, ctx.envelope, created_ws, status_code=status_code,
                         authorization=ctx.authorization.envelope)
             workspace_id = created_ws.workspace_id
@@ -1421,7 +1425,7 @@ def _run_real_candidate_verification(
     project_id = record.project_id
 
     setup = MethodMetadata(description=f"Phase 2 通用容器栈正式验收 ({run_id})")
-    method_ref = _ref("method", f"{run_id}-setup", "1", "execution", setup)
+    method_ref = candidate_reference("method", f"{run_id}-setup", "1", "execution", setup)
     execution = TaskFactSource(
         project_id=project_id,
         source_id=f"{run_id}-execution",
@@ -1436,13 +1440,13 @@ def _run_real_candidate_verification(
         support_scope=verification_scope(spec),
         description=f"Phase 2 隔离候选容器栈 {build_op_id}",
     )
-    env_ref = _ref("environment", f"{run_id}-environment", "1", "execution", environment)
+    env_ref = candidate_reference("environment", f"{run_id}-environment", "1", "execution", environment)
 
     with UnitOfWork(hub.api.normal) as uow:
         resource = AuthoritativeResource(project_id, "project", project_id)
         manage = authorize_current(uow, hub.actor, resource, "project.manage")
         archive = authorize_current(uow, hub.actor, resource, "fact.archive")
-        _, versions = final_verification._head_revisions(uow.connection, record, entry.entry_id)
+        _, versions = final_verification.merge_head_revisions(uow.connection, record, entry.entry_id)
         acceptance = read_registered_reference(uow.connection, project_id, definition.acceptance_assets_ref)
         source = read_fact_source(uow.connection, project_id, acceptance.source_id)
         register_fact_source(uow.connection, execution, authorization=manage.envelope)
@@ -1464,8 +1468,8 @@ def _run_real_candidate_verification(
 
     verifier = VerificationApplication(hub.api.normal, hub.api.control, ROOT)
     binding = dict(candidate_id=candidate.candidate_id, round_id=run_id, source_id=source.source_id)
-    subject = _ref("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate)
-    inputs_ref = _ref(
+    subject = candidate_reference("candidate", candidate.candidate_id, candidate.schema_revision, "integration", candidate)
+    inputs_ref = candidate_reference(
         "input_set", candidate.input_set.input_set_id, candidate.schema_revision, "integration", candidate.input_set,
     )
     phase_ids: list[str] = []
@@ -1516,11 +1520,11 @@ def _run_real_candidate_verification(
                         "input_set_digest": candidate.input_set.set_digest,
                     }),
                 )
-                setup_ref = _ref("evidence", identity, "1", "execution", meta)
+                setup_ref = candidate_reference("evidence", identity, "1", "execution", meta)
                 with UnitOfWork(hub.api.normal) as uow:
                     proj_res = AuthoritativeResource(project_id, "project", project_id)
                     arch = authorize_current(uow, hub.actor, proj_res, "fact.archive")
-                    _, versions = final_verification._head_revisions(uow.connection, record, entry.entry_id)
+                    _, versions = final_verification.merge_head_revisions(uow.connection, record, entry.entry_id)
                     archive_reference(uow, project_id, execution.source_id, setup_ref, meta, f"{identity}-{facts_digest}", arch)
                 phase_req = VerificationPhaseRequest(**versions, **binding, phase=phase, setup_evidence_ref=setup_ref)
                 phase_res = verifier.run_phase(
@@ -1529,7 +1533,7 @@ def _run_real_candidate_verification(
                 phase_ids.append(phase_res.phase_id)
 
     with UnitOfWork(hub.api.control) as uow:
-        _, versions = final_verification._head_revisions(uow.connection, record, entry.entry_id)
+        _, versions = final_verification.merge_head_revisions(uow.connection, record, entry.entry_id)
     fin_req = FinalizeVerificationRequest(**versions, **binding, phase_ids=tuple(phase_ids))
     publication = verifier.generate_report(hub.actor, task_id, fin_req, idempotency_key=f"{run_id}-report")
     return candidate, publication, ephemeral_probe
@@ -2239,7 +2243,7 @@ def _run_part1(hub, worker, registry: _PreviewRegistry, cleaner: _PreviewDockerC
             state="ready", code="composition_ready", candidate_id=entry_v1.candidate.candidate_id,
             candidate_commit=entry_v1.candidate.candidate_commit,
         )
-        with patch("modules.integration.autopilot_rework.latest_composition", return_value=mock_comp):
+        with patch("modules.orchestration.integration_rework.latest_composition", return_value=mock_comp):
             # 1) 完整失败报告同时包含跨服务 e2e.full_flow（paths=['api','web']）与 api.feature_ready（service='api'），应归因到 api 与 web
             attributed_all = final_check_failure_targets(uow.connection, task_row_v1, entry_v1, rep_v1, fake_check)
             # 2) 单服务 HTTP 检查 api.feature_ready 失败时，应精准仅归因到 api 工作项而不误伤 web

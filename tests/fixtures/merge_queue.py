@@ -2,7 +2,10 @@
 
 from database.commands import save_result
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import update_task
+from modules.bootstrap_hooks import register_all_hooks
+from modules.tasks.command_support import update_task
+
+register_all_hooks()
 from modules.integration.merge_queue import MergeQueueApplication, dispatch_merge
 from modules.integration.merge_records import save_entry
 from modules.workflow.engineering_enqueuers import engineering_enqueuer

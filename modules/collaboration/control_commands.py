@@ -5,18 +5,30 @@ from uuid import uuid4
 
 from sqlalchemy import case, func, insert, select, update
 
-from modules.agent_runtime.tables import agent_sessions
-from modules.collaboration.command_support import (
-    command_result, normalized_request, record_event, update_task, visible_blockers,
+from modules.agent_runtime.session_store import reset_task_sessions_continue_rounds_in_uow
+from modules.tasks.command_support import (
+    command_result,
+    normalized_request,
+    record_event,
+    update_task,
+    visible_blockers,
 )
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.collaboration.facts import (
-    _read_task_operation_projection, cancellation_blockers, load_cancellation_facts, load_task_control_facts,
-    read_completion_report, read_control_head,
+    _read_task_operation_projection,
+    cancellation_blockers,
+    load_cancellation_facts,
+    load_task_control_facts,
 )
-from modules.collaboration.guards import check_task_revisions
-from modules.collaboration.records import contract_digest
-from modules.collaboration.tables import task_completion_reports, task_run_links, task_wait_conditions, work_items
+from modules.tasks.guards import read_completion_report, read_control_head
+from modules.tasks.guards import check_task_revisions
+from modules.tasks.records import contract_digest
+from modules.tasks.store import (
+    cancel_open_work_items_in_uow,
+    fence_task_dependents_in_uow,
+    insert_completion_report_in_uow,
+)
+from modules.tasks.tables import task_completion_reports, task_run_links, task_wait_conditions, work_items
 from modules.workflow.dispatch import bind_and_enqueue
 from modules.workflow.version import CONTROL_WORKFLOW
 from packages.contracts.tasks.control import (
@@ -42,14 +54,7 @@ def completed_result(context):
 
 def fence_dependents(context) -> None:
     task = context.task
-    context.uow.connection.execute(update(task_run_links).where(
-        task_run_links.c.task_id == task["task_id"],
-    ).values(fenced_control_revision=task["control_revision"]))
-    context.uow.connection.execute(update(task_wait_conditions).where(
-        task_wait_conditions.c.task_id == task["task_id"],
-    ).values(closed_control_revision=task["control_revision"], state=case(
-        (task_wait_conditions.c.state == "waiting", "closed"), else_=task_wait_conditions.c.state,
-    )))
+    fence_task_dependents_in_uow(context.uow.connection, task["task_id"], task["control_revision"])
 
 
 def _completion_command(context, request):
@@ -99,10 +104,10 @@ def complete_task(context, request):
     )
     update_task(context, state="completed", control_revision=report.committed_control_revision,
                 completion_report_id=report.report_id, ordinary_progress_closed=True)
-    context.uow.connection.execute(insert(task_completion_reports).values(
-        report_id=report.report_id, task_id=report.task_id, command_id=context.envelope.command_id,
-        report_json=report.model_dump(mode="json"), report_digest=contract_digest(report),
-    ))
+    insert_completion_report_in_uow(context.uow.connection, {
+        "report_id": report.report_id, "task_id": report.task_id, "command_id": context.envelope.command_id,
+        "report_json": report.model_dump(mode="json"), "report_digest": contract_digest(report),
+    })
     fence_dependents(context)
     result = command_result(context, "completed", "task_completed")
     record_event(context, result, "task.completed")
@@ -144,9 +149,7 @@ def set_task_paused(context, request: PauseTaskRequest | ResumeTaskRequest, clie
     if task["input_status"] != "valid":
         raise TaskBoundaryError("input_not_current")
     update_task(context, state="active")
-    context.uow.connection.execute(update(agent_sessions).where(
-        agent_sessions.c.task_id == task["task_id"], agent_sessions.c.deleted_at.is_(None),
-    ).values(auto_continue_rounds=0))
+    reset_task_sessions_continue_rounds_in_uow(context.uow.connection, task_id=task["task_id"])
     result = command_result(context, "resumed", "task_resumed")
     record_event(context, result, "task.resumed")
     return result, 200
@@ -237,10 +240,7 @@ def _advance_cancellation(context, request):
         return command_result(context, "blocked", decision.code,
                               blockers=visible_blockers(context, blockers)), 200
     update_task(context, state="cancelled")
-    context.uow.connection.execute(update(work_items).where(
-        work_items.c.task_id == context.task["task_id"],
-        work_items.c.state.not_in(("accepted", "failed", "cancelled")),
-    ).values(state="cancelled", blocked_reason=None, revision=work_items.c.revision + 1))
+    cancel_open_work_items_in_uow(context.uow.connection, context.task["task_id"])
     result = command_result(context, "cancelled", "task_cancelled",
                             original_command_id=context.task["cancel_command_id"])
     record_event(context, result, "task.cancelled", source_command_id=request.source_command_id)

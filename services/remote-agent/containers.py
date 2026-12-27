@@ -126,6 +126,27 @@ def init_services(plan) -> set[str]:
         for dep_name, dep in (spec.depends_on or {}).items():
             if dep.condition == "service_completed_successfully":
                 result.add(dep_name)
+    for role, workload in (getattr(plan.normalized_spec, "workloads", None) or {}).items():
+        if workload.kind == "init":
+            result.add(role)
+    return result
+
+
+def queue_services(plan) -> set[str]:
+    update = plan.step_inputs.get("service_update") or {}
+    result = set(update.get("queue_services") or ())
+    for role, workload in (getattr(plan.normalized_spec, "workloads", None) or {}).items():
+        if workload.kind == "queue":
+            result.add(role)
+    return result
+
+
+def worker_services(plan) -> set[str]:
+    update = plan.step_inputs.get("service_update") or {}
+    result = set(update.get("worker_services") or ())
+    for role, workload in (getattr(plan.normalized_spec, "workloads", None) or {}).items():
+        if workload.kind == "worker":
+            result.add(role)
     return result
 
 

@@ -5,17 +5,16 @@ import time
 from contextlib import contextmanager
 from typing import Literal
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 
 from database.commands import get_by_id
 from database.uow import UnitOfWork
-from modules.collaboration.autopilot import enqueue_autopilot
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.engineering_operations import enqueue_cancellation_if_ready
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import require_ordinary_progress
-from modules.collaboration.writable_paths import is_path_allowed, read_writable_policy
+from modules.tasks.autopilot import enqueue_autopilot
+from modules.tasks.command_support import lock_task_access
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import require_ordinary_progress
+from modules.tasks.writable_paths import is_path_allowed, read_writable_policy
 from modules.identity.actors import actor_for_command
 from modules.identity.tables import users
 from modules.integration.composition import latest_composition
@@ -25,16 +24,16 @@ from modules.integration.merge_records import (
     IN_PROGRESS, entry_for_attempt, queue_head, read_attempt, read_entry, read_review, save_entry,
 )
 from modules.integration.merge_validity import verified_final, verified_final_build
-from modules.operations.backmerge import BackmergeSource, create_backmerge
-from modules.operations.repair_source import register_task_commit
-from modules.operations.repair_tables import incident_repairs
 from modules.repositories.push import enqueue_auto_push_after_merge_in_uow
-from modules.repositories.revisions import register_source_revision_in_uow
-from modules.repositories.tables import repositories
+from modules.repositories.revisions import (
+    register_source_revision_in_uow,
+    update_repository_head_in_uow,
+)
 from modules.sync.tables import event_log
+from modules.workflow.hooks import call_hook, require_hook
 from modules.workspaces.candidate_view import retain_candidate_manifest
-from modules.workspaces.git_objects import GitTreeEntry, read_commit_entries, read_commit_files
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.git_objects import GitTreeEntry, read_commit_entries, read_commit_files
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.integration.merge_queue import IntegrationAttempt
 from packages.contracts.projects.sources import make_source_revision_id
@@ -184,8 +183,7 @@ def execute_merge(runtime, operation_id):
         author_name, author_email = _merge_author(uow.connection, actor)
         incident_id = None
         if entry.state == "applying" and not cancelled:
-            incident_id = uow.connection.scalar(select(incident_repairs.c.incident_id).where(
-                incident_repairs.c.task_id == entry.task_id))
+            incident_id = call_hook("operations.read_task_repair_incident_id", uow.connection, entry.task_id)
     if reconciling:
         phase = "apply" if entry.state == "applying" else "prepare"
     command_id = reconcile_command_id or entry.apply_command_id or entry.command_id
@@ -301,8 +299,12 @@ def _execute_apply(runtime, entry, fixed, store, storage, git, reconcile_command
         # 只有回合并任务从项目主分支取起点，维护分支的所有操作都用入队时登记的来源。
         with runtime._git(storage, entry.project_id, source_id=source.source_id) as main_git:
             main = main_git.resolve_source(entry.project_id, source.source_id, source.source_revision)
-            backmerge = BackmergeSource(incident_id=incident_id, main_commit=MergeGitStore(main_git).current_tip(main),
-                main_branch=main.target_branch, integrated_commit=fixed.integrated_commit)
+            backmerge = {
+                "incident_id": incident_id,
+                "main_commit": MergeGitStore(main_git).current_tip(main),
+                "main_branch": main.target_branch,
+                "integrated_commit": fixed.integrated_commit,
+            }
     return _finish_apply(
         application, entry, outcome, command_id, tip, backmerge,
         integrated_commit=fixed.integrated_commit,
@@ -348,7 +350,7 @@ def _finish_prepare(application, original, attempt, command_id):
             if task["cancel_requested_at"] is not None:
                 entry = finish_entry(uow, entry, "withdrawn", command_id, task["version"])
                 start_head(uow, application.enqueue_operation, entry)
-                enqueue_cancellation_if_ready(uow, application.client, task)
+                call_hook("collaboration.enqueue_cancellation_if_ready", uow, application.client, task)
             else:
                 entry = save_entry(uow.connection, entry,
                     state="awaiting_evidence" if attempt.state == "prepared" else "conflict")
@@ -413,16 +415,15 @@ def _finish_apply(
                         created_at=observed_at,
                     )
                     # 仅当合入的是仓库默认主分支时刷新仓库的最新版本指针，维护分支不覆盖主分支。
-                    uow.connection.execute(update(repositories).where(
-                        repositories.c.project_id == entry.project_id,
-                        repositories.c.repository_id == entry.source.source_id,
-                        repositories.c.target_branch == entry.source.target_branch,
-                    ).values(
+                    update_repository_head_in_uow(
+                        uow.connection,
+                        project_id=entry.project_id,
+                        repository_id=entry.source.source_id,
+                        target_branch=entry.source.target_branch,
                         latest_source_revision_id=revision_record.source_revision_id,
                         latest_commit=integrated_commit,
-                        updated_at=func.now(),
-                    ))
-                register_task_commit(
+                    )
+                require_hook("collaboration.register_task_commit")(
                     uow.connection, entry.project_id, entry.source.source_id,
                     integrated_commit, observed_at, authorization.envelope,
                 )
@@ -437,7 +438,7 @@ def _finish_apply(
                         merge_command_id=command_id,
                     )
             if backmerge and not cancelled:
-                create_backmerge(uow, actor, authorization, task, entry, backmerge)
+                require_hook("operations.create_backmerge")(uow, actor, authorization, task, entry, backmerge)
             if (outcome == "merged" and application.client is not None
                     and task["state"] == "active"
                     and task["cancel_requested_at"] is None and not task["ordinary_progress_closed"]):
@@ -463,6 +464,6 @@ def _finish_apply(
                          entry, original.apply_command_id)
         start_head(uow, application.enqueue_operation, entry)
         if cancelled:
-            enqueue_cancellation_if_ready(uow, application.client, task)
+            call_hook("collaboration.enqueue_cancellation_if_ready", uow, application.client, task)
         entry = read_entry(uow.connection, entry.entry_id)
         return {"entry_id": entry.entry_id, "state": entry.state, "attempt_id": entry.attempt_id}

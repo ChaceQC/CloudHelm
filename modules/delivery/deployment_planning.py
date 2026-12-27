@@ -11,28 +11,28 @@ from modules.artifacts.locations import (
     resolve_artifact_delivery_routes,
     verify_registry_artifacts_registered,
 )
-from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.compose import bind_environment_config
+from modules.common.errors import TaskBoundaryError
+from modules.compose.compose import bind_environment_config
 from modules.delivery.deployment_store import lock_binding, read_object, write_object
 from modules.delivery.deployment_tables import deployment_closeouts, environment_revisions
 from modules.delivery.environment_commands import check_resources
 from modules.delivery.environment_secrets import get_active_registry_credential, validate_binding_references
 from modules.delivery.remote_capacity import remaining_target_capacity
-from modules.delivery.step_planning import (
+from modules.compose.step_planning import (
     STEP_KINDS,
     SUPPORTED_STEPS,
-    _database_related_secret_slots,
-    _database_service_role,
-    _release_migrations,
-    _service_config_digest,
+    database_related_secret_slots as _database_related_secret_slots,
+    database_service_role,
+    release_migrations as _release_migrations,
+    service_config_digest as _service_config_digest,
     make_steps,
     plan_steps,
     service_config_digest,
 )
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
-from modules.maintenance.conflicts import environment_operation_conflict
-from modules.releases.validation_recipe import delivery_digest, parameter_contract_digest
+from modules.compose.validation_recipe import delivery_digest, parameter_contract_digest
 from modules.releases.validity import require_release_valid
+from modules.workflow.hooks import require_hook
 from packages.contracts.deployments.records import DeploymentPlan
 from packages.contracts.execution.resources import ResourceVector
 from packages.contracts.releases.registry import RegistryImageSource
@@ -49,7 +49,7 @@ def detect_database_secret_rotation(
 ) -> tuple[str, ...]:
     """比对现网与目标配置，精确识别数据库服务及其 DATABASE_URL 的真实密钥变更槽位。"""
     norm_obj = normalized if normalized is not None else manifest.runtime
-    database_role = _database_service_role(manifest.definition, norm_obj.services)
+    database_role = database_service_role(manifest.definition, norm_obj.services)
     if database_role is None:
         return ()
     live_db = state.services.get(database_role)
@@ -252,7 +252,7 @@ def create_plan(context, binding_id, request):
     if request.recovery_of and target_reconciliation_pending(connection, binding.installation_id):
         raise TaskBoundaryError("target_executor_reconciliation_pending")
     target, observed, now = fresh_target(connection, binding)
-    if environment_operation_conflict(
+    if require_hook("maintenance.environment_operation_conflict")(
         connection,
         binding_id,
         active_deployment_operation_id=None if request.recovery_of else row["active_operation_id"],
@@ -448,7 +448,7 @@ def deployment_baseline(connection, project_id, row, observed, recovery_of, mani
     target_chain = _release_migrations(manifest)
     if chain and target_chain and chain != target_chain:
         raise TaskBoundaryError("deployment_recovery_incompatible")
-    role = _database_service_role(manifest.definition, manifest.runtime.services)
+    role = database_service_role(manifest.definition, manifest.runtime.services)
     if role is not None and role in observed.state.services:
         database = observed.state.services[role]
         db_artifact = next((item for item in manifest.artifacts if item.role == role), None)

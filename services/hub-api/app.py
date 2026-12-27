@@ -8,8 +8,9 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
 from database.settings import DatabaseSettings
+from modules.bootstrap_hooks import register_all_hooks
 from modules.identity.actors import AuthenticatedActor
-from modules.sync.errors import SyncBoundaryError
+from modules.common.errors import SyncBoundaryError
 from modules.workflow.version import APPLICATION_VERSION
 from modules.sandboxes.preview_timing import PreviewClock
 from packages.contracts.queries.stack_health import StackHealthView
@@ -51,6 +52,7 @@ from .runtime import ApiStartupError, start_runtime
 
 
 def create_app(settings: DatabaseSettings | None = None) -> FastAPI:
+    register_all_hooks()
     shared_clock = PreviewClock()
 
     @asynccontextmanager

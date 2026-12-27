@@ -1,13 +1,13 @@
 """Maintenance-only immutable pool/Runner registration; never trusts client flags."""
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.dialects.postgresql import insert
 
 from database.readiness import require_maintenance_role
 from database.uow import require_transaction
-from modules.delivery.deployment_tables import delivery_archive_stores
+from modules.workflow.hooks import require_hook
 from packages.contracts.execution.protocol import PoolRegistration, RunnerRegistration
-from .tables import resource_pools, resource_runners
+from .tables import resource_pools, resource_runner_credentials, resource_runners
 
 
 def register_pool_in_uow(
@@ -63,10 +63,12 @@ def register_runner_in_uow(uow, registration: RunnerRegistration):
         host_resource_pool_id=registration.host_resource_pool_id, registration_json=payload,
     ))
     if registration.archive_store_id is not None:
-        store = uow.connection.scalar(insert(delivery_archive_stores).values(
-            archive_store_id=registration.archive_store_id, physical_host_id=registration.physical_host_id,
+        store = require_hook("delivery.ensure_archive_store_in_uow")(
+            uow.connection,
+            archive_store_id=registration.archive_store_id,
+            physical_host_id=registration.physical_host_id,
             runner_id=registration.executor_instance_id,
-        ).on_conflict_do_nothing().returning(delivery_archive_stores.c.archive_store_id))
+        )
         if store is None:
             raise ValueError("archive_store_registration_conflict")
 
@@ -88,3 +90,62 @@ def read_runner(uow, executor_id):
     if row is None:
         raise ValueError("resource_runner_not_registered")
     return RunnerRegistration.model_validate(row)
+
+
+def update_runner_registration_in_uow(
+    connection,
+    *,
+    executor_instance_id: str,
+    registration_json: dict,
+) -> None:
+    """恢复换绑时，在同一事务内更新指定 Runner 的完整登记记录。"""
+    require_transaction(connection)
+    connection.execute(
+        update(resource_runners)
+        .where(resource_runners.c.executor_instance_id == executor_instance_id)
+        .values(registration_json=registration_json)
+    )
+
+
+def update_pool_registration_in_uow(
+    connection,
+    *,
+    host_resource_pool_id: str,
+    registration_json: dict,
+) -> None:
+    """恢复换绑时，在同一事务内更新指定宿主资源池的完整登记记录。"""
+    require_transaction(connection)
+    connection.execute(
+        update(resource_pools)
+        .where(resource_pools.c.host_resource_pool_id == host_resource_pool_id)
+        .values(registration_json=registration_json)
+    )
+
+
+def revoke_all_runner_credentials_in_uow(connection) -> dict[str, int]:
+    """隔离还原库时，在同一事务内吊销全部未撤销的 Runner 凭据。"""
+    require_transaction(connection)
+    count = connection.execute(
+        update(resource_runner_credentials)
+        .where(resource_runner_credentials.c.revoked.is_(False))
+        .values(revoked=True)
+    ).rowcount
+    return {resource_runner_credentials.name: count}
+
+
+def insert_runner_credential_in_uow(
+    connection,
+    *,
+    credential_id: str,
+    host_resource_pool_id: str,
+    token_digest: bytes,
+    expires_at,
+) -> None:
+    """登记新的独立 Runner 宿主凭据记录。"""
+    require_transaction(connection)
+    connection.execute(insert(resource_runner_credentials).values(
+        credential_id=credential_id,
+        host_resource_pool_id=host_resource_pool_id,
+        token_digest=token_digest,
+        expires_at=expires_at,
+    ))

@@ -1,6 +1,6 @@
 # 后端重构阶段 0 的决定
 
-按提交 `b1413f7` 核对了[任务启动](../../modules/collaboration/lifecycle_commands.py)、[交付准备](../../modules/delivery/autopilot_handlers.py)和[部署审批](../../modules/delivery/deployment_control.py)。本次允许有权限的用户提前批准一个环境内的一类部署，调整了部署审批规则，总体设计升至 v4.13。三端分工、任务完成条件和逐步签发许可的要求保持不变。
+按提交 `b1413f7` 核对了[任务启动](../../modules/collaboration/lifecycle_commands.py)、[交付准备](../../modules/orchestration/delivery_handlers.py)和[部署审批](../../modules/delivery/deployment_control.py)。本次允许有权限的用户提前批准一个环境内的一类部署，调整了部署审批规则，总体设计升至 v4.13。三端分工、任务完成条件和逐步签发许可的要求保持不变。
 
 当前配套协议与目录基线：软件与 Desktop 版本 `0.35.0`，工作流应用 `0.21.0`，Hub API `hub-api-r36`，核心决策协议 `decisions-r1`，Compose 协议 `cloudhelm.compose-r3`（解析器 `compose-parser-r3`），项目描述符 `project-descriptor-r2`。契约包位于 [packages/contracts/](../../packages/contracts/README.md)，运维与运行栈脚本位于 `scripts/`，自动化校验与集成测试位于 `tests/`，日常检查见[日常定向检查](../development/checks.md)。
 

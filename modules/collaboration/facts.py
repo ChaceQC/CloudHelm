@@ -11,17 +11,20 @@ from sqlalchemy.engine import Connection
 
 from modules.collaboration.completion_facts import read_acceptance_facts, read_completion_inputs
 from modules.collaboration.engineering_operations import operation_blocker, read_engineering_operation_blockers
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.fact_reads import FactReader, bounded_rows
-from modules.collaboration.guards import read_task
-from modules.collaboration.human_facts import read_human_fact
-from modules.collaboration.operation_facts import read_operation_facts
-from modules.collaboration.operation_projection import merge_operation_facts
-from modules.collaboration.records import contract_digest, reference_key
-from modules.collaboration.resource_facts import merge_resource_operation_blockers
-from modules.collaboration.tables import (
-    task_completion_reports, task_declarations, task_run_links, task_wait_conditions,
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.fact_reads import FactReader, bounded_rows
+from modules.tasks.guards import (
+    read_completion_report,
+    read_control_head,
+    read_declaration,
+    read_task,
 )
+from modules.collaboration.human_facts import read_human_fact
+from modules.tasks.operation_facts import read_operation_facts
+from modules.collaboration.operation_projection import merge_operation_facts
+from modules.tasks.records import contract_digest, reference_key
+from modules.collaboration.resource_facts import merge_resource_operation_blockers
+from modules.tasks.tables import task_completion_reports, task_declarations, task_run_links, task_wait_conditions
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.identity.auth import Principal
 from packages.contracts.tasks.control import (
@@ -49,62 +52,6 @@ _OPERATION_SOURCE_SCOPE_ERRORS = frozenset({
     "workspace_operation_scope_too_large", "build_operation_scope_too_large",
     "workspace_development_operation_scope_too_large", "resource_operation_scope_too_large",
 })
-
-
-def read_declaration(connection: Connection, task: Mapping[str, Any]) -> TaskDeclaration:
-    row = connection.execute(select(task_declarations).where(
-        task_declarations.c.declaration_id == task["declaration_id"],
-        task_declarations.c.project_id == task["project_id"],
-    )).mappings().one_or_none()
-    if row is None:
-        raise TaskBoundaryError("task_declaration_missing")
-    try:
-        declaration = TaskDeclaration.model_validate(row["declaration_json"])
-    except ValidationError:
-        raise TaskBoundaryError("task_declaration_invalid") from None
-    if contract_digest(declaration) != row["declaration_digest"]:
-        raise TaskBoundaryError("task_declaration_invalid")
-    return declaration
-
-
-def read_completion_report(
-    connection: Connection, task: Mapping[str, Any],
-) -> TaskCompletionReport | None:
-    if task["completion_report_id"] is None:
-        return None
-    row = connection.execute(select(task_completion_reports).where(
-        task_completion_reports.c.report_id == task["completion_report_id"],
-        task_completion_reports.c.task_id == task["task_id"],
-    )).mappings().one_or_none()
-    if row is None:
-        return None
-    try:
-        report = TaskCompletionReport.model_validate(row["report_json"])
-    except ValidationError:
-        raise TaskBoundaryError("completion_report_invalid") from None
-    if (report.task_id != task["task_id"] or report.report_id != row["report_id"]
-            or report.completion_command.envelope.command_id != row["command_id"]
-            or contract_digest(report) != row["report_digest"]):
-        raise TaskBoundaryError("completion_report_invalid")
-    return report
-
-
-def read_control_head(connection: Connection, task: Mapping[str, Any]) -> TaskControlFacts:
-    """Read only fixed history before dedupe/terminal branches; do not re-evaluate evidence."""
-    cancellation = None
-    if task["cancel_requested_at"] is not None:
-        cancellation = CancellationIntent(
-            command_id=task["cancel_command_id"],
-            cancel_requested_at=task["cancel_requested_at"].astimezone(UTC),
-            cancel_requested_by=Principal.model_validate(task["cancel_requested_by"]),
-            cancel_reason=task["cancel_reason"], control_revision=task["cancel_control_revision"],
-        )
-    return TaskControlFacts(
-        task_id=task["task_id"], state=task["state"], version=task["version"],
-        control_revision=task["control_revision"], input_validity_revision=task["input_validity_revision"],
-        cancellation=cancellation, ordinary_progress_closed=task["ordinary_progress_closed"],
-        completion_report=read_completion_report(connection, task),
-    )
 
 
 def _waits_satisfied(reader: FactReader, input_set_ref) -> bool:
@@ -278,7 +225,7 @@ def project_merged_stage_blockers(
     if not merged_tasks:
         return {}
 
-    from modules.collaboration.rework_records import unresolved_rework
+    from modules.tasks.rework_records import unresolved_rework
 
     declarations_by_id: dict[str, TaskDeclaration] = {}
     missing_decl_ids: list[str] = []

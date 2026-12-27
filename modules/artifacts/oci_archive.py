@@ -9,7 +9,7 @@ import tarfile
 from dataclasses import dataclass
 from typing import BinaryIO
 
-from modules.artifacts.errors import ArtifactContentError
+from modules.common.errors import ArtifactContentError
 from packages.contracts.releases.artifacts import (
     ArtifactContent,
     ArtifactLimits,

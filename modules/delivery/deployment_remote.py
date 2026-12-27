@@ -8,8 +8,9 @@ from typing import Any
 from sqlalchemy import func, or_, select
 
 from database.commands import commands
-from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.autopilot import enqueue_delivery_advance, make_bounded_dedupe_key
+from modules.common.errors import TaskBoundaryError
+from modules.delivery.autopilot import enqueue_delivery_advance
+from modules.common.outcomes import make_bounded_dedupe_key
 from modules.delivery.cancel_application import cancellation_status, request_stop
 from modules.delivery.closeout_application import operation_closed, original_remote_operation
 from modules.delivery.deployment_control import (
@@ -22,13 +23,13 @@ from modules.delivery.deployment_tables import environment_revisions
 from modules.delivery.remote_store import approval_context, package_plan, pending_operations, save_projection, step_results
 from modules.delivery.remote_tables import remote_grants, remote_results
 from modules.delivery.target_facts import lock_target_execution, read_target, target_reconciliation_pending
-from modules.operations.monitoring_activation import activate_post_deployment_monitoring
 from modules.projects.tables import project_deliveries
 from modules.releases.tables import releases
-from modules.releases.validation_recipe import delivery_digest
+from modules.compose.validation_recipe import delivery_digest
 from modules.releases.validity import check_release_validity
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
+from modules.workflow.hooks import call_hook
 from packages.contracts.nodes.remote_channel import (
     RemoteOperationStatus,
     RemoteOperationStatusRequest,
@@ -180,61 +181,16 @@ def poll_deployment_work(
 
 def _linked_incident_ids_for_deployment(db, project_id: str, plan_val, approval) -> tuple[str, ...]:
     """查询本次部署（回滚或修复发布）关联的故障编号列表。"""
-    from modules.operations.repair_tables import incident_repairs
-    from modules.operations.response_tables import incident_responses
-
-    found: list[str] = []
-
-    def _add(incident_id: str | None) -> None:
-        if incident_id and incident_id not in found:
-            found.append(incident_id)
-
-    ir = incident_responses.c
-    for inc_id in db.scalars(
-        select(ir.incident_id).where(
-            ir.project_id == project_id,
-            ir.kind == "rollback",
-            ir.target_kind == "deployment_plan",
-            ir.target_id == plan_val.plan_id,
+    return tuple(
+        call_hook(
+            "operations.linked_incident_ids_for_deployment",
+            db,
+            project_id,
+            plan_val,
+            approval,
+            default=(),
         )
-    ).all():
-        _add(inc_id)
-
-    d = project_deliveries.c
-    delivery_filters = [d.release_id == plan_val.release_id]
-    if approval.delivery_id:
-        delivery_filters.append(d.delivery_id == approval.delivery_id)
-    rel_row = db.execute(
-        select(releases.c.delivery_id, releases.c.task_id).where(
-            releases.c.project_id == project_id,
-            releases.c.release_id == plan_val.release_id,
-        )
-    ).one_or_none()
-    if rel_row is not None:
-        if rel_row.delivery_id:
-            delivery_filters.append(d.delivery_id == rel_row.delivery_id)
-        if rel_row.task_id:
-            delivery_filters.append(d.task_id == rel_row.task_id)
-
-    for inc_id in db.scalars(
-        select(d.incident_id).where(
-            d.project_id == project_id,
-            d.incident_id.is_not(None),
-            or_(*delivery_filters),
-        )
-    ).all():
-        _add(inc_id)
-
-    if rel_row is not None and rel_row.task_id:
-        for inc_id in db.scalars(
-            select(incident_repairs.c.incident_id).where(
-                incident_repairs.c.project_id == project_id,
-                incident_repairs.c.task_id == rel_row.task_id,
-            )
-        ).all():
-            _add(inc_id)
-
-    return tuple(found)
+    )
 
 
 def _enqueue_next_target_environments_in_uow(
@@ -416,7 +372,8 @@ def record_deployment_step_result(
             approval,
             confirmed_at=result.observed_at,
         )
-        observation = activate_post_deployment_monitoring(
+        observation = call_hook(
+            "operations.activate_post_deployment_monitoring",
             db,
             project_id=project_id,
             binding_id=binding.binding_id,
@@ -430,11 +387,9 @@ def record_deployment_step_result(
             client=client,
         )
         if linked_incidents:
-            from modules.operations.incidents import evaluate
-            from modules.operations.remediation import on_deployment_succeeded_in_uow
-
-            evaluate(db, binding.binding_id, client=client, now=result.observed_at)
-            on_deployment_succeeded_in_uow(
+            call_hook("operations.evaluate_incidents", db, binding.binding_id, client=client, now=result.observed_at)
+            call_hook(
+                "operations.on_deployment_succeeded_in_uow",
                 db,
                 project_id=project_id,
                 binding_id=binding.binding_id,
@@ -453,7 +408,7 @@ def record_deployment_step_result(
                 fallback_command_id=command_id,
             )
         if post_commit_wakes is not None:
-            from modules.delivery.waking import HostCapacityWakeRequest
+            from modules.workflow.waking import HostCapacityWakeRequest
 
             target = read_target(db, project_id, binding.target_id, binding.installation_id)
             post_commit_wakes.append(
@@ -463,9 +418,8 @@ def record_deployment_step_result(
                 )
             )
     elif linked_incidents and (result.status == "failed_known" or cancellation in {"cancel_requested", "stopped"}):
-        from modules.operations.remediation import on_deployment_failed_in_uow
-
-        on_deployment_failed_in_uow(
+        call_hook(
+            "operations.on_deployment_failed_in_uow",
             db,
             client=client,
             project_id=project_id,
@@ -477,9 +431,8 @@ def record_deployment_step_result(
         )
     elif not cancellation and result.status == "failed_known" and client is not None:
         from modules.delivery.autopilot import enqueue_autopilot
-        from modules.delivery.deployment_rework import should_enqueue_deployment_triage
 
-        if should_enqueue_deployment_triage(result.step_id, result.reason_code):
+        if call_hook("orchestration.should_enqueue_deployment_triage", result.step_id, result.reason_code, default=False):
             enqueue_autopilot(
                 uow,
                 client,

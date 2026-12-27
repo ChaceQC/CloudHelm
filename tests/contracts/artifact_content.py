@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 from modules.artifacts.content_store import ArtifactStore
-from modules.artifacts.errors import ArtifactContentError
+from modules.common.errors import ArtifactContentError
 from packages.contracts.releases.artifacts import (
     ArtifactLimits,
     OCI_CONFIG,

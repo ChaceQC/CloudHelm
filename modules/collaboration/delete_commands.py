@@ -1,19 +1,24 @@
 """Soft-delete a Task with live-resource, active-run, and Release dependency guards."""
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 
+from modules.agent_runtime.session_store import soft_delete_task_sessions_in_uow
 from modules.agent_runtime.tables import agent_runs, agent_sessions
-from modules.collaboration.command_support import (
-    TaskCommandContext, command_result, record_event, update_task, visible_blockers,
+from modules.tasks.command_support import (
+    TaskCommandContext,
+    command_result,
+    record_event,
+    update_task,
+    visible_blockers,
 )
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.collaboration.facts import _read_task_operation_projection
-from modules.collaboration.guards import check_task_revisions
-from modules.releases.tables import releases
+from modules.tasks.guards import check_task_revisions
 from modules.integration.human_test_tables import human_test_sessions
 from modules.integration.merge_records import active_task_entries
 from modules.sandboxes.development_tables import workspace_development_environments
 from modules.sandboxes.preview_access_tables import preview_environments
+from modules.workflow.hooks import require_hook
 from packages.contracts.tasks.control import _settled
 from packages.contracts.tasks.requests import DeleteTaskRequest
 from packages.contracts.tasks.results import TaskBlocker
@@ -89,12 +94,9 @@ def _deletion_blockers(context: TaskCommandContext) -> tuple[str, tuple[TaskBloc
             for fact in unsettled[:8]
         )
 
-    referencing_releases = connection.scalars(
-        select(releases.c.release_id).where(
-            releases.c.project_id == context.task["project_id"],
-            releases.c.task_id == task_id,
-        ).order_by(releases.c.created_at.desc(), releases.c.release_id.desc()).limit(8)
-    ).all()
+    referencing_releases = require_hook("releases.list_task_release_ids")(
+        connection, context.task["project_id"], task_id,
+    )
     if referencing_releases:
         return "task_referenced_by_release", tuple(
             TaskBlocker(code="task_referenced_by_release", object_kind="release", object_id=rid)
@@ -123,12 +125,7 @@ def delete_task(context: TaskCommandContext, request: DeleteTaskRequest):
 
     now = connection.scalar(select(func.clock_timestamp()))
     update_task(context, ordinary_progress_closed=True, deleted_at=now)
-    connection.execute(
-        update(agent_sessions).where(
-            agent_sessions.c.task_id == task["task_id"],
-            agent_sessions.c.deleted_at.is_(None),
-        ).values(deleted_at=now)
-    )
+    soft_delete_task_sessions_in_uow(connection, task_id=task["task_id"], deleted_at=now)
     result = command_result(context, "deleted", "task_deleted")
     record_event(context, result, "task.deleted")
     return result, 200

@@ -17,12 +17,12 @@ def check() -> dict[str, object]:
     frozen = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
     if schema != frozen:
         raise ValueError("hub_openapi_snapshot_mismatch")
-    from modules.delivery.remote_http import create_app as remote_app
+    from modules.orchestration.remote_http import create_app as remote_app
 
     remote_schema = remote_app().openapi()
     if remote_schema != json.loads(REMOTE_SNAPSHOT.read_text(encoding="utf-8")):
         raise ValueError("remote_openapi_snapshot_mismatch")
-    from modules.execution.runner_http import create_app as runner_app
+    from modules.runner_gateway.runner_http import create_app as runner_app
 
     runner_schema = runner_app().openapi()
     if runner_schema != json.loads(RUNNER_SNAPSHOT.read_text(encoding="utf-8")):

@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 
 from database.uow import UnitOfWork
 from modules.identity.actors import AuthenticatedActor, _authenticated_actor
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.identity.tables import device_sessions, users
 from packages.contracts.identity.sessions import CurrentIdentity
 

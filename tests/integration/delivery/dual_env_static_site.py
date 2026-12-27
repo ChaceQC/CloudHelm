@@ -16,7 +16,7 @@ from uuid import uuid4
 from pydantic import SecretStr
 from sqlalchemy import select
 
-from modules.delivery.permit_clock import ExecutorClock
+from modules.compose.permit_clock import ExecutorClock
 from modules.delivery.preauthorization import environment_authorization
 from modules.queries.delivery_progress import delivery_progress
 from modules.workflow.tables import autopilot_jobs

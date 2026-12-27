@@ -20,7 +20,13 @@ from packages.contracts.execution.protocol import (
 from packages.contracts.execution.resources import ResourceRequest
 from .resource_limits import process_binding
 
-ROOT = state_path("resources")
+_INITIAL_ROOT = state_path("resources")
+ROOT = _INITIAL_ROOT
+
+
+def ledger_root() -> Path:
+    """按当前环境变量实时解析资源账本根目录，同时兼容测试对 ROOT 的覆盖。"""
+    return state_path("resources") if ROOT == _INITIAL_ROOT else ROOT
 
 
 def _private_directory(path):
@@ -73,18 +79,19 @@ def initialize_ledger(pool, registrations):
         raise ValueError("resource_ledger_full_registration_required")
     for runner in registrations:
         _check_registration(pool, runner)
-    if ROOT.exists() and any(ROOT.iterdir()):
+    root = ledger_root()
+    if root.exists() and any(root.iterdir()):
         raise ValueError("resource_ledger_existing_state_reconcile_required")
     check_inventory(runners, ())
-    if not ROOT.exists():
-        ROOT.mkdir(mode=0o700, parents=True)
+    if not root.exists():
+        root.mkdir(mode=0o700, parents=True)
         if os.geteuid() == 0:
-            os.chown(ROOT, runtime_uid(), runtime_gid())
-    _private_directory(ROOT)
-    directory = ROOT / pool.pool.physical_host_id
+            os.chown(root, runtime_uid(), runtime_gid())
+    _private_directory(root)
+    directory = root / pool.pool.physical_host_id
     directory.mkdir(mode=0o700)
     if os.geteuid() == 0:
-        os.chown(directory, ROOT.stat().st_uid, ROOT.stat().st_gid)
+        os.chown(directory, root.stat().st_uid, root.stat().st_gid)
     path = directory / "ledger.sqlite3"
     descriptor = _file(directory / "start.lock", create=True)
     try:
@@ -110,7 +117,7 @@ class ResourceLedger:
         _check_registration(pool, runner)
         self.pool, self.registration = pool, runner
         self._active = ContextVar("resource_ledger_connection", default=None)
-        self.directory = ROOT / pool.pool.physical_host_id
+        self.directory = ledger_root() / pool.pool.physical_host_id
         _private_directory(self.directory)
         self.path = self.directory / "ledger.sqlite3"
         self._identity = None

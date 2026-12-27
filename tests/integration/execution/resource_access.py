@@ -14,7 +14,7 @@ from sqlalchemy import insert, select
 
 from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
-from modules.execution.application import ResourceApplication
+from modules.runner_gateway.application import ResourceApplication
 from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.operation_index import read_operation, register_operation
 from modules.execution.registry import register_pool_in_uow, register_runner_in_uow
@@ -22,7 +22,7 @@ from modules.execution.tables import live_in_pool, resource_reservations
 from modules.identity.authentication import TOKEN_PREFIX, _token_digest
 from modules.identity.bootstrap import IdentityMaintenance
 from modules.identity.tables import audit_records, device_sessions
-from modules.projects.deployment_adoption import create_project_task
+from modules.orchestration.deployment_adoption import create_project_task
 from packages.contracts.execution.protocol import (
     DEVELOPMENT_BACKEND,
     LIFECYCLE_PROTOCOL,

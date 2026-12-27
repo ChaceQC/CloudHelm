@@ -9,7 +9,7 @@ from sqlalchemy import BigInteger, cast, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database.uow import UnitOfWork
-from modules.sync.errors import SyncBoundaryError
+from modules.common.errors import SyncBoundaryError
 from modules.sync.tables import dispatch_events, event_log, outbox, streams
 from packages.contracts.queries.sync import SyncBatch, SyncEvent
 

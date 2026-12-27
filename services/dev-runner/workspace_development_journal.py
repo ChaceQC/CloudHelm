@@ -13,9 +13,8 @@ from pathlib import Path
 
 import rfc8785
 
-from modules.workspaces.safe_paths import (
-    PrivateRoot, WorkspaceFileError, exists_at, read_regular,
-)
+from modules.common.safe_paths import PrivateRoot, exists_at, read_regular
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.sandboxes.development import (
     DisposeWorkspaceDevelopmentEnvironment,
     PrepareWorkspaceDevelopmentEnvironment,
@@ -28,7 +27,7 @@ from packages.contracts.sandboxes.development import (
 )
 from packages.contracts.workspaces.git import content_digest
 
-from .toolchain import ProbeFailure
+from modules.builds.toolchain import ProbeFailure
 
 JOURNAL_SCHEMA = "workspace-development-journal-r1"
 RUNTIME_FINGERPRINT_SCHEMA = "workspace-dev-fingerprint-r1"

@@ -16,7 +16,7 @@ from modules.sandboxes.development_tables import (
     workspace_development_environments as development_environments,
 )
 from modules.sandboxes.development_queries import WorkspaceDevelopmentError
-from modules.workspaces.safe_paths import WorkspaceFileError
+from modules.common.errors import WorkspaceFileError
 from packages.contracts.execution.storage import DevelopmentStorageRef
 from packages.contracts.sandboxes.development import (
     WorkspaceDevelopmentEnvironmentObservation,

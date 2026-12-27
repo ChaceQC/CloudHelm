@@ -9,12 +9,15 @@ import httpx
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
-from modules.collaboration.tables import tasks as tasks_table
+from modules.bootstrap_hooks import register_all_hooks
+from modules.tasks.tables import tasks as tasks_table
+
+register_all_hooks()
 from modules.integration.git_merge import MergeGitStore
 from modules.integration.merge_tables import merge_queue
 from modules.repositories.tables import repositories
 from modules.workflow.tables import autopilot_jobs
-from modules.workspaces.git_objects import GitObjectStore
+from modules.common.git_objects import GitObjectStore
 from packages.contracts.workspaces.git import RegisteredGitSource
 
 QUEUES = ("orchestration", "control", "engineering", "validation", "models", "autopilot")
@@ -183,9 +186,6 @@ class FastDevRouter:
             assert last_patch.get("status") == "applied", last_patch
             return _sse_tool_call(model, self._next_id("submit"), "workspace_submit_candidate", {
                 "workspace_id": workspace_id,
-                "expected_workspace_revision": last_patch["workspace_revision"],
-                "expected_write_generation": last_patch["write_generation"],
-                "expected_manifest_digest": last_patch["manifest_digest"],
             })
 
         last_read = next((c for n, c in reversed(returns) if n == "workspace_read_file"), None)

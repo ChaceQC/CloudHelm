@@ -1,5 +1,6 @@
 """Fixed Hub role grants; no runtime role owns schema or mutable audit history."""
 
+from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from database.readiness import ROLE_NAMES, require_maintenance_role
@@ -65,14 +66,20 @@ _IDENTITY_UPDATES = {
 
 
 def apply_runtime_permissions(connection: Connection) -> None:
-    """Called only by maintenance after the fixed business/DBOS schemas exist."""
+    """仅由维护角色在业务表与 DBOS 表就绪后调用，按最小权限授予运行账号。"""
     require_maintenance_role(connection)
+    has_migration_history = bool(
+        connection.scalar(text("SELECT to_regclass('cloudhelm.schema_migration_history') IS NOT NULL"))
+    )
     for role in ("api", "worker"):
         name = ROLE_NAMES[role]
         connection.exec_driver_sql(f"REVOKE ALL ON SCHEMA cloudhelm FROM {name}")
         connection.exec_driver_sql(f"GRANT USAGE ON SCHEMA cloudhelm TO {name}")
         connection.exec_driver_sql(f"REVOKE ALL ON ALL TABLES IN SCHEMA cloudhelm FROM {name}")
         connection.exec_driver_sql(f"GRANT SELECT ON ALL TABLES IN SCHEMA cloudhelm TO {name}")
+        if has_migration_history:
+            connection.exec_driver_sql(f"REVOKE ALL ON cloudhelm.schema_migration_history FROM {name}")
+            connection.exec_driver_sql(f"GRANT SELECT ON cloudhelm.schema_migration_history TO {name}")
         connection.exec_driver_sql(
             f"GRANT INSERT, UPDATE (status, updated_at, last_observed_at, value_json) ON cloudhelm.incidents TO {name}"
         )

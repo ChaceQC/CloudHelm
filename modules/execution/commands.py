@@ -7,8 +7,8 @@ from sqlalchemy import BigInteger, func, insert, select
 from database.commands import lock_and_get, save_result
 from database.readiness import assert_schema_ready
 from database.uow import require_transaction
-from modules.delivery.remote_capacity import deployed_on_host
 from modules.sync.events import append_event
+from modules.workflow.hooks import require_hook
 from packages.contracts.execution.protocol import (
     PROTOCOL,
     ReservationResult,
@@ -18,7 +18,6 @@ from packages.contracts.execution.protocol import (
 )
 from packages.contracts.execution.resources import ResourceAllocation, validate_admission, vector_sum
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
-from .operation_access import lock_resource_operation, require_resource_progress
 from .registry import lock_pool, read_runner
 from .tables import live_in_pool, resource_reservations, resource_runners
 
@@ -33,7 +32,7 @@ def reserve_in_uow(uow, actor, request: ReserveResourcesRequest, *, idempotency_
 
 def _reserve(uow, actor, request, key):
     assert_schema_ready(uow.connection)
-    operation, owner, authorization = lock_resource_operation(uow, actor, request)
+    operation, owner, authorization = require_hook("runner_gateway.lock_resource_operation")(uow, actor, request)
     grant = authorization.envelope
     intent = CommandIntent(
         request_schema_revision=PROTOCOL, caller=grant.caller, scope=grant.scope,
@@ -44,7 +43,7 @@ def _reserve(uow, actor, request, key):
     previous = lock_and_get(uow.connection, envelope)
     if previous is not None:
         return ReservationResult.model_validate(previous.result)
-    require_resource_progress(uow, operation, owner, request)
+    require_hook("runner_gateway.require_resource_progress")(uow, operation, owner, request)
     allocation = _reserve_group(uow, operation, envelope.command_id, request)
     result = ReservationResult(command_id=envelope.command_id, operation_id=operation["operation_id"], allocation=allocation)
     save_result(uow.connection, envelope, result, status_code=202, authorization=grant)
@@ -97,7 +96,7 @@ def _reserve_group(uow, operation, command_id, request):
         raise ValueError("resource_group_already_reserved")
     if reservation_taken:
         raise ValueError("new_admission_requires_unique_reservation_identity_after_deduplication")
-    deployed = deployed_on_host(connection, registration.pool.physical_host_id)
+    deployed = require_hook("delivery.deployed_on_host")(connection, registration.pool.physical_host_id)
     validate_admission(registration.pool, allocations, resources, deployed=vector_sum(tuple(deployed.values())))
     allocation = ResourceAllocation(identity=identity, creation_request_digest=resources.request_digest,
         allocation_revision=1, state="reserved", accounted_vector=resources.accounted_vector,

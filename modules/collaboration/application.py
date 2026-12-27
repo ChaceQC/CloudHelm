@@ -6,21 +6,23 @@ from sqlalchemy.engine import Engine
 
 from database.commands import CommandConflict
 from database.uow import UnitOfWork
-from modules.collaboration.autopilot import enqueue_autopilot
-from modules.collaboration.command_support import (
-    TaskAccessContext, assert_result_read_access, lock_task_access, persist_result,
-    prepare_task_command, rejected_result,
+from modules.tasks.autopilot import enqueue_autopilot
+from modules.tasks.command_support import (
+    TaskAccessContext,
+    assert_result_read_access,
+    lock_task_access,
+    persist_result,
+    prepare_task_command,
+    rejected_result,
 )
 from modules.collaboration.control_commands import cancel_task, complete_task, reconcile_task, set_task_paused
 from modules.collaboration.delete_commands import delete_task
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_completion_report
-from modules.collaboration.guards import read_task
-from modules.collaboration.input_commands import bind_initial_input_in_uow, invalidate_input, register_write_intent
-from modules.collaboration.interface_proposals import (
-    list_interface_proposals_in_uow,
-    resolve_interface_proposal_in_uow,
-)
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_completion_report
+from modules.tasks.guards import read_task
+from modules.tasks.input_commands import bind_initial_input_in_uow, invalidate_input, register_write_intent
+from modules.tasks.interface_proposals import list_interface_proposals_in_uow
+from modules.collaboration.proposal_decision import resolve_interface_proposal_in_uow
 from modules.collaboration.lifecycle_commands import create_task, start_task_in_uow
 from modules.collaboration.path_transfer import transfer_path
 from modules.collaboration.queries import task_view
@@ -28,7 +30,7 @@ from modules.collaboration.step_commands import pending_cancellation_builds, run
 from modules.collaboration.work_item_acceptance import accept_work_item
 from modules.collaboration.work_plan import expand_plan, set_work_plan
 from modules.identity.actors import Actor, validate_actor
-from modules.identity.errors import IdentityError
+from modules.common.errors import IdentityError
 from modules.projects.tables import project_deliveries
 from modules.workflow.version import CONTROL_WORKFLOW, INITIAL_WORKFLOW
 from packages.contracts.integration.composition import ComposeCandidatesRequest
@@ -198,9 +200,12 @@ class TaskApplication:
                 http_result = persist_result(context, result, status)
                 if (isinstance(request, CompleteTaskRequest) and status == 200
                         and result.outcome == "completed" and self.dbos_client is not None):
-                    from modules.releases.requests import record_development_result
+                    from modules.workflow.hooks import call_hook
 
-                    record_development_result(uow, self.dbos_client, context.task, context.envelope.command_id)
+                    call_hook(
+                        "releases.record_development_result",
+                        uow, self.dbos_client, context.task, context.envelope.command_id,
+                    )
                 elif (isinstance(request, ResumeTaskRequest) and status == 200
                         and result.outcome == "resumed" and self.dbos_client is not None):
                     enqueue_autopilot(

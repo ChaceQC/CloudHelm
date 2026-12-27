@@ -7,19 +7,16 @@ from uuid import uuid4
 
 from sqlalchemy import insert, select, update
 
-from modules.agent_runtime.task_summary import _read_budgets
-from modules.collaboration.command_support import TaskCommandContext, command_result, record_event, update_task
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import MAX_REVISION, require_ordinary_progress
+from modules.agent_runtime.billing_totals import read_task_budgets
+from modules.tasks.command_support import TaskCommandContext, command_result, record_event, update_task
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import MAX_REVISION, require_ordinary_progress
 from modules.collaboration.path_transfer import _require_idle_items
-from modules.collaboration.tables import work_items
-from modules.collaboration.writable_paths import (
-    globs_overlap, is_glob_allowed, is_path_allowed, read_writable_policy,
-)
-from modules.sync.tables import event_log
-from modules.workspaces.handoff_tables import workspace_handoffs
-from modules.workspaces.receipts import RECEIPT_SCHEMA
+from modules.tasks.store import insert_work_items_in_uow, update_work_item_by_id_in_uow
+from modules.tasks.tables import work_items
+from modules.tasks.writable_paths import globs_overlap, is_glob_allowed, is_path_allowed, read_writable_policy
+from modules.workspaces.queries import written_paths
 from modules.workspaces.tables import current_workspaces as workspaces
 from packages.contracts.tasks.results import TaskBlocker
 from packages.contracts.tasks.work_items import WorkItemRequirements
@@ -81,22 +78,6 @@ def _initial_item(connection, task):
     return item, requirements, workspace
 
 
-def written_paths(connection, workspace_id: str) -> tuple[str, ...]:
-    """曾经写入又撤回的文件也留给原开发者，只统计实际写入过的可分工文件。"""
-    receipt = event_log.c.payload["receipt"]
-    path = receipt["path"].astext
-    paths = set(connection.scalars(select(path).where(
-        event_log.c.aggregate_id == workspace_id, event_log.c.schema_version == RECEIPT_SCHEMA,
-        receipt["outcome"].astext == "applied", path.is_not(None),
-    ).distinct()))
-    # 用户交还的差异也属于原工作区，不能在增派开发者时交给其他工作项。
-    returned = connection.scalars(select(workspace_handoffs.c.record_json["changes"]).where(
-        workspace_handoffs.c.workspace_id == workspace_id, workspace_handoffs.c.state == "agent_owned",
-    ))
-    paths.update(change["path"] for changes in returned for change in changes)
-    return tuple(sorted(paths))
-
-
 def _check_expansion(connection, item, workspace, declaration, plan, protected_globs, base_commit):
     if workspace is None:
         raise TaskBoundaryError("work_plan_not_started")
@@ -117,7 +98,7 @@ def _check_expansion(connection, item, workspace, declaration, plan, protected_g
         raise TaskBoundaryError("work_plan_path_already_changed")
 
     # 单项上限包含之前的费用。只有首项设了上限时，这笔费用才已经包含在分工总额里。
-    task_budget, items = _read_budgets(connection, task_id, declaration.budget, {item_id: None})
+    task_budget, items = read_task_budgets(connection, task_id, declaration.budget, {item_id: None})
     remaining = Decimal(declaration.budget.amount) - Decimal(task_budget.effective_budget_cost)
     if first.budget_limit is not None:
         spent = Decimal(items[item_id].effective_budget_cost)
@@ -191,10 +172,8 @@ def _save_plan(context, request, *, expanding):
         rows.append(integration_item)
     else:
         original = integration_item
-    connection.execute(update(work_items).where(
-        work_items.c.work_item_id == initial["work_item_id"],
-    ).values(**original))
-    connection.execute(insert(work_items), [
+    update_work_item_by_id_in_uow(connection, initial["work_item_id"], original)
+    insert_work_items_in_uow(connection, [
         dict(work_item_id=uuid4().hex, task_id=task["task_id"], declaration_id=task["declaration_id"],
              required=True, **row) for row in rows
     ])

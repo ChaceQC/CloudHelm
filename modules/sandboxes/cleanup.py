@@ -2,27 +2,12 @@
 
 from sqlalchemy import and_, or_, select
 
-from modules.collaboration.fact_reads import bounded_rows
+from modules.tasks.fact_reads import bounded_rows
+from modules.execution.reservations import SandboxOperation, release_pending
 from modules.execution.tables import resource_reservations
 from modules.sandboxes.preview_access_tables import preview_authorizations, preview_environments
 from modules.sandboxes.preview_environment_tables import preview_environment_intents
-from packages.contracts.common.primitives import Identifier
 from packages.contracts.common.references import EngineeringRef
-from packages.contracts.tasks.control import OperationClosureFact
-
-
-class SandboxOperation(OperationClosureFact):
-    environment_id: Identifier | None
-    reason_code: Identifier
-
-
-def release_pending():
-    resource = resource_reservations.c
-    return or_(
-        resource.allocation_json["state"].astext.is_distinct_from("released"),
-        resource.receipt_json["state"].astext.not_in(("stopped", "closed_unstarted")),
-        resource.receipt_json["disk_reclaimed"].astext.is_distinct_from("true"),
-    )
 
 
 def pending_preview_operations(connection, task_id):

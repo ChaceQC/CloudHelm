@@ -10,7 +10,7 @@ from uuid import uuid4
 from sqlalchemy import func, insert, select, update
 
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
+from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_store import lock_binding
 from modules.delivery.deployment_tables import environment_bindings
 from packages.contracts.common.primitives import delivery_digest

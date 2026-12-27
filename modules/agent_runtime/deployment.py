@@ -4,12 +4,12 @@ import re
 from difflib import unified_diff
 from pathlib import PurePosixPath
 
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.writable_paths import project_writable_paths
-from modules.delivery.deployment_requirements import inspect_compose_requirements
-from modules.projects.deployment_inventory import (
-    _COMPOSE,
-    _discover,
+from modules.common.errors import TaskBoundaryError
+from modules.tasks.writable_paths import project_writable_paths
+from modules.compose.deployment_requirements import inspect_compose_requirements
+from modules.compose.deployment_inventory import (
+    COMPOSE_FILENAMES,
+    discover_deployment_inventory,
     is_env_template_path,
     restricted_path,
     suggest_project_descriptor,
@@ -27,7 +27,7 @@ from packages.contracts.projects.descriptor import (
     parse_project_descriptor_bytes,
 )
 from packages.contracts.workspaces.git import RegisteredGitSource
-from .source_context import safe_context_text, secret_context_path
+from modules.common.text_safety import safe_context_text, secret_context_path
 
 
 DEPLOYMENT_INSTRUCTIONS = (
@@ -117,7 +117,7 @@ class DeploymentMaterials:
             self._files = {f.path: f for f in tree.files if f.path.startswith(self._prefix) and _public_path(f.path)}
             if not self._files:
                 raise TaskBoundaryError("deployment_application_unavailable")
-            _, deployment, dependencies, compose = _discover(self._files)
+            _, deployment, dependencies, compose = discover_deployment_inventory(self._files)
             docs = {path for path in self._files if PurePosixPath(path).name.casefold() in {
                 "readme", "readme.txt", "index.html",
             } or path.casefold().endswith((".md", ".rst"))}
@@ -227,7 +227,7 @@ class DeploymentMaterials:
         raw = query.content.encode("utf-8")
         if query.path == self._descriptor:
             return {"path": query.path, "issues": diagnose_project_descriptor_bytes(raw)}
-        if not _COMPOSE.fullmatch(PurePosixPath(query.path).name.casefold()):
+        if not COMPOSE_FILENAMES.fullmatch(PurePosixPath(query.path).name.casefold()):
             return {"status": "rejected", "code": "deployment_spec_path_invalid"}
         result = inspect_compose_requirements(
             raw,
@@ -267,7 +267,7 @@ class DeploymentMaterials:
             path = change.path
             name = PurePosixPath(path).name.casefold()
             if (not _public_path(path)
-                    or not (path == self._descriptor or _COMPOSE.fullmatch(name)
+                    or not (path == self._descriptor or COMPOSE_FILENAMES.fullmatch(name)
                             or name in {"dockerfile", "containerfile", ".dockerignore"}
                             or name.startswith(("dockerfile.", "containerfile."))
                             or name.endswith((".dockerfile", ".containerfile")))):

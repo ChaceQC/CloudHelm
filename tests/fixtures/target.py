@@ -1,7 +1,10 @@
 """临时库里每台独立演练节点单独使用一个宿主资源池。"""
 
 from database.uow import UnitOfWork
+from modules.bootstrap_hooks import register_all_hooks
 from modules.execution.registry import register_pool_in_uow
+
+register_all_hooks()
 from packages.contracts.deployments.records import TargetRegistration
 from packages.contracts.execution.protocol import PoolRegistration
 from packages.contracts.execution.resources import HostResourcePool, ResourceVector

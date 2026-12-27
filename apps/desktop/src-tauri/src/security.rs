@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "hub-api-r37";
+pub const API_SCHEMA: &str = "hub-api-r38";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -1460,7 +1460,7 @@ mod tests {
 
     #[test]
     fn overview_and_paged_project_list_routes() {
-        assert_eq!(API_SCHEMA, "hub-api-r37");
+        assert_eq!(API_SCHEMA, "hub-api-r38");
 
         // 校验辅助函数边界
         let max_cursor = "a".repeat(180);

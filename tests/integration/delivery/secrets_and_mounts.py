@@ -27,18 +27,18 @@ import uvicorn
 
 from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
-from modules.collaboration.errors import TaskBoundaryError
-from modules.delivery.compose import ComposeParseError, bind_environment_config, parse_release_source
-from modules.delivery.compose_compiler import compile_source_compose_to_release
+from modules.common.errors import TaskBoundaryError
+from modules.compose.compose import ComposeParseError, bind_environment_config, parse_release_source
+from modules.compose.compose_compiler import compile_source_compose_to_release
 from modules.delivery.deployment_application import DeliveryApplication
-from modules.delivery.deployment_planning import SUPPORTED_STEPS, plan_steps
+from modules.compose.step_planning import SUPPORTED_STEPS, plan_steps
 from modules.delivery.environment_secrets import decrypt_plan_bundle_inputs
-from modules.delivery.permit_clock import ExecutorClock, PermitClock
-from modules.releases.validation_recipe import parameter_contract_digest
+from modules.compose.permit_clock import ExecutorClock, PermitClock
+from modules.compose.validation_recipe import parameter_contract_digest
 from packages.contracts.common.primitives import delivery_digest
-from modules.delivery.remote_application import RemoteApplication
+from modules.orchestration.remote_application import RemoteApplication
 from modules.delivery.remote_auth import enroll_remote
-from modules.delivery.remote_http import create_app as create_remote_app
+from modules.orchestration.remote_http import create_app as create_remote_app
 from modules.delivery.target_facts import collect_target_registration, register_observation, register_target
 from modules.identity.actors import _authenticated_actor
 from modules.identity.bootstrap import IdentityMaintenance

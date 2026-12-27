@@ -8,16 +8,14 @@ from sqlalchemy import exists, func, insert, select, update
 from database.notifications import AGENT_STREAM_CHANNEL, notify_in_uow
 from database.readiness import assert_runtime_ready
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.errors import TaskBoundaryError
-from modules.collaboration.facts import read_declaration
-from modules.collaboration.guards import check_ordinary_progress
+from modules.tasks.command_support import lock_task_access
+from modules.common.errors import RunDisqualified, TaskBoundaryError
+from modules.tasks.guards import read_declaration
+from modules.tasks.guards import check_ordinary_progress
 from modules.identity.actors import actor_for_command
-from modules.identity.errors import IdentityError
-from modules.operations.budget_tables import emergency_budgets
-from modules.operations.repair_tables import incident_repairs
-from modules.operations.tables import incidents
+from modules.common.errors import IdentityError
 from modules.sync.events import append_event
+from modules.workflow.hooks import require_hook
 from packages.contracts.agent.runtime import ReadonlyRuntimeInput, RuntimeStartRequest
 from packages.contracts.agent.sessions import AGENT_RUN_EVENT_SCHEMA, AgentRunEventPayload
 from .billing import minimum_reservation, model_request_cost
@@ -28,12 +26,6 @@ from .model_config_store import ResolvedModelBinding, effective_request_options,
 from .model_config_tables import model_config_revisions
 from .readonly import readonly_owner
 from .tables import agent_model_requests, agent_runs, agent_sessions
-
-
-class RunDisqualified(TaskBoundaryError):
-    """Current Run is no longer live/authorized/fenced and must stop immediately."""
-
-    _stop_run = True
 
 
 def current_run(uow, run_id, *, receiving_reply=False):
@@ -147,8 +139,7 @@ def _request_budget(connection, task, budget, policy, item_id, assignment, *, co
         raise TaskBoundaryError("agent_budget_currency_unsupported")
     if pricing.basis == "free":
         return Decimal(0), None
-    incident_id = connection.scalar(select(incident_repairs.c.incident_id).where(
-        incident_repairs.c.task_id == task["task_id"]))
+    incident_id = require_hook("operations.read_task_repair_incident_id")(connection, task["task_id"])
     reserved = Decimal(0)
     if incident_id or assignment is not None or policy.role == "coordinator":
         reserved = minimum_reservation(resolved.model, body_bytes, policy.max_output_tokens,
@@ -174,17 +165,14 @@ def _request_budget(connection, task, budget, policy, item_id, assignment, *, co
     if available > 0 and reserved <= available:
         return reserved, None
     if incident_id:
-        # 一次请求只用一笔授权，先选足够支付且最早到期的那笔。
-        fund = emergency_budgets.c
-        balance = fund.amount - func.coalesce(func.sum(cost), 0)
-        budget_id = connection.scalar(select(fund.budget_id)
-            .select_from(emergency_budgets.join(incidents, incidents.c.incident_id == fund.incident_id)
-                         .outerjoin(agent_model_requests))
-            .where(fund.task_id == task["task_id"], fund.incident_id == incident_id,
-                   incidents.c.status.in_(("investigating", "observing")),
-                   fund.status == "approved", fund.currency == budget.currency, fund.expires_at > func.clock_timestamp())
-            .group_by(fund.budget_id).having(balance > 0, balance >= reserved)
-            .order_by(fund.expires_at, fund.budget_id).limit(1))
+        budget_id = require_hook("operations.find_available_emergency_budget")(
+            connection,
+            task_id=task["task_id"],
+            incident_id=incident_id,
+            currency=budget.currency,
+            reserved=reserved,
+            cost_expr=cost,
+        )
         if budget_id:
             return reserved, budget_id
     raise TaskBoundaryError("model_budget_exhausted")
