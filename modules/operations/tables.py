@@ -58,6 +58,7 @@ probe_trials = Table("probe_trials", metadata,
     Column("command_id", String(160), ForeignKey("cloudhelm.commands.command_id",
            deferrable=True, initially="DEFERRED"), nullable=False),
 )
+Index("ix_probe_trials_binding", probe_trials.c.binding_id, probe_trials.c.source, probe_trials.c.created_at)
 
 probe_samples = Table("probe_samples", metadata,
     Column("policy_id", String(160), ForeignKey("cloudhelm.probe_policies.policy_id"), primary_key=True),
@@ -82,6 +83,7 @@ drift_records = Table("drift_records", metadata,
     Column("observed_at", DateTime(timezone=True), nullable=False),
     Column("value_json", JSONB, nullable=False),
 )
+Index("ix_drift_records_binding", drift_records.c.binding_id, drift_records.c.observed_at)
 
 incidents = Table("incidents", metadata,
     Column("incident_id", String(160), primary_key=True),
@@ -172,6 +174,7 @@ notification_outbox = Table("notification_outbox", metadata,
     Column("manual_resolution_note", String(512), nullable=True),
     UniqueConstraint("incident_id", "change", "channel_id", name="uq_notification_outbox_incident_change_channel"),
 )
+Index("ix_notification_due", notification_outbox.c.next_attempt_at)
 
 notification_attempts = Table("notification_attempts", metadata,
     Column("attempt_id", String(160), primary_key=True),

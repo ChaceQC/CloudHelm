@@ -1,6 +1,6 @@
 # 项目合并队列
 
-合并队列按 `(project_id, source_id, target_branch)` 独立排队执行（工作流 `integration.merge_queue.v1`，使用 `engineering` 队列，契约版本 `project-merge-r2`，见 [merge_queue.py](../../packages/contracts/integration/merge_queue.py)）。开发环境初始化见[Hub 开发与维护](hub.md#2-数据库初始化与-8-个-dbos-队列)。
+合并队列按 `(project_id, source_id, target_branch)` 独立排队执行（工作流 `integration.merge_queue.v1`，使用 `engineering` 队列，契约版本 `project-merge-r2`，见 [merge_queue.py](../../packages/contracts/integration/merge_queue.py)）。开发环境初始化见[Hub 开发与维护](hub.md#2-数据库初始化与-10-个-dbos-队列)。
 
 ## 1. 排队、三方合并与合入步骤
 

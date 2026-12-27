@@ -1,6 +1,6 @@
 # 预览环境与人工测试
 
-本手册说明隔离应用预览（含 HTTP、SSE 与 WebSocket 转发）及人工测试流程。开发环境初始化见[Hub 开发与维护](hub.md#2-数据库初始化与-8-个-dbos-队列)，隔离与撤销设计见[预览访问决定](../decisions/preview-access.md)，当前平台覆盖范围见[支持矩阵](../acceptance/support-matrix.md)。
+本手册说明隔离应用预览（含 HTTP、SSE 与 WebSocket 转发）及人工测试流程。开发环境初始化见[Hub 开发与维护](hub.md#2-数据库初始化与-10-个-dbos-队列)，隔离与撤销设计见[预览访问决定](../decisions/preview-access.md)，当前平台覆盖范围见[支持矩阵](../acceptance/support-matrix.md)。
 
 ## 1. 人工测试流程
 

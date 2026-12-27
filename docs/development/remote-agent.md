@@ -117,7 +117,7 @@ uv run --locked --offline --no-sync python -B -m tests.integration.delivery.node
 
 ### 通用多服务 Compose（29 个服务字段）
 
-Remote Agent 按 `cloudhelm.compose-r3` 规范编排任意多服务项目（支持 29 个安全服务字段：`image`、`environment`、`networks`、`volumes`、`ports`、`expose`、`command`、`restart`、`healthcheck`、`depends_on`、`read_only`、`tmpfs`、`mem_limit`、`cpus`、`pids_limit`、`deploy`、`shm_size`、`user`、`working_dir`、`entrypoint`、`dns_opt`、`extra_hosts`、`labels`、`init`、`ulimits`、`stop_grace_period`、`stop_signal`、`configs`、`logging`），按依赖拓扑（含 `service_started`、`service_healthy`、`service_completed_successfully`）顺序启动容器，并对所有声明字段、网络和只读挂载做 1:1 漂移比对。
+Remote Agent 按 `cloudhelm.compose-r3` 规范编排任意多服务项目（支持 29 个核心安全服务字段：`image`、`environment`、`networks`、`volumes`、`ports`、`expose`、`command`、`restart`、`healthcheck`、`depends_on`、`read_only`、`tmpfs`、`mem_limit`、`cpus`、`pids_limit`、`deploy`、`shm_size`、`user`、`working_dir`、`entrypoint`、`dns_opt`、`extra_hosts`、`labels`、`init`、`ulimits`、`stop_grace_period`、`stop_signal`、`configs`、`logging`），按依赖拓扑（含 `service_started`、`service_healthy`、`service_completed_successfully`）顺序启动容器，并对所有声明字段、网络和只读挂载做 1:1 漂移比对。此外，Hub 在解析 Compose 前也支持将原生 `secrets` 转为托管文件密钥槽、将 `env_file` 转为配置提示（不读取宿主机本地文件）。
 
 - **禁用隐式拉取与构建**：镜像只来自校验后的 OCI 归档，严格禁止 `docker pull` 与在线 `build`。
 - **零端口与多端口健康核验**：有 HTTP/TCP 端口的服务在健康检查阶段校验接口可达性；无端口后台 Worker 与初始化容器通过容器状态与进程存活探针核验（`health_verify` 区分常驻必需服务与允许正常退出 `completed` 的初始化服务），详见[持续运维手册](operations.md)。

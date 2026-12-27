@@ -238,30 +238,21 @@ def inspect_compose_requirements(
 
 
 def inspect_compose(
-    path_or_source: str,
-    raw: bytes | None = None,
-    paths: set[str] | None = None,
+    source: str | bytes,
     *,
+    path: str = "compose.yaml",
+    paths: set[str] | None = None,
     descriptor: ProjectDescriptor | None = None,
     files: Mapping[str, Any] | set[str] | frozenset[str] | None = None,
     application_dir: str = ".",
 ) -> tuple[tuple[DeploymentService, ...], tuple[DeploymentIssue, ...]]:
-    """兼容单参数 compose_text 调用与既有 (path, raw, paths) 调用，返回服务列表与诊断。"""
-    if raw is None:
-        result = inspect_compose_requirements(
-            path_or_source,
-            paths=paths,
-            descriptor=descriptor,
-            files=files,
-            application_dir=application_dir,
-        )
-    else:
-        result = inspect_compose_requirements(
-            raw,
-            path=path_or_source,
-            paths=paths,
-            descriptor=descriptor,
-            files=files,
-            application_dir=application_dir,
-        )
+    """校验 Compose 内容并返回服务列表与诊断问题。"""
+    result = inspect_compose_requirements(
+        source,
+        path=path,
+        paths=paths,
+        descriptor=descriptor,
+        files=files,
+        application_dir=application_dir,
+    )
     return result.services, result.issues

@@ -34,7 +34,7 @@ python -B -m database.manage initialize --operation-id initialization-001
 python -B -m database.manage status
 ```
 
-这两个命令要求使用独立的 `cloudhelm_migrator` 角色及对应配置。初始化会先获取平台排他维护锁，再执行业务 Alembic 迁移与公开的 `DBOS.migrate()`，不会启动 worker。如果初始化中途中断，可通过 `status` 查看上次的初始化操作 ID，再传入相同的 `--operation-id` 断点续接；遇到来源不明的既有 schema、版本基线不一致或跨 DBOS SDK 大版本升级时，会直接拒绝。当前新库迁移基线（`0001_hub_baseline`）、工作流应用版本和 DBOS SDK 版本说明见 [Hub 数据库初始化](../../docs/development/hub.md#2-数据库初始化与-8-个-dbos-队列)。未通过公开接口查到的精确 DBOS 系统 schema 版本号保持 `null`。
+这两个命令要求使用独立的 `cloudhelm_migrator` 角色及对应配置。初始化会先获取平台排他维护锁，再执行业务 Alembic 迁移与公开的 `DBOS.migrate()`，不会启动 worker。如果初始化中途中断，可通过 `status` 查看上次的初始化操作 ID，再传入相同的 `--operation-id` 断点续接；遇到来源不明的既有 schema、版本基线不一致或跨 DBOS SDK 大版本升级时，会直接拒绝。当前新库迁移基线（`0001_hub_baseline`）、工作流应用版本和 DBOS SDK 版本说明见 [Hub 数据库初始化](../../docs/development/hub.md#2-数据库初始化与-10-个-dbos-队列)。未通过公开接口查到的精确 DBOS 系统 schema 版本号保持 `null`。
 
 API 与 worker 启动前须在短事务内调用 `database.readiness.assert_runtime_ready(connection, role=...)`；维护命令须调用 `require_maintenance_role(connection)` 和 `assert_schema_ready(connection)`。普通 worker 还必须设置 `run_migrations=False`，由 SDK 检查系统表迁移是否就绪；本测试环境不创建业务 worker 入口。
 

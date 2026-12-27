@@ -8,7 +8,7 @@ from sqlalchemy import func, or_, select
 
 from database.uow import UnitOfWork
 from modules.delivery.deployment_application import delivery_context
-from modules.delivery.deployment_store import lock_binding, read_object
+from modules.delivery.deployment_store import read_binding, read_object
 from modules.delivery.environment_state import resolve_environment_runtime, resolve_plan_delivery_id
 from modules.delivery.target_facts import latest_observation
 from modules.identity.grants import user_display_names
@@ -34,44 +34,12 @@ from packages.contracts.operations.incidents import (
     Incident,
     IncidentDetail,
     IncidentList,
-    IncidentLiveSource,
-    IncidentServiceOrigin,
     NotificationOverview,
 )
 from packages.contracts.operations.probes import ObservedState, ProbeOverview, ProbePolicyRevision
 from packages.contracts.operations.responses import IncidentResponseList
 
 _SERVICE_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
-
-
-def _fallback_incident_live_source(item: Incident) -> IncidentLiveSource | None:
-    """兼容未固化 live_source 的历史故障记录，只从故障自身已保存字段拼装，不回退到当前运行态。"""
-    if (
-        item.confirmed_plan_id is None
-        and item.confirmed_operation_id is None
-        and item.confirmed_release_id is None
-        and not item.confirmed_services
-    ):
-        return None
-    status = "confirmed" if item.confirmed_release_id else "unverified"
-    services = tuple(
-        IncidentServiceOrigin(
-            service=svc,
-            status=status,
-            origin_release_id=item.confirmed_release_id,
-            origin_plan_id=item.confirmed_plan_id,
-            origin_operation_id=item.confirmed_operation_id,
-        )
-        for svc in item.confirmed_services
-        if _SERVICE_KEY_RE.fullmatch(svc)
-    )[:32]
-    return IncidentLiveSource(
-        version_status=status,
-        confirmed_plan_id=item.confirmed_plan_id,
-        confirmed_operation_id=item.confirmed_operation_id,
-        confirmed_release_id=item.confirmed_release_id,
-        services=services,
-    )
 
 
 def _resolve_incident_delivery_id(db, project_id: str, item: Incident) -> str | None:
@@ -138,7 +106,7 @@ def environment_view(engine, actor, project_id, binding_id, *, notifications=Fal
     with UnitOfWork(engine) as uow:
         auth = delivery_context(uow, actor, project_id, "resource.read").authorization.envelope
         db = uow.connection
-        _, binding = lock_binding(db, project_id, binding_id)
+        _, binding = read_binding(db, project_id, binding_id)
         manage = auth.role == "project_owner"
         if notifications:
             c = notification_channels.c
@@ -224,7 +192,7 @@ def incident_detail(engine, actor, project_id, incident_id):
         delivery_context(uow, actor, project_id, "resource.read")
         db = uow.connection
         item = read_incident(db, project_id, incident_id)
-        row, binding = lock_binding(db, project_id, item.binding_id)
+        row, binding = read_binding(db, project_id, item.binding_id)
         now = db.scalar(select(func.clock_timestamp()))
 
         settings: ProbePolicyRevision | None = None
@@ -307,7 +275,7 @@ def incident_detail(engine, actor, project_id, incident_id):
             current_obs,
             environment_revision=int(row["environment_revision"]),
         )
-        incident_live_source = item.live_source or _fallback_incident_live_source(item)
+        incident_live_source = item.live_source
 
         # 只读取建单时固化下来的历史来源，绝不拿当前环境运行态顶替。
         confirmed_plan_id = item.confirmed_plan_id or (

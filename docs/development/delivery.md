@@ -7,7 +7,7 @@
 导入项目后先按[工程手册](engineering.md#3-检查部署要求与-ai-部署分析)检查部署要求。归档交付采用以下现行契约与变体（定义见 [records.py](../../packages/contracts/deployments/records.py) 与 [compose.py](../../packages/contracts/releases/compose.py)）：
 
 - **构建定义与变体**：`build-definition-r6`，支持 `linux/amd64`（`compose-archive-linux-amd64-r1`）与 `linux/arm64`（`compose-archive-linux-arm64-r1`）。
-- **Compose 规范**：`cloudhelm.compose-r3`（解析器 `compose-parser-r3`），支持 29 个安全服务字段、1～16 个服务、0/1/多端口应用、初始化容器（`service_completed_successfully`）、带类型约束的运行参数（`enum`/`string`/`integer`/`boolean`/`url`）、环境变量与文件两类密钥槽以及环境配置文件挂载。
+- **Compose 规范**：`cloudhelm.compose-r3`（解析器 `compose-parser-r3`），支持 29 个核心安全服务字段、1～16 个服务、0/1/多端口应用、初始化容器（`service_completed_successfully`）、带类型约束的运行参数（`enum`/`string`/`integer`/`boolean`/`url`）、环境变量与文件两类密钥槽以及环境配置文件挂载。解析前还支持将原生 `secrets` 转为托管文件密钥槽、将 `env_file` 转为配置提示（不读取宿主机本地文件）。
 - **迁移与数据库**：支持无数据库应用、线性 Alembic 迁移链及 `cloudhelm.project.json` 声明的自定义迁移命令，兼容容器内数据库与外部托管数据库。
 - **多环境与隔离**：每个服务记录归档 SHA-256、OCI manifest digest 与 config digest / image ID，部署强制仅用已验证本地归档（禁止在线 `pull` 或 `build`）。同一台目标机支持绑定多个逻辑环境，各自按 `namespace` 隔离网络、卷、回环端口与配额（共享同一[宿主机资源池](resources.md)）。
 

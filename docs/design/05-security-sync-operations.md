@@ -190,7 +190,7 @@ PostgreSQL 统一存业务状态、执行索引、`EventLog`、`Audit`、`Outbox
 
 大文件、截图、报告和长输出放 `artifacts` 内容存储；监控采样定期聚合或接专业监控后端，不逐条塞业务事件表。
 
-对外 HTTP API 基线为 `hub-api-r32`，完整 OpenAPI 维护在 `packages/contracts/openapi/hub.json`（远端与 Runner 通道分别维护在 `remote.json`、`runner.json`），主要资源路径如下：
+对外 HTTP API 基线为 `hub-api-r36`，完整 OpenAPI 维护在 `packages/contracts/openapi/hub.json`（远端与 Runner 通道分别维护在 `remote.json`、`runner.json`），主要资源路径如下：
 
 |资源域|主要 API 路径（对应 `services/hub-api/`）|
 |---|---|

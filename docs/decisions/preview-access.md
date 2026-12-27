@@ -1,7 +1,7 @@
 # 预览入口、票据兑换与撤销方案
 
 > 日期：2026-10-30（Asia/Shanghai）；按现行基线修准于 2026-12-26
-> 协议版本：`decisions-r1`（Hub API `hub-api-r32`，项目描述符 `project-descriptor-r2`）
+> 协议版本：`decisions-r1`（Hub API `hub-api-r36`，项目描述符 `project-descriptor-r2`）
 > 设计依据：[D05 §4](../design/05-security-sync-operations.md#4-预览域名与浏览器隔离)、[D05 §7.1](../design/05-security-sync-operations.md#71-人工测试交付与访问)
 
 本方案落实 [D05 §4](../design/05-security-sync-operations.md#4-预览域名与浏览器隔离) 的预览安全规则，明确预览模式（`web_http`、`api_http`、`none`）、客户端路线、票据兑换、WebSocket 与端口边界以及基于 `CLOCK_BOOTTIME` 的撤销计时标准。普通部署步骤许可的计时规则见 [许可时间协议与 PlanStep 方案](permit-time-protocol.md)。

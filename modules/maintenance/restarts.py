@@ -302,30 +302,6 @@ def build_restart_plan(
     return plan, now, runtime, confirmed_plan
 
 
-def current_plan(
-    db,
-    project_id: str,
-    binding_id: str,
-    auth,
-    *,
-    expected_environment_revision: int | None = None,
-    services: tuple[str, ...] | None = None,
-    previous: RestartPlan | None = None,
-    exclude_operation_id: str | None = None,
-) -> tuple[RestartPlan, datetime]:
-    plan, now, _, _ = build_restart_plan(
-        db,
-        project_id,
-        binding_id,
-        auth,
-        expected_environment_revision=expected_environment_revision,
-        services=services,
-        previous=previous,
-        exclude_operation_id=exclude_operation_id,
-    )
-    return plan, now
-
-
 def _resolve_restart_preauthorization(
     uow: UnitOfWork,
     project_id: str,
@@ -750,7 +726,7 @@ def approve_restart(
         if original.status != "pending" or original.plan_digest != body.plan_digest:
             raise TaskBoundaryError("restart_approval_mismatch")
 
-        _, now = current_plan(
+        _, now, _, _ = build_restart_plan(
             db,
             project_id,
             binding_id,

@@ -14,7 +14,7 @@ from modules.agent_runtime.source_context import safe_context_text
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.guards import read_task
 from modules.collaboration.input_commands import bind_initial_input_in_uow
-from modules.collaboration.lifecycle_commands import _insert_task, create_task, start_task_in_uow
+from modules.collaboration.lifecycle_commands import create_task, insert_task_in_uow, start_task_in_uow
 from modules.collaboration.project_inputs import project_checks
 from modules.collaboration.writable_paths import DEFAULT_PROTECTED_GLOBS
 from modules.delivery.deployment_application import delivery_context
@@ -290,7 +290,7 @@ def _create(
         if bound_http.status_code != 200:
             raise TaskBoundaryError(bound_http.body.code, status_code=bound_http.status_code)
     else:
-        created = _insert_task(uow, envelope, project, create_request)
+        created = insert_task_in_uow(uow, envelope, project, create_request)
         bind_standalone_task_inputs(
             uow, context.actor, context.authorization, envelope, created, standalone_input_set_ref,
         )

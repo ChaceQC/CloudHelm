@@ -121,11 +121,11 @@ def main():
                     assert pending.state is None and pending.plan_id is None and pending.operation_id is None
                     print("首轮监测样本未上报前，第二环境保持等待，不提前生成部署计划。")
 
-                    release_id = approved.plan.value.release_id
                     with hub.api.control.connect() as db:
                         before_workflows = set(db.scalars(select(autopilot_jobs.c.workflow_id).where(
                             autopilot_jobs.c.action == "release.prepare_deployments",
-                            autopilot_jobs.c.subject_id == release_id,
+                            autopilot_jobs.c.subject_kind == "delivery",
+                            autopilot_jobs.c.subject_id == delivery_id,
                         )))
 
                     staging_id, staging_target, staging_token = staging
@@ -167,7 +167,8 @@ def main():
                     with hub.api.control.connect() as db:
                         after_workflows = list(db.scalars(select(autopilot_jobs.c.workflow_id).where(
                             autopilot_jobs.c.action == "release.prepare_deployments",
-                            autopilot_jobs.c.subject_id == release_id,
+                            autopilot_jobs.c.subject_kind == "delivery",
+                            autopilot_jobs.c.subject_id == delivery_id,
                         )))
                     woken_workflows = [wf for wf in after_workflows if wf not in before_workflows]
                     assert woken_workflows, "首轮监测通过后未唤醒后续环境的 release.prepare_deployments 工作流"

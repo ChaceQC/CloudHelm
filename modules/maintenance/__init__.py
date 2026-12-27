@@ -35,7 +35,6 @@ _LAZY_EXPORTS = {
     "report_restore_result": ("modules.maintenance.backup_remote", "report_restore_result"),
     "approve_restart": ("modules.maintenance.restarts", "approve_restart"),
     "create_restart": ("modules.maintenance.restarts", "create_restart"),
-    "current_plan": ("modules.maintenance.restarts", "current_plan"),
     "get_restart": ("modules.maintenance.restarts", "get_restart"),
     "list_restarts": ("modules.maintenance.restarts", "list_restarts"),
     "quick_approve_restart": ("modules.maintenance.restarts", "quick_approve_restart"),

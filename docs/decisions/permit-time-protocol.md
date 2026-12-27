@@ -1,7 +1,7 @@
 # 许可时间协议与 PlanStep 方案
 
 > 日期：2026-10-14（Asia/Shanghai）；按现行 `hub-monotonic-us-v2` 协议修准于 2026-12-26
-> 协议版本：`decisions-r1` / `hub-monotonic-us-v2`（Hub API `hub-api-r32`）
+> 协议版本：`decisions-r1` / `hub-monotonic-us-v2`（Hub API `hub-api-r36`）
 > 设计依据：[D04 §8.1～8.2.1](../design/04-release-deployment.md#821-许可时间协议)、[D06 §2.3](../design/06-implementation-validation.md)
 
 本文明确普通远端部署步骤许可的单调时间域、误差边界公式、数值上限、启动校验以及六类 `PlanStep` 的执行与安全停止规则。预览客户端路线、票据兑换、网络入口与逐代理撤销确认见 [预览入口、票据兑换与撤销方案](preview-access.md)。

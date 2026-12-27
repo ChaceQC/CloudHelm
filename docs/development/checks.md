@@ -33,6 +33,7 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | 数据库 | `tests.integration.database.init_and_roles` | 空库 Alembic 初始化、`api`/`worker` 角色权限隔离、并发互斥与事务回滚 |
 | 实时同步 | `tests.integration.sync.snapshot_and_stream` | 项目首屏概览（`overview-r1`）、增量游标分发（`sync-r1`）、`modules/sync/` 零反向依赖、权限重建与 SSE |
 | 查询与联验 | `tests.integration.queries.phase7_queries_and_auto06` | 大规模分页与双版本配置待办、空闲/活跃日志 SSE 与 1 vs 8 工作区 SQL 实测、全链路 `delivery_id` 反查、7 类等待唤醒及 3 组无人值守端到端场景（含重启 Worker） |
+| 切换与整体验收 | `tests.integration.cutover`（支持 `--with-auto06`、`--groups`、`--json-out`） | 空库与双空账本联合初始化、独立 API/Worker/Runner/Remote 多进程协作与单实例锁验证，以及 `CUT-02` A～J 十组端到端场景（含迁移三态中断核对、本地 Webhook 告警复发链与真实多服务 Docker 换证不重启无关服务） |
 | 研发协作 | `tests.integration.collaboration.autopilot_development` | 单/多 Agent 自动推进、验收、返工、合入完成、发布预检与故障处置 |
 | 研发协作 | `tests.integration.collaboration.task_start` / `task_resume` / `task_cleanup` | 任务启动、暂停恢复、接管交还后自动续跑与软删除清理 |
 | 研发协作 | `tests.integration.collaboration.task_source_branch` / `git_push` | 源分支切换、跟踪最新提交、托管仓库推送与自动推送核对 |
@@ -59,7 +60,7 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | 模块路径 | 验证范围 |
 | --- | --- |
 | `tests.e2e.universal_intake_build` | 通用项目源码导入、`cloudhelm.project.json` 校验与 `build-definition-r6` 容器构建 |
-| `tests.e2e.universal_compose_release` | 通用多服务 Compose 编译（29 字段）、Release 打包与部署计划生成 |
+| `tests.e2e.universal_compose_release` | 通用多服务 Compose 编译（29 个安全服务字段及原生 `secrets`/`env_file` 转换）、Release 打包与部署计划生成 |
 | `tests.e2e.universal_preview_proxy` | 多入口应用预览、HTTP/WebSocket 反向代理与一次票据撤销 |
 | `tests.e2e.universal_monitoring` | 多探针监控、零端口容器故障、多渠道告警、脱敏实时日志流、多服务重启、在线备份还原、常规回滚与本机应急 |
 | `tests.e2e.universal_project_matrix` | 多语言/多架构项目矩阵综合验收 |

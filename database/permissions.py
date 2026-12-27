@@ -80,7 +80,7 @@ def apply_runtime_permissions(connection: Connection) -> None:
         connection.exec_driver_sql(f"GRANT UPDATE (result_json) ON cloudhelm.probe_trials TO {name}")
         connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.priority_decisions TO {name}")
         connection.exec_driver_sql(
-            "GRANT UPDATE (command_id, latest_response_id, release_id, budget_amount, budget_currency) "
+            "GRANT UPDATE (latest_response_id, release_id, budget_amount, budget_currency) "
             f"ON cloudhelm.incident_investigations TO {name}"
         )
         connection.exec_driver_sql(f"GRANT INSERT, UPDATE (metadata_json) ON cloudhelm.incident_responses TO {name}")

@@ -339,7 +339,7 @@ Runtime 入口 `advance_session` 接收 `session_id`、`run_id`、`expected_sess
 
 ## 10. 接口与验收范围
 
-对外 API（协议基线 `hub-api-r32`，OpenAPI 定义维护在 `packages/contracts/openapi/hub.json`）提供项目、源码、部署分析、任务、工作项、会话、消息、决策、上下文和报告等资源，所有写接口都要传 `Idempotency-Key` 和需要的 `expected_version`。协调工具走同一套领域权限校验，不暴露直接改底层表的接口。
+对外 API（协议基线 `hub-api-r36`，OpenAPI 定义维护在 `packages/contracts/openapi/hub.json`）提供项目、源码、部署分析、任务、工作项、会话、消息、决策、上下文和报告等资源，所有写接口都要传 `Idempotency-Key` 和需要的 `expected_version`。协调工具走同一套领域权限校验，不暴露直接改底层表的接口。
 
 核心接口验收覆盖：
 - `start_task` 对目标、需求/验收版本、权限、预算和资源范围的校验；

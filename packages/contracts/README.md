@@ -21,7 +21,7 @@
 | `execution/` | 宿主机资源池配额、执行器预留与释放协议、开发工作盘引用 |
 | `nodes/` | Remote Agent 与独立开发 Runner 的通信通道、SSH 引导安装及节点能力检查 |
 | `sandboxes/` | 工作区可变开发环境生命周期、预览访问策略与预览环境实例管理 |
-| `queries/` | 面向桌面端的同步快照、收件箱、交付进度、项目运维汇总与运行底座健康视图 |
+| `queries/` | 面向桌面端的项目概览、游标分页列表与增量同步、收件箱、交付进度、项目运维汇总与运行底座健康视图 |
 | `openapi/` | 由 Hub API、Remote Agent 与 Runner 导出的 OpenAPI 快照（`hub.json`、`remote.json`、`runner.json`） |
 | `data/model_prices/` | 内置官方模型定价快照（`official-model-prices-r2.json`、`official-model-prices-r3.json`） |
 

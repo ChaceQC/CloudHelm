@@ -78,13 +78,24 @@ def write_object(context, kind, object_id, value, *, task_id=None, delivery_id=N
     return DeliveryObject(object_id=object_id, digest=digest, value=value)
 
 
-def lock_binding(connection, project_id, binding_id):
-    row = connection.execute(select(environment_bindings).where(
-        environment_bindings.c.binding_id == binding_id, environment_bindings.c.project_id == project_id,
-    ).with_for_update()).mappings().one_or_none()
+def _parse_binding_row(row, project_id, binding_id):
     if row is None:
         raise TaskBoundaryError("environment_binding_not_found", status_code=404)
     binding = EnvironmentBinding.model_validate(row["value_json"])
     if binding.binding_id != binding_id or binding.project_id != project_id or delivery_digest(binding) != row["digest"]:
         raise TaskBoundaryError("environment_binding_invalid")
     return row, binding
+
+
+def read_binding(connection, project_id, binding_id):
+    row = connection.execute(select(environment_bindings).where(
+        environment_bindings.c.binding_id == binding_id, environment_bindings.c.project_id == project_id,
+    )).mappings().one_or_none()
+    return _parse_binding_row(row, project_id, binding_id)
+
+
+def lock_binding(connection, project_id, binding_id):
+    row = connection.execute(select(environment_bindings).where(
+        environment_bindings.c.binding_id == binding_id, environment_bindings.c.project_id == project_id,
+    ).with_for_update()).mappings().one_or_none()
+    return _parse_binding_row(row, project_id, binding_id)

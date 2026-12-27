@@ -4,7 +4,7 @@ from sqlalchemy import select
 
 from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_completion_report, read_declaration
-from modules.collaboration.lifecycle_commands import _insert_task
+from modules.collaboration.lifecycle_commands import insert_task_in_uow
 from modules.integration.merge_validity import task_acceptance_mode
 from modules.operations.repair_source import bind_task_inputs, linked_declaration, register_task_commit
 from modules.projects.tables import projects
@@ -49,7 +49,7 @@ def create_human_test_repair(uow, context, session, feedback):
         projects.c.project_id == session.project_id,
     ).with_for_update()).mappings().one()
     request = CreateTaskRequest(expected_project_revision=project["revision"], declaration=declaration)
-    result = _insert_task(uow, context.envelope, project, request)
+    result = insert_task_in_uow(uow, context.envelope, project, request)
     bind_task_inputs(uow, context.actor, context.authorization, context.envelope, session.task_id, result, declaration)
     link = HumanTestRepairLink(session_id=session.session_id, original_task_id=session.task_id,
                               repair_task_id=result.task_id, candidate_id=session.candidate_id)

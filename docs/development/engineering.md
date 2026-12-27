@@ -21,12 +21,12 @@ Linux 后端与容器构建在 WSL `Ubuntu-24.04` 环境中执行，使用根目
 
 | 用途 | HTTP 入口 |
 | --- | --- |
-| 查询已导入源码列表与单次导入状态 | `GET /api/projects/{project_id}/source-imports`、`GET .../source-imports/{operation_id}` |
-| 导入 HTTPS Git 仓库 / 拉取最新提交 | `POST /api/projects/{project_id}/git-source-imports`、`POST .../git-source-fetches` |
+| 查询已登记仓库列表、导入 HTTPS Git 仓库与查看仓库详情 | `GET/POST /api/projects/{project_id}/repositories`、`GET .../repositories/{repository_id}` |
+| 拉取仓库最新提交与查询导入/拉取操作状态 | `POST /api/projects/{project_id}/repositories/{repository_id}/fetches`、`GET .../repositories/{repository_id}/operations/{operation_id}` |
 | 登记、查询与吊销私有仓库凭据 | `POST /api/projects/{project_id}/git-credentials`、`GET .../git-credentials`、`POST .../git-credentials/{credential_id}/revoke` |
-| 查询与配置合并后自动推送 | `GET/POST /api/projects/{project_id}/git-push-config` |
-| 手动推送提交回远端及查推送记录 | `POST /api/projects/{project_id}/git-source-pushes`、`GET .../git-source-pushes` |
-| 静态检查部署要求 | `POST /api/projects/{project_id}/source-imports/{operation_id}/deployment-requirements` |
+| 查询与配置合并后自动推送 | `GET/POST /api/projects/{project_id}/repositories/{repository_id}/push-config` |
+| 手动推送提交回远端及查推送记录 | `POST/GET /api/projects/{project_id}/repositories/{repository_id}/pushes` |
+| 查询只读源码版本与静态检查部署要求 | `GET /api/projects/{project_id}/source-revisions`（支持 `?repository_id=`）、`GET .../source-revisions/{source_revision_id}`、`POST .../source-revisions/{source_revision_id}/deployment-requirements` |
 | 发起、查询、取消或采纳 AI 部署分析 | `POST/GET /api/projects/{project_id}/deployment-analyses`、`GET .../{analysis_id}`、`POST .../{analysis_id}/{cancel,adoptions}` |
 | 直接基于已登记源码创建开发任务 | `POST /api/projects/{project_id}/project-tasks` |
 
@@ -38,7 +38,7 @@ Linux 后端与容器构建在 WSL `Ubuntu-24.04` 环境中执行，使用根目
 
 ### 静态部署要求检查
 
-源码导入进入 `registered` 状态后，项目管理者可调用 `POST /api/projects/{project_id}/source-imports/{operation_id}/deployment-requirements`（只读查询，无需幂等键、不访问远端 Git、不调用模型、不执行仓库脚本）：
+仓库同步登记只读源码版本后，项目管理者可调用 `POST /api/projects/{project_id}/source-revisions/{source_revision_id}/deployment-requirements`（只读查询，无需幂等键、不访问远端 Git、不调用模型、不执行仓库脚本）：
 
 | 请求参数 | 行为说明 |
 | --- | --- |
@@ -73,7 +73,7 @@ Linux 后端与容器构建在 WSL `Ubuntu-24.04` 环境中执行，使用根目
 | 创建、查询工作区 | `POST /api/tasks/{task_id}/workspaces`、`GET /api/workspaces/{workspace_id}` |
 | 检出代码、修改文件、冻结候选 | `POST /api/workspaces/{workspace_id}/{materialize,files,candidates}` |
 | 查询工作区操作与物理候选 | `GET /api/workspaces/{workspace_id}/operations/{operation_id}`、`GET .../candidates/{candidate_id}` |
-| 发起构建与查询构建结果 | `POST /api/tasks/{task_id}/builds`、`GET /api/tasks/{task_id}/builds/{operation_id}` |
+| 发起项目级构建与查询构建列表/结果 | `POST /api/projects/{project_id}/builds`、`GET /api/projects/{project_id}/builds`（支持 `?source_revision_id=`、`?task_id=`、`?limit=`）、`GET /api/projects/{project_id}/builds/{operation_id}` |
 | 准备与控制可变开发环境 | `POST /api/workspaces/{workspace_id}/development-environments`、`GET /api/development-environments/{environment_id}`、`POST .../{suspend,resume,reset-data,dispose}` |
 
 单次 HTTP 文件修改正文上限 48 KiB UTF-8，整条 JSON 请求上限 64 KiB；文件内容先暂存私有目录，命令表与 DBOS 只保存摘要和操作 ID。写命令重试时须保持原 `Idempotency-Key` 与原请求体。

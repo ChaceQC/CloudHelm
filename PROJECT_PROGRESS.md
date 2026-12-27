@@ -2,6 +2,14 @@
 
 本文件记录实际开发、验证与交付状态（按 `Asia/Shanghai` 日期记录，运行时间戳采用带时区的 UTC）。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；当前任务拆解与入口见[项目计划](PROJECT_PLAN.md)，已验证能力范围见[支持矩阵](docs/acceptance/support-matrix.md)。
 
+## 2026-12-27 后端重构阶段 8 完成（42 项全部收官）
+
+- **同版切换核查与遗留清理（CUT-01）**　对照 [legacy.md](docs/acceptance/backend-refactor/legacy.md) 逐项复查确认 5 大类旧业务入口（含 14 处 `work_items` 模块外写入、3 类非开发操作建 Task、按名猜构建节点、4 处推断线上版本）全部清零；对齐 [hub_baseline.sql](database/migrations/hub_baseline.sql) 与 SQLAlchemy 元数据（精确一致 121 张表 / 78 个索引，删掉 `projects.default_deployment_resources` 废列与冗余索引 `ix_incidents_project`，补录 `database/models.py` 2 项表模块和 5 个 SQLAlchemy 索引）；清理 `incident_investigations.command_id` 兼容与双写、`_fallback_incident_live_source`、`inspect_compose` 双签名、`current_plan` 薄转发和跨模块私有 `_insert_task`，消除 `modules/sync/application.py` 对 `modules/projects` 的最后一条反向依赖；定向清理 3 个零引用废弃旧开发镜像（`cloudhelm-stagec-demo-api:test`、`cloudhelm-reference-backend:p0.2-r1`、`cloudhelm-reference-frontend:p0.2-r1`）。
+- **修复两个真实缺陷**　① 修复 [deployment_adoption.py](modules/projects/deployment_adoption.py) 在 `follow_latest=True` 跟随分支最新提交建任务时漏登记 `SourceRevision` 与保活引用的问题（`task_source_branch` 恢复通过）；② 根治阶段 8 联验抓出的 `users` 与 `environment_bindings` 并发死锁：在 [deployment_store.py](modules/delivery/deployment_store.py) 拆出不加锁的 `read_binding` 替换 [modules/operations/queries.py](modules/operations/queries.py) 里只读查询误用的 `lock_binding`，并统一 [autopilot_handlers.py](modules/operations/autopilot_handlers.py) 与 [remediation.py](modules/operations/remediation.py) 按 `users / project_policies → environment_bindings → incidents → incident_investigations / incident_remediation_states` 加锁；同步修复 `dual_env_static_site.py` 与 `universal_compose_release.py` 的滞后断言。
+- **阶段 8 整体验收套件与文档收尾（CUT-02）**　新建模块化验收套件 [tests/integration/cutover/](tests/integration/cutover/)（12 个模块），覆盖独立 `hub-api`/`hub-worker`/`runner_agent`/`remote-agent` 真实多进程协作与单实例锁、`AUTO-06` 三组无人值守主流程，以及 `CUT-02` A～J 十组端到端场景（含非默认分支流式输出中途暂停恢复、双工作项依赖+接管+人测退回、零模型双环境部署与双证据撤销、同宿主机双向容量竞争与磁盘回收唤醒、首步前断线清理与拉取失败分流、数据库迁移三态中断核对、本地 HTTP Webhook 告警与复发链、线上旧版隔离修复与回合并留痕、独立进程断客户端推进与 QRY-01/03 实测，以及真实多服务 Docker 容器缺证书另发 V2 重启后补齐原 V1 与单独换证不重启无关服务）。同步更新 [支持矩阵](docs/acceptance/support-matrix.md)、[阶段 8 记录](docs/acceptance/backend-refactor/phase-8.md)、39 份现行手册/README/设计基线与 [项目计划](PROJECT_PLAN.md)。
+- **验证**　[阶段 8 记录](docs/acceptance/backend-refactor/phase-8.md)汇总完整命令与耗时：在最终锁定候选上一次通过 `tests.integration.cutover --with-auto06` 全部 12/12 组（`839.472s`）与 `phase6_operations` 5/5 组（`76.396s`）；全仓 757 个 Python 文件 AST 与内部导入 0 错、121 表 / 78 索引一致、5 组契约规则、三份 OpenAPI（`hub-api-r36` / Remote `0.16.0` / Runner `0.4.0`）、48 项 Git 视图、OCI 归档、示例后端锁（22 包）与 Node 22.23.2 容器内示例前端构建（30 模块）、121 表空库分权隔离、全量 30 项领域集成回归以及 Windows Desktop 契约核对、183 模块前端构建和 33/33 Rust 单测全部通过。未执行真实付费模型调用、公网 TLS 与第三方告警渠道、跨机独立 Runner 断网重启、24 小时压测及原生窗口人工走查。
+- **进行中与阻塞**　无。后端重构阶段 0～8（42 项）全部收官；下一步按 [PROJECT_PLAN.md](PROJECT_PLAN.md#3-重构完成后的产品交付与整体验收目标) 推进最终产品交付与评估实验。
+
 ## 2026-12-27 后端重构阶段 7 完成
 
 - **独立查询模块与分页摘要（QRY-01）**　新建 [modules/queries/](modules/queries/) 统一承担只读聚合与列表查询（全部走 `pools.normal`），迁入首页概览（`GET /overview`、`overview-r1`）、项目待办（`GET /inbox`）、操作列表（`GET /operations`）与交付进度（`GET /deliveries/{delivery_id}`），新增任务、版本、部署计划、故障与交付 6 个游标分页接口，彻底删除旧 `GET /snapshot`、`SyncSnapshot`/`SyncObject` 及 10 个旧查询文件，消除 100 条/2 MiB 硬限与逐任务 `task_view()` 循环；首页无论 1 个、8 个还是 110 个任务均固定 22 条 SQL 与 1 条审计（改前 1/8 任务分别为 68/404 条 SQL，超 100 条报 409）。同步更新 `hub_baseline.sql` 补齐 5 个分页复合索引与 `deployment_plans.delivery_id` 可空外键列。
@@ -75,7 +83,7 @@
 - **PRE-03**　手动启动和 Worker 通过[同一入口](modules/collaboration/agent_start.py)派发 Run。开发模块检查权限、版本和接管状态。[公共工作流](modules/workflow/autopilot.py)负责入队、去重与重放。首次派发前被撤权时，任务显示原因和恢复方法。
 - **AUTO-01**　[项目设置](apps/desktop/src/ProjectSettingsPanel.tsx)支持选择交付目标和逐环境预授权。任务详情与项目快照带回 `delivery_id`，交付进度（原 `modules/projects/delivery_progress.py`，阶段 7 已迁入[delivery_progress.py](modules/queries/delivery_progress.py)）分开展示开发结果和部署进度。未选环境时不建计划。
 - **验证**　[命令、输入和结果](docs/acceptance/backend-refactor/phase-0.md)覆盖空库初始化、事务回滚、Worker 重启、去重、接管、取消和撤权。WSL 中同一版本在一个环境启动站点并通过 30 秒健康检查，另一个环境等待审批。三份 OpenAPI 和 Windows 桌面构建、路由权限检查通过。
-- **版本和限制**　该阶段 Hub API 为 `p1-hub-api-r29`，工作流应用为 `0.16.0`。使用[新空库](docs/development/hub.md#2-数据库初始化与-8-个-dbos-队列)。站点测试直接加载本机镜像，未测跨机传输、真实模型和原生窗口。Vite 有两处分块循环依赖提示。
+- **版本和限制**　该阶段 Hub API 为 `p1-hub-api-r29`，工作流应用为 `0.16.0`。使用[新空库](docs/development/hub.md#2-数据库初始化与-10-个-dbos-队列)。站点测试直接加载本机镜像，未测跨机传输、真实模型和原生窗口。Vite 有两处分块循环依赖提示。
 - **进行中与阻塞**　无。下一步从 [DEV-01](docs/implementation/backend-refactor/01-development.md) 开始整理工作项写入。
 
 ## 2026-12-25 后端重构 PRE-01、PRE-02

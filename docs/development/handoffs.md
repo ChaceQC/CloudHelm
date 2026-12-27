@@ -1,6 +1,6 @@
 # 工作区人工接管与交还
 
-人工接管与交还复用 Workspace 队列与操作账本，确保同一时刻只有一个写入者（契约见 [handoffs.py](../../packages/contracts/workspaces/handoffs.py)）。环境初始化见[Hub 开发与维护](hub.md#2-数据库初始化与-8-个-dbos-队列)。
+人工接管与交还复用 Workspace 队列与操作账本，确保同一时刻只有一个写入者（契约见 [handoffs.py](../../packages/contracts/workspaces/handoffs.py)）。环境初始化见[Hub 开发与维护](hub.md#2-数据库初始化与-10-个-dbos-队列)。
 
 ## 1. 在 Desktop 接管与编辑
 

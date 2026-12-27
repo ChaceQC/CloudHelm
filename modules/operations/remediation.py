@@ -37,6 +37,7 @@ from modules.delivery.target_facts import target_reconciliation_pending
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
+from modules.identity.locking import lock_current_subject, lock_project_policy
 from modules.maintenance.conflicts import environment_operation_conflict
 from modules.maintenance.tables import environment_restores
 from modules.operations.autopilot import enqueue_autopilot
@@ -168,9 +169,13 @@ def _resolve_remediation_command_id(
         )
         candidates.append(grant_cmd)
         inv_cmd = connection.scalar(
-            select(incident_investigations.c.command_id).where(
-                incident_investigations.c.incident_id == incident_id,
+            select(incident_investigation_runs.c.command_id)
+            .where(incident_investigation_runs.c.incident_id == incident_id)
+            .order_by(
+                incident_investigation_runs.c.created_at.desc(),
+                incident_investigation_runs.c.response_id.desc(),
             )
+            .limit(1)
         )
         candidates.append(inv_cmd)
         policy_cmd = connection.scalar(
@@ -1028,6 +1033,14 @@ def _plan_remediation_step(runtime, project_id: str, incident_id: str, dedupe_ke
         if inc_row is None:
             return AutopilotOutcome("failed", "incident_not_found"), None
 
+        # 按全局锁序先预锁预授权人和项目策略，再锁 environment_bindings -> incidents -> incident_remediation_states。
+        preauth_grant = current_authorization(db, project_id, inc_row["binding_id"])
+        if preauth_grant.scope is not None and preauth_grant.command_id is not None:
+            try:
+                lock_current_subject(uow, actor_for_command(uow, preauth_grant.command_id))
+                lock_project_policy(uow, project_id)
+            except IdentityError:
+                pass
         binding_row, binding = lock_binding(db, project_id, inc_row["binding_id"])
         locked_inc = db.execute(
             select(incidents).where(

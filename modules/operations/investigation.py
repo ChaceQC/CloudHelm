@@ -10,7 +10,7 @@ from sqlalchemy import func, insert, select, update
 from database.commands import lock_and_get, save_result
 from database.readiness import assert_runtime_ready
 from database.uow import UnitOfWork
-from modules.agent_runtime.tables import agent_runs, agent_sessions
+from modules.agent_runtime.tables import agent_runs
 from modules.agent_runtime.task_run_detail import query_agent_run_in_uow
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_store import read_object
@@ -38,6 +38,28 @@ _MAX_INVESTIGATION_ITEMS = 64
 
 def _investigation(db, project_id: str, incident_id: str, *, lock: bool):
     link, item = incident_investigations.c, incidents.c
+    binding_row = None
+    if lock:
+        binding_id = db.scalar(
+            select(item.binding_id).where(
+                item.incident_id == incident_id,
+                item.project_id == project_id,
+            )
+        )
+        if binding_id is None:
+            raise TaskBoundaryError("incident_not_found", status_code=404)
+        # 统一先锁 environment_bindings 再锁 incidents/incident_investigations，避免与观测和故障评估形成死锁。
+        binding_row = db.execute(
+            select(environment_bindings)
+            .where(
+                environment_bindings.c.project_id == project_id,
+                environment_bindings.c.binding_id == binding_id,
+            )
+            .with_for_update(key_share=True)
+        ).mappings().one_or_none()
+        if binding_row is None:
+            raise TaskBoundaryError("environment_binding_not_found", status_code=404)
+
     query = (
         select(
             incident_investigations,
@@ -55,14 +77,15 @@ def _investigation(db, project_id: str, incident_id: str, *, lock: bool):
     row = db.execute(query.with_for_update() if lock else query).mappings().one_or_none()
     if row is None:
         raise TaskBoundaryError("incident_not_found", status_code=404)
-    binding_row = db.execute(
-        select(environment_bindings).where(
-            environment_bindings.c.project_id == project_id,
-            environment_bindings.c.binding_id == row["binding_id"],
-        )
-    ).mappings().one_or_none()
     if binding_row is None:
-        raise TaskBoundaryError("environment_binding_not_found", status_code=404)
+        binding_row = db.execute(
+            select(environment_bindings).where(
+                environment_bindings.c.project_id == project_id,
+                environment_bindings.c.binding_id == row["binding_id"],
+            )
+        ).mappings().one_or_none()
+        if binding_row is None:
+            raise TaskBoundaryError("environment_binding_not_found", status_code=404)
     return {
         **row,
         "binding_row": dict(binding_row),
@@ -126,20 +149,13 @@ def authorize_investigation(uow, actor, incident_id):
             run_table.command_id == actor.command_id,
         )
     ).mappings().one_or_none()
-    if run_row is not None:
-        target_release_id = run_row["release_id"]
-        budget_amount = run_row["budget_amount"]
-        budget_currency = run_row["budget_currency"]
-        command_id = run_row["command_id"]
-        response_id = run_row["response_id"]
-    else:
-        if row["command_id"] != actor.command_id:
-            raise TaskBoundaryError("agent_input_not_current")
-        target_release_id = row["release_id"] or row["report_json"].get("release_id")
-        budget_amount = row["budget_amount"]
-        budget_currency = row["budget_currency"]
-        command_id = row["command_id"]
-        response_id = row["latest_response_id"]
+    if run_row is None:
+        raise TaskBoundaryError("agent_input_not_current")
+    target_release_id = run_row["release_id"]
+    budget_amount = run_row["budget_amount"]
+    budget_currency = run_row["budget_currency"]
+    command_id = run_row["command_id"]
+    response_id = run_row["response_id"]
 
     if not target_release_id:
         raise TaskBoundaryError("investigation_release_missing")
@@ -232,52 +248,10 @@ def investigation_view(engine, actor, project_id, incident_id):
         )
 
         if not items:
-            if not row["command_id"]:
-                return InvestigationView(
-                    incident_id=incident_id,
-                    report=report,
-                    can_start=base_can_start,
-                    latest_response_id=row["latest_response_id"],
-                    items=(),
-                )
-            # 兼容升级前只写入 incident_investigations.command_id 的历史记录。
-            r = agent_runs.c
-            found = db.execute(
-                select(r.run_id, r.result_json)
-                .join(agent_sessions)
-                .where(agent_sessions.c.incident_id == incident_id, r.source_command_id == row["command_id"])
-            ).one_or_none()
-            if found is None:
-                return InvestigationView(
-                    incident_id=incident_id,
-                    report=report,
-                    can_start=base_can_start,
-                    latest_response_id=row["latest_response_id"],
-                    items=(),
-                )
-            run_id, result_json = found
-            run_detail = query_agent_run_in_uow(uow, None, run_id, incident_id=incident_id)
-            summary, requested_action = _extract_handoff(run_detail, result_json)
-            budget_limit = Decimal(row["budget_amount"])
-            spent = Decimal(run_detail.budget.effective_budget_cost)
-            budget_ok = spent <= budget_limit if budget_limit == 0 else spent < budget_limit
-            can_start = (
-                base_can_start
-                and run_detail.state not in {"queued", "running"}
-                and not run_detail.budget.unknown_request_count
-                and budget_ok
-            )
             return InvestigationView(
                 incident_id=incident_id,
                 report=report,
-                can_start=can_start,
-                budget=TaskBudget(amount=row["budget_amount"], currency=row["budget_currency"]),
-                run=run_detail,
-                run_id=run_id,
-                run_state=run_detail.state,
-                reason_code=run_detail.reason_code,
-                agent_summary=summary,
-                agent_requested_action=requested_action,
+                can_start=base_can_start,
                 latest_response_id=row["latest_response_id"],
                 items=(),
             )
@@ -431,7 +405,6 @@ def queue_investigation(uow, agents, actor, project_id, incident_id, body, key, 
         .where(incident_investigations.c.incident_id == incident_id)
         .values(
             latest_response_id=response_id,
-            command_id=command.command_id,
             release_id=current_release_id,
             budget_amount=body.budget.amount,
             budget_currency=body.budget.currency,

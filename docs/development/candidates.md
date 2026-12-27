@@ -1,6 +1,6 @@
 # 候选版本与构建输入
 
-本手册说明如何冻结工作区源码、组合多人开发候选、完成构建并登记只读候选版本（契约 `fixed-candidate-r1`，见 [candidates.py](../../packages/contracts/integration/candidates.py)）。登记候选后按[正式验收](verification.md)执行验收；如需人工编辑代码，先按[工作区接管与交还](handoffs.md)接管再交还。环境初始化见[Hub 开发与维护](hub.md#2-数据库初始化与-8-个-dbos-队列)。
+本手册说明如何冻结工作区源码、组合多人开发候选、完成构建并登记只读候选版本（契约 `fixed-candidate-r1`，见 [candidates.py](../../packages/contracts/integration/candidates.py)）。登记候选后按[正式验收](verification.md)执行验收；如需人工编辑代码，先按[工作区接管与交还](handoffs.md)接管再交还。环境初始化见[Hub 开发与维护](hub.md#2-数据库初始化与-10-个-dbos-队列)。
 
 ## 1. 多人开发时组合候选
 

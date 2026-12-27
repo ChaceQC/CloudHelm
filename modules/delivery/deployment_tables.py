@@ -127,6 +127,12 @@ target_observations = Table("delivery_target_observations", metadata,
     Column("observed_at", DateTime(timezone=True), nullable=False),
     CheckConstraint("octet_length(value_json::text) <= 131072", name="bounded_observation"),
 )
+Index(
+    "ix_environment_observations",
+    target_observations.c.binding_id,
+    target_observations.c.observed_at.desc(),
+    target_observations.c.observation_id.desc(),
+)
 
 environment_revisions = Table("environment_revisions", metadata,
     Column("binding_id", String(160), ForeignKey("cloudhelm.environment_bindings.binding_id"), primary_key=True),

@@ -159,18 +159,20 @@ Runner 和 Remote Agent 在本地维护持久账本（首版用开启合适同�
 
 ## 6. 领取、投递与并发
 
-DBOS 是唯一持久调度引擎（`APPLICATION_NAME = "cloudhelm-hub"`、`APPLICATION_VERSION = "0.18.0"`、`DBOS_SCHEMA = "dbos"`），由 API 和领域服务通过 SDK 入队，worker 通过 SDK 消费，不自己造 `SKIP LOCKED` 轮询表或重试调度器。现行 `hub-worker`（见 `modules/workflow/version.py`、`modules/workflow/preflight.py` 与 `services/hub-worker/runtime.py`）统一注册并监听以下 **8 条队列**：
+DBOS 是唯一持久调度引擎（`APPLICATION_NAME = "cloudhelm-hub"`、`APPLICATION_VERSION = "0.21.0"`、`DBOS_SCHEMA = "dbos"`），由 API 和领域服务通过 SDK 入队，worker 通过 SDK 消费，不自己造 `SKIP LOCKED` 轮询表或重试调度器。现行 `hub-worker`（见 `modules/workflow/version.py`、`modules/workflow/preflight.py` 与 `services/hub-worker/runtime.py`）统一注册并监听以下 **10 条队列**：
 
 |队列名|承载工作流|并发限额与调度规则|
 |---|---|---|
 |`orchestration`|`collaboration.task_initial.v1`（任务启动与初始编排）|并发 `1`；长期等待放业务表，不常驻此队列|
 |`control`|`collaboration.task_control.v1`（任务取消与控制核对）、`delivery.deployment_stage.v1`（部署阶段推进与步骤许可协调）|并发 `1`；保留独立配额，避免被工程或模型任务饿死|
-|`autopilot`|`workflow.autopilot.v1`（跨模块自动衔接，覆盖开发、集成、交付与运维的自动推进）|并发 `1`；按对象与版本去重，单轮短步骤执行|
-|`engineering`|`projects.source_import.v1`、`projects.reconcile_push.v1`（定时推送核对）、`workspaces.operation.v1`、`workspaces.development_environment.v1`、`workspaces.preview.v1`、`delivery.build.v1`、`integration.merge_queue.v1`、`integration.compose.v1`|并发由 `CLOUDHELM_WORKER_ENGINEERING_CONCURRENCY` 控制（默认 `2`，上限 `16`）；启动前须通过物理宿主 `ResourceReservation` 校验|
-|`validation`|`integration.final_check.v1`（集成最终验收）、`delivery.release_check.v1`（发布前运行验证）|并发与 `engineering` 一致（默认 `2`，上限 `16`）；同样受物理宿主资源预留约束|
+|`autopilot`|`workflow.autopilot.v1`（跨模块自动衔接，覆盖开发、集成、发布、部署与故障自动处置）|并发 `1`；按对象与版本去重，单轮短步骤执行|
+|`engineering`|`repositories.sync.v1`、`repositories.reconcile_push.v1`（定时推送核对）、`workspaces.operation.v1`、`workspaces.development_environment.v1`、`workspaces.preview.v1`、`builds.build.v1`、`integration.merge_queue.v1`、`integration.compose.v1`|并发由 `CLOUDHELM_WORKER_ENGINEERING_CONCURRENCY` 控制（默认 `2`，上限 `16`）；启动前须通过物理宿主 `ResourceReservation` 校验|
+|`validation`|`integration.final_check.v1`（集成最终验收）、`releases.validate.v1`（发布前运行验证）|并发与 `engineering` 一致（默认 `2`，上限 `16`）；同样受物理宿主资源预留约束|
 |`models`|`agent_runtime.advance.v1`（单轮 Agent 推进与真实模型调用，含 SDK 重试与请求预算校验）|默认并发 `1`（开启实验并行模型时为 `2`）；单次出站请求前逐笔校验权限与预算|
 |`model_probe`|`agent_runtime.model_probe.v1`（无业务绑定的短时模型端点连通性探针）|并发 `4`，轮询间隔 `0.2s`；只读解密模型密钥并在事务外探测，不占常规模型队列|
-|`maintenance`|定时短批次维护：`workspaces.preview.maintenance.v1`（预览超时巡检）、`agent_runtime.reply_timeouts.v1`（回复超时标记）、`operations.external_probe.v1`（机外探测）、`operations.notifications.v1`（通知派发）|并发 `1`；通过 DBOS 定时计划（`* * * * *`）分批运行，不为每条等待常驻工作流|
+|`external_probes`|`operations.external_probe.v1`（每 5 秒定时调度）与 `operations.external_probe_batch.v1`（按环境并发机外探测）|默认并发 `4`（上限 `16`，由 `CLOUDHELM_WORKER_PROBE_CONCURRENCY` 控制）；单环境超时不阻塞通知和维护队列|
+|`notifications`|`operations.notifications.v1`（每 15 秒定时处理告警投递、渠道状态回查与超时升级）|并发 `2`；与探针采样和维护巡检隔离|
+|`maintenance`|定时短批次维护：`workspaces.preview.maintenance.v1`（预览超时巡检）、`agent_runtime.reply_timeouts.v1`（回复超时标记）|并发 `1`；通过 DBOS 定时计划（`* * * * *`）分批运行，不为每条等待常驻工作流|
 
 父流程等子任务时不能和子任务抢占重执行物理资源；组合任务用一份父级物理预留盖住全部子进程。队列限额只管调度槽，管不住已经拉起来的远端进程，最终能否运行仍以宿主机物理资源池（`resource_pools`）的实时容量为准。
 
@@ -282,7 +284,7 @@ DBOS 检查点、输入输出、消息和代码引用各自设保留策略。还
 
 ## 12. 当前版本与工作流恢复
 
-平台分开记录 PydanticAI（`2.55.0`）与 DBOS SDK（`3.2.0`）、业务 schema、消息和工具定义、执行协议以及工作流 `application_version`（`0.18.0`）。开发阶段各端同版配对，Hub 从空库安装。协议、队列清单、定时计划或数据库基线对不上时，启动前检查（`modules/workflow/preflight.py`）直接拒绝启动。改工作流步骤前先停新任务、核对运行中的操作，不把旧检查点交给新代码重放。
+平台分开记录 PydanticAI（`2.55.0`）与 DBOS SDK（`3.2.0`）、业务 schema、消息和工具定义、执行协议以及工作流 `application_version`（`0.21.0`）。开发阶段各端同版配对，Hub 从空库安装。协议、队列清单、定时计划或数据库基线对不上时，启动前检查（`modules/workflow/preflight.py`）直接拒绝启动。改工作流步骤前先停新任务、核对运行中的操作，不把旧检查点交给新代码重放。
 
 单 worker 崩溃由服务管理器重启同版进程并让 DBOS 自动恢复。宿主机或 PostgreSQL 故障靠 D05 灾备处理，多 worker 自动故障转移另行验收。
 

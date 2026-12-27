@@ -31,7 +31,6 @@ L3 档位在同一 HTTPS 端口提供 `/runner/v1` 与 `/remote/v1`，两个通�
 
 API 与 Worker 均无建库、建角色或 DDL 权限；Runner 与 Remote Agent 不持有任何 Hub 数据库凭据。
 
-<a id="2-数据库初始化与-8-个-dbos-队列"></a>
 ## 2. 数据库初始化与 10 个 DBOS 队列
 
 开发阶段各组件同版配对，从空库安装当前版。初装脚本位于 [`database/migrations/versions/`](../../database/migrations/versions/) 的 `0001_hub_baseline`（对应 `database/migrations/hub_baseline.sql`），共包含 **121 张业务表**（含阶段 6 新增的 `probe_schedules`、`notification_attempts`、`incident_responses`、`incident_investigation_runs`、`incident_remediation_states`）：
@@ -112,7 +111,7 @@ HTTP 接口调用规则：
 | --- | --- |
 | 会话与项目 | `GET /api/auth/me`、`GET/POST /api/projects`、`PATCH /api/projects/{project_id}`、`GET/POST .../automation-settings`、`.../role-bindings` |
 | 查询与增量同步 | `GET /api/projects/{project_id}/{overview,inbox,events,tasks,releases,deployment-plans,incidents,operations,deliveries}`、`GET .../deliveries/{delivery_id}` |
-| 源码、推送与分析 | `POST .../git-source-imports`、`.../git-source-fetches`、`.../git-source-pushes`、`.../deployment-requirements`、`.../deployment-analyses`（见[工程手册](engineering.md)） |
+| 源码、构建与分析 | `GET/POST .../repositories`、`POST .../repositories/{repository_id}/{fetches,pushes}`、`GET .../source-revisions`、`POST .../source-revisions/{source_revision_id}/deployment-requirements`、`.../deployment-analyses`、`GET/POST .../builds`（见[工程手册](engineering.md)） |
 | 任务与 Agent | `POST /api/projects/{project_id}/tasks`、`POST /api/tasks/{task_id}/{start,pause,resume,complete,cancel,reconcile,delete}`、`.../agent-runs`（见[Agent 运行时](agent-runtime.md)） |
 | 交付与环境 | `GET/POST /api/projects/{project_id}/environments`、`.../prepare-deployment`、`GET .../deployment-operations/{operation_id}`（见[归档交付](delivery.md)） |
 | 监控、日志与故障 | `GET/POST .../probes`、`.../services/{service}/logs`、`.../notification-channels`、`/incidents`（见[持续运维](operations.md)） |

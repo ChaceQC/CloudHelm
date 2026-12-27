@@ -38,7 +38,7 @@ stdout 仅输出带 UTC 时间戳的状态事件和必要 ID。输出 `ready` �
 
 ## 还原旧备份
 
-按[备份和还原说明](../../docs/development/backup.md)在隔离实例还原数据库和文件。原 Hub 停写后保持离线。还原工具将新库标为 `recovery_required`，撤销旧设备会话、授权委托、Runner 和 Remote Agent 通道凭据，并更换事件流 ID。客户端下次连接要重新登录并获取快照。
+按[备份和还原说明](../../docs/development/backup.md)在隔离实例还原数据库和文件。原 Hub 停写后保持离线。还原工具将新库标为 `recovery_required`，撤销旧设备会话、授权委托、Runner 和 Remote Agent 通道凭据，并更换事件流 ID。客户端下次连接要重新登录并拉取项目概览与分页列表。
 
 在 Linux 上用 `CLOUDHELM_MIGRATOR_DATABASE_URL_FILE` 指向还原库的私有维护连接文件，运行以下命令。第一次检查还没有提供停写记录，会返回 `blocked` 和退出码 1。保留报告，用 `target_requests` 在每台已登记的目标机上盘点。检查不会启动 Worker。
 

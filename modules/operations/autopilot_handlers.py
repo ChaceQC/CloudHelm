@@ -8,6 +8,8 @@ from sqlalchemy import func, select, update
 from database.uow import UnitOfWork
 from modules.collaboration.agent_start import agent_starter
 from modules.collaboration.errors import TaskBoundaryError
+from modules.delivery.deployment_tables import environment_bindings
+from modules.identity.locking import lock_current_subject, lock_project_policy
 from modules.operations.autopilot import admit_incident, admit_incident_remediation
 from modules.operations.investigation import queue_investigation
 from modules.operations.remediation import (
@@ -73,6 +75,9 @@ def handle_incident_auto_investigate(ctx: AutopilotContext) -> AutopilotOutcome:
     try:
         with UnitOfWork(starter.engine) as uow:
             db = uow.connection
+            # 严格遵守全局锁序：用户/策略 -> environment_bindings -> incidents -> incident_remediation_states。
+            lock_current_subject(uow, ctx.actor)
+            lock_project_policy(uow, ctx.project_id)
             project = db.execute(select(
                 projects.c.incident_investigation_budget_amount,
                 projects.c.default_budget_amount,
@@ -82,10 +87,29 @@ def handle_incident_auto_investigate(ctx: AutopilotContext) -> AutopilotOutcome:
             ).where(projects.c.project_id == ctx.project_id)).mappings().one_or_none()
             if project is None:
                 return AutopilotOutcome("failed", "project_not_found")
-            inc_val = db.scalar(select(incidents.c.value_json).where(
+            binding_id = db.scalar(select(incidents.c.binding_id).where(
                 incidents.c.project_id == ctx.project_id,
                 incidents.c.incident_id == ctx.subject_id,
             ))
+            if binding_id is None:
+                return AutopilotOutcome("failed", "incident_not_found")
+            # 按 environment_bindings -> incidents -> incident_remediation_states 顺序加锁，避免与观测和故障评估死锁。
+            db.execute(
+                select(environment_bindings.c.binding_id)
+                .where(
+                    environment_bindings.c.project_id == ctx.project_id,
+                    environment_bindings.c.binding_id == binding_id,
+                )
+                .with_for_update(key_share=True)
+            ).one_or_none()
+            inc_val = db.scalar(
+                select(incidents.c.value_json)
+                .where(
+                    incidents.c.project_id == ctx.project_id,
+                    incidents.c.incident_id == ctx.subject_id,
+                )
+                .with_for_update()
+            )
             if inc_val is None:
                 return AutopilotOutcome("failed", "incident_not_found")
             incident = Incident.model_validate(inc_val)

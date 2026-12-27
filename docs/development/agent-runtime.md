@@ -58,7 +58,7 @@
 | `GET/POST /api/(projects/{project_id}/)model-configs` 等 | 管理模型配置、默认项、加密密钥、在线测试（`/test`）和删除（`/{config_id}/delete`） |
 | `GET /api/tasks/{task_id}/agent-summary` | 返回任务版本、工作项能力与预算、最近 8 个 Session（每 Session 8 个 Run）、8 个未完等待与费用汇总（需 `resource.read`、`operation.query`） |
 | `GET /api/tasks/{task_id}/agent-runs/{run_id}` | 返回单轮终止原因、结构化 `handoff`、最多 256 条工具事件、128 条请求摘要与 64 条等待/证据引用 |
-| `GET /api/tasks/{task_id}/agent-runs/{run_id}/stream?after=0` | `agent-stream-r1` SSE 实时展示流，25 秒窗口每 250ms 读 `agent_run_stream_chunks`（单 Run 上限 4096 帧、每批最多 256 帧） |
+| `GET /api/tasks/{task_id}/agent-runs/{run_id}/stream?after=0` | `agent-stream-r1` SSE 实时展示流，25 秒窗口内由 PostgreSQL 通知唤醒读 `agent_run_stream_chunks`，空闲期释放数据库连接并按 5/8/12 秒退避等待（单 Run 上限 4096 帧、每批最多 256 帧） |
 | `GET /api/tasks/{task_id}/agent-diff/{work_item_id}` | 查看工作区相对检出提交的当前差异（最多 16 文件、单文件 8 KiB、总计 32 KiB，脱敏敏感内容） |
 
 ### 续跑上下文衔接与历史压缩

@@ -21,15 +21,15 @@
 | `execution/` | 宿主机资源池配额、执行器预留与释放协议（`resources-r2`）、开发存储引用 | [共享宿主资源](../decisions/shared-host-resources.md) |
 | `nodes/` | Remote Agent 与独立开发 Runner 通道协议（`runner-channel-r3`）、SSH 引导与节点能力检查 | — |
 | `sandboxes/` | 可变开发环境生命周期、应用预览访问策略与预览环境实例 | [预览访问](../decisions/preview-access.md) |
-| `queries/` | 面向桌面端的项目快照（`sync-r1`）、待办聚合（`inbox-r1`）、交付进度、运维操作汇总与运行栈健康视图 | — |
+| `queries/` | 面向桌面端的项目概览（`overview-r1`）、游标分页列表、增量同步事件流（`sync-r1`）、待办聚合（`inbox-r1`）、交付进度、运维操作汇总与运行栈健康视图 | — |
 
 ## 2. OpenAPI 快照与内置定价数据
 
 | 路径 | 说明 |
 | --- | --- |
-| `packages/contracts/openapi/hub.json` | Hub 对外 HTTP 接口 OpenAPI 快照（协议版本 `hub-api-r32`） |
-| `packages/contracts/openapi/remote.json` | Hub 面向 Remote Agent 的 `/remote/v1` 通道 OpenAPI 快照 |
-| `packages/contracts/openapi/runner.json` | Hub 面向独立开发 Runner 的通道 OpenAPI 快照 |
+| `packages/contracts/openapi/hub.json` | Hub 对外 HTTP 接口 OpenAPI 快照（协议版本 `hub-api-r36`，207 条路径、253 个操作、511 个模型） |
+| `packages/contracts/openapi/remote.json` | Hub 面向 Remote Agent 的 `/remote/v1` 通道 OpenAPI 快照（协议版本 `0.16.0`，23 条路径） |
+| `packages/contracts/openapi/runner.json` | Hub 面向独立开发 Runner 的 `/runner/v1` 通道 OpenAPI 快照（协议版本 `0.4.0`，13 条路径） |
 | `packages/contracts/data/model_prices/official-model-prices-r2.json` | 内置官方模型标准档（`standard`）价格快照 |
 | `packages/contracts/data/model_prices/official-model-prices-r3.json` | 内置官方模型高速档（`ultrafast`）价格快照 |
 

@@ -9,11 +9,13 @@ from database.metadata import metadata
 TABLE_MODULES = (
     "database.tables", "database.commands", "modules.sync.tables", "modules.workflow.tables",
     "modules.identity.tables", "modules.projects.tables", "modules.collaboration.tables",
+    "modules.collaboration.fact_tables",
     "modules.collaboration.message_tables",
     "modules.repositories.tables", "modules.projects.deployment_tables",
     "modules.workspaces.tables",
     "modules.sandboxes.development_tables", "modules.builds.tables", "modules.artifacts.tables", "modules.releases.tables",
     "modules.execution.tables",
+    "modules.execution.operation_index",
     "modules.delivery.deployment_tables",
     "modules.delivery.secret_tables",
     "modules.delivery.remote_tables",

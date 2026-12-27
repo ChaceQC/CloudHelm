@@ -68,6 +68,7 @@ from modules.delivery.remote_http import create_app as create_remote_app
 from modules.delivery.secret_tables import environment_secret_payloads, registry_credential_payloads
 from modules.delivery.target_facts import collect_target_registration, register_target
 from modules.projects.commands import ProjectApplication
+from modules.queries.application import QueryApplication
 from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.common.references import EngineeringRef, InputSet, input_set_digest
 from packages.contracts.deployments.cancellation import CancelDeploymentRequest, RemoteStopReceipt
@@ -247,6 +248,25 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+'''
+
+DB_PSQL_SH = r'''#!/usr/bin/env python3
+import os
+import socket
+import sys
+
+expected = os.environ.get("POSTGRES_PASSWORD", "")
+actual = os.environ.get("PGPASSWORD", "")
+if not expected or actual != expected:
+    sys.exit(1)
+try:
+    with socket.create_connection(("127.0.0.1", 5432), timeout=3.0) as conn:
+        conn.sendall(b"PING\n")
+        if not conn.recv(128):
+            sys.exit(1)
+except OSError:
+    sys.exit(1)
+print("1")
 '''
 
 CACHE_SERVER_PY = r'''"""轻量 Redis 兼容 PING/PONG 缓存服务（监听 6379）。"""
@@ -673,11 +693,12 @@ def _build_lightweight_images(
 
     specs: dict[str, tuple[dict[str, str], str]] = {
         "db": (
-            {"db_server.py": DB_SERVER_PY},
+            {"db_server.py": DB_SERVER_PY, "psql": DB_PSQL_SH},
             f"""FROM {python_base}
 WORKDIR /app
 COPY db_server.py /app/db_server.py
-RUN mkdir -p /var/lib/appdb
+COPY psql /usr/local/bin/psql
+RUN mkdir -p /var/lib/appdb && chmod 0755 /usr/local/bin/psql
 EXPOSE 5432
 CMD ["python3", "/app/db_server.py"]
 """,
@@ -959,7 +980,7 @@ x-cloudhelm:
       default: "hello-cr-default"
     API_HOST:
       services: [api, worker]
-      target: environment.API_HOST
+      target: environment.API_ENDPOINT
       kind: string
       min_length: 2
       max_length: 64
@@ -1380,9 +1401,10 @@ def _check_1_and_2a_compose_and_release_validation(
     assert api_svc.environment["APP_EMPTY_STR"] == ""
     assert api_svc.environment["TOKEN_TTL"] == "3600"
     assert api_svc.environment["API_KEY_HEADER"] == "X-CloudHelm-Key"
-    assert api_svc.environment["INLINE_FALLBACK"] == "${INLINE_FALLBACK}"
-    assert spec.parameter_contract["INLINE_FALLBACK"].default == "inline-default-ok"
-    assert spec.parameter_contract["INLINE_FALLBACK"].default_source == "compose_interpolation"
+    assert api_svc.environment["INLINE_FALLBACK"] == "${UNDECLARED_OPT:-inline-default-ok}"
+    assert spec.parameter_contract["UNDECLARED_OPT"].target == "environment.INLINE_FALLBACK"
+    assert spec.parameter_contract["UNDECLARED_OPT"].default == "inline-default-ok"
+    assert spec.parameter_contract["UNDECLARED_OPT"].default_source == "compose_interpolation"
 
     worker_svc = spec.services["worker"]
     assert worker_svc.ports == ()
@@ -1406,9 +1428,9 @@ def _check_1_and_2a_compose_and_release_validation(
     val_cfg, val_digests = build_validation_configuration("cr-val-check", spec)
     assert "NGINX_WORKER_PROCESSES" not in val_cfg.parameters
     assert set(val_cfg.parameters) == {
-        "SHARED_GREETING", "API_HOST", "MAX_RETRIES", "ENABLE_METRICS", "CALLBACK_URL", "WEB_BANNER", "INLINE_FALLBACK",
+        "SHARED_GREETING", "API_HOST", "MAX_RETRIES", "ENABLE_METRICS", "CALLBACK_URL", "WEB_BANNER", "UNDECLARED_OPT",
     }
-    assert val_cfg.parameters["INLINE_FALLBACK"] == "inline-default-ok"
+    assert val_cfg.parameters["UNDECLARED_OPT"] == "inline-default-ok"
     assert val_cfg.parameters["API_HOST"] == "api"
     assert val_cfg.parameters["MAX_RETRIES"] == "1"
     assert val_cfg.parameters["ENABLE_METRICS"] == "false"
@@ -1693,11 +1715,14 @@ def _run_full_e2e_checks(
 
         # 启动 FastAPI Hub 应用与真实 /remote/v1 Uvicorn 通道
         app = import_module("services.hub-api.app").create_app()
+        sync_epoch = "universal-compose-release"
         app.state.runtime = SimpleNamespace(
             pools=hub.api,
             client=hub.client,
             projects=projects,
             delivery=delivery_app,
+            sync_epoch=sync_epoch,
+            queries=QueryApplication(hub.api.normal, sync_epoch),
             preview_environments=SimpleNamespace(
                 installation=SimpleNamespace(
                     management_origin="http://testserver",
@@ -2555,7 +2580,16 @@ def _run_full_e2e_checks(
             f"/api/projects/{PROJECT}/deployment-plans/{prep_rot_ok.json()['plan_id']}",
             headers=hdr,
         ).json()
-        rot_svc_input = rot_plan_view["plan"]["value"]["step_inputs"]["service_update"]
+        rot_plan_value = rot_plan_view["plan"]["value"]
+        rot_step_ids = [step["step_id"] for step in rot_plan_value["steps"]]
+        assert "database_prepare" in rot_step_ids and "database_migrate" in rot_step_ids, rot_step_ids
+        assert rot_step_ids.index("database_prepare") < rot_step_ids.index("database_migrate"), rot_step_ids
+        rot_db_prepare = rot_plan_value["step_inputs"]["database_prepare"]
+        assert rot_db_prepare["mode"] == "rotate"
+        assert rot_db_prepare["database_service"] == "db"
+        assert rot_db_prepare["allow_database_restart"] is True
+        assert rot_db_prepare["rotated_secret_slots"] == ["POSTGRES_PASSWORD"]
+        rot_svc_input = rot_plan_value["step_inputs"]["service_update"]
         assert rot_svc_input["allow_database_restart"] is True
         assert rot_svc_input["rotated_secret_slots"] == ["POSTGRES_PASSWORD"]
         assert "db" in rot_svc_input["downtime_services"]

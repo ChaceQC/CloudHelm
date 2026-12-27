@@ -1,7 +1,7 @@
 """Immutable event facts and their durable, not-yet-dispatched outbox references."""
 
 from sqlalchemy import (
-    BigInteger, CheckConstraint, Column, DateTime, ForeignKey, String, Table, func,
+    BigInteger, CheckConstraint, Column, DateTime, ForeignKey, Index, String, Table, func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -34,6 +34,12 @@ outbox = Table(
            ForeignKey(f"{BUSINESS_SCHEMA}.event_log.event_id"), primary_key=True),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("dispatched_at", DateTime(timezone=True)),
+)
+Index(
+    "ix_outbox_pending",
+    outbox.c.created_at,
+    outbox.c.event_id,
+    postgresql_where=outbox.c.dispatched_at.is_(None),
 )
 
 streams = Table(

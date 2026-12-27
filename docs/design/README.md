@@ -40,7 +40,7 @@
 |D05|v4.13.0|v4.13|
 |D06|v4.13.0|v4.13|
 
-现行代码基线：软件版本 `0.35.0`、工作流应用版本 `0.18.0`、DBOS SDK `3.2.0`、Hub API 协议 `hub-api-r32`，其余所有协议、事件、命令和 Compose 标识均已去除阶段前缀（如 `sync-r1`、`agent-stream-r1`、`cloudhelm.compose-r3`、`compose-parser-r3`、`build-definition-r6`、`project-descriptor-r2`、`named-coordinator-r2`、`operations-tools-r2`）。
+现行代码基线：软件版本 `0.35.0`、工作流应用版本 `0.21.0`、DBOS SDK `3.2.0`、Hub API 协议 `hub-api-r36`，其余所有协议、事件、命令和 Compose 标识均已去除阶段前缀（如 `sync-r1`、`agent-stream-r1`、`cloudhelm.compose-r3`、`compose-parser-r3`、`build-definition-r6`、`project-descriptor-r2`、`named-coordinator-r2`、`operations-tools-r2`）。
 
 近期主要演进摘要：
 

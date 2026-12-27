@@ -21,7 +21,7 @@ npm.cmd run desktop:build -- --debug
 
 ## 协议与连接机制
 
-- 当前客户端对接 `hub-api-r32` 版本的 Hub API，配套增量同步协议 `sync-r1` 与 Agent 实时输出流协议 `agent-stream-r1`。
+- 当前客户端对接 `hub-api-r36` 版本的 Hub API，使用项目轻量概览协议 `overview-r1`、待办聚合协议 `inbox-r1`、游标分页列表、增量事件流协议 `sync-r1` 与 Agent 实时输出流协议 `agent-stream-r1`。
 - 打开任务页时，Agent 面板先加载摘要信息；展开单轮 Run 后再读取详情并订阅实时输出流；工作区差异按工作项单独查询。
 - 写请求的响应由原生层落盘保存后再展示给界面；网络断线后可[按原操作 ID 查询结果或重发](../../docs/development/desktop.md#未确认写命令与本地命令日志)。
 

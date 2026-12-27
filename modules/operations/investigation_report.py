@@ -358,7 +358,6 @@ def record_diagnosis(connection, incident, now=None):
             update(incident_investigations)
             .where(
                 inv.incident_id == incident.incident_id,
-                inv.command_id.is_(None),
                 inv.latest_response_id.is_(None),
             )
             .values(report_json=report)

@@ -58,7 +58,7 @@ def _create_context(uow, actor, project_id, request, key):
     return project, authorization, envelope
 
 
-def _insert_task(uow, envelope, project, request):
+def insert_task_in_uow(uow, envelope, project, request):
     if project["revision"] != request.expected_project_revision:
         raise TaskBoundaryError("resource_revision_conflict")
     validate_declaration_references(uow.connection, project["project_id"], request.declaration)
@@ -96,7 +96,7 @@ def create_task(uow, actor, project_id, request, key) -> TaskHttpResult:
     status = 201
     try:
         with uow.connection.begin_nested():
-            result = _insert_task(uow, envelope, project, request)
+            result = insert_task_in_uow(uow, envelope, project, request)
     except TaskBoundaryError as error:
         status = error.status_code
         result = TaskCreateRejection(command_id=envelope.command_id, project_id=project_id,

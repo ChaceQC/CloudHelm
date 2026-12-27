@@ -40,7 +40,7 @@ def _validate_build_request_text(body: RequestBuildRequest) -> None:
         known_paths = {item.path for item in definition.context_files} | {item.path for item in definition.recipes}
         # 仅当请求附带了上下文文件清单时核对文件存在性，未附带时由构建受理与执行阶段按真实源码树核对。
         check_paths = known_paths if definition.context_files else None
-        _, issues = inspect_compose(definition.compose.path, source.encode("utf-8"), check_paths)
+        _, issues = inspect_compose(source, path=definition.compose.path, paths=check_paths)
         if issues:
             raise ApiRequestError(issues[0].code)
     merged_args = {**definition.build_args, **body.build_args}

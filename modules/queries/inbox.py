@@ -534,7 +534,7 @@ def _collect_delivery_sections(
     return pending_approvals, config_needed
 
 
-def _resolve_incident_release_id(item: Incident, report: DiagnosisReport | None, binding_row) -> str | None:
+def _resolve_incident_release_id(item: Incident, report: DiagnosisReport | None) -> str | None:
     live = item.live_source
     if live is not None:
         if live.confirmed_release_id:
@@ -552,15 +552,9 @@ def _resolve_incident_release_id(item: Incident, report: DiagnosisReport | None,
                 matched.add(origin.origin_release_id)
             if valid and len(matched) == 1:
                 return next(iter(matched))
-        if item.confirmed_release_id:
-            return item.confirmed_release_id
-        return report.release_id if (report is not None and report.release_id is not None) else None
-
-    return (
-        item.confirmed_release_id
-        or (report.release_id if (report is not None and report.release_id is not None) else None)
-        or (binding_row["confirmed_release_id"] if binding_row is not None else None)
-    )
+    if item.confirmed_release_id:
+        return item.confirmed_release_id
+    return report.release_id if (report is not None and report.release_id is not None) else None
 
 
 def _remediation_note(remediation_row: Mapping[str, Any] | None) -> str | None:
@@ -646,7 +640,6 @@ def _collect_incident_actions(connection, project_id: str, actions: set[str]) ->
             incidents.c.incident_id,
             incidents.c.value_json,
             investigation.report_json,
-            investigation.command_id.label("legacy_inv_command_id"),
         )
         .select_from(
             incidents.outerjoin(
@@ -679,24 +672,6 @@ def _collect_incident_actions(connection, project_id: str, actions: set[str]) ->
         for rrow in run_rows:
             latest_run_by_incident.setdefault(rrow["incident_id"], rrow)
 
-        legacy_cmds = {
-            row["incident_id"]: row["legacy_inv_command_id"]
-            for row in rows
-            if row["incident_id"] not in latest_run_by_incident and row["legacy_inv_command_id"]
-        }
-        if legacy_cmds:
-            legacy_rows = connection.execute(
-                select(agent_sessions.c.incident_id, runs.state, runs.result_json)
-                .select_from(agent_sessions.join(agent_runs, runs.session_id == agent_sessions.c.session_id))
-                .where(
-                    agent_sessions.c.incident_id.in_(tuple(legacy_cmds.keys())),
-                    runs.source_command_id.in_(tuple(legacy_cmds.values())),
-                )
-                .order_by(runs.created_at.desc(), runs.run_id.desc())
-            ).mappings().all()
-            for lrow in legacy_rows:
-                latest_run_by_incident.setdefault(lrow["incident_id"], lrow)
-
     rem_rows = connection.execute(
         select(incident_remediation_states).where(
             incident_remediation_states.c.project_id == project_id,
@@ -715,7 +690,7 @@ def _collect_incident_actions(connection, project_id: str, actions: set[str]) ->
         (
             item.confirmed_plan_id or (item.live_source.confirmed_plan_id if item.live_source else None),
             item.confirmed_operation_id or (item.live_source.confirmed_operation_id if item.live_source else None),
-            _resolve_incident_release_id(item, report, bindings_by_id.get(item.binding_id)),
+            _resolve_incident_release_id(item, report),
         )
         for item, report in zip(parsed_items, reports, strict=True)
     ]
@@ -729,7 +704,7 @@ def _collect_incident_actions(connection, project_id: str, actions: set[str]) ->
 
     for idx, (item, report) in enumerate(zip(parsed_items, reports, strict=True)):
         binding_row = bindings_by_id.get(item.binding_id)
-        release_id = _resolve_incident_release_id(item, report, binding_row)
+        release_id = _resolve_incident_release_id(item, report)
         services, affected_services = _incident_services(
             connection, project_id, binding_row, release_id, item, release_cache,
         )

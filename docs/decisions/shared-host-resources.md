@@ -1,7 +1,7 @@
 # 共享宿主资源管理方案
 
 > 日期：2026-10-14（Asia/Shanghai）；按阶段 2（RUN-02/04/05）现行实现修准于 2026-12-26
-> 协议版本：`decisions-r1`（Hub API `hub-api-r32`）
+> 协议版本：`decisions-r1`（Hub API `hub-api-r36`）
 > 设计依据：[D03 §4.2～4.4](../design/03-workspace-build-resources.md#42-共享宿主资源池与计量)
 
 本文明确同一物理宿主机上的资源池归属、按 `operation_id` 统一预留、Runner 与目标安装同机共享配额、节点与归档库绑定、调整保守计算以及分维释放与磁盘保留规则。Task 的完成条件、唯一报告、人工测试结论与取消传播见 [Task 完成与取消控制方案](task-control.md)。Task 取消、完成、Run 结束或 DBOS 队列槽释放，都不能当作物理资源已释放的依据。

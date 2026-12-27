@@ -74,9 +74,9 @@ uv run --frozen python -B -m tests.e2e.universal_project_matrix --only A,B,C,D
   - [universal_monitoring.py](../../tests/e2e/universal_monitoring.py)（179.54s，退出码 `0`）
 - **契约、数据库与专项集成校验**：
   - [rules](../../tests/contracts/rules/__main__.py)（`uv run --frozen python -B -m tests.contracts.rules`）
-  - [public_openapi.py](../../tests/contracts/public_openapi.py)（当时实测 Hub 186 路径 / 224 操作 / 440 模型，现行 `hub-api-r32` 已演进为 195 路径 / 236 操作 / 467 模型，Remote 18，Runner 13）
+  - [public_openapi.py](../../tests/contracts/public_openapi.py)（当时实测 Hub 186 路径 / 224 操作 / 440 模型；现行 `hub-api-r36` 为 207 路径 / 253 操作 / 511 模型，Remote `0.16.0` 为 23 路径，Runner `0.4.0` 为 13 路径）
   - [workspace_git.py](../../tests/contracts/workspace_git.py)（40 用例）与 [artifact_content.py](../../tests/contracts/artifact_content.py)
-  - [init_and_roles.py](../../tests/integration/database/init_and_roles.py)（当时 104 张业务表，现行已增至 109 张业务表 + API/Worker 权限边界）
+  - [init_and_roles.py](../../tests/integration/database/init_and_roles.py)（当时 104 张业务表；现行已增至 121 张业务表 + API/Worker 权限边界）
   - [snapshot_and_stream.py](../../tests/integration/sync/snapshot_and_stream.py)、[preview_modes_and_review.py](../../tests/integration/previews/preview_modes_and_review.py)、[web_tools.py](../../tests/integration/tool_gateway/web_tools.py)
 - **Desktop 校验**：`node apps/desktop/scripts/generate-agent-contract.mjs --check`、`npm run build`（161 模块）、`cargo test --locked --offline`（20/20）与 `cargo check --locked --offline --features custom-protocol` 全部通过。
 

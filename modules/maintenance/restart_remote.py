@@ -22,7 +22,6 @@ from modules.identity.tables import device_sessions
 from modules.maintenance.restarts import (
     build_restart_plan,
     collect_database_services,
-    current_plan,
     save_restart,
 )
 from modules.maintenance.tables import environment_restarts
@@ -169,7 +168,7 @@ def issue_restart(uow, credential, request: RestartPermitRequest, clock, *, clie
                 raise TaskBoundaryError("deployment_approval_credential_not_current")
             actor = actor_for_command(uow, record.approval_command_id)
             auth = delivery_context(uow, actor, credential["project_id"], "maintenance.approve").authorization.envelope
-            _, now = current_plan(
+            _, now, _, _ = build_restart_plan(
                 db,
                 credential["project_id"],
                 plan.binding.binding_id,

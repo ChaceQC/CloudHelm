@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from dataclasses import dataclass
 from importlib import import_module
 from typing import Literal
 
@@ -22,19 +23,27 @@ from modules.projects.deployment_analysis import project_command, read_adoption,
 from modules.projects.deployment_inventory import _read_descriptor
 from modules.projects.deployment_tables import deployment_adoptions, deployment_analyses
 from modules.projects.tables import projects
+from modules.repositories.revisions import register_source_revision_in_uow
 from modules.sync.events import append_event
 from modules.workspaces.git_objects import GitObjectStore
 from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.projects.deployment_analysis import AdoptDeployment, DeploymentAdoption
 from packages.contracts.projects.descriptor import DESCRIPTOR_FILENAME, ProjectDescriptor
-from packages.contracts.projects.sources import normalize_target_branch
+from packages.contracts.projects.sources import make_source_revision_id, normalize_target_branch
 from packages.contracts.workflow.commands import ProjectTaskResult
 
 
 class _AdoptionCommand(Contract):
     analysis_id: Identifier
     selection: AdoptDeployment
+
+
+@dataclass(frozen=True, slots=True)
+class _ResolvedRevisionInfo:
+    source_revision_id: str
+    tree_id: str
+    file_manifest_digest: str
 
 
 def _validate_target_branch(value: str | None) -> str | None:
@@ -46,7 +55,7 @@ def _validate_target_branch(value: str | None) -> str | None:
         raise TaskBoundaryError("git_target_branch_invalid", status_code=422) from None
 
 
-def _check_head(
+def _inspect_head(
     registration,
     source,
     commit,
@@ -56,7 +65,7 @@ def _check_head(
     selection: Literal["pinned", "latest", "adoption"] = "pinned",
     target_branch: str | None = None,
     source_revision_id: str | None = None,
-) -> tuple[str, tuple[str, ...], tuple[str, ...], ProjectDescriptor | None]:
+) -> tuple[str, tuple[str, ...], tuple[str, ...], ProjectDescriptor | None, _ResolvedRevisionInfo | None]:
     registry = import_module("services.dev-runner.engineering_registry")
     effective_source = source.model_copy(update={"target_branch": target_branch}) if target_branch else source
     try:
@@ -70,7 +79,7 @@ def _check_head(
                 if current_tip != commit:
                     raise TaskBoundaryError("deployment_source_changed")
                 if not globs:
-                    return commit, (), DEFAULT_PROTECTED_GLOBS, None
+                    return commit, (), DEFAULT_PROTECTED_GLOBS, None, None
             elif selection == "latest":
                 commit = MergeGitStore(git).current_tip(effective_source)
             resolved_globs: tuple[str, ...] = ()
@@ -83,6 +92,8 @@ def _check_head(
                 else git.open_commit(effective_source, commit)
             )
             with open_ctx as (tree, read_file):
+                tree_id = tree.tree_id
+                file_manifest_digest = tree.manifest_digest
                 files = {entry.path: entry for entry in tree.files}
                 for folder in dict.fromkeys((".", directory)):
                     path = DESCRIPTOR_FILENAME if folder == "." else folder + "/" + DESCRIPTOR_FILENAME
@@ -103,13 +114,48 @@ def _check_head(
                         if key not in seen_protected:
                             seen_protected.add(key)
                             merged_protected.append(item)
-            return commit, resolved_globs, tuple(merged_protected), effective_descriptor
+            revision_info: _ResolvedRevisionInfo | None = None
+            if selection == "latest":
+                resolved_revision_id = make_source_revision_id(
+                    effective_source.source_id, commit, effective_source.source_prefix,
+                )
+                git.retain_revision_ref(effective_source, resolved_revision_id, commit)
+                revision_info = _ResolvedRevisionInfo(
+                    source_revision_id=resolved_revision_id,
+                    tree_id=tree_id,
+                    file_manifest_digest=file_manifest_digest,
+                )
+            return commit, resolved_globs, tuple(merged_protected), effective_descriptor, revision_info
     except WorkspaceFileError as error:
         if error.code in {"git_target_branch_unavailable", "git_target_branch_symbolic"}:
             raise TaskBoundaryError(error.code, status_code=422) from None
         raise TaskBoundaryError("source_commit_unavailable") from None
     except (OSError, registry.DevelopmentStorageError, registry.EngineeringRegistryError):
         raise TaskBoundaryError("source_storage_unavailable", status_code=503) from None
+
+
+def _check_head(
+    registration,
+    source,
+    commit,
+    globs,
+    directory=".",
+    *,
+    selection: Literal["pinned", "latest", "adoption"] = "pinned",
+    target_branch: str | None = None,
+    source_revision_id: str | None = None,
+) -> tuple[str, tuple[str, ...], tuple[str, ...], ProjectDescriptor | None]:
+    resolved_commit, resolved_globs, protected, descriptor, _ = _inspect_head(
+        registration,
+        source,
+        commit,
+        globs,
+        directory,
+        selection=selection,
+        target_branch=target_branch,
+        source_revision_id=source_revision_id,
+    )
+    return resolved_commit, resolved_globs, protected, descriptor
 
 
 def _target_branch(connection, project_id, source, requested):
@@ -122,7 +168,7 @@ def _target_branch(connection, project_id, source, requested):
 
 def _start_development(
     uow, agents, actor, project_id, revision, command, ref, checks, globs, protected_globs,
-    development, *, target_branch: str, origin: str,
+    development, *, target_branch: str, origin: str, source_revision_id: str | None = None,
 ):
     policy = uow.connection.execute(select(
         projects.c.delivery_policy, projects.c.default_human_test, projects.c.default_human_test_skip_allowed,
@@ -143,6 +189,7 @@ def _start_development(
     )
     delivery_id = record_delivery(
         uow.connection, project_id, command.command_id, result.task.task_id, origin, ref, target_branch,
+        source_revision_id=source_revision_id,
     )
     return result.model_copy(update={"delivery_id": delivery_id})
 
@@ -155,7 +202,7 @@ def create_project_task(agents, actor, project_id, body, key):
         source, _ = registered_source(uow.connection, project_id, body.source_ref)
         normalized_branch = _target_branch(uow.connection, project_id, source, body.target_branch)
     requested = body.writable_globs if "writable_globs" in body.model_fields_set else ()
-    resolved_commit, writable_globs, protected_globs, descriptor = _check_head(
+    resolved_commit, writable_globs, protected_globs, descriptor, revision_info = _inspect_head(
         agents.engineering_registration, source, body.source_ref.revision,
         requested, selection="latest" if body.follow_latest else "pinned", target_branch=normalized_branch,
     )
@@ -167,15 +214,34 @@ def create_project_task(agents, actor, project_id, body, key):
         if previous:
             return ProjectTaskResult.model_validate(previous.result)
         effective_ref = body.source_ref
-        if resolved_commit != body.source_ref.revision:
+        resolved_revision_id = None
+        if revision_info is not None:
             observed_at = uow.connection.scalar(select(func.clock_timestamp()))
-            effective_ref = register_task_commit(
-                uow.connection, project_id, source.source_id, resolved_commit, observed_at, auth,
+            revision_record = register_source_revision_in_uow(
+                uow.connection,
+                project_id=project_id,
+                repository_id=source.source_id,
+                branch=normalized_branch,
+                commit_sha=resolved_commit,
+                subdirectory=source.source_prefix,
+                tree_id=revision_info.tree_id,
+                file_manifest_digest=revision_info.file_manifest_digest,
+                origin_kind="git_fetch",
+                origin_operation_id=None,
+                command_id=command.command_id,
+                authorization_decision_id=auth.decision_id,
+                created_at=observed_at,
             )
+            resolved_revision_id = revision_record.source_revision_id
+            if resolved_commit != body.source_ref.revision:
+                effective_ref = register_task_commit(
+                    uow.connection, project_id, source.source_id, resolved_commit, observed_at, auth,
+                )
         result = _start_development(
             uow, agents, actor, project_id, body.expected_project_revision, command,
             effective_ref, checks, writable_globs, protected_globs, body,
             target_branch=normalized_branch, origin="requirement",
+            source_revision_id=resolved_revision_id,
         )
         save_result(uow.connection, command, result, status_code=201, authorization=auth)
         return result

@@ -857,7 +857,6 @@ CREATE TABLE cloudhelm.projects (
     max_auto_rework_attempts integer DEFAULT 3 NOT NULL,
     incident_investigation_budget_amount character varying(25) DEFAULT '2'::character varying NOT NULL,
     default_deployment_binding_ids jsonb DEFAULT '[]'::jsonb NOT NULL,
-    default_deployment_resources jsonb,
     delivery_policy jsonb DEFAULT '{}'::jsonb NOT NULL,
     web_access_enabled boolean DEFAULT false NOT NULL,
     web_allowed_domains jsonb,
@@ -2772,7 +2771,6 @@ CREATE INDEX ix_notification_attempts_notification ON cloudhelm.notification_att
 
 CREATE INDEX ix_probe_trials_binding ON cloudhelm.probe_trials (binding_id, source, created_at);
 CREATE INDEX ix_drift_records_binding ON cloudhelm.drift_records (binding_id, observed_at);
-CREATE INDEX ix_incidents_project ON cloudhelm.incidents (project_id, updated_at);
 CREATE INDEX ix_incidents_binding_group ON cloudhelm.incidents (binding_id, group_key, opened_at);
 CREATE INDEX ix_incidents_previous ON cloudhelm.incidents (previous_id);
 CREATE INDEX ix_notification_due ON cloudhelm.notification_outbox (next_attempt_at);
@@ -2811,7 +2809,6 @@ CREATE TABLE cloudhelm.incident_investigations (
     incident_id VARCHAR(160) NOT NULL,
     project_id VARCHAR(160) NOT NULL,
     release_id VARCHAR(160),
-    command_id VARCHAR(160),
     latest_response_id VARCHAR(160),
     budget_amount VARCHAR(25),
     budget_currency VARCHAR(3),
@@ -2819,9 +2816,7 @@ CREATE TABLE cloudhelm.incident_investigations (
     CONSTRAINT pk_incident_investigations PRIMARY KEY (incident_id),
     CONSTRAINT fk_incident_investigations_incident_id_incidents FOREIGN KEY(incident_id) REFERENCES cloudhelm.incidents (incident_id),
     CONSTRAINT fk_incident_investigations_project_id_projects FOREIGN KEY(project_id) REFERENCES cloudhelm.projects (project_id),
-    CONSTRAINT fk_incident_investigations_release_id_releases FOREIGN KEY(release_id) REFERENCES cloudhelm.releases (release_id),
-    CONSTRAINT uq_incident_investigations_command_id UNIQUE (command_id),
-    CONSTRAINT fk_incident_investigations_command_id_commands FOREIGN KEY(command_id) REFERENCES cloudhelm.commands (command_id)
+    CONSTRAINT fk_incident_investigations_release_id_releases FOREIGN KEY(release_id) REFERENCES cloudhelm.releases (release_id)
 );
 
 CREATE TABLE cloudhelm.incident_investigation_runs (

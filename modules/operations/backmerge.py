@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from database.commands import get_by_id
 from modules.collaboration.facts import read_declaration
-from modules.collaboration.lifecycle_commands import _insert_task
+from modules.collaboration.lifecycle_commands import insert_task_in_uow
 from modules.operations.repair_source import bind_task_inputs, linked_declaration, register_task_commit
 from modules.operations.repair_tables import incident_repairs
 from modules.operations.responses import record_incident_response
@@ -62,7 +62,7 @@ def create_backmerge(uow, actor, authorization, task, entry, source):
         )[:4096],
     )
     request = CreateTaskRequest(expected_project_revision=project["revision"], declaration=declaration)
-    created = _insert_task(uow, envelope, project, request)
+    created = insert_task_in_uow(uow, envelope, project, request)
     link = BackmergeLink(
         **source.model_dump(),
         repair_task_id=entry.task_id,
