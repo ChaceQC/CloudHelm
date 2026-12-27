@@ -28,6 +28,7 @@ const ROUTE_RULES: RouteRule[] = [
   { test: r => r.includes("/tasks/") && r.endsWith("/work-plan/consolidate"), action: "合并分工交给一人继续" },
   { test: r => r.includes("/tasks/") && r.includes("/work-plan"), action: "保存开发分工" },
   { test: r => r.includes("/tasks/") && r.endsWith("/compositions"), action: "提交代码组合联调" },
+  { test: r => r.includes("/tasks/") && r.includes("/interface-proposals/") && r.endsWith("/resolve"), action: "处理接口变更提案" },
   { test: r => r.includes("/work-items/") && r.endsWith("/accept"), action: "接受工作项结果" },
   { test: r => r.includes("/tasks/") && r.endsWith("/rework"), action: "提交返工修复" },
   { test: r => r.includes("/rework-issues/") && r.endsWith("/close"), action: "关闭返工问题" },

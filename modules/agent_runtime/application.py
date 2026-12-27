@@ -55,7 +55,12 @@ from packages.contracts.common.references import EngineeringRef
 from packages.contracts.tasks.requests import TASK_EVENT_SCHEMA
 from .admission import RuntimeAdmission, current_run
 from .billing import RuntimeBilling
-from .compaction import HISTORY_HARD_LIMIT_BYTES, compact_history_if_needed
+from .compaction import (
+    HISTORY_HARD_LIMIT_BYTES,
+    _effective_hard_limit,
+    _jsonb_text_bytes,
+    compact_history_if_needed,
+)
 from .compose_tools import WorkspaceInspectGateway
 from .context import (
     assemble_context, build_continuation_prompt, merge_continuation_into_history,
@@ -73,12 +78,14 @@ from .operations import (
     register_wait_in_uow,
 )
 from .peer_diff import developer_collaboration, read_peer_diff
+from .proposals import InterfaceProposalGateway
 from .readonly import prepare_readonly_turn
 from .registration import WORKSPACE_PREPARATION_CALL, start_run
 from .run_results import archive_history, finish_readonly
 from .sdk import RuntimeFailure, TurnOutput, run_turn, tool_call_frontier
 from .stream_store import AgentRunStreamWriter
 from .tables import agent_histories, agent_runs, agent_sessions
+from .tool_errors import rejected_response
 from .workspace_tools import WorkspaceCodeGateway
 from .workspace_edits import WorkspaceEditGateway
 from .workspace_environment import WorkspaceEnvironmentGateway
@@ -95,10 +102,11 @@ EMPTY_HISTORY = "sha256:" + hashlib.sha256(b"[]").hexdigest()
 class AgentRuntimeApplication:
     def __init__(self, engine, client, *, control_engine=None, source_loader=None, handoff_loader=None,
                  code_reader=None, workspace_reader=None, workspace_editor=None, stage_workspace_content=None,
-                 development_application=None, environment_log_reader=None,
+                 apply_workspace_edit=None, development_application=None, environment_log_reader=None,
                  build_definition_loader=None, build_result_reader=None,
-                 workspace_sandbox_runner=None, candidate_reader=None, deployment_loader=None,
-                 engineering_registration=None, preview_installation=None, web_tool_gateway=None):
+                 workspace_sandbox_runner=None, sync_workspace_environment=None, candidate_reader=None,
+                 deployment_loader=None, engineering_registration=None, preview_installation=None,
+                 web_tool_gateway=None):
         self.engine, self.client = engine, client
         self.control_engine = control_engine or engine
         self.source_loader = source_loader
@@ -107,9 +115,11 @@ class AgentRuntimeApplication:
         self.handoff_loader = handoff_loader
         self.workspace_reader = workspace_reader
         self.workspace_editor, self.stage_workspace_content = workspace_editor, stage_workspace_content
+        self.apply_workspace_edit = apply_workspace_edit
         self.development_application, self.environment_log_reader = development_application, environment_log_reader
         self.build_definition_loader, self.build_result_reader = build_definition_loader, build_result_reader
         self.workspace_sandbox_runner = workspace_sandbox_runner
+        self.sync_workspace_environment = sync_workspace_environment
         self.candidate_reader = candidate_reader
         self.engineering_registration, self.preview_installation = engineering_registration, preview_installation
         self.web_tool_gateway = web_tool_gateway
@@ -285,36 +295,50 @@ class AgentRuntimeApplication:
         )
 
         coordinator_read = False
+        coordinator_read_lock = asyncio.Lock()
 
-        async def task_read(arguments, tool_call_id):
-            nonlocal coordinator_read
+        def _task_read_sync():
             with UnitOfWork(self.engine) as uow:
+                current_work_item = dict(work_item)
                 if spec.contacts is not None:
+                    from modules.collaboration.interface_proposals import pending_notices_for_work_item_in_uow
+
                     task, _, run, current, _ = current_run(uow, run_id)
-                    work_item["collaboration"] = developer_collaboration(uow, task, run, current)
+                    current_work_item["collaboration"] = developer_collaboration(uow, task, run, current)
+                    notices = pending_notices_for_work_item_in_uow(uow, task["task_id"], current.context.work_item_id)
+                    if notices:
+                        current_work_item["interface_change_notices"] = [
+                            notice.model_dump(mode="json") for notice in notices
+                        ]
                 else:
                     task = read_task(uow.connection, request.runtime_input.task_id)
                 if request.policy.role == "coordinator":
                     from .coordinator import read_work_plan
 
-                    if coordinator_read:
-                        raise GatewayFailure("agent_no_progress")
-                    coordinator_read = True
                     return safe_context_value(read_work_plan(uow.connection, task))
                 workspace_id = None if request.context.verification is not None or request.context.review is not None else uow.connection.scalar(select(workspaces.c.workspace_id).where(
                     workspaces.c.task_id == task["task_id"],
                     workspaces.c.work_item_id == request.context.work_item_id))
-                return {"task_id": task["task_id"], "state": task["state"], "goal": context["task_goal"], **work_item,
-                        "workspace_id": workspace_id, "human_changes": context["human_changes"]}
+                return {"task_id": task["task_id"], "state": task["state"], "goal": context["task_goal"],
+                        **current_work_item, "workspace_id": workspace_id, "human_changes": context["human_changes"]}
+
+        async def task_read(arguments, tool_call_id):
+            nonlocal coordinator_read
+            if request.policy.role == "coordinator":
+                async with coordinator_read_lock:
+                    if coordinator_read:
+                        raise GatewayFailure("agent_no_progress")
+                    coordinator_read = True
+            return await asyncio.to_thread(_task_read_sync)
 
         async def submit_operation(arguments, tool_call_id):
-            return operations.submit_operation(run_id, tool_call_id, arguments.workspace_id)
+            return await asyncio.to_thread(operations.submit_operation, run_id, tool_call_id, arguments.workspace_id)
 
         async def query_operation(arguments, tool_call_id):
-            return operations.query_operation(run_id, arguments.operation_id)
+            return await asyncio.to_thread(operations.query_operation, run_id, arguments.operation_id)
 
         async def await_operation(arguments, tool_call_id):
-            return operations.await_operation(run_id, tool_call_id, arguments.operation_id)
+            return await asyncio.to_thread(operations.await_operation, run_id, tool_call_id, arguments.operation_id)
 
         web_tools = self.web_tool_gateway if self.web_tool_gateway is not None else WebToolGateway(self.engine)
 
@@ -327,6 +351,14 @@ class AgentRuntimeApplication:
         routes = {"task.read": task_read, "submit_operation": submit_operation,
                   "query_operation": query_operation, "await_operation": await_operation,
                   "web.search": web_search, "web.fetch": web_fetch}
+        proposals = InterfaceProposalGateway(self.engine, self.client)
+
+        async def list_proposals(arguments, tool_call_id):
+            return await asyncio.to_thread(proposals.list_proposals, run_id, arguments)
+
+        async def peer_diff(arguments, tool_call_id):
+            return await asyncio.to_thread(read_peer_diff, self.engine, run_id, self.candidate_reader, arguments)
+
         if request.policy.role == "coordinator":
             for name in CODE_TOOL_SCHEMAS:
                 async def read_repo_code(arguments, tool_call_id, route=name):
@@ -337,42 +369,48 @@ class AgentRuntimeApplication:
                             self.code_reader, spec.source, request.context.baseline_commit, route, arguments,
                         )
                     except WorkspaceFileError as error:
-                        return {"status": "rejected", "code": error.code}
+                        return rejected_response(error)
 
                 routes[name] = read_repo_code
+            routes["proposal.list"] = list_proposals
+            routes["peer.diff"] = peer_diff
         if spec.contacts is not None:
             inbox = InboxGateway(self.engine, self.client, engineering_registration=self.engineering_registration,
                                  preview_installation=self.preview_installation)
 
             async def send_message(arguments, tool_call_id):
-                return inbox.send_message(run_id, arguments)
+                return await asyncio.to_thread(inbox.send_message, run_id, arguments)
 
             async def read_inbox(arguments, tool_call_id):
-                return inbox.read_inbox(run_id)
+                return await asyncio.to_thread(inbox.read_inbox, run_id)
 
             async def mark_processed(arguments, tool_call_id):
-                return inbox.mark_processed(run_id, arguments.message_id)
+                return await asyncio.to_thread(inbox.mark_processed, run_id, arguments.message_id)
 
             async def await_answer(arguments, tool_call_id):
-                return inbox.await_answer(run_id, arguments.question_id)
+                return await asyncio.to_thread(inbox.await_answer, run_id, arguments.question_id)
 
-            async def peer_diff(arguments, tool_call_id):
-                return read_peer_diff(self.engine, run_id, self.candidate_reader, arguments)
+            async def submit_proposal(arguments, tool_call_id):
+                return await asyncio.to_thread(proposals.submit, run_id, arguments)
+
+            async def await_proposal(arguments, tool_call_id):
+                return await asyncio.to_thread(proposals.await_decision, run_id, arguments)
 
             routes.update({"message.send": send_message, "message.inbox": read_inbox,
                            "message.process": mark_processed, "message.await": await_answer,
-                           "peer.diff": peer_diff})
+                           "peer.diff": peer_diff, "proposal.submit": submit_proposal,
+                           "proposal.await": await_proposal, "proposal.list": list_proposals})
         workspace_tools = WorkspaceCodeGateway(self.engine, self.workspace_reader)
         for name in WORKSPACE_TOOL_SCHEMAS:
             async def read_code(arguments, tool_call_id, route=name):
-                return workspace_tools.query(run_id, route, arguments)
+                return await asyncio.to_thread(workspace_tools.query, run_id, route, arguments)
 
             routes[name] = read_code
         workspace_edits = WorkspaceEditGateway(self.engine, self.client,
-            self.workspace_editor, self.stage_workspace_content)
+            self.workspace_editor, self.stage_workspace_content, apply_edit=self.apply_workspace_edit)
         for name in WORKSPACE_EDIT_SCHEMAS:
             async def edit_code(arguments, tool_call_id, route=name):
-                return workspace_edits.submit(run_id, tool_call_id, route, arguments)
+                return await asyncio.to_thread(workspace_edits.submit, run_id, tool_call_id, route, arguments)
 
             routes[name] = edit_code
         environments = WorkspaceEnvironmentGateway(self.engine, self.development_application,
@@ -380,8 +418,8 @@ class AgentRuntimeApplication:
         for name in WORKSPACE_ENVIRONMENT_SCHEMAS:
             async def environment_tool(arguments, tool_call_id, route=name):
                 if route in WORKSPACE_ENVIRONMENT_WRITES:
-                    return environments.submit(run_id, tool_call_id, route, arguments)
-                return environments.query(run_id, route, arguments)
+                    return await asyncio.to_thread(environments.submit, run_id, tool_call_id, route, arguments)
+                return await asyncio.to_thread(environments.query, run_id, route, arguments)
 
             routes[name] = environment_tool
         builds = WorkspaceBuildGateway(self.engine, self.client,
@@ -389,35 +427,37 @@ class AgentRuntimeApplication:
         for name in WORKSPACE_BUILD_SCHEMAS:
             async def build_tool(arguments, tool_call_id, route=name):
                 if route in WORKSPACE_BUILD_WRITES:
-                    return builds.submit(run_id, tool_call_id, route, arguments)
-                return builds.query(run_id, arguments)
+                    return await asyncio.to_thread(builds.submit, run_id, tool_call_id, route, arguments)
+                return await asyncio.to_thread(builds.query, run_id, arguments)
 
             routes[name] = build_tool
         sandbox = WorkspaceSandboxGateway(
-            self.engine, self.workspace_sandbox_runner, workspace_reader=self.workspace_reader,
+            self.engine, self.workspace_sandbox_runner,
+            workspace_reader=self.workspace_reader,
+            sync_environment=self.sync_workspace_environment,
         )
         for name in WORKSPACE_SANDBOX_SCHEMAS:
             async def sandbox_tool(arguments, tool_call_id, route=name):
-                return sandbox.execute(run_id, route, arguments)
+                return await asyncio.to_thread(sandbox.execute, run_id, route, arguments)
 
             routes[name] = sandbox_tool
         inspector = WorkspaceInspectGateway(self.engine, self.workspace_reader)
         for name in WORKSPACE_INSPECT_SCHEMAS:
             async def inspect_tool(arguments, tool_call_id, route=name):
-                return inspector.query(run_id, route, arguments)
+                return await asyncio.to_thread(inspector.query, run_id, route, arguments)
 
             routes[name] = inspect_tool
         verification = VerificationGateway(self.engine, Path(__file__).resolve().parents[2], self.candidate_reader)
         for name in VERIFICATION_TOOL_SCHEMAS:
             async def verify_candidate(arguments, tool_call_id, route=name):
-                return verification.call(run_id, tool_call_id, route, arguments)
+                return await asyncio.to_thread(verification.call, run_id, tool_call_id, route, arguments)
 
             routes[name] = verify_candidate
         if request.context.review is not None:
             review = ReviewGateway(self.engine, self.candidate_reader)
             for name in REVIEW_TOOL_SCHEMAS:
                 async def review_candidate(arguments, tool_call_id, route=name):
-                    return review.call(run_id, tool_call_id, route, arguments)
+                    return await asyncio.to_thread(review.call, run_id, tool_call_id, route, arguments)
 
                 routes[name] = review_candidate
         developer = request.policy.role == "developer"
@@ -517,14 +557,17 @@ class AgentRuntimeApplication:
                 history, output.messages, epoch_id=request.policy.epoch_id,
             )
         else:
-            raw = ModelMessagesTypeAdapter.dump_json([*history, *output.messages])
-            raw = json.dumps(json.loads(raw), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            combined_deferred = [*history, *output.messages]
             effective_epoch = request.policy.epoch_id
-            if len(raw) > HISTORY_HARD_LIMIT_BYTES:
+            if _jsonb_text_bytes(combined_deferred) > _effective_hard_limit(HISTORY_HARD_LIMIT_BYTES):
                 raw, effective_epoch, _ = compact_history_if_needed(
                     history, output.messages, epoch_id=request.policy.epoch_id,
                 )
-        if len(raw) > HISTORY_HARD_LIMIT_BYTES:
+            else:
+                raw = ModelMessagesTypeAdapter.dump_json(combined_deferred)
+                raw = json.dumps(json.loads(raw), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        jsonb_size = len(json.dumps(json.loads(raw), ensure_ascii=False, sort_keys=True, separators=(", ", ": ")).encode("utf-8"))
+        if len(raw) > HISTORY_HARD_LIMIT_BYTES or jsonb_size > HISTORY_HARD_LIMIT_BYTES:
             return self._finish(run_id, None, "agent_history_limit")
         checked = None
         if materials is not None:
@@ -563,10 +606,18 @@ class AgentRuntimeApplication:
         deferred = output.deferred
         pending = tuple((call.tool_call_id, deferred.metadata[call.tool_call_id]["operation_id"])
                         for call in deferred.calls) if deferred else ()
-        return self._finish(run_id, raw, failure, pending, handoff, epoch_id=effective_epoch, checked=checked)
+        delivered_notice_ids = tuple(
+            str(notice["notice_id"])
+            for notice in (getattr(spec, "interface_notices", ()) or ())
+            if isinstance(notice, dict) and notice.get("notice_id")
+        )
+        return self._finish(
+            run_id, raw, failure, pending, handoff,
+            epoch_id=effective_epoch, checked=checked, delivered_notice_ids=delivered_notice_ids,
+        )
 
     def _finish(self, run_id, history, failure, pending=(), handoff=None, *, epoch_id=None, preparation_uow=None,
-                checked=None):
+                checked=None, delivered_notice_ids=()):
         # Initial preparation, its DBOS command and the waiting Run must commit together.
         with (nullcontext(preparation_uow) if preparation_uow is not None else UnitOfWork(self.engine)) as uow:
             stored = uow.connection.execute(select(agent_runs).where(
@@ -697,9 +748,16 @@ class AgentRuntimeApplication:
             paused = run_cancelled or failure is not None or handoff is not None and handoff["reason"] not in {
                 "agent_candidate_ready", "agent_verification_report_ready", "agent_verification_continue_required",
                 "agent_review_feedback_ready", "agent_review_continue_required",
-                "agent_plan_ready", "agent_rework_suggested",
+                "agent_plan_ready", "agent_proposal_decided", "agent_rework_suggested",
                 *AUTO_CONTINUE_REASONS}
             state = "interrupted" if interruption else ("failed" if failure else "succeeded")
+            if current and state == "succeeded" and delivered_notice_ids and request.policy.role == "developer":
+                from modules.collaboration.interface_proposals import acknowledge_notices_in_uow
+
+                acknowledge_notices_in_uow(
+                    uow, task["task_id"], request.context.work_item_id, run_id,
+                    notice_ids=delivered_notice_ids,
+                )
             uow.connection.execute(update(agent_runs).where(agent_runs.c.run_id == run_id).values(
                 state=state))
             uow.connection.execute(update(agent_sessions).where(agent_sessions.c.session_id == session["session_id"]).values(
@@ -728,6 +786,7 @@ class AgentRuntimeApplication:
                 history_delta=reference, request_records=ids, wait_condition_refs=waits, delivery_refs=delivery_refs,
                 reason_code=interruption or failure or (
                     "agent_workspace_preparing" if waits and preparation_uow is not None else
+                    "agent_proposal_waiting" if waits and pending[0][1].startswith("prop-") else
                     "agent_reply_waiting" if waits and pending[0][1].startswith("msg-") else
                     "agent_operation_waiting" if waits else
                     handoff["reason"] if current and handoff is not None else

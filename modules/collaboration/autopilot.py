@@ -16,6 +16,7 @@ from modules.workspaces.handoff_tables import workspace_handoffs
 
 _DEVELOPMENT_ACTIONS = {
     "task.start_initial", "task.resume_progress", "task.after_agent_run", "task.after_candidate", "task.after_composition",
+    "task.review_interface_proposal",
     "task.after_merge_prepared", "task.after_dev_env_disposed", "task.after_final_check",
     "task.after_merge_applied", "task.after_human_test",
 }

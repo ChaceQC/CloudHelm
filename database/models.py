@@ -11,6 +11,7 @@ TABLE_MODULES = (
     "modules.identity.tables", "modules.projects.tables", "modules.collaboration.tables",
     "modules.collaboration.fact_tables",
     "modules.collaboration.message_tables",
+    "modules.collaboration.proposal_tables",
     "modules.repositories.tables", "modules.projects.deployment_tables",
     "modules.workspaces.tables",
     "modules.sandboxes.development_tables", "modules.builds.tables", "modules.artifacts.tables", "modules.releases.tables",

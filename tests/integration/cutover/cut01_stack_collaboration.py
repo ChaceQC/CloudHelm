@@ -83,7 +83,7 @@ def _verify_database_and_roles(stack: IsolatedStack, init_out: dict, admin) -> d
     with admin.connect() as conn:
         tables = inspect(conn).get_table_names(schema="cloudhelm")
     business_tables = len(tables) - 1
-    assert business_tables == 121 and set(tables) == {t.name for t in metadata.tables.values()} | {"alembic_version"}
+    assert business_tables == 123 and set(tables) == {t.name for t in metadata.tables.values()} | {"alembic_version"}
     for role in ("api", "worker"):
         pools = create_business_pools(stack.fixture.settings(role))
         try:

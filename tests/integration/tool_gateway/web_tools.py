@@ -59,6 +59,7 @@ from packages.contracts.agent.model_configs import TestModelConfigRequest, Upser
 from packages.contracts.agent.sessions import CancelAgentRunRequest, StartTaskAgentRequest
 from packages.contracts.agent.tool_protocol import (
     AgentToolProtocolRevision,
+    NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION,
     NAMED_FULL_TOOL_PROTOCOL_REVISION,
     NAMED_TOOL_PROTOCOLS,
 )
@@ -219,12 +220,14 @@ def check_b1_url_safety() -> dict[str, object]:
 
 
 def check_b2_protocol() -> dict[str, object]:
-    """验证 B2：named-r5 协议、无残留 named-r4 及参数模型边界校验。"""
-    assert NAMED_FULL_TOOL_PROTOCOL_REVISION == "named-r5"
+    """验证 named-r6 / named-coordinator-r3 协议、无旧版本残留及联网参数边界校验。"""
+    assert NAMED_FULL_TOOL_PROTOCOL_REVISION == "named-r6"
+    assert NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION == "named-coordinator-r3"
     revisions = set(get_args(AgentToolProtocolRevision))
-    assert "named-r5" in revisions and "named-r4" not in revisions
+    assert "named-r6" in revisions and "named-r5" not in revisions and "named-r4" not in revisions
+    assert "named-coordinator-r3" in revisions and "named-coordinator-r2" not in revisions
 
-    dev_tools = {t.action: t for t in NAMED_TOOL_PROTOCOLS["named-r5"]}
+    dev_tools = {t.action: t for t in NAMED_TOOL_PROTOCOLS["named-r6"]}
     assert "web.search" in dev_tools and dev_tools["web.search"].model_name == "web_search"
     assert dev_tools["web.search"].read_only is True
     assert "web.fetch" in dev_tools and dev_tools["web.fetch"].model_name == "web_fetch"
@@ -426,25 +429,14 @@ class WebWorkflowRouter:
 
         last_patch = next((c for n, c in reversed(tool_results) if n == "workspace_apply_patch"), None)
         if last_patch is not None:
-            op_id = last_patch.get("operation_id")
-            if op_id and not any(n == "await_operation" and c.get("operation_id") == op_id for n, c in tool_results):
-                return _sse_tool_call(model, self._next_id("await-patch"), "await_operation", {"operation_id": op_id})
-            patch_idx = max(i for i, (n, _) in enumerate(tool_results) if n == "workspace_apply_patch")
-            post_statuses = [c for i, (n, c) in enumerate(tool_results) if n == "workspace_status" and i > patch_idx]
-            if post_statuses:
-                st = post_statuses[-1]
-                b = st["binding"]
-                return _sse_tool_call(model, self._next_id("submit"), "workspace_submit_candidate", {
-                    "workspace_id": b["workspace_id"],
-                    "expected_workspace_revision": b["workspace_revision"],
-                    "expected_write_generation": b["write_generation"],
-                    "expected_manifest_digest": st["manifest_digest"],
-                })
-            return _sse_tool_call(model, self._next_id("status-post"), "workspace_status", {"workspace_id": workspace_id})
+            assert last_patch.get("status") == "applied", last_patch
+            return _sse_tool_call(model, self._next_id("submit"), "workspace_submit_candidate", {
+                "workspace_id": workspace_id,
+                "expected_workspace_revision": last_patch["workspace_revision"],
+                "expected_write_generation": last_patch["write_generation"],
+                "expected_manifest_digest": last_patch["manifest_digest"],
+            })
 
-        last_status = next((c for n, c in reversed(tool_results) if n == "workspace_status"), None)
-        if last_status is None:
-            return _sse_tool_call(model, self._next_id("status-pre"), "workspace_status", {"workspace_id": workspace_id})
         last_read = next((c for n, c in reversed(tool_results) if n == "workspace_read_file"), None)
         if last_read is None:
             return _sse_tool_call(model, self._next_id("read"), "workspace_read_file", {
@@ -452,14 +444,9 @@ class WebWorkflowRouter:
                 "path": "web/server.mjs",
             })
         first_line = last_read["content"].splitlines()[0]
-        b = last_status["binding"]
         return _sse_tool_call(model, self._next_id("patch"), "workspace_apply_patch", {
             "workspace_id": workspace_id,
             "path": "web/server.mjs",
-            "expected_workspace_revision": b["workspace_revision"],
-            "expected_write_generation": b["write_generation"],
-            "expected_manifest_digest": last_status["manifest_digest"],
-            "expected_file_digest": last_read["digest"],
             "old_text": first_line,
             "new_text": f"{first_line}\n// checked docs via web_fetch",
         })
@@ -578,11 +565,13 @@ def check_b4_b5_b6_offline_e2e() -> dict[str, object]:
                 workspace_reader=engineering.read_workspace_code,
                 workspace_editor=engineering.read_workspace_code,
                 stage_workspace_content=engineering.stage_mutation_content,
+                apply_workspace_edit=engineering.apply_workspace_mutation_sync,
                 development_application=engineering.development,
                 environment_log_reader=engineering._development.read_logs,
                 build_definition_loader=engineering.build_definition,
                 build_result_reader=engineering.read_build_result,
                 workspace_sandbox_runner=engineering._development.run_sandbox_tool,
+                sync_workspace_environment=engineering._development.sync_workspace_development_source,
                 candidate_reader=engineering.read_candidate_code,
                 engineering_registration=temp_reg.registration,
                 preview_installation=engineering.preview_installation,
@@ -752,7 +741,7 @@ def check_b4_b5_b6_offline_e2e() -> dict[str, object]:
                             .order_by(agent_runs.c.created_at.asc(), agent_runs.c.run_id.asc())
                         ))
                         details = [query_agent_run_in_uow(uow, task_row, rid) for rid in session_run_ids]
-                    assert all(d.tool_protocol_revision == "named-r5" for d in details)
+                    assert all(d.tool_protocol_revision == "named-r6" for d in details)
                     web_returns = [
                         e for d in details for e in d.tool_timeline
                         if e.kind == "return" and e.tool_name in {"web.search", "web.fetch"}

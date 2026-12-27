@@ -3488,3 +3488,70 @@ CREATE INDEX ix_releases_project_page
 
 CREATE INDEX ix_incidents_project_page
     ON cloudhelm.incidents (project_id, updated_at, incident_id);
+
+CREATE TABLE cloudhelm.interface_change_proposals (
+    proposal_id VARCHAR(128) NOT NULL,
+    task_id VARCHAR(160) NOT NULL,
+    declaration_id VARCHAR(160) NOT NULL,
+    proposer_work_item_id VARCHAR(160) NOT NULL,
+    proposer_session_id VARCHAR(160) NOT NULL,
+    proposer_run_id VARCHAR(160) NOT NULL,
+    proposer_key VARCHAR(64) NOT NULL,
+    idempotency_key VARCHAR(128) NOT NULL,
+    base_plan_revision INTEGER NOT NULL,
+    base_contract_revision INTEGER NOT NULL,
+    control_revision INTEGER NOT NULL,
+    input_validity_revision INTEGER NOT NULL,
+    proposal_json JSONB NOT NULL,
+    state VARCHAR(32) DEFAULT 'open' NOT NULL,
+    coordinator_run_id VARCHAR(160),
+    decision_json JSONB,
+    applied_command_id VARCHAR(160),
+    decided_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    CONSTRAINT pk_interface_change_proposals PRIMARY KEY (proposal_id),
+    CONSTRAINT uq_interface_change_proposals_idempotency UNIQUE (task_id, proposer_work_item_id, idempotency_key),
+    CONSTRAINT ck_interface_change_proposals_proposal_bounded CHECK (octet_length(proposal_json::text) <= 32768),
+    CONSTRAINT ck_interface_change_proposals_state CHECK (state IN ('open', 'reviewing', 'approved', 'rejected', 'escalated', 'superseded')),
+    CONSTRAINT ck_interface_change_proposals_decision_bounded CHECK (decision_json IS NULL OR octet_length(decision_json::text) <= 32768),
+    CONSTRAINT fk_interface_change_proposals_task_id_tasks FOREIGN KEY(task_id) REFERENCES cloudhelm.tasks (task_id),
+    CONSTRAINT fk_interface_change_proposals_declaration_id_task_declarations FOREIGN KEY(declaration_id) REFERENCES cloudhelm.task_declarations (declaration_id),
+    CONSTRAINT fk_interface_change_proposals_proposer_work_item_id_work_items FOREIGN KEY(proposer_work_item_id) REFERENCES cloudhelm.work_items (work_item_id),
+    CONSTRAINT fk_interface_change_proposals_proposer_session FOREIGN KEY(proposer_session_id) REFERENCES cloudhelm.agent_sessions (session_id),
+    CONSTRAINT fk_interface_change_proposals_proposer_run_id_agent_runs FOREIGN KEY(proposer_run_id) REFERENCES cloudhelm.agent_runs (run_id),
+    CONSTRAINT fk_interface_change_proposals_coordinator_run_id_agent_runs FOREIGN KEY(coordinator_run_id) REFERENCES cloudhelm.agent_runs (run_id),
+    CONSTRAINT fk_interface_change_proposals_applied_command_id_commands FOREIGN KEY(applied_command_id) REFERENCES cloudhelm.commands (command_id) DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE INDEX ix_interface_change_proposals_task_state
+    ON cloudhelm.interface_change_proposals (task_id, state, created_at);
+
+CREATE INDEX ix_interface_change_proposals_task_created
+    ON cloudhelm.interface_change_proposals (task_id, created_at);
+
+CREATE TABLE cloudhelm.interface_change_notices (
+    notice_id VARCHAR(128) NOT NULL,
+    proposal_id VARCHAR(128) NOT NULL,
+    task_id VARCHAR(160) NOT NULL,
+    recipient_work_item_id VARCHAR(160) NOT NULL,
+    recipient_key VARCHAR(64) NOT NULL,
+    effect VARCHAR(32) NOT NULL,
+    summary_json JSONB NOT NULL,
+    state VARCHAR(32) DEFAULT 'pending' NOT NULL,
+    delivered_run_id VARCHAR(160),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+    CONSTRAINT pk_interface_change_notices PRIMARY KEY (notice_id),
+    CONSTRAINT uq_interface_change_notices_proposal_recipient UNIQUE (proposal_id, recipient_work_item_id),
+    CONSTRAINT ck_interface_change_notices_effect CHECK (effect IN ('modify', 'recheck', 'unchanged')),
+    CONSTRAINT ck_interface_change_notices_summary_bounded CHECK (octet_length(summary_json::text) <= 8192),
+    CONSTRAINT ck_interface_change_notices_state CHECK (state IN ('pending', 'delivered', 'acknowledged')),
+    CONSTRAINT fk_interface_change_notices_proposal FOREIGN KEY(proposal_id) REFERENCES cloudhelm.interface_change_proposals (proposal_id),
+    CONSTRAINT fk_interface_change_notices_task_id_tasks FOREIGN KEY(task_id) REFERENCES cloudhelm.tasks (task_id),
+    CONSTRAINT fk_interface_change_notices_recipient_work_item_id_work_items FOREIGN KEY(recipient_work_item_id) REFERENCES cloudhelm.work_items (work_item_id),
+    CONSTRAINT fk_interface_change_notices_delivered_run_id_agent_runs FOREIGN KEY(delivered_run_id) REFERENCES cloudhelm.agent_runs (run_id)
+);
+
+CREATE INDEX ix_interface_change_notices_recipient_state
+    ON cloudhelm.interface_change_notices (task_id, recipient_work_item_id, state, created_at);

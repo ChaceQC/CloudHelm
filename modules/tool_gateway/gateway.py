@@ -1,5 +1,6 @@
-"""The model can call only routes explicitly supplied by the application."""
+"""工具网关：仅暴露应用显式注册的工具，支持只读工具并发并维持写操作串行。"""
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
@@ -17,21 +18,36 @@ from packages.contracts.agent.tool_protocol import (
 Route = Callable[[Any, str], Awaitable[Any]]
 ToolAdmission = Callable[[str], Awaitable[None]]
 
+MAX_READ_ONLY_BATCH = 8
+
 
 class GatewayFailure(Exception):
-    """A fixed code, without the route's exception or input."""
+    """对外只暴露稳定错误码，不透传底层异常或输入明文。"""
 
 
 class ToolGateway:
-    def __init__(self, routes: Mapping[str, Route], admit_tool: ToolAdmission, *,
-                 protocol_revision: AgentToolProtocolRevision):
+    def __init__(
+        self,
+        routes: Mapping[str, Route],
+        admit_tool: ToolAdmission,
+        *,
+        protocol_revision: AgentToolProtocolRevision,
+        admit_semaphore: asyncio.Semaphore | None = None,
+    ):
         self._routes = dict(routes)
         self._admit_tool = admit_tool
         self._protocol_revision = protocol_revision
+        self._admit_semaphore = admit_semaphore
+
+    def _resolve_admit_semaphore(self) -> asyncio.Semaphore:
+        if self._admit_semaphore is None:
+            self._admit_semaphore = asyncio.Semaphore(1)
+        return self._admit_semaphore
 
     async def _invoke(self, name: str, arguments: Any, tool_call_id: str) -> Any:
         try:
-            await self._admit_tool(name)
+            async with self._resolve_admit_semaphore():
+                await self._admit_tool(name)
         except Exception as error:
             if getattr(error, "_stop_run", False) and getattr(error, "code", None) in {
                 "agent_run_cancelled", "agent_run_deadline_exceeded",
@@ -55,18 +71,21 @@ class ToolGateway:
         read_only_names = {tool.model_name for tool in available if tool.read_only}
 
         def register(declaration: NamedToolDeclaration) -> Tool[Any]:
-            # The SDK validates the flat parameter model. Inspect the original batch so even an
-            # unknown tool or a call whose arguments failed validation can block its peers.
+            # 检查本轮完整工具批次，防止未知工具或参数校验失败的写调用与只读工具混跑。
             async def invoke_named(ctx: RunContext[Any], arguments: declaration.parameters) -> Any:
                 response = next(message for message in reversed(ctx.messages) if isinstance(message, ModelResponse))
                 calls = response.tool_calls
-                if len(calls) > 8:
-                    raise ModelRetry("Read-only batches allow at most 8 calls.")
+                if len(calls) > MAX_READ_ONLY_BATCH:
+                    raise ModelRetry(f"单轮最多并发调用 {MAX_READ_ONLY_BATCH} 个只读工具，请分批查询。")
                 if len(calls) > 1 and any(call.tool_name not in read_only_names for call in calls):
-                    raise ModelRetry("Write, submit, or await in a separate tool batch; only known read-only tools may be batched.")
+                    raise ModelRetry("写操作、提交和等待工具不能与其他工具合并调用，请单独发起；仅只读工具可批量并发。")
                 return await self._invoke(declaration.action, arguments, ctx.tool_call_id)
 
-            return Tool(invoke_named, name=declaration.model_name, description=declaration.description,
-                        sequential=True)
+            return Tool(
+                invoke_named,
+                name=declaration.model_name,
+                description=declaration.description,
+                sequential=not declaration.read_only,
+            )
 
         return [register(declaration) for declaration in available]

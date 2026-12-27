@@ -1,4 +1,4 @@
-"""P0 runtime boundaries and execution identity continuity; no scheduler."""
+"""Agent 运行时边界、回合结果与执行身份连续性契约。"""
 
 from typing import Literal
 
@@ -137,15 +137,15 @@ class RunContinuity(Contract):
         return self
 
 
-NAMED_FULL_TOOL_PROTOCOL_REVISION = "named-r5"
+NAMED_FULL_TOOL_PROTOCOL_REVISION = "named-r6"
 NAMED_REVIEW_TOOL_PROTOCOL_REVISION = "named-review-r1"
 NAMED_VERIFY_TOOL_PROTOCOL_REVISION = "named-verify-r1"
-NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION = "named-coordinator-r2"
+NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION = "named-coordinator-r3"
 OPERATOR_TOOL_PROTOCOL_REVISION = "operations-tools-r2"
 DEPLOYMENT_TOOL_PROTOCOL_REVISION = "deployment-tools-r2"
 
 AgentRunRole = Literal["developer", "verifier", "reviewer", "coordinator", "operator", "deployment_planner"]
 AgentToolProtocolRevision = Literal[
-    "named-r5", "named-review-r1", "named-verify-r1", "named-coordinator-r2", "operations-tools-r2",
+    "named-r6", "named-review-r1", "named-verify-r1", "named-coordinator-r3", "operations-tools-r2",
     "deployment-tools-r2",
 ]

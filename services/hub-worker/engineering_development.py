@@ -18,7 +18,10 @@ from modules.sandboxes.development_tables import (
 from modules.sandboxes.development_queries import WorkspaceDevelopmentError
 from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.execution.storage import DevelopmentStorageRef
-from packages.contracts.sandboxes.development import WorkspaceDevelopmentEnvironmentObservation
+from packages.contracts.sandboxes.development import (
+    WorkspaceDevelopmentEnvironmentObservation,
+    WorkspaceDevelopmentEnvironmentSpec,
+)
 from packages.contracts.workspaces.candidates import RegisteredWorkspaceReader
 from packages.contracts.workspaces.git import WorkspaceBinding
 
@@ -210,7 +213,9 @@ class EngineeringDevelopmentRuntime:
                     raise ValueError
                 operation_id = operations[0][0]
             access = self._access(operation_id, reconciliation=True)
-            if (access.intent.request.binding != binding
+            access_binding = WorkspaceBinding.model_validate(access.environment["binding_json"])
+            if (access_binding != binding
+                    or access.intent.request.binding.workspace_id != binding.workspace_id
                     or access.environment["environment_id"] != environment["environment_id"]):
                 raise ValueError
             readers = self.controller_for(operation_id).registered_readers(binding)
@@ -236,16 +241,15 @@ class EngineeringDevelopmentRuntime:
             return self.controller_for(operation_id).read_logs(environment_id, service=service,
                                                               max_lines=max_lines, max_bytes=max_bytes)
         except self._runner_failure as error:
-            raise WorkspaceFileError(error.category) from None
+            raise WorkspaceFileError(error.category, details=error.details) from None
 
-    def run_sandbox_tool(self, spec, name, query):
+    def _active_controller_for_environment(self, environment_id: str):
         with UnitOfWork(self.control_engine) as uow:
             operation_id = uow.connection.scalar(select(development_operations.c.operation_id).where(
-                development_operations.c.environment_id == query.environment_id,
+                development_operations.c.environment_id == environment_id,
             ).order_by(development_operations.c.accepted_environment_revision.desc()).limit(1))
         if operation_id is None:
             raise WorkspaceDevelopmentError("workspace_development_operation_not_found", status_code=404)
-        runner = import_module("services.dev-runner.workspace_sandbox")
         controller = self.controller_for(operation_id)
         binding = controller.resource_binding
         if binding is None or binding.stopped:
@@ -254,10 +258,51 @@ class EngineeringDevelopmentRuntime:
         if binding.dispatcher.reconcile(reservation_id).state != "active":
             raise WorkspaceDevelopmentError("workspace_development_resources_unsettled")
         self.resources.application.check_start(reservation_id)
+        return controller
+
+    def run_sandbox_tool(self, spec, name, query, *, expected_manifest_digest: str | None = None):
+        runner = import_module("services.dev-runner.workspace_sandbox")
+        controller = self._active_controller_for_environment(query.environment_id)
         try:
-            return runner.run_workspace_sandbox_tool(controller, spec, name, query)
+            return runner.run_workspace_sandbox_tool(
+                controller, spec, name, query,
+                expected_manifest_digest=expected_manifest_digest,
+            )
         except self._runner_failure as error:
-            raise WorkspaceFileError(error.category) from None
+            raise WorkspaceFileError(error.category, details=error.details) from None
+
+    def sync_workspace_development_source(self, spec, environment) -> WorkspaceDevelopmentEnvironmentObservation:
+        """对已就绪开发环境执行轻量源码同步并返回最新认证观测。"""
+        environment_id = environment["environment_id"]
+        controller = self._active_controller_for_environment(environment_id)
+        source_module = import_module("services.dev-runner.workspace_development_source")
+        journal_module = import_module("services.dev-runner.workspace_development_journal")
+        try:
+            with controller._storage() as storage:
+                controller._check_storage(storage)
+                observed = source_module.observe_workspace_source(
+                    storage, spec.binding, resolve_migration=True,
+                )
+                stored = journal_module.WorkspaceDevelopmentJournal(storage).read_environment(environment_id)
+            if stored is None or stored.get("state") != "ready":
+                raise self._runner_failure(
+                    "workspace_development_sync_requires_resume",
+                    details={
+                        "reason": "开发环境当前未处于就绪状态，请先恢复开发环境。",
+                        "changed_aspects": ["environment_not_ready"],
+                    },
+                )
+            base_spec = WorkspaceDevelopmentEnvironmentSpec.model_validate(stored["spec"])
+            current_spec = base_spec.model_copy(update={
+                "binding": spec.binding,
+                "source_manifest_digest": observed.manifest_digest,
+            })
+            return controller.sync_source(
+                current_spec,
+                expected_environment_revision=environment["environment_revision"],
+            )
+        except self._runner_failure as error:
+            raise WorkspaceFileError(error.category, details=error.details) from None
 
     def close(self):
         controller = self._controller

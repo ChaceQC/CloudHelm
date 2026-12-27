@@ -44,17 +44,18 @@ def require_inbox_access(connection: Connection, request: RuntimeStartRequest, *
         raise TaskBoundaryError("agent_message_participants_invalid")
 
     item = work_items.c
+    item_assignment = item.run_requirements_json["assignment"]
     current = select(item.work_item_id).join(tasks, tasks.c.task_id == item.task_id).where(
         item.task_id == incoming.task_id, item.declaration_id == tasks.c.declaration_id,
         item.work_item_id == request.context.work_item_id, item.owner_session_id == incoming.session_id,
         item.state.not_in(("accepted", "failed", "cancelled")),
-        item.run_requirements_json["assignment"] == assignment.model_dump(mode="json"))
+        item_assignment["key"].astext == assignment.key,
+        item_assignment["transferred_to"].astext.is_(None))
     if question_id is not None:
         question = agent_messages.c
         current = current.join(agent_messages, question.task_id == item.task_id).where(
-            question.message_id == question_id, question.sender_session_id == incoming.session_id,
-            question.plan_revision == assignment.plan_revision,
-            question.contract_revision == assignment.contract_revision)
+            question.message_id == question_id, question.kind == "question",
+            question.sender_session_id == incoming.session_id)
     if connection.scalar(current) is None:
         if question_id is not None:
             raise TaskBoundaryError("agent_question_not_found", status_code=404)

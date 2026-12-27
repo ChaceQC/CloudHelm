@@ -354,7 +354,11 @@ class VerificationGateway:
                         proof = read_registered_reference(uow.connection, task["project_id"], setup.setup_evidence_ref)
                         if proof.metadata.evidence.observed_at <= finished[preceding[-1]].observed_at:
                             raise TaskBoundaryError("agent_verification_setup_predates_preceding_phase")
-                    timeout_seconds = min(300, max(0, (run["deadline_at"] - now).total_seconds()))
+                    timeout_seconds = (
+                        300
+                        if run["deadline_at"] is None
+                        else min(300, max(0, (run["deadline_at"] - now).total_seconds()))
+                    )
                     phase_request = VerificationPhaseRequest(
                         **revisions, phase=query.phase, setup_evidence_ref=setup.setup_evidence_ref,
                     )

@@ -14,7 +14,7 @@ export type ReadonlyAgentRunDetail = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "named-r5" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r2" | "operations-tools-r2" | "deployment-tools-r2";
+  "tool_protocol_revision": "named-r6" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r3" | "operations-tools-r2" | "deployment-tools-r2";
   "reason_code": string | null;
   "handoff_summary"?: string | null;
   "session_id": string;
@@ -42,6 +42,7 @@ type TaskAgentSummary = {
   "sessions": Array<TaskAgentSessionSummary>;
   "waits": Array<TaskAgentWait>;
   "messages": Array<MessageView>;
+  "interface_proposals"?: Array<InterfaceChangeProposalView>;
   "budget": TaskAgentBudgetSummary;
   "fees": TaskAgentFeeSummary;
   "truncated": boolean;
@@ -55,7 +56,7 @@ type TaskAgentRunDetail = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "named-r5" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r2" | "operations-tools-r2" | "deployment-tools-r2";
+  "tool_protocol_revision": "named-r6" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r3" | "operations-tools-r2" | "deployment-tools-r2";
   "reason_code": string | null;
   "handoff_summary"?: string | null;
   "work_item_id": string;
@@ -229,6 +230,7 @@ type EngineeringRef = {
 type TaskAgentHandoffSummary = {
   "reason": string;
   "plan"?: WorkPlan | null;
+  "proposal_decision"?: InterfaceChangeDecision | null;
   "summary": string;
   "next_action": string;
   "candidate_operation_id"?: string | null;
@@ -308,6 +310,35 @@ type MessageView = {
   "state": "queued" | "delivered" | "processed";
   "delivered_at": string | null;
   "processed_at": string | null;
+};
+
+type InterfaceChangeProposalView = {
+  "proposal_id": string;
+  "task_id": string;
+  "declaration_id": string;
+  "proposer_work_item_id": string;
+  "proposer_session_id": string;
+  "proposer_run_id": string;
+  "proposer_key": string;
+  "proposal_key": string;
+  "base_plan_revision": number;
+  "base_contract_revision": number;
+  "control_revision": number;
+  "input_validity_revision": number;
+  "title": string;
+  "rationale": string;
+  "proposed_contract_delta": string;
+  "requested_writable_globs"?: Array<string>;
+  "requested_path_transfers"?: Array<InterfacePathTransfer>;
+  "affected_keys"?: Array<string>;
+  "breaking_change"?: boolean;
+  "state": "open" | "reviewing" | "approved" | "rejected" | "escalated" | "superseded";
+  "coordinator_run_id"?: string | null;
+  "decision"?: InterfaceChangeDecision | null;
+  "applied_command_id"?: string | null;
+  "decided_at"?: string | null;
+  "created_at": string;
+  "updated_at": string;
 };
 
 type TaskAgentFeeSummary = {
@@ -719,6 +750,17 @@ type WorkPlan = {
   "developers": Array<DeveloperAssignment>;
 };
 
+type InterfaceChangeDecision = {
+  "proposal_id": string;
+  "outcome": "approved" | "rejected" | "human_decision_required";
+  "updated_contract"?: string | null;
+  "path_grants"?: Array<InterfacePathGrant>;
+  "path_transfers"?: Array<InterfacePathTransfer>;
+  "work_item_effects"?: Array<InterfaceWorkItemEffect>;
+  "summary": string;
+  "next_action": string;
+};
+
 type TaskAgentHandoffFinding = {
   "severity": "blocking" | "advisory";
   "path": string;
@@ -765,11 +807,17 @@ type TaskAgentRunSummary = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "named-r5" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r2" | "operations-tools-r2" | "deployment-tools-r2";
+  "tool_protocol_revision": "named-r6" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r3" | "operations-tools-r2" | "deployment-tools-r2";
   "reason_code": string | null;
   "handoff_summary"?: string | null;
   "work_item_id": string;
   "work_item_revision": number;
+};
+
+type InterfacePathTransfer = {
+  "from_key": string;
+  "to_key": string;
+  "pattern": string;
 };
 
 type ActionsResult = {
@@ -918,6 +966,17 @@ type DeveloperAssignment = {
   "writable_globs": Array<string>;
   "depends_on"?: Array<string>;
   "budget_limit"?: string | null;
+};
+
+type InterfacePathGrant = {
+  "work_item_key": string;
+  "globs": Array<string>;
+};
+
+type InterfaceWorkItemEffect = {
+  "key": string;
+  "effect": "modify" | "recheck" | "unchanged";
+  "guidance"?: string;
 };
 
 type WorkItemPrerequisite = {

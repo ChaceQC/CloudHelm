@@ -11,10 +11,11 @@ from packages.contracts.workspaces.git import workspace_path
 
 
 class WorkspaceFileError(ValueError):
-    """Only the stable code may cross a diagnostic or HTTP boundary."""
+    """Only the stable code and safe structured details may cross a tool or HTTP boundary."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, details: dict[str, object] | None = None):
         self.code = code
+        self.details = dict(details) if details else {}
         super().__init__(code)
 
 
@@ -179,6 +180,18 @@ class PrivateRoot:
             os.close(descriptor)
             raise WorkspaceFileError("storage_root_unavailable") from None
         self.fd = descriptor
+
+    @contextmanager
+    def shared(self):
+        if self.fd < 0:
+            raise WorkspaceFileError("storage_root_closed")
+        descriptor = os.open(".", _DIRECTORY, dir_fd=self.fd)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_SH)
+            yield descriptor
+        finally:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+            os.close(descriptor)
 
     @contextmanager
     def exclusive(self):

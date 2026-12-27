@@ -46,9 +46,8 @@ def _participants(connection, request, recipient_key):
         .where(item.task_id == incoming.task_id, item.declaration_id == tasks.c.declaration_id,
                session.task_id == incoming.task_id, session.deleted_at.is_(None), developer,
                item.state.not_in(("accepted", "failed", "cancelled")),
-               key.in_((sender.key, recipient_key)), assignment["command_id"].astext == sender.command_id,
-               assignment["plan_revision"].astext == str(sender.plan_revision),
-               assignment["contract_revision"].astext == str(sender.contract_revision)))
+               key.in_((sender.key, recipient_key)),
+               assignment["transferred_to"].astext.is_(None)))
     members = {row.key: row for row in rows}
     source, target = members.get(sender.key), members.get(recipient_key)
     if (source is None or source.work_item_id != request.context.work_item_id
@@ -85,8 +84,7 @@ def send_message_in_uow(uow: UnitOfWork, request: RuntimeStartRequest, query: Se
     if query.reply_to:
         question = connection.scalar(select(_message.message_id).where(
             _message.message_id == thread_id, _message.kind == "question", _message.task_id == incoming.task_id,
-            _message.sender_session_id == recipient, _message.recipient_session_id == incoming.session_id,
-            _message.plan_revision == sender.plan_revision, _message.contract_revision == sender.contract_revision))
+            _message.sender_session_id == recipient, _message.recipient_session_id == incoming.session_id))
         if question is None:
             raise TaskBoundaryError("agent_question_not_found", status_code=404)
         if connection.scalar(select(_message.message_id).where(

@@ -64,6 +64,7 @@ export const STATUS_META: Record<string, StatusInfo> = {
   closed: { label: "已关闭", tone: "neutral" },
   observed: { label: "已记录", tone: "success" },
   unknown: { label: "结果待核对", tone: "warn" },
+  proposal_resolved: { label: "提案已处理", tone: "success" },
 
   // Human Test & Verification
   preparing: { label: "准备中", tone: "info" },
@@ -736,6 +737,15 @@ const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
   agent_operation_waiting: { title: "相关会话还在等待操作结果，请先核对原操作" },
   agent_wait_cycle: { title: "开发会话正在互相等待，请先确定由谁回复，再继续对应会话" },
   agent_reply_waiting: { title: "等待其他开发会话回复" },
+  agent_proposal_waiting: { title: "等待接口变更提案处理结果" },
+  agent_proposal_decided: { title: "协调 Agent 已完成接口变更提案复核" },
+  interface_proposal_escalated: {
+    title: "接口变更提案需要人工决定",
+    hint: "请查看提案内容并决定批准或驳回。",
+  },
+  proposal_resolved: { title: "接口变更提案已处理" },
+  interface_proposal_approved: { title: "已批准接口变更提案" },
+  interface_proposal_rejected: { title: "已驳回接口变更提案" },
   rework_needs_decision: { title: "同一问题多次返工，代码和测试结果没有变化，请在开发会话补充处理意见" },
   model_pricing_unavailable: { title: "无法预留费用，请在模型配置中补全模型和所选档位的单价" },
   work_item_integration_pending: { title: "开发候选已齐，等待组合代码和准备联调环境" },

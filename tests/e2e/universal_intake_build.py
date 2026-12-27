@@ -66,7 +66,12 @@ from modules.workspaces.operations import pending_workspace_operations
 from modules.workspaces.tables import workspaces
 from packages.contracts.agent.model_configs import UpsertModelConfigRequest
 from packages.contracts.agent.sessions import StartTaskAgentRequest
-from packages.contracts.agent.workspace_sandbox import SandboxExec, WorkspaceRunLint, WorkspaceRunTest
+from packages.contracts.agent.workspace_sandbox import (
+    SandboxCommandError,
+    SandboxExec,
+    WorkspaceRunLint,
+    WorkspaceRunTest,
+)
 from packages.contracts.agent.workspace_tools import CodeRepoMap
 from packages.contracts.execution.resources import AllocationIdentity
 from packages.contracts.execution.storage import DevelopmentStorageRef
@@ -1109,6 +1114,7 @@ def _stage3_real_dev_containers_and_sandbox(
         workspace_reader=worker.read_workspace_code,
         workspace_editor=worker.read_workspace_code,
         stage_workspace_content=worker.stage_mutation_content,
+        apply_workspace_edit=worker.apply_workspace_mutation_sync,
     )
     prep = dev_agent_app.advance_session(started_run.run_id)
     assert prep["state"] == "succeeded" and prep["turn"]["outcome"] == "waiting_condition", prep
@@ -1221,9 +1227,6 @@ def _stage3_real_dev_containers_and_sandbox(
             common_guard = dict(
                 workspace_id=workspace_id,
                 environment_id=env_id,
-                expected_workspace_revision=binding.workspace_revision,
-                expected_write_generation=binding.write_generation,
-                expected_manifest_digest=manifest_digest,
             )
 
             # 3b. 在 server 容器真实运行 go test ./... 与 go vet ./...
@@ -1268,23 +1271,56 @@ def _stage3_real_dev_containers_and_sandbox(
             )
             assert uname_res["status"] == "passed" and "Linux" in uname_res["stdout"], uname_res
 
-            # 未声明程序（如 awk）应被白名单拒绝
+            # 常规工具 awk / bash / env 均已在白名单放行
+            awk_res = _SANDBOX_MOD.run_workspace_sandbox_tool(
+                controller, spec, "sandbox.exec",
+                SandboxExec(**common_guard, service="server", working_dir="server", argv=("awk", "{print}", "go.mod")),
+            )
+            assert awk_res["status"] == "passed" and awk_res["exit_code"] == 0, awk_res
+
+            bash_res = _SANDBOX_MOD.run_workspace_sandbox_tool(
+                controller, spec, "sandbox.exec",
+                SandboxExec(**common_guard, service="web", working_dir="web", argv=("bash", "-c", "echo bash-ok")),
+            )
+            assert bash_res["status"] == "passed" and "bash-ok" in bash_res["stdout"], bash_res
+
+            env_res = _SANDBOX_MOD.run_workspace_sandbox_tool(
+                controller, spec, "sandbox.exec",
+                SandboxExec(**common_guard, service="server", working_dir="server", argv=("env", "PULSE_TEST=1", "uname", "-s")),
+            )
+            assert env_res["status"] == "passed" and "Linux" in env_res["stdout"], env_res
+
+            # 未声明程序（如 perl）仍应被白名单拒绝并带回可用白名单与提示线索
             try:
                 _SANDBOX_MOD.run_workspace_sandbox_tool(
                     controller, spec, "sandbox.exec",
-                    SandboxExec(**common_guard, service="server", working_dir="server", argv=("awk", "{print}", "go.mod")),
+                    SandboxExec(**common_guard, service="server", working_dir="server", argv=("perl", "-e", "print 1")),
                 )
             except _TOOLCHAIN_MOD.ProbeFailure as err:
                 assert err.category == "sandbox_exec_executable_not_allowed", err.category
+                assert err.details.get("reason") == "not_in_allowlist", err.details
+                assert err.details.get("allowed_executables") and err.details.get("hint"), err.details
             else:
-                raise AssertionError("未声明程序 awk 应当被 sandbox.exec 拒绝")
+                raise AssertionError("未声明程序 perl 应当被 sandbox.exec 拒绝")
 
-            # 黑名单程序（如 curl / bash / env）在契约校验层即被拒绝
-            for forbidden_argv in (("curl", "--version"), ("bash", "-c", "echo pwn"), ("env",)):
+            # 黑名单程序（curl / sudo / docker）在契约校验层即被拒绝并带回详细线索
+            for forbidden_argv in (("curl", "--version"), ("sudo", "id"), ("docker", "ps")):
                 try:
                     SandboxExec(**common_guard, service="server", working_dir="server", argv=forbidden_argv)
                 except ValueError as err:
                     assert "sandbox_exec_executable_not_allowed" in str(err), err
+                    if isinstance(err, SandboxCommandError):
+                        assert err.details.get("reason") == "forbidden", err.details
+                        assert err.details.get("executable") == forbidden_argv[0], err.details
+                        assert err.details.get("hint"), err.details
+                    else:
+                        # Pydantic ValidationError 包装了底层 SandboxCommandError
+                        assert any(
+                            isinstance(item.get("ctx", {}).get("error"), SandboxCommandError)
+                            and item["ctx"]["error"].details.get("reason") == "forbidden"
+                            and item["ctx"]["error"].details.get("hint")
+                            for item in err.errors()
+                        ), err.errors()
                 else:
                     raise AssertionError(f"黑名单程序 {forbidden_argv} 应当被拒绝")
 
@@ -1331,9 +1367,9 @@ def _stage3_real_dev_containers_and_sandbox(
         "go_lint_exit": go_lint_res["exit_code"],
         "web_test_exit": web_test_res["exit_code"],
         "web_lint_exit": web_lint_res["exit_code"],
-        "custom_exec_allowed": ["gofmt", "uname"],
-        "denied_undeclared": "awk",
-        "denied_blacklisted": ["curl", "bash", "env"],
+        "custom_exec_allowed": ["gofmt", "uname", "awk", "bash", "env"],
+        "denied_undeclared": "perl",
+        "denied_blacklisted": ["curl", "sudo", "docker"],
     }
 
 
@@ -1372,6 +1408,7 @@ def _stage4_agent_anthropic_develop_and_freeze(
         workspace_reader=worker.read_workspace_code,
         workspace_editor=worker.read_workspace_code,
         stage_workspace_content=worker.stage_mutation_content,
+        apply_workspace_edit=worker.apply_workspace_mutation_sync,
     )
 
     state = {
@@ -1423,34 +1460,20 @@ def _stage4_agent_anthropic_develop_and_freeze(
             assert {("type", "HealthStatus"), ("type", "BoardSummary"), ("func", "BuildSummary")} <= ws_go, ws_go
             ws_js = {(s["kind"], s["name"]) for s in ws_map["web/src/app.mjs"]["symbols"]}
             assert {("const", "APP_TITLE"), ("function", "renderBoardHtml")} <= ws_js, ws_js
-            state["go_digest"] = ws_map["server/main.go"]["digest"]
-            state["js_digest"] = ws_map["web/src/app.mjs"]["digest"]
-            state["acc_digest"] = ws_map["acceptance/suite.json"]["digest"]
-            state["compose_digest"] = ws_map["compose.yaml"]["digest"]
             state["repo_map_verified"] = True
-            return _anthropic_sse_tool_call(
-                model, "call_status_1", "workspace_status",
-                {"workspace_id": workspace_id},
-            )
-        if step == 2:
-            state["binding"] = last["binding"]
-            state["manifest"] = last["manifest_digest"]
             # 2) 尝试修改受 acceptance.protected_paths 保护的 acceptance/suite.json -> 应被拒绝
             return _anthropic_sse_tool_call(
                 model, "call_deny_protected", "workspace_apply_patch",
                 {
                     "workspace_id": workspace_id,
                     "path": "acceptance/suite.json",
-                    "expected_workspace_revision": state["binding"]["workspace_revision"],
-                    "expected_write_generation": state["binding"]["write_generation"],
-                    "expected_manifest_digest": state["manifest"],
-                    "expected_file_digest": state["acc_digest"],
                     "old_text": "pulseboard-acceptance",
                     "new_text": "tampered-acceptance",
                 },
             )
-        if step == 3:
+        if step == 2:
             assert last["status"] == "rejected" and last["code"] == "workspace_path_not_assigned", last
+            assert last.get("reason") == "protected_path", last
             state["protected_denied_code"] = last["code"]
             # 3) 尝试修改不在 writable_globs 中的 compose.yaml -> 应被拒绝
             return _anthropic_sse_tool_call(
@@ -1458,73 +1481,43 @@ def _stage4_agent_anthropic_develop_and_freeze(
                 {
                     "workspace_id": workspace_id,
                     "path": "compose.yaml",
-                    "expected_workspace_revision": state["binding"]["workspace_revision"],
-                    "expected_write_generation": state["binding"]["write_generation"],
-                    "expected_manifest_digest": state["manifest"],
-                    "expected_file_digest": state["compose_digest"],
                     "old_text": "name: pulseboard",
                     "new_text": "name: hijacked",
                 },
             )
-        if step == 4:
+        if step == 3:
             assert last["status"] == "rejected" and last["code"] == "workspace_path_not_assigned", last
+            assert last.get("reason") == "outside_writable_globs", last
             state["outside_glob_denied_code"] = last["code"]
-            # 4) 修改允许范围内的 server/main.go
+            # 4) 同步修改允许范围内的 server/main.go
             return _anthropic_sse_tool_call(
                 model, "call_patch_go", "workspace_apply_patch",
                 {
                     "workspace_id": workspace_id,
                     "path": "server/main.go",
-                    "expected_workspace_revision": state["binding"]["workspace_revision"],
-                    "expected_write_generation": state["binding"]["write_generation"],
-                    "expected_manifest_digest": state["manifest"],
-                    "expected_file_digest": state["go_digest"],
                     "old_text": 'Banner:  "PulseBoard Initial",',
                     "new_text": 'Banner:  "PulseBoard Intake Upgraded",',
                 },
             )
-        if step == 5:
-            assert last["status"] == "accepted", last
-            state["pending_ops"].append(last["operation_id"])
-            return _anthropic_sse_tool_call(
-                model, "call_await_go", "await_operation",
-                {"operation_id": last["operation_id"]},
-            )
-        if step == 6:
-            return _anthropic_sse_tool_call(
-                model, "call_status_2", "workspace_status",
-                {"workspace_id": workspace_id},
-            )
-        if step == 7:
-            state["binding"] = last["binding"]
-            state["manifest"] = last["manifest_digest"]
-            # 5) 修改允许范围内的 web/src/app.mjs
+        if step == 4:
+            assert last["status"] == "applied", last
+            # 5) 同步修改允许范围内的 web/src/app.mjs
             return _anthropic_sse_tool_call(
                 model, "call_patch_js", "workspace_apply_patch",
                 {
                     "workspace_id": workspace_id,
                     "path": "web/src/app.mjs",
-                    "expected_workspace_revision": state["binding"]["workspace_revision"],
-                    "expected_write_generation": state["binding"]["write_generation"],
-                    "expected_manifest_digest": state["manifest"],
-                    "expected_file_digest": state["js_digest"],
                     "old_text": 'export const APP_TITLE = "PulseBoard Dashboard";',
                     "new_text": 'export const APP_TITLE = "PulseBoard Dashboard v2";',
                 },
             )
-        if step == 8:
-            assert last["status"] == "accepted", last
-            state["pending_ops"].append(last["operation_id"])
+        if step == 5:
+            assert last["status"] == "applied", last
             return _anthropic_sse_tool_call(
-                model, "call_await_js", "await_operation",
-                {"operation_id": last["operation_id"]},
-            )
-        if step == 9:
-            return _anthropic_sse_tool_call(
-                model, "call_status_3", "workspace_status",
+                model, "call_status_after_edits", "workspace_status",
                 {"workspace_id": workspace_id},
             )
-        if step == 10:
+        if step == 6:
             state["binding"] = last["binding"]
             state["manifest"] = last["manifest_digest"]
             assert {c["path"] for c in last["changes"]} == {"server/main.go", "web/src/app.mjs"}, last["changes"]
@@ -1538,7 +1531,7 @@ def _stage4_agent_anthropic_develop_and_freeze(
                     "expected_manifest_digest": state["manifest"],
                 },
             )
-        if step == 11:
+        if step == 7:
             assert last["status"] == "accepted", last
             state["candidate_op_id"] = last["operation_id"]
             state["pending_ops"].append(last["operation_id"])
@@ -1546,7 +1539,7 @@ def _stage4_agent_anthropic_develop_and_freeze(
                 model, "call_await_cand", "await_operation",
                 {"operation_id": last["operation_id"]},
             )
-        if step == 12:
+        if step == 8:
             # 7) 提交最终 DevelopmentHandoff
             return _anthropic_sse_tool_call(
                 model, "call_final", "final_result",
@@ -1592,7 +1585,7 @@ def _stage4_agent_anthropic_develop_and_freeze(
     assert state["protected_denied_code"] == "workspace_path_not_assigned"
     assert state["outside_glob_denied_code"] == "workspace_path_not_assigned"
     assert state["candidate_op_id"] is not None
-    assert state["requests_checked"] == 13, state["requests_checked"]
+    assert state["requests_checked"] == 9, state["requests_checked"]
 
     cand_op = hub.spaces.query_operation(hub.actor, workspace_id, state["candidate_op_id"]).registration
     assert cand_op.applicable and cand_op.receipt.snapshot is not None

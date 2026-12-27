@@ -219,30 +219,43 @@ def _check_history(hub, task_id):
     _resume(hub, task_id, "history", "developer_continuation_queued")
 
 
-def _check_interrupted_wait(hub, task_id, executor):
+def _check_interrupted_wait(hub, body, executor):
     agents = hub.runtime.agent_runtime
-    _pause(hub, task_id, "write")
-    _resume(hub, task_id, "write", "developer_continuation_queued")
+    created = create_project_task(hub.agents, hub.actor, PROJECT, body, "interrupted-wait")
+    assert hub.runtime.tasks.run_initial(created.task.command_id).outcome == "ready"
+    task_id = created.task.task_id
+    _dispatch(hub, task_id, "initial_developer_queued")
+    prep_run = _queued(hub, task_id, 0)
+    assert agents.advance_session(prep_run.run_id)["turn"]["reason_code"] == "agent_workspace_preparing"
+    prep_wait, = hub.agents.summary(hub.actor, task_id).waits
+    assert executor.workspace_operation(prep_wait.operation_id)["registration"]["applicable"]
     run = _queued(hub, task_id, 0)
     item, = hub.agents.summary(hub.actor, task_id).work_items
-    current = status(hub, item.workspace_id)
 
     def write_and_wait(request):
         tools = dict(_tool_returns(json.loads(request.content)["messages"]))
         if "workspace_create_file" not in tools:
             return _sse_tool_call("offline", "write", "workspace_create_file", {
-                "workspace_id": item.workspace_id, "path": "site/src/place.js", "content_utf8": "export default '山顶';",
-                "expected_workspace_revision": current.binding.workspace_revision,
-                "expected_write_generation": current.binding.write_generation,
-                "expected_manifest_digest": current.current_manifest_digest,
+                "workspace_id": item.workspace_id,
+                "path": "site/src/place.js",
+                "content_utf8": "export default '山顶';",
             })
-        operation_id = tools["workspace_create_file"]["operation_id"]
+        created_file = tools["workspace_create_file"]
+        assert created_file["status"] == "applied", created_file
+        if "workspace_submit_candidate" not in tools:
+            return _sse_tool_call("offline", "submit", "workspace_submit_candidate", {
+                "workspace_id": item.workspace_id,
+                "expected_workspace_revision": created_file["workspace_revision"],
+                "expected_write_generation": created_file["write_generation"],
+                "expected_manifest_digest": created_file["manifest_digest"],
+            })
+        operation_id = tools["workspace_submit_candidate"]["operation_id"]
         if "await_operation" not in tools:
             return _sse_tool_call("offline", "wait", "await_operation", {"operation_id": operation_id})
         reply = tools["await_operation"]
         assert reply["operation_id"] == operation_id and reply["registration"]["applicable"]
         return _sse_tool_call("offline", "done", "final_result", {
-            "reason": "continue_required", "summary": "地点已保存。", "next_action": "更新首页。",
+            "reason": "continue_required", "summary": "地点已保存并冻结候选。", "next_action": "继续核对首页。",
         })
 
     async def pause_before_commit(**kwargs):
@@ -251,12 +264,17 @@ def _check_interrupted_wait(hub, task_id, executor):
         _pause(hub, task_id, "register")
         return output
 
-    with patch.object(application, "run_turn", pause_before_commit):
+    with (
+        patch.object(application, "run_turn", pause_before_commit),
+        patch("modules.workspaces.candidate_freeze._container_ids", lambda: ()),
+    ):
         waiting = agents.advance_session(run.run_id)
     assert waiting["turn"]["outcome"] == "waiting_condition", waiting["turn"]["reason_code"]
     wait, = hub.agents.summary(hub.actor, task_id).waits
     _resume(hub, task_id, "register", "task_progress_already_active")
-    assert executor.workspace_operation(wait.operation_id)["registration"]["applicable"]
+    executor._development.registered_readers = lambda binding: ()
+    with patch("modules.workspaces.candidate_freeze._container_ids", lambda: ()):
+        assert executor.workspace_operation(wait.operation_id)["registration"]["applicable"]
     continuation = _queued(hub, task_id, 0)
     _pause(hub, task_id, "queued")
     assert agents.advance_session(continuation.run_id)["turn"]["reason_code"] == "task_paused"
@@ -268,7 +286,7 @@ def _check_interrupted_wait(hub, task_id, executor):
         result = agents.advance_session(resumed.run_id)
     assert result["turn"]["reason_code"] == "agent_continue_required", result["turn"]["reason_code"]
     _dispatch(hub, task_id, "auto_continue_limit_reached")
-    print("登记等待前、工具续跑出队前分别暂停，恢复后模型收到原写入结果，自动继续上限仍为 0。", flush=True)
+    print("登记等待前、工具续跑出队前分别暂停，恢复后模型收到原候选结果，自动继续上限仍为 0。", flush=True)
 
 
 def _check_handoff(hub, task_id, executor, inputs):
@@ -332,7 +350,9 @@ if __name__ == "__main__":
             agents = application.AgentRuntimeApplication(hub.worker.normal, hub.client, control_engine=hub.worker.control,
                 source_loader=executor.load_source_context, code_reader=executor.read_source_code,
                 workspace_reader=executor.read_workspace_code,
-                workspace_editor=executor.read_workspace_code, stage_workspace_content=executor.stage_mutation_content)
+                workspace_editor=executor.read_workspace_code, stage_workspace_content=executor.stage_mutation_content,
+                apply_workspace_edit=executor.apply_workspace_mutation_sync,
+                sync_workspace_environment=executor._development.sync_workspace_development_source)
             tasks = TaskApplication(hub.worker.normal, hub.worker.control, hub.client)
             hub.runtime = AutopilotRuntime(hub.worker.normal, hub.worker.control, hub.client, tasks, executor, agents)
             created = create_project_task(hub.agents, hub.actor, PROJECT, body, "dev02")
@@ -344,9 +364,11 @@ if __name__ == "__main__":
             _check_history(hub, task_id)
             revision = _check_limit(hub, task_id, body.expected_project_revision)
             print("final_result 校验失败后能继续发出模型请求，历史中保留了 task_read 的结果。")
-            _check_interrupted_wait(hub, task_id, executor)
             run_id = _check_handoff(hub, task_id, executor, created.input_set_ref)
             _check_cancel(hub, task_id, run_id)
             _check_parallel_wait(hub, body.model_copy(update={
                 "expected_project_revision": revision, "collaboration_mode": "multi",
+            }), executor)
+            _check_interrupted_wait(hub, body.model_copy(update={
+                "expected_project_revision": revision,
             }), executor)

@@ -7,7 +7,7 @@ import hashlib
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
 from database.uow import UnitOfWork, require_transaction
 from modules.agent_runtime.registration import active_work_item_run
@@ -16,10 +16,15 @@ from modules.agent_runtime.task_entry import TaskAgentApplication
 from modules.collaboration.agent_start import AUTO_CONTINUE_REASONS, agent_starter, recover_work_item_run, start_work_item_run
 from modules.collaboration.agent_waits import has_open_agent_wait, resume_task_waits_in_uow
 from modules.collaboration.autopilot import admit_task, enqueue_autopilot, has_active_handoff, task_app, task_is_current
+from modules.collaboration.errors import TaskBoundaryError
+from modules.collaboration.interface_proposals import apply_interface_proposal_decision_in_uow
+from modules.collaboration.proposal_tables import interface_change_notices, interface_change_proposals
 from modules.collaboration.tables import tasks, work_items
+from modules.collaboration.work_dependencies import refresh_work_dependencies
 from modules.workflow.autopilot import AutopilotContext, AutopilotOutcome, register_autopilot_handler
 from modules.workspaces.operations import read_workspace_operation
 from packages.contracts.agent.runtime import RuntimeStartRequest
+from packages.contracts.tasks.proposals import InterfaceChangeDecision
 from packages.contracts.tasks.work_items import WorkItemRequirements
 from packages.contracts.tasks.work_plan import SetWorkPlanRequest, WorkPlan
 from packages.contracts.workspaces.candidates import CandidateFreezeReceipt
@@ -64,7 +69,7 @@ def _ready_dev_targets(
         .order_by(work_items.c.work_item_id)
     ).mappings().all()
     targets: list[tuple[str, str | None, int]] = []
-    allowed_states = {"ready", "running"} if allow_paused_recoverable else {"ready"}
+    allowed_states = {"ready", "running", "submitted"} if allow_paused_recoverable else {"ready"}
     for row in rows:
         req = WorkItemRequirements.model_validate(row["run_requirements_json"])
         assignment = req.assignment
@@ -89,14 +94,21 @@ def _ready_dev_targets(
         ).where(agent_sessions.c.session_id == owner_session_id)).mappings().one_or_none()
         if session is None or session["deleted_at"] is not None:
             continue
-        can_resume = (
-            session["state"] == "idle"
-            or (
+        if row["state"] == "submitted":
+            can_resume = (
                 allow_paused_recoverable
                 and session["state"] == "paused"
                 and _session_recoverable_for_resume(connection, owner_session_id)
             )
-        )
+        else:
+            can_resume = (
+                session["state"] == "idle"
+                or (
+                    allow_paused_recoverable
+                    and session["state"] == "paused"
+                    and _session_recoverable_for_resume(connection, owner_session_id)
+                )
+            )
         if can_resume:
             targets.append((item_id, owner_session_id, session["version"]))
     return targets
@@ -219,7 +231,8 @@ def _continue_agent_run(
             work_items.c.declaration_id == task["declaration_id"],
             work_items.c.work_item_id == work_item_id,
         )).mappings().one_or_none()
-        if (item is None or item["state"] not in {"ready", "running"}
+        allowed_item_states = {"ready", "running", "submitted"} if role == "developer" else {"ready", "running"}
+        if (item is None or item["state"] not in allowed_item_states
                 or role == "developer" and item["owner_session_id"] != session_id):
             return AutopilotOutcome("waiting_user", "agent_work_item_not_continuable")
         if active_work_item_run(uow.connection, ctx.subject_id, work_item_id, session_id) is not None:
@@ -237,12 +250,331 @@ def _continue_agent_run(
     )
 
 
+def _has_pending_modify_notice(connection, task_id: str, work_item_id: str) -> bool:
+    n = interface_change_notices.c
+    return connection.scalar(
+        select(n.notice_id)
+        .where(
+            n.task_id == task_id,
+            n.recipient_work_item_id == work_item_id,
+            n.state == "pending",
+            n.effect.in_(("modify", "recheck")),
+        )
+        .limit(1)
+    ) is not None
+
+
+def _wake_affected_developers(
+    ctx: AutopilotContext,
+    starter: TaskAgentApplication,
+    affected_work_item_ids: list[str],
+    *,
+    key_prefix: str,
+) -> AutopilotOutcome:
+    if not affected_work_item_ids:
+        return AutopilotOutcome("completed", "interface_proposal_approved")
+    with UnitOfWork(ctx.runtime.control_engine) as uow:
+        task = uow.connection.execute(
+            select(tasks).where(tasks.c.task_id == ctx.subject_id)
+        ).mappings().one_or_none()
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
+        pending_items = _pending_operation_items(uow.connection, ctx.subject_id)
+        rows = uow.connection.execute(
+            select(work_items)
+            .where(
+                work_items.c.task_id == ctx.subject_id,
+                work_items.c.declaration_id == task["declaration_id"],
+                work_items.c.work_item_id.in_(affected_work_item_ids),
+            )
+            .order_by(work_items.c.work_item_id)
+        ).mappings().all()
+        targets: list[tuple[str, str | None, int]] = []
+        for row in rows:
+            item_id = row["work_item_id"]
+            if row["state"] not in {"ready", "running"} or item_id in pending_items:
+                continue
+            req = WorkItemRequirements.model_validate(row["run_requirements_json"])
+            assignment = req.assignment
+            if assignment is None or assignment.key == "integration" or assignment.transferred_to is not None:
+                continue
+            owner_session_id = row["owner_session_id"]
+            if active_work_item_run(uow.connection, ctx.subject_id, item_id, owner_session_id) is not None:
+                continue
+            if has_open_agent_wait(uow.connection, ctx.subject_id, item_id):
+                continue
+            if owner_session_id is None:
+                if row["state"] == "ready":
+                    targets.append((item_id, None, 0))
+                continue
+            session = uow.connection.execute(
+                select(agent_sessions.c.state, agent_sessions.c.version, agent_sessions.c.deleted_at)
+                .where(agent_sessions.c.session_id == owner_session_id)
+            ).mappings().one_or_none()
+            if session is None or session["deleted_at"] is not None:
+                continue
+            if session["state"] == "idle":
+                targets.append((item_id, owner_session_id, session["version"]))
+    if not targets:
+        return AutopilotOutcome("completed", "interface_proposal_approved")
+    for item_id, session_id, session_version in targets:
+        outcome = start_work_item_run(
+            ctx,
+            starter,
+            item_id,
+            role="developer",
+            session_id=session_id,
+            expected_session_version=session_version,
+            idempotency_key=f"{key_prefix}-{_short_hash(item_id)}",
+        )
+        if outcome.reason_code != "agent_run_queued":
+            return outcome
+    return AutopilotOutcome("waiting_external", "developers_queued")
+
+
+def handle_review_interface_proposal(ctx: AutopilotContext) -> AutopilotOutcome:
+    """若有待复核的接口变更提案且协调工作项空闲，启动一轮轻量 Coordinator 复核。"""
+    p = interface_change_proposals.c
+    with UnitOfWork(ctx.runtime.control_engine) as uow:
+        task = uow.connection.execute(
+            select(tasks).where(tasks.c.task_id == ctx.subject_id)
+        ).mappings().one_or_none()
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
+        integration_row = uow.connection.execute(
+            select(work_items)
+            .where(
+                work_items.c.task_id == ctx.subject_id,
+                work_items.c.declaration_id == task["declaration_id"],
+                work_items.c.state != "cancelled",
+                work_items.c.run_requirements_json["assignment"]["key"].astext == "integration",
+            )
+            .limit(1)
+        ).mappings().one_or_none()
+        if integration_row is None:
+            return AutopilotOutcome("completed", "work_plan_not_found")
+        integration_id = integration_row["work_item_id"]
+        if active_work_item_run(uow.connection, ctx.subject_id, integration_id) is not None:
+            return AutopilotOutcome("waiting_external", "coordinator_already_active")
+        proposal = uow.connection.execute(
+            select(p.proposal_id, p.state)
+            .where(p.task_id == ctx.subject_id, p.state == "open")
+            .order_by(p.created_at.asc(), p.proposal_id.asc())
+            .limit(1)
+        ).mappings().one_or_none()
+        if proposal is None:
+            return AutopilotOutcome("completed", "no_open_interface_proposals")
+        proposal_id = proposal["proposal_id"]
+
+    key = f"review-proposal-{_short_hash(f'{ctx.workflow_id}:{proposal_id}')}"
+    outcome = start_work_item_run(
+        ctx,
+        agent_starter(ctx),
+        integration_id,
+        role="coordinator",
+        idempotency_key=key,
+        queued_code="coordinator_proposal_review_queued",
+    )
+    if outcome.reason_code == "coordinator_proposal_review_queued":
+        with UnitOfWork(ctx.runtime.engine) as uow:
+            coord_run_id = uow.connection.scalar(
+                select(agent_runs.c.run_id)
+                .join(agent_sessions, agent_sessions.c.session_id == agent_runs.c.session_id)
+                .where(
+                    agent_sessions.c.task_id == ctx.subject_id,
+                    agent_sessions.c.work_item_id == integration_id,
+                    agent_runs.c.start_json["policy"]["role"].astext == "coordinator",
+                    agent_runs.c.state.in_(("queued", "running")),
+                )
+                .order_by(agent_runs.c.created_at.desc(), agent_runs.c.run_id.desc())
+                .limit(1)
+            )
+            uow.connection.execute(
+                update(interface_change_proposals)
+                .where(p.proposal_id == proposal_id, p.state == "open")
+                .values(
+                    state="reviewing",
+                    coordinator_run_id=coord_run_id,
+                    updated_at=func.clock_timestamp(),
+                )
+            )
+    return outcome
+
+
+def _handle_coordinator_proposal_decision(
+    ctx: AutopilotContext,
+    run_id: str,
+    run_row: Mapping[str, Any],
+) -> AutopilotOutcome:
+    result_json = run_row["result_json"] if isinstance(run_row["result_json"], dict) else {}
+    handoff = result_json.get("handoff") if isinstance(result_json.get("handoff"), dict) else {}
+    raw_decision = handoff.get("proposal_decision")
+    if run_row["state"] != "succeeded" or handoff.get("reason") != "agent_proposal_decided" or not raw_decision:
+        return AutopilotOutcome("failed", "interface_proposal_decision_missing")
+    try:
+        decision = InterfaceChangeDecision.model_validate(raw_decision)
+    except ValidationError:
+        return AutopilotOutcome("failed", "interface_proposal_decision_invalid")
+
+    starter = agent_starter(ctx)
+    p = interface_change_proposals.c
+    n = interface_change_notices.c
+    with UnitOfWork(ctx.runtime.engine) as uow:
+        from modules.collaboration.command_support import lock_task_access
+        from modules.identity.errors import IdentityError
+
+        try:
+            task, _ = lock_task_access(uow, ctx.actor, ctx.subject_id, "task.command")
+        except (TaskBoundaryError, IdentityError):
+            task = uow.connection.execute(
+                select(tasks).where(tasks.c.task_id == ctx.subject_id).with_for_update()
+            ).mappings().one_or_none()
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
+        existing = uow.connection.execute(
+            select(p.state, p.coordinator_run_id)
+            .where(p.task_id == ctx.subject_id, p.proposal_id == decision.proposal_id)
+        ).mappings().one_or_none()
+        if existing is not None and existing["state"] not in {"open", "reviewing"} and existing["coordinator_run_id"] == run_id:
+            applied_state = existing["state"]
+            affected_ids = list(
+                uow.connection.scalars(
+                    select(n.recipient_work_item_id).where(
+                        n.proposal_id == decision.proposal_id,
+                        n.effect.in_(("modify", "recheck")),
+                    )
+                ).all()
+            )
+        else:
+            try:
+                applied = apply_interface_proposal_decision_in_uow(
+                    uow,
+                    ctx.runtime.client,
+                    ctx.actor,
+                    task,
+                    decision,
+                    coordinator_run_id=run_id,
+                    engineering_registration=starter.engineering_registration,
+                    preview_installation=starter.preview_installation,
+                )
+            except TaskBoundaryError as error:
+                return AutopilotOutcome("waiting_user", error.code)
+            applied_state = applied["state"]
+            affected_ids = list(applied["affected_work_item_ids"])
+
+        next_open = uow.connection.scalar(
+            select(p.proposal_id)
+            .where(p.task_id == ctx.subject_id, p.state == "open")
+            .order_by(p.created_at.asc(), p.proposal_id.asc())
+            .limit(1)
+        )
+        if next_open is not None and ctx.runtime.client is not None:
+            enqueue_autopilot(
+                uow,
+                ctx.runtime.client,
+                "task.review_interface_proposal",
+                ctx.subject_id,
+                run_row["source_command_id"],
+                f"review-interface-proposal-{next_open}",
+                trigger_kind="interface_proposal_submitted",
+                related_object_kind="interface_proposal",
+                related_object_id=next_open,
+            )
+
+    if applied_state == "escalated":
+        return AutopilotOutcome("waiting_user", "interface_proposal_escalated")
+    if applied_state == "rejected":
+        return AutopilotOutcome("completed", "interface_proposal_rejected")
+    return _wake_affected_developers(
+        ctx,
+        starter,
+        affected_ids,
+        key_prefix=f"wake-prop-{_short_hash(run_id)}",
+    )
+
+
+def _continue_developer_for_interface_notices(
+    ctx: AutopilotContext,
+    run_id: str,
+    start_req: RuntimeStartRequest,
+) -> AutopilotOutcome | None:
+    session_id = start_req.runtime_input.session_id
+    work_item_id = start_req.context.work_item_id
+    with UnitOfWork(ctx.runtime.engine) as uow:
+        task = uow.connection.execute(
+            select(tasks).where(tasks.c.task_id == ctx.subject_id).with_for_update()
+        ).mappings().one_or_none()
+        if not task_is_current(task, ctx):
+            return AutopilotOutcome("completed", "task_not_current")
+        if not _has_pending_modify_notice(uow.connection, ctx.subject_id, work_item_id):
+            return None
+        session = uow.connection.execute(
+            select(agent_sessions).where(
+                agent_sessions.c.session_id == session_id,
+                agent_sessions.c.task_id == ctx.subject_id,
+            )
+        ).mappings().one_or_none()
+        if session is None or session["deleted_at"] is not None:
+            return None
+        if session["state"] != "idle" and not (
+            session["state"] == "paused" and _session_recoverable_for_resume(uow.connection, session_id)
+        ):
+            return None
+        item = uow.connection.execute(
+            select(work_items)
+            .where(
+                work_items.c.task_id == ctx.subject_id,
+                work_items.c.declaration_id == task["declaration_id"],
+                work_items.c.work_item_id == work_item_id,
+            )
+            .with_for_update()
+        ).mappings().one_or_none()
+        if item is None or item["owner_session_id"] != session_id or item["state"] not in {"ready", "running", "submitted"}:
+            return None
+        if active_work_item_run(uow.connection, ctx.subject_id, work_item_id, session_id) is not None:
+            return AutopilotOutcome("waiting_external", "agent_work_item_has_active_run")
+        if has_open_agent_wait(uow.connection, ctx.subject_id, work_item_id):
+            return AutopilotOutcome("waiting_external", "agent_operation_waiting")
+        if item["state"] == "submitted":
+            req = WorkItemRequirements.model_validate(item["run_requirements_json"])
+            updated_req = req.model_copy(update={"submitted_candidate_id": None})
+            uow.connection.execute(
+                update(work_items)
+                .where(work_items.c.work_item_id == work_item_id)
+                .values(state="ready", run_requirements_json=updated_req.model_dump(mode="json"))
+            )
+            refresh_work_dependencies(uow.connection, ctx.subject_id)
+        session_version = session["version"]
+
+    return start_work_item_run(
+        ctx,
+        agent_starter(ctx),
+        work_item_id,
+        role="developer",
+        session_id=session_id,
+        expected_session_version=session_version,
+        idempotency_key=f"notice-cont-{_short_hash(run_id)}",
+        queued_code="developer_notice_continuation_queued",
+        automatic_continuation=False,
+    )
+
+
 def enqueue_after_agent_run_in_uow(uow, client, task, run, role, state, reason) -> None:
     if task["state"] != "active" or role not in {"developer", "coordinator"}:
         return
     # 用户可能在旧 Run 写入中断结果前点了恢复。此时恢复流程看见活跃 Run，需等它退出后再派发。
     resumed = state == "interrupted" and reason == "task_paused"
-    if resumed or (state == "succeeded" and reason in {*AUTO_CONTINUE_REASONS, "agent_plan_ready", "agent_candidate_ready"}):
+    should_enqueue = resumed or (
+        state == "succeeded"
+        and reason in {*AUTO_CONTINUE_REASONS, "agent_plan_ready", "agent_candidate_ready", "agent_proposal_decided"}
+    )
+    if not should_enqueue and role == "developer" and state == "succeeded":
+        start_json = run.get("start_json") if isinstance(run, Mapping) else None
+        context_json = start_json.get("context") if isinstance(start_json, Mapping) else None
+        work_item_id = context_json.get("work_item_id") if isinstance(context_json, Mapping) else None
+        if isinstance(work_item_id, str) and work_item_id:
+            should_enqueue = _has_pending_modify_notice(uow.connection, task["task_id"], work_item_id)
+    if should_enqueue:
         enqueue_autopilot(
             uow,
             client,
@@ -270,6 +602,7 @@ def handle_after_agent_run(ctx: AutopilotContext) -> AutopilotOutcome:
             select(
                 agent_runs.c.run_id,
                 agent_runs.c.session_id,
+                agent_runs.c.source_command_id,
                 agent_runs.c.state,
                 agent_runs.c.start_json,
                 agent_runs.c.result_json,
@@ -287,6 +620,12 @@ def handle_after_agent_run(ctx: AutopilotContext) -> AutopilotOutcome:
 
     if start_req.policy.role == "coordinator" and reason == "agent_plan_ready":
         return _handle_coordinator_plan(ctx, run_id, run_row)
+    if start_req.policy.role == "coordinator" and reason == "agent_proposal_decided":
+        return _handle_coordinator_proposal_decision(ctx, run_id, run_row)
+    if start_req.policy.role == "developer" and run_row["state"] == "succeeded":
+        notice_outcome = _continue_developer_for_interface_notices(ctx, run_id, start_req)
+        if notice_outcome is not None:
+            return notice_outcome
     if start_req.policy.role == "developer" and reason == "agent_candidate_ready":
         return handle_candidate_progress(ctx)
     if start_req.policy.role in {"developer", "coordinator"} and reason in {*AUTO_CONTINUE_REASONS, "task_paused"}:
@@ -440,6 +779,31 @@ def _resume_single_work_item(
     idempotency_key: str,
 ) -> AutopilotOutcome:
     if item["state"] == "submitted":
+        session_id = item["owner_session_id"]
+        recoverable_version: int | None = None
+        if session_id is not None:
+            with UnitOfWork(ctx.runtime.control_engine) as uow:
+                task = uow.connection.execute(select(tasks).where(tasks.c.task_id == ctx.subject_id)).mappings().one_or_none()
+                if not task_is_current(task, ctx):
+                    return AutopilotOutcome("completed", "task_not_current")
+                session = uow.connection.execute(select(agent_sessions).where(
+                    agent_sessions.c.session_id == session_id,
+                    agent_sessions.c.task_id == ctx.subject_id,
+                )).mappings().one_or_none()
+                if (
+                    session is not None
+                    and session["deleted_at"] is None
+                    and session["state"] == "paused"
+                    and _session_recoverable_for_resume(uow.connection, session_id)
+                ):
+                    recoverable_version = session["version"]
+        if recoverable_version is not None:
+            return start_work_item_run(
+                ctx, agent_starter(ctx), item["work_item_id"], role="developer",
+                session_id=session_id, expected_session_version=recoverable_version,
+                idempotency_key=idempotency_key,
+                queued_code="developer_continuation_queued",
+            )
         from modules.integration.autopilot_handlers import advance_current_candidate
 
         return advance_current_candidate(ctx)
@@ -587,6 +951,7 @@ def handle_resume_progress(ctx: AutopilotContext) -> AutopilotOutcome:
         if req.assignment is not None and req.assignment.transferred_to is None
     }
     if items_by_key:
+        review_outcome = handle_review_interface_proposal(ctx)
         # 同行的运行或等待只能阻止自己的工作项和最终组合，独立的开发项仍可继续。
         started = _start_ready_dev_work_items(
             ctx, starter, key_prefix=f"auto-resume-dev-{_short_hash(ctx.workflow_id)}",
@@ -594,6 +959,8 @@ def handle_resume_progress(ctx: AutopilotContext) -> AutopilotOutcome:
         )
         if started.reason_code != "no_ready_work_items":
             return started
+        if review_outcome.reason_code in {"coordinator_proposal_review_queued", "coordinator_already_active"}:
+            return review_outcome
         return busy or _resume_composition(ctx, task, items_by_key)
 
     if busy is not None:
@@ -633,3 +1000,4 @@ def register_development_autopilot_handlers() -> None:
     register_autopilot_handler("task.resume_progress", handle_resume_progress, admit_task)
     register_autopilot_handler("task.after_agent_run", handle_after_agent_run, admit_task)
     register_autopilot_handler("task.after_candidate", handle_candidate_progress, admit_task)
+    register_autopilot_handler("task.review_interface_proposal", handle_review_interface_proposal, admit_task)

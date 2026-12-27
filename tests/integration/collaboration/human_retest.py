@@ -42,14 +42,11 @@ class RetestDeveloper(FastDevRouter):
             return super().respond(request)
 
         page = results[-1][1]
-        status = dict(results)["workspace_status"]
-        binding = status["binding"]
+        workspace_id = page["binding"]["workspace_id"]
         revise = FEEDBACK in (context.get("human_guidance") or {}).get("message", "")
         return _sse_tool_call(body["model"], self._next_id("edit"), "workspace_apply_patch", {
-            "workspace_id": binding["workspace_id"], "path": PAGE,
-            "expected_workspace_revision": binding["workspace_revision"],
-            "expected_write_generation": binding["write_generation"],
-            "expected_manifest_digest": status["manifest_digest"], "expected_file_digest": page["digest"],
+            "workspace_id": workspace_id,
+            "path": PAGE,
             "old_text": FIRST if revise else next(line.strip() for line in page["content"].splitlines() if "<h1>" in line),
             "new_text": REVISED if revise else FIRST,
         })

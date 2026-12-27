@@ -2,7 +2,7 @@ use reqwest::Url;
 use std::time::Duration;
 use tauri::WebviewWindow;
 
-pub const API_SCHEMA: &str = "hub-api-r36";
+pub const API_SCHEMA: &str = "hub-api-r37";
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
@@ -548,6 +548,26 @@ fn incident_priority_query_allowed(query: &str) -> bool {
     seen_task
 }
 
+fn interface_proposals_query_allowed(query: &str) -> bool {
+    if query.is_empty() || query.len() > 256 || query.contains(['?', '#', '\\']) { return false; }
+    let (mut seen_state, mut seen_limit) = (false, false);
+    for pair in query.split('&') {
+        let Some((key, raw_value)) = pair.split_once('=') else { return false; };
+        match key {
+            "state" if !seen_state => {
+                if !matches!(raw_value, "all" | "open" | "decided") { return false; }
+                seen_state = true;
+            }
+            "limit" if !seen_limit => {
+                if !parse_positive_u16(raw_value, 64) { return false; }
+                seen_limit = true;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
 fn paged_get_route_allowed(route: &str) -> bool {
     let Some((path, query)) = route.split_once('?') else { return false; };
     if route.len() > 1536 { return false; }
@@ -583,6 +603,9 @@ fn paged_get_route_allowed(route: &str) -> bool {
         }
         ["", "api", "projects", _, "incidents", _, "priority"] => {
             incident_priority_query_allowed(query)
+        }
+        ["", "api", "tasks", _, "interface-proposals"] => {
+            interface_proposals_query_allowed(query)
         }
         _ => false,
     }
@@ -729,7 +752,8 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
         ("GET", ["", "api", "tasks", _]) => true,
         ("GET", ["", "api", "tasks", _, kind]) => matches!(*kind,
             "agent-summary" | "rework" | "human-tests" | "human-test-options"
-            | "completion-report" | "verifications" | "merge-queue" | "resource-reservations"),
+            | "completion-report" | "verifications" | "merge-queue" | "resource-reservations"
+            | "interface-proposals"),
         ("GET", ["", "api", "tasks", _, kind, _]) => matches!(*kind,
             "agent-runs" | "agent-diff" | "verifications" | "candidates" | "checks"),
         ("GET", ["", "api", "tasks", _, "verifications", _, "markdown"]) => true,
@@ -787,6 +811,7 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
             | "candidates" | "final-verifications"),
         ("POST", ["", "api", "tasks", _, "agent-runs", _, "cancel"]) => true,
         ("POST", ["", "api", "tasks", _, "agent-sessions", _, "delete"]) => true,
+        ("POST", ["", "api", "tasks", _, "interface-proposals", _, "resolve"]) => true,
         ("POST", ["", "api", "tasks", _, "rework", "receive" | "resolve"]) => true,
         ("POST", ["", "api", "tasks", _, "work-items", "accept"]) => true,
         ("POST", ["", "api", "tasks", _, "work-plan", "transfer" | "revise" | "expand" | "consolidate" | "compose"]) => true,
@@ -1435,7 +1460,7 @@ mod tests {
 
     #[test]
     fn overview_and_paged_project_list_routes() {
-        assert_eq!(API_SCHEMA, "hub-api-r36");
+        assert_eq!(API_SCHEMA, "hub-api-r37");
 
         // 校验辅助函数边界
         let max_cursor = "a".repeat(180);
@@ -1565,6 +1590,49 @@ mod tests {
         ];
         for route in denied_routes {
             assert!(!route_allowed("GET", route), "应拒绝非法分页路由: GET {route}");
+        }
+    }
+
+    #[test]
+    fn interface_proposal_routes_and_query_filters() {
+        for (method, route) in [
+            ("GET", "/api/tasks/t1/interface-proposals"),
+            ("GET", "/api/tasks/t1/interface-proposals?state=all"),
+            ("GET", "/api/tasks/t1/interface-proposals?state=open"),
+            ("GET", "/api/tasks/t1/interface-proposals?state=decided"),
+            ("GET", "/api/tasks/t1/interface-proposals?limit=1"),
+            ("GET", "/api/tasks/t1/interface-proposals?limit=64"),
+            ("GET", "/api/tasks/t1/interface-proposals?state=open&limit=32"),
+            ("GET", "/api/tasks/t1/interface-proposals?limit=16&state=decided"),
+            ("POST", "/api/tasks/t1/interface-proposals/prop-1/resolve"),
+        ] {
+            assert!(route_allowed(method, route), "应放行接口变更提案路由: {method} {route}");
+        }
+
+        let resolve = "/api/tasks/t1/interface-proposals/prop-1/resolve";
+        assert!(!is_readonly_post("POST", resolve));
+        assert!(!is_secret_route("POST", resolve));
+
+        for (method, route) in [
+            ("POST", "/api/tasks/t1/interface-proposals"),
+            ("GET", "/api/tasks/t1/interface-proposals/prop-1"),
+            ("GET", "/api/tasks/t1/interface-proposals/prop-1/resolve"),
+            ("POST", "/api/tasks/t1/interface-proposals/prop-1"),
+            ("POST", "/api/tasks/t1/interface-proposals/prop-1/approve"),
+            ("POST", "/api/tasks/t1/interface-proposals/prop-1/resolve?state=open"),
+            ("GET", "/api/tasks/../interface-proposals"),
+            ("POST", "/api/tasks/t1/interface-proposals/../resolve"),
+            ("POST", "/api/tasks/t1/interface-proposals/a%2Fb/resolve"),
+            ("GET", "/api/tasks/t1/interface-proposals?"),
+            ("GET", "/api/tasks/t1/interface-proposals?state=pending"),
+            ("GET", "/api/tasks/t1/interface-proposals?state=open&state=decided"),
+            ("GET", "/api/tasks/t1/interface-proposals?limit=0"),
+            ("GET", "/api/tasks/t1/interface-proposals?limit=65"),
+            ("GET", "/api/tasks/t1/interface-proposals?limit=abc"),
+            ("GET", "/api/tasks/t1/interface-proposals?limit=10&limit=20"),
+            ("GET", "/api/tasks/t1/interface-proposals?foo=bar"),
+        ] {
+            assert!(!route_allowed(method, route), "应拒绝非法接口变更提案路由: {method} {route}");
         }
     }
 }

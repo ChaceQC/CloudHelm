@@ -96,25 +96,28 @@ class EngineeringRegistry:
         self._active = ContextVar("cloudhelm_engineering_storage", default=None)
         self.endpoint_context = nullcontext
 
-    def admit(self, requested_bytes: int):
-        return self._storage(requested_bytes, build_pin=False)
+    def admit(self, requested_bytes: int, *, shared: bool | None = None):
+        return self._storage(requested_bytes, build_pin=False, shared=shared)
 
     def pin(self):
         """Keep the build filesystem mounted while submit and control share its journal."""
         return self._storage(0, build_pin=True)
 
     @contextmanager
-    def _storage(self, requested_bytes: int, *, build_pin: bool):
+    def _storage(self, requested_bytes: int, *, build_pin: bool, shared: bool | None = None):
         if self.registration is None:
             raise EngineeringRegistryError("engineering_execution_not_configured")
         if self._active.get() is not None:
             raise EngineeringRegistryError("engineering_storage_admission_nested")
         reference = self.registration.storage
         owner = DevelopmentStorage(reference.storage_id)
-        # The desktop and concurrent developers share this lock. Wait only before admission,
-        # never repeat an operation that has already entered its storage context.
-        admission = (pin_reference(owner, reference, 0, build_journal=True) if build_pin else
-                     owner.admit_ref(reference, requested_bytes=requested_bytes, wait_seconds=2))
+        use_shared = (requested_bytes == 0) if shared is None else bool(shared)
+        # 只读准入使用共享锁支持多工具并发，写/空间预留继续使用排他锁。
+        admission = (
+            pin_reference(owner, reference, 0, build_journal=True)
+            if build_pin
+            else owner.admit_ref(reference, requested_bytes=requested_bytes, wait_seconds=2, shared=use_shared)
+        )
         with admission as admitted:
             registration = admitted.snapshot.registration
             if (registration.scope != "local_controlled_development"

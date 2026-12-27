@@ -1,7 +1,7 @@
 # CloudHelm 支持矩阵
 
 > 修订日期：2026-12-27（Asia/Shanghai）
-> 当前代码基线：软件与 Desktop `0.35.0`；工作流应用 `cloudhelm-hub/0.21.0`（DBOS SDK `3.2.0`，单 Worker 10 队列）；Hub API `hub-api-r36`；Remote `0.16.0`；Runner `0.4.0`；数据库初装 `0001_hub_baseline`（121 张业务表 / 78 个索引）；核心契约 `decisions-r1`、`overview-r1`、`sync-r1`、`inbox-r1`、`agent-stream-r1`、`project-descriptor-r2`、`cloudhelm.compose-r3`（`compose-parser-r3`）、`build-definition-r6`、`release-manifest-r2`、`operations-tools-r2`
+> 当前代码基线：软件与 Desktop `0.35.0`；工作流应用 `cloudhelm-hub/0.21.0`（DBOS SDK `3.2.0`，单 Worker 10 队列）；Hub API `hub-api-r37`；Remote `0.16.0`；Runner `0.4.0`；数据库初装 `0001_hub_baseline`（123 张业务表 / 104 个索引）；核心契约 `decisions-r1`、`overview-r1`、`sync-r1`、`inbox-r1`、`agent-stream-r1`、`named-r6`、`named-coordinator-r3`、`project-descriptor-r2`、`cloudhelm.compose-r3`（`compose-parser-r3`）、`build-definition-r6`、`release-manifest-r2`、`operations-tools-r2`
 
 本文基于现行代码与验收记录，汇总各功能域已经验证的能力、当前边界和明确拒绝的输入。
 
@@ -14,10 +14,10 @@
 | 组件或接口 | 版本 / 协议标识 | 说明 |
 | --- | --- | --- |
 | CloudHelm Hub（API 与 Worker） | `0.35.0` / 工作流 `0.21.0` | 模块化单体，PostgreSQL 16.x（`cloudhelm` 121 张业务表 / 78 索引 + 同库 `dbos` schema），单 Worker 10 队列 + 5 定时任务，Python 3.12 |
-| Hub 公开 OpenAPI | `hub-api-r36`（`0.21.0`） | 207 条路径、253 个操作、511 个模型，快照位于 [hub.json](../../packages/contracts/openapi/hub.json) |
+| Hub 公开 OpenAPI | `hub-api-r37`（`0.21.0`） | 209 条路径、255 个操作、519 个模型，快照位于 [hub.json](../../packages/contracts/openapi/hub.json) |
 | Remote Agent 公开 OpenAPI | `0.16.0` | 23 条路径、23 个操作、114 个模型，快照位于 [remote.json](../../packages/contracts/openapi/remote.json) |
 | Dev Runner 公开 OpenAPI | `0.4.0` | 13 条路径、13 个操作、76 个模型，快照位于 [runner.json](../../packages/contracts/openapi/runner.json) |
-| Windows Desktop | `0.35.0` | Tauri 2.12 + React 19 + TypeScript，与 Hub `hub-api-r36` 同版配对 |
+| Windows Desktop | `0.35.0` | Tauri 2.12 + React 19 + TypeScript，与 Hub `hub-api-r37` 同版配对 |
 | Compose 发布规范 | `cloudhelm.compose-r3` / `compose-parser-r3` | 顶层 6 字段、服务级 29 个核心字段、支持原生 `secrets`/`env_file` 转换、网络 `egress` 控制与 `x-cloudhelm` 参数/密钥/配置文件槽 |
 | 项目描述符 | `project-descriptor-r2` | 声明服务、开发环境、预览模式、验收、迁移、备份与可写路径范围 |
 

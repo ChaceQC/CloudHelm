@@ -1,4 +1,4 @@
-"""Fixed public BuildKit toolchain and private Docker client for the P1 probe."""
+"""容器构建工具链与本地 Docker 客户端。"""
 
 from __future__ import annotations
 
@@ -20,13 +20,21 @@ DOCKER = str(Path(os.environ.get("CLOUDHELM_ENGINE_BIN_DIR", "/usr/bin")) / "doc
 
 
 class ProbeFailure(RuntimeError):
-    """Only fixed categories are returned, never Docker configuration or secrets."""
+    """只携带稳定分类与脱敏诊断信息，绝不包含密钥明文。"""
 
-    def __init__(self, category: str, diagnostic: str = "", detail: str = "") -> None:
+    def __init__(
+        self,
+        category: str,
+        diagnostic: str = "",
+        detail: str = "",
+        *,
+        details: dict[str, object] | None = None,
+    ) -> None:
         super().__init__(category)
         self.category = category
         self.diagnostic = diagnostic[:400]
         self.detail = detail[-600:]
+        self.details = dict(details) if details else {}
 
 
 def private_directory(path: Path) -> None:

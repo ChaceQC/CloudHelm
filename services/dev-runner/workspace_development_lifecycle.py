@@ -363,7 +363,12 @@ class WorkspaceDevelopmentController:
                 raise ProbeFailure("workspace_development_environment_already_exists")
             if request.environment_id != environment.get("environment_id"):
                 raise ProbeFailure("workspace_development_environment_scope_mismatch")
-            if request.expected_environment_revision != environment.get("environment_revision"):
+            expected_rev = request.expected_environment_revision
+            journal_rev = environment.get("environment_revision")
+            sync_base = environment.get("sync_base_environment_revision")
+            if expected_rev != journal_rev and not (
+                isinstance(sync_base, int) and isinstance(journal_rev, int) and sync_base <= expected_rev < journal_rev
+            ):
                 raise ProbeFailure("workspace_development_environment_revision_conflict")
             if (request.expected_data_revision is not None
                     and request.expected_data_revision != environment.get("data_revision")):
@@ -386,6 +391,7 @@ class WorkspaceDevelopmentController:
                 "source_manifest_digest": request.source_manifest_digest,
                 "spec": current_spec.model_dump(mode="json"),
                 "environment_revision": intent.accepted_environment_revision,
+                "sync_base_environment_revision": None,
                 "latest_operation_id": request.operation_id,
                 "latest_request_digest": intent.request_digest,
                 "pending_operation_id": request.operation_id,
@@ -530,6 +536,9 @@ class WorkspaceDevelopmentController:
             if evidence is not None:
                 operation["dependency_evidence"] = evidence
                 environment["dependency_evidence"] = evidence
+            fingerprint = getattr(runtime, "runtime_fingerprint", None)
+            if isinstance(fingerprint, dict):
+                environment["runtime_fingerprint"] = fingerprint
         environment["pending_operation_id"] = None if status in {"succeeded", "failed"} else intent.request.operation_id
         if intent.request.action == "reset_data" and status == "succeeded":
             environment["reset_stop_fact_json"] = None
@@ -579,13 +588,19 @@ class WorkspaceDevelopmentController:
         runtime.latest_operation_id = request.operation_id
         runtime.latest_request_digest = intent.request_digest
         if action == "resume":
-            return runtime.start_existing(request, storage, current_spec=spec, gate=self.gate)
+            return runtime.start_existing(
+                request, storage, current_spec=spec, gate=self.gate,
+                previous_fingerprint=environment.get("runtime_fingerprint"),
+            )
         if action == "reset_data":
             stop_fact = runtime.stop_services(storage, gate=self.gate)
             if type(stop_fact) is not WorkspaceDevelopmentStopFact or stop_fact.outcome != "confirmed_stopped":
                 raise ProbeFailure("workspace_development_stop_unconfirmed")
             self._clear_database(runtime, storage, intent, stop_fact, session, environment)
-            return runtime.start_existing(request, storage, current_spec=spec, gate=self.gate)
+            return runtime.start_existing(
+                request, storage, current_spec=spec, gate=self.gate,
+                previous_fingerprint=environment.get("runtime_fingerprint"),
+            )
         data_gen = (
             request.expected_data_generation
             if request.expected_data_generation is not None
@@ -1008,6 +1023,86 @@ class WorkspaceDevelopmentController:
                     raise ProbeFailure("workspace_development_reader_identity_conflict")
                 result[reader.container_id] = reader
         return tuple(result[key] for key in sorted(result))
+
+    def sync_source(
+        self,
+        current_spec: WorkspaceDevelopmentEnvironmentSpec,
+        *,
+        expected_environment_revision: int | None = None,
+    ) -> WorkspaceDevelopmentEnvironmentObservation:
+        """对已就绪环境执行轻量源码同步并更新 journal 绑定与观测结果。"""
+        if type(current_spec) is not WorkspaceDevelopmentEnvironmentSpec:
+            raise ProbeFailure("workspace_development_spec_required")
+        with self._storage() as storage:
+            self._check_storage(storage)
+            with WorkspaceDevelopmentJournal(storage).environment(current_spec.environment_id) as session:
+                environment = session.read_environment()
+                if environment is None or environment.get("state") != "ready":
+                    raise ProbeFailure(
+                        "workspace_development_sync_requires_resume",
+                        details={
+                            "reason": "开发环境当前未处于就绪状态，请先恢复开发环境。",
+                            "changed_aspects": ["environment_not_ready"],
+                        },
+                    )
+                if environment.get("pending_operation_id") is not None:
+                    raise ProbeFailure("workspace_development_operation_pending")
+                try:
+                    stored_spec = WorkspaceDevelopmentEnvironmentSpec.model_validate(environment["spec"])
+                except (KeyError, TypeError, ValueError):
+                    raise ProbeFailure("workspace_development_journal_spec_invalid") from None
+                fixed_fields = (
+                    "workspace_id", "project_id", "task_id", "work_item_id",
+                    "owner_user_id", "source_id", "source_revision", "base_commit",
+                )
+                if (
+                    stored_spec.storage_ref != current_spec.storage_ref
+                    or any(getattr(stored_spec.binding, field) != getattr(current_spec.binding, field) for field in fixed_fields)
+                ):
+                    raise ProbeFailure("workspace_development_environment_scope_mismatch")
+                prepare_id = environment.get("prepare_operation_id")
+                latest_id = environment.get("latest_operation_id")
+                latest_digest = environment.get("latest_request_digest")
+                if not isinstance(prepare_id, str) or not isinstance(latest_id, str) or not isinstance(latest_digest, str):
+                    raise ProbeFailure("workspace_development_operation_not_found")
+                previous_fingerprint = environment.get("runtime_fingerprint")
+                runtime = self._runtime(current_spec, prepare_id)
+                if runtime.docker is None:
+                    runtime.discover(storage, prepare_operation_id=prepare_id)
+                observation = runtime.sync_source(
+                    current_spec,
+                    storage,
+                    operation_id=latest_id,
+                    request_digest=latest_digest,
+                    previous_fingerprint=previous_fingerprint,
+                )
+                if (
+                    observation.state != "ready"
+                    or observation.binding != current_spec.binding
+                    or observation.source_manifest_digest != current_spec.source_manifest_digest
+                ):
+                    raise ProbeFailure("workspace_development_refresh_observation_mismatch")
+                updated = self._refresh_environment(
+                    environment, current_spec, observation, latest_id, latest_digest,
+                )
+                current_rev = int(environment.get("environment_revision", 1))
+                prior_sync_base = environment.get("sync_base_environment_revision")
+                if expected_environment_revision is not None:
+                    updated["environment_revision"] = max(current_rev, expected_environment_revision + 1)
+                    base_rev = current_rev if prior_sync_base is None else int(prior_sync_base)
+                    updated["sync_base_environment_revision"] = min(base_rev, expected_environment_revision)
+                else:
+                    updated["environment_revision"] = current_rev + 1
+                    updated["sync_base_environment_revision"] = current_rev if prior_sync_base is None else int(prior_sync_base)
+                if isinstance(getattr(runtime, "runtime_fingerprint", None), dict):
+                    updated["runtime_fingerprint"] = runtime.runtime_fingerprint
+                updated["refresh_manifest_digest"] = observation.source_manifest_digest
+                updated["refresh_observation_json"] = observation.model_dump(mode="json")
+                updated["refresh_observed_at"] = _now()
+                session.write_environment(updated)
+                runtime.latest_operation_id = latest_id
+                runtime.latest_request_digest = latest_digest
+                return observation
 
     def refresh(self, binding: WorkspaceBinding) -> WorkspaceDevelopmentEnvironmentObservation:
         if type(binding) is not WorkspaceBinding:

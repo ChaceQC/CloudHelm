@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from html.parser import HTMLParser
 import os
 import re
+import threading
 from typing import Any
 
 import httpx
@@ -215,6 +216,7 @@ class WebToolGateway:
         self._timeout_sec = timeout_sec
         self._max_bytes = max_bytes
         self._max_redirects = max_redirects
+        self._quota_lock = threading.Lock()
         self._search_counts: dict[str, int] = {}
         self._fetch_counts: dict[str, int] = {}
 
@@ -247,20 +249,21 @@ class WebToolGateway:
         if rejection is not None:
             return self._reject(rejection, "当前项目或任务未开启联网权限。", query=safe_query)
 
-        used = self._search_counts.get(run_id, 0)
-        if used >= self._max_search_calls:
-            return self._reject(
-                "web_tool_quota_exceeded",
-                f"本轮运行搜索次数已达上限（{self._max_search_calls} 次）。",
-                query=safe_query,
-            )
-        if self._search_provider is None:
-            return self._reject(
-                "web_search_provider_unavailable",
-                "服务端未启用本机 SearXNG 搜索服务。",
-                query=safe_query,
-            )
-        self._search_counts[run_id] = used + 1
+        with self._quota_lock:
+            used = self._search_counts.get(run_id, 0)
+            if used >= self._max_search_calls:
+                return self._reject(
+                    "web_tool_quota_exceeded",
+                    f"本轮运行搜索次数已达上限（{self._max_search_calls} 次）。",
+                    query=safe_query,
+                )
+            if self._search_provider is None:
+                return self._reject(
+                    "web_search_provider_unavailable",
+                    "服务端未启用本机 SearXNG 搜索服务。",
+                    query=safe_query,
+                )
+            self._search_counts[run_id] = used + 1
 
         try:
             hits = self._search_provider.search(
@@ -300,14 +303,15 @@ class WebToolGateway:
         if not is_web_fetch_enabled(self._environ):
             return self._reject("web_fetch_disabled", "服务端未开启网页抓取功能。", url=display_url)
 
-        used = self._fetch_counts.get(run_id, 0)
-        if used >= self._max_fetch_calls:
-            return self._reject(
-                "web_tool_quota_exceeded",
-                f"本轮运行网页抓取次数已达上限（{self._max_fetch_calls} 次）。",
-                url=display_url,
-            )
-        self._fetch_counts[run_id] = used + 1
+        with self._quota_lock:
+            used = self._fetch_counts.get(run_id, 0)
+            if used >= self._max_fetch_calls:
+                return self._reject(
+                    "web_tool_quota_exceeded",
+                    f"本轮运行网页抓取次数已达上限（{self._max_fetch_calls} 次）。",
+                    url=display_url,
+                )
+            self._fetch_counts[run_id] = used + 1
 
         env = os.environ if self._environ is None else self._environ
         allow_fake_ip_dns = env.get("CLOUDHELM_WEB_ALLOW_FAKE_IP_DNS", "0").strip() == "1"

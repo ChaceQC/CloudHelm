@@ -190,8 +190,8 @@ class WorkspaceFileService:
 
     @contextmanager
     def open_read(self, operation_id):
-        """Hold the existing private-root lock while an authorized reader observes files."""
-        with self._root.exclusive() as root:
+        """持有共享锁读取工作区文件，允许多个只读调用并发执行。"""
+        with self._root.shared() as root:
             spec = self._current(operation_id, WorkspaceReadSpec)
             with self._workspace(root, spec) as (_, files, _, _):
                 yield files, spec.binding
@@ -203,7 +203,7 @@ class WorkspaceFileService:
             paths = tuple(workspace_path(path) for path in paths)
         except ValueError:
             raise WorkspaceFileError("workspace_path_invalid") from None
-        with self._root.exclusive() as root:
+        with self._root.shared() as root:
             spec = self._current(operation_id, WorkspaceReadSpec)
             with self._workspace(root, spec) as (stored, files, initial, base):
                 unresolved = sum(intent is None or receipt is None and intent.binding.workspace_id == spec.binding.workspace_id
@@ -215,12 +215,15 @@ class WorkspaceFileService:
             path = workspace_path(path)
         except ValueError:
             raise WorkspaceFileError("workspace_path_invalid") from None
-        with self._root.exclusive() as root:
+        with self._root.shared() as root:
             spec = self._current(operation_id, WorkspaceReadSpec)
             with self._workspace(root, spec) as (_, files, _, base):
                 current = observe(files)
                 if expected_manifest_digest is not None and current.digest != expected_manifest_digest:
-                    raise WorkspaceFileError("workspace_manifest_mismatch")
+                    raise WorkspaceFileError(
+                        "workspace_manifest_mismatch",
+                        details={"current_manifest_digest": current.digest},
+                    )
                 before = next((entry for entry in base.files if entry.path == path), None)
                 after = next((entry for entry in current.manifest.files if entry.path == path), None)
                 old, new = b"", b""

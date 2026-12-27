@@ -1,6 +1,6 @@
 # Hub 基础开发与维护
 
-Hub API 与单个 Worker 共用同一个 PostgreSQL 16 数据库：业务表位于 `cloudhelm` schema，DBOS 系统表位于 `dbos` schema。当前软件版本 `0.35.0`，工作流应用 `cloudhelm-hub/0.21.0`，DBOS SDK `3.2.0`，对外接口协议 `hub-api-r36`（207 条路径、253 个操作、512 个 Schema）。客户端说明见[Desktop 客户端说明](desktop.md)，工程与构建说明见[Git、工作区与通用构建](engineering.md)，运行形态与验证覆盖见[支持矩阵](../acceptance/support-matrix.md)。
+Hub API 与单个 Worker 共用同一个 PostgreSQL 16 数据库：业务表位于 `cloudhelm` schema，DBOS 系统表位于 `dbos` schema。当前软件版本 `0.35.0`，工作流应用 `cloudhelm-hub/0.21.0`，DBOS SDK `3.2.0`，对外接口协议 `hub-api-r37`（209 条路径、255 个操作、519 个 Schema）。客户端说明见[Desktop 客户端说明](desktop.md)，工程与构建说明见[Git、工作区与通用构建](engineering.md)，运行形态与验证覆盖见[支持矩阵](../acceptance/support-matrix.md)。
 
 从旧备份还原控制库时，先按[备份与恢复](backup.md)准备新库，再按[Worker 说明](../../services/hub-worker/README.md)核对并恢复派发。排查任务资源占用时，可调用 `GET /api/tasks/{task_id}/resource-reservations`（需 `resource.read`，最多返回 128 条，未释放记录优先），核对资源池、执行器、来源操作、计入额度和磁盘回收状态；执行器失联时按[Runner 资源账本手册](runner-ledger.md)核查。
 
@@ -33,7 +33,7 @@ API 与 Worker 均无建库、建角色或 DDL 权限；Runner 与 Remote Agent 
 
 ## 2. 数据库初始化与 10 个 DBOS 队列
 
-开发阶段各组件同版配对，从空库安装当前版。初装脚本位于 [`database/migrations/versions/`](../../database/migrations/versions/) 的 `0001_hub_baseline`（对应 `database/migrations/hub_baseline.sql`），共包含 **121 张业务表、101 个索引**（为 `event_log`、`commands`、`project_deliveries`、`deployment_plans`、`deployment_approvals`、`environment_bindings`、`evidence_logs`/`evidence_metrics` 及各高频清理表补齐查询与时间索引，并将高频过滤字段提升为显式列）：
+开发阶段各组件同版配对，从空库安装当前版。初装脚本位于 [`database/migrations/versions/`](../../database/migrations/versions/) 的 `0001_hub_baseline`（对应 `database/migrations/hub_baseline.sql`），共包含 **123 张业务表、104 个索引**（涵盖 `interface_change_proposals`、`interface_change_notices` 等多 Agent 协作提案表，并为 `event_log`、`commands`、`project_deliveries`、`deployment_plans`、`deployment_approvals`、`environment_bindings`、`evidence_logs`/`evidence_metrics` 及各高频清理表补齐查询与时间索引，高频过滤字段均设有独立列）：
 
 ```bash
 uv sync --locked
@@ -120,7 +120,7 @@ API 启动校验 socket 父目录 `0700`、文件 `0600` 且位于 Linux 原生�
 
 HTTP 接口调用规则：
 
-- **认证与协议头**：`Authorization: Bearer <token>`；JSON 写请求带 `Content-Type: application/json`、`Idempotency-Key` 与 `X-CloudHelm-Api-Schema: hub-api-r36`。旧协议版本报 `api_schema_not_supported`，重复 JSON 键、未知字段与超长正文均拒收。
+- **认证与协议头**：`Authorization: Bearer <token>`；JSON 写请求带 `Content-Type: application/json`、`Idempotency-Key` 与 `X-CloudHelm-Api-Schema: hub-api-r37`。旧协议版本报 `api_schema_not_supported`，重复 JSON 键、未知字段与超长正文均拒收。
 - **完整接口定义**：见 [hub.json](../../packages/contracts/openapi/hub.json) 与[契约目录总览](contracts-overview.md)。所有核心写接口校验预期版本号与 `control_revision`；HTTP `202` 仅表示请求已受理，业务完成状态以对应查询接口或完成报告为准。
 
 | 功能域 | 常用接口入口 |
@@ -128,7 +128,7 @@ HTTP 接口调用规则：
 | 会话与项目 | `GET /api/auth/me`、`GET/POST /api/projects`、`PATCH /api/projects/{project_id}`、`GET/POST .../automation-settings`、`.../role-bindings` |
 | 查询与增量同步 | `GET /api/projects/{project_id}/{overview,inbox,events,tasks,releases,deployment-plans,incidents,operations,deliveries}`、`GET .../deliveries/{delivery_id}` |
 | 源码、构建与分析 | `GET/POST .../repositories`、`POST .../repositories/{repository_id}/{fetches,pushes}`、`GET .../source-revisions`、`POST .../source-revisions/{source_revision_id}/deployment-requirements`、`.../deployment-analyses`、`GET/POST .../builds`（见[工程手册](engineering.md)） |
-| 任务与 Agent | `POST /api/projects/{project_id}/tasks`、`POST /api/tasks/{task_id}/{start,pause,resume,complete,cancel,reconcile,delete}`、`.../agent-runs`（见[Agent 运行时](agent-runtime.md)） |
+| 任务与 Agent | `POST /api/projects/{project_id}/tasks`、`POST /api/tasks/{task_id}/{start,pause,resume,complete,cancel,reconcile,delete}`、`.../agent-runs`、`GET/POST .../interface-proposals`（见[Agent 运行时](agent-runtime.md)） |
 | 交付与环境 | `GET/POST /api/projects/{project_id}/environments`、`.../prepare-deployment`、`GET .../deployment-operations/{operation_id}`（见[归档交付](delivery.md)） |
 | 监控、日志与故障 | `GET/POST .../probes`、`.../services/{service}/logs`、`.../notification-channels`、`/incidents`（见[持续运维](operations.md)） |
 | 健康检查 | `GET /health/live`、`GET /api/health/stack` |

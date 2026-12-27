@@ -1,21 +1,30 @@
-"""Agent routes onto the existing candidate freeze and fixed-input build chains."""
+"""候选冻结与容器构建网关：复用公共幂等回查并在拒绝时带回环境、版本与日志角色线索。"""
+
+from __future__ import annotations
+
+from typing import Any
 
 from pydantic import ValidationError
 from pydantic_ai.exceptions import ToolFailed
 from sqlalchemy import select
 
-from database.commands import commands, get_by_id
 from database.uow import UnitOfWork
-from modules.collaboration.command_support import lock_task_access
-from modules.collaboration.errors import TaskBoundaryError
 from modules.builds.commands import accept_build
 from modules.builds.queries import build_view, read_build_intent
+from modules.collaboration.command_support import lock_task_access
+from modules.collaboration.errors import TaskBoundaryError
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.identity.errors import IdentityError
+from modules.sandboxes.development_tables import workspace_development_environments as development_environments
 from modules.workflow.engineering_enqueuers import build_enqueuer, engineering_enqueuer
 from modules.workspaces.commands import accept_workspace_command_in_uow
-from modules.workspaces.operations import REQUEST_SCHEMAS, read_workspace_row
+from modules.workspaces.operations import (
+    REQUEST_SCHEMAS,
+    pending_workspace_operations,
+    read_workspace_operation,
+    read_workspace_row,
+)
 from modules.workspaces.queries import query_workspace_operation_in_uow, read_physical_candidate_in_uow
 from modules.workspaces.safe_paths import WorkspaceFileError
 from packages.contracts.agent.turns import AcceptedReceipt
@@ -27,36 +36,120 @@ from packages.contracts.releases.build_requests import (
     RequestBuildRequest,
 )
 from packages.contracts.workspaces.candidates import workspace_runtime_scope_id
+from packages.contracts.workspaces.git import WorkspaceBinding
 from packages.contracts.workspaces.requests import SubmitWorkspaceCandidateRequest, WorkspaceCommandResult
 from .admission import RunDisqualified, current_run
-from .operations import _digest, _identity, _receipt
+from .command_idempotency import agent_tool_idempotency_keys, find_agent_tool_command_in_uow
+from .operations import _receipt
 from .tables import agent_runs
+from .tool_errors import rejected_response
+
+_WORKSPACE_CONFLICT_CODES = frozenset({
+    "workspace_revision_conflict",
+    "workspace_write_generation_conflict",
+    "workspace_operation_pending",
+})
+_DISPOSE_BEFORE_BUILD_CODE = "workspace_development_environment_must_be_disposed_before_build"
 
 
-def _build_receipt(result):
+def _pending_workspace_ids(connection, task_id: str, workspace_id: str) -> list[str]:
+    ids: list[str] = []
+    for item in pending_workspace_operations(connection, task_id):
+        operation_id = item.operation_ref.object_id
+        intent, _ = read_workspace_operation(connection, operation_id)
+        if intent.result.workspace_id == workspace_id:
+            ids.append(operation_id)
+    return ids
+
+
+def _rejection_details_in_uow(connection, code: str, workspace_id: str | None) -> dict[str, Any]:
+    extra: dict[str, Any] = {}
+    if workspace_id is not None:
+        extra["workspace_id"] = workspace_id
+    if workspace_id is None:
+        return extra
+    if code == _DISPOSE_BEFORE_BUILD_CODE:
+        env_row = connection.execute(
+            select(
+                development_environments.c.environment_id,
+                development_environments.c.environment_revision,
+                development_environments.c.data_revision,
+                development_environments.c.data_generation,
+            ).where(
+                development_environments.c.workspace_id == workspace_id,
+                development_environments.c.state != "disposed",
+            ).order_by(
+                development_environments.c.created_at.desc(),
+                development_environments.c.environment_id.desc(),
+            ).limit(1)
+        ).mappings().one_or_none()
+        if env_row is not None:
+            extra["environment_id"] = env_row["environment_id"]
+            extra["environment_revision"] = env_row["environment_revision"]
+            extra["data_revision"] = env_row["data_revision"]
+            extra["data_generation"] = env_row["data_generation"]
+    if code in _WORKSPACE_CONFLICT_CODES:
+        workspace = read_workspace_row(connection, workspace_id)
+        binding = WorkspaceBinding.model_validate(workspace["binding_json"])
+        extra["workspace_revision"] = binding.workspace_revision
+        extra["write_generation"] = binding.write_generation
+        if code == "workspace_operation_pending":
+            extra["pending_operation_ids"] = _pending_workspace_ids(connection, workspace["task_id"], workspace_id)
+    return extra
+
+
+def _rejection_details(engine, code: str, workspace_id: str | None) -> dict[str, Any]:
+    extra: dict[str, Any] = {}
+    if workspace_id is not None:
+        extra["workspace_id"] = workspace_id
+    if workspace_id is None or (code != _DISPOSE_BEFORE_BUILD_CODE and code not in _WORKSPACE_CONFLICT_CODES):
+        return extra
+    try:
+        with UnitOfWork(engine) as uow:
+            return _rejection_details_in_uow(uow.connection, code, workspace_id)
+    except Exception:
+        return extra
+
+
+def _candidate_receipt(result, **extra: Any):
     if result.outcome != "accepted":
-        return {"status": "rejected", "code": result.code}
-    reference = EngineeringRef(kind="operation", object_id=result.operation_id,
-        revision=BUILD_REQUEST_SCHEMA, authority="builds",
-        digest=result.request_digest, digest_algorithm="sha256")
-    return AcceptedReceipt(operation_id=result.operation_id, request_digest=result.request_digest,
-        query_ref=reference, wait_ref=reference).model_dump(mode="json")
+        return rejected_response(result.code, **extra)
+    return _receipt(result)
+
+
+def _build_receipt(result, **extra: Any):
+    if result.outcome != "accepted":
+        return rejected_response(result.code, **extra)
+    reference = EngineeringRef(
+        kind="operation",
+        object_id=result.operation_id,
+        revision=BUILD_REQUEST_SCHEMA,
+        authority="builds",
+        digest=result.request_digest,
+        digest_algorithm="sha256",
+    )
+    return AcceptedReceipt(
+        operation_id=result.operation_id,
+        request_digest=result.request_digest,
+        query_ref=reference,
+        wait_ref=reference,
+    ).model_dump(mode="json")
 
 
 def _previous(uow, actor, task, request, name, query, prefix, key):
-    previous_id = uow.connection.scalar(select(commands.c.command_id).where(
-        commands.c.idempotency_key.startswith(prefix), commands.c.project_id == task["project_id"],
-        commands.c.resource_kind == "task", commands.c.resource_id == task["task_id"],
-        commands.c.caller_kind == actor.principal.kind, commands.c.subject_id == actor.principal.subject_id,
-        commands.c.delegator_id == actor.principal.delegator_id))
-    if previous_id is None:
-        return None
-    previous = get_by_id(uow.connection, previous_id)
     schema = REQUEST_SCHEMAS["candidate"] if name == "workspace.submit_candidate" else BUILD_REQUEST_SCHEMA
     action = "candidate.submit" if name == "workspace.submit_candidate" else "operation.request"
-    if (previous.envelope.idempotency_key != key or previous.envelope.request_schema_revision != schema
-            or previous.envelope.action != action):
-        raise TaskBoundaryError("agent_tool_call_identity_conflict")
+    previous = find_agent_tool_command_in_uow(
+        uow,
+        actor,
+        task,
+        prefix,
+        key=key,
+        expected_action=action,
+        expected_schema=schema,
+    )
+    if previous is None:
+        return None
     try:
         if name == "workspace.submit_candidate":
             result = WorkspaceCommandResult.model_validate(previous.result)
@@ -66,7 +159,9 @@ def _previous(uow, actor, task, request, name, query, prefix, key):
                 raise TaskBoundaryError("agent_tool_call_identity_conflict")
             if result.outcome == "accepted":
                 query_workspace_operation_in_uow(uow, actor, query.workspace_id, result.operation_id)
-            return _receipt(result)
+                return _candidate_receipt(result)
+            details = _rejection_details_in_uow(uow.connection, result.code, query.workspace_id)
+            return _candidate_receipt(result, **details)
         result = BuildCommandResult.model_validate(previous.result)
     except ValidationError:
         raise TaskBoundaryError("agent_tool_call_identity_conflict") from None
@@ -82,7 +177,9 @@ def _previous(uow, actor, task, request, name, query, prefix, key):
             raise TaskBoundaryError("agent_tool_call_identity_conflict")
         authorize_current(uow, actor, AuthoritativeResource(
             task["project_id"], "operation", result.operation_id, task_id=task["task_id"]), "operation.query")
-    return _build_receipt(result)
+        return _build_receipt(result)
+    details = _rejection_details_in_uow(uow.connection, result.code, query.workspace_id)
+    return _build_receipt(result, **details)
 
 
 def load_interrupted_build_result_in_uow(uow, task, run, request, call, *, origin=None):
@@ -107,8 +204,7 @@ def load_interrupted_build_result_in_uow(uow, task, run, request, call, *, origi
         query = BuildRequest.model_validate(call.args_as_dict())
     except ValidationError:
         return ToolFailed("tool_execution_interrupted: previous build request arguments invalid")
-    prefix = "agent-tool-" + _identity(origin.run_id, call.tool_call_id)
-    key = prefix + "-" + _digest(["build.request", query.model_dump(mode="json")])[7:]
+    prefix, key = agent_tool_idempotency_keys(origin.run_id, call.tool_call_id, ["build.request", query.model_dump(mode="json")])
     previous = _previous(uow, actor, task, request, "build.request", query, prefix, key)
     if previous is not None:
         return previous
@@ -123,8 +219,7 @@ class WorkspaceBuildGateway:
 
     def submit(self, run_id, tool_call_id, name, query: WorkspaceSubmitCandidate | BuildRequest):
         try:
-            prefix = "agent-tool-" + _identity(run_id, tool_call_id)
-            key = prefix + "-" + _digest([name, query.model_dump(mode="json")])[7:]
+            prefix, key = agent_tool_idempotency_keys(run_id, tool_call_id, [name, query.model_dump(mode="json")])
             with UnitOfWork(self.engine) as uow:
                 task, _, run, request, _ = current_run(uow, run_id)
                 actor = actor_for_command(uow, run["source_command_id"])
@@ -147,18 +242,25 @@ class WorkspaceBuildGateway:
                 if previous is not None:
                     return previous
                 if name == "workspace.submit_candidate":
-                    value = SubmitWorkspaceCandidateRequest(expected_version=task["version"],
+                    value = SubmitWorkspaceCandidateRequest(
+                        expected_version=task["version"],
                         expected_control_revision=request.runtime_input.expected_task_control_revision,
                         expected_input_validity_revision=request.runtime_input.expected_input_validity_revision,
                         input_set_ref=request.context.input_set_ref,
                         expected_workspace_revision=query.expected_workspace_revision,
                         expected_write_generation=query.expected_write_generation,
-                        expected_manifest_digest=query.expected_manifest_digest)
-                    result = accept_workspace_command_in_uow(uow, actor, task["task_id"], value,
+                        expected_manifest_digest=query.expected_manifest_digest,
+                    )
+                    result = accept_workspace_command_in_uow(
+                        uow, actor, task["task_id"], value,
                         idempotency_key=key, workspace_id=query.workspace_id,
                         runtime_scope_for=workspace_runtime_scope_id,
-                        enqueue_operation=engineering_enqueuer(self.client, "workspace"))
-                    return _receipt(result.body)
+                        enqueue_operation=engineering_enqueuer(self.client, "workspace"),
+                    )
+                    if result.body.outcome != "accepted":
+                        details = _rejection_details_in_uow(uow.connection, result.body.code, query.workspace_id)
+                        return _candidate_receipt(result.body, **details)
+                    return _candidate_receipt(result.body)
                 if self.definition_loader is None:
                     raise TaskBoundaryError("agent_build_definition_unavailable")
                 acceptance_ref = request.context.acceptance_assets_ref
@@ -185,11 +287,15 @@ class WorkspaceBuildGateway:
                     idempotency_key=key,
                     enqueue_operation=build_enqueuer(self.client),
                 )
+                if result.body.outcome != "accepted":
+                    details = _rejection_details_in_uow(uow.connection, result.body.code, query.workspace_id)
+                    return _build_receipt(result.body, **details)
                 return _build_receipt(result.body)
         except RunDisqualified:
             raise
         except (TaskBoundaryError, IdentityError, WorkspaceFileError) as error:
-            return {"status": "rejected", "code": error.code}
+            details = _rejection_details(self.engine, error.code, query.workspace_id)
+            return rejected_response(error, **details)
 
     def query(self, run_id, query: BuildResult):
         try:
@@ -212,10 +318,18 @@ class WorkspaceBuildGateway:
                 definition = record.fixed_inputs.definition
                 log_role = query.log_role or definition.entry_service or definition.output_roles[0]
                 if log_role not in definition.output_roles:
-                    raise TaskBoundaryError("build_log_role_not_found", status_code=422)
+                    raise TaskBoundaryError(
+                        "build_log_role_not_found",
+                        status_code=422,
+                        details={
+                            "requested_role": log_role,
+                            "available_roles": list(definition.output_roles),
+                        },
+                    )
             try:
-                diagnostics = self.result_reader(record, log_role=log_role,
-                    log_offset=query.log_offset, max_bytes=query.max_bytes)
+                diagnostics = self.result_reader(
+                    record, log_role=log_role, log_offset=query.log_offset, max_bytes=query.max_bytes,
+                )
             finally:
                 with UnitOfWork(self.engine) as uow:
                     current_run(uow, run_id)
@@ -223,4 +337,4 @@ class WorkspaceBuildGateway:
         except RunDisqualified:
             raise
         except (TaskBoundaryError, IdentityError, WorkspaceFileError) as error:
-            return {"status": "rejected", "code": error.code}
+            return rejected_response(error, operation_id=query.operation_id)

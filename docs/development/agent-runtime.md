@@ -8,10 +8,10 @@
 
 | 角色 | 归属对象 | 工具协议 | 工具范围与说明 |
 | --- | --- | --- | --- |
-| `developer` | `task_id` | `named-r5` | 28 个基础开发工具（含可选联网工具），保存多 Agent 分工后自动增加 5 个协作消息与同事差异工具，共 33 个 |
+| `developer` | `task_id` | `named-r6` | 28 个基础开发工具（含可选联网工具），保存多 Agent 分工后自动增加 8 个协作工具（消息、同事差异与接口变更提案），共 36 个 |
 | `reviewer` | `task_id` | `named-review-r1` | 5 个只读候选代码与证据审查工具，详见[代码审查](review.md) |
 | `verifier` | `task_id` | `named-verify-r1` | 6 个候选只读与正式验收工具，详见[正式验收](verification.md) |
-| `coordinator` | `task_id` | `named-coordinator-r2` | 5 个只读源码/任务工具（`task_read`、`code_list_files`、`code_read_file`、`code_search`、`code_repo_map`）及可选 `web_search`/`web_fetch` |
+| `coordinator` | `task_id` | `named-coordinator-r3` | 7 个只读工具（`task_read`、`code_list_files`、`code_read_file`、`code_search`、`code_repo_map`、`proposal_list`、`peer_diff`）及 2 个可选联网工具（`web_search`、`web_fetch`），共 9 个 |
 | `deployment_planner` | `analysis_id` | `deployment-tools-r2` | 4 个只读部署分析工具（`deployment_read_source`、`deployment_check_spec`、`deployment_read_target`、`deployment_read_result`），独立于 `Task` |
 | `operator` | `incident_id` | `operations-tools-r2` | 3 个只读故障调查工具（`incident_read`、`incident_version`、`incident_evidence`），独立于 `Task`，详见[持续运维手册](operations.md) |
 
@@ -55,6 +55,7 @@
 | `POST /api/tasks/{task_id}/agent-sessions/{session_id}/delete` | 无活跃 Run 和未完等待时软删除会话并解除工作项绑定，保留历史审计与已发生费用 |
 | `POST /api/tasks/{task_id}/review-runs` / `verification-runs` | 启动或续接只读审查（`named-review-r1`）或独立验证（`named-verify-r1`） |
 | `GET /api/tasks/{task_id}/rework` 与 `POST .../rework/{receive,resolve}` | 查看返工队列、接收或凭新候选验证证据关闭返工 |
+| `GET /api/tasks/{task_id}/interface-proposals` 与 `POST .../interface-proposals/{proposal_id}/resolve` | 查看多 Agent 公共接口变更提案（需 `resource.read`），或由有权限的用户人工处理已升级/待复核提案（需 `task.command`、`workspace.write`） |
 | `GET/POST /api/(projects/{project_id}/)model-configs` 等 | 管理模型配置、默认项、加密密钥、在线测试（`/test`）和删除（`/{config_id}/delete`） |
 | `GET /api/tasks/{task_id}/agent-summary` | 返回任务版本、工作项能力与预算、最近 8 个 Session（每 Session 8 个 Run）、8 个未完等待与费用汇总（需 `resource.read`、`operation.query`） |
 | `GET /api/tasks/{task_id}/agent-runs/{run_id}` | 返回单轮终止原因、结构化 `handoff`、最多 256 条工具事件、128 条请求摘要与 64 条等待/证据引用 |
@@ -63,17 +64,20 @@
 
 ### 续跑上下文衔接与历史压缩
 
-- **增量续跑**：继续已有非空历史 Session 时，不再重发首轮全量上下文。若历史末尾存在未获模型回复的原用户请求且本轮无新补充意见，直接重发原请求；若有补充说明或衔接上一轮回复，仅追加精简增量提示，必要时与末尾未回复请求合并，避免产生连续 `user` 消息。
-- **确定性历史压缩**：SDK 历史存储硬上限为 256 KiB。当落库字节超过 196 KiB 软阈值时，`modules/agent_runtime/compaction.py` 按原子工具调用块保留近期消息，将较早轮次折叠为结构化摘要（标记 `cloudhelm_history_compaction_v1`，保留涉及路径、操作 ID、候选 ID、报告 ID 和工具计数，不额外调用模型）并推进 `epoch_id`（如 `:e1`、`:e2`）。
+- **增量续跑**：继续已有非空历史 Session 时，不再重发首轮全量上下文。若历史末尾存在未获模型回复的原用户请求且本轮无新补充意见，直接重发原请求；若有补充说明、接口变更通知或衔接上一轮回复，仅追加精简增量提示，必要时与末尾未回复请求合并，避免产生连续 `user` 消息。
+- **语义保留历史压缩**：SDK 历史同时按紧凑 JSON 与 PostgreSQL `jsonb::text` 展开长度校验 **256 KiB**（`262,144` 字节，含 6 KiB 安全余量 `HISTORY_JSONB_SAFE_MARGIN_BYTES`）硬上限和 **196 KiB** 软阈值。超限时，`modules/agent_runtime/compaction.py` 不额外调用模型，分三层渐进压缩：先折叠最早完整工具调用块，再由宽到紧裁剪旧消息正文与过长思考片段（较近消息保留更多正文，错误与日志留尾，源码、差异与搜索留头），仍超限时再折叠本轮已完成块，始终不拆分工具调用与返回配对，也不改动未返回调用。折叠摘要（标记 `cloudhelm_history_compaction_v1`）保留任务目标（`task_goal`）、已修改文件清单（`modified_files`）、已读文件（`read_files`）、近期报错（`recent_errors`）、关键检查与分析发现（`key_findings`）以及涉及路径、操作/候选/环境/报告 ID 和工具计数，并推进 `epoch_id`（如 `:e1`、`:e2`）。
 - **思考输出截断保护**：模型在思考阶段触及 `max_output_tokens` 且未产生工具调用或正文时，保留已生成的思考摘要供下一轮续跑接力。
 
-### 多 Agent 协作与需求修订
+### 多 Agent 协作、接口变更提案与需求修订
 
-1. **分工规划**：新任务尚未动工时，可启动 `coordinator`（`named-coordinator-r2`）只读浏览基准源码并给出分工建议（`WorkPlan`，2～8 名开发者），确认后经 `POST /api/tasks/{task_id}/work-plan` 保存（或用 `work-plan/expand` 在已有单人工作区基础上扩容，用 `work-plan/consolidate` 收敛合并到单一接手人，用 `work-plan/transfer` 移交可写路径）。
+1. **分工规划**：新任务尚未动工时，可启动 `coordinator`（`named-coordinator-r3`）只读浏览基准源码并给出分工建议（`WorkPlan`，2～8 名开发者），确认后经 `POST /api/tasks/{task_id}/work-plan` 保存（或用 `work-plan/expand` 在已有单人工作区基础上扩容，用 `work-plan/consolidate` 收敛合并到单一接手人，用 `work-plan/transfer` 移交可写路径）。
 2. **并行模型 Worker**：Worker 默认串行执行模型工作流；隔离环境下启动 Worker 时添加 `--experimental-parallel-models` 可将 `models` 队列并发设为 2。
-3. **开发者间协作工具**：保存分工后，开发会话自动开放 5 个协作工具：`message_send`（按 `recipient_key` 提问或带 `reply_to` 回复）、`message_inbox`、`message_process`、`message_await`（无回复时保存历史并结束本轮，收到回复自动唤醒）和 `peer_diff`（按同事候选编号分页看差异）。`CollaborationSettings` 默认 `reply_timeout_minutes=120`、`rework_limit=3`。
-4. **通用需求修订**：调用 `POST /api/tasks/{task_id}/work-plan/revise`（需 `task.command`、`workspace.write`、`operation.query`、`project.manage`、`fact.archive`），提交新 `goal`、`contract`、可选 `summary`/`affected_paths` 及覆盖全部在岗开发项的 `changes`（`modify` / `recheck` / `unchanged`）。不受影响且依赖未变的开发项可沿用原候选，其余按新输入版本重新开发和组合。
-5. **任务暂停与恢复**：`POST /api/tasks/{task_id}/pause` 停止后续派发并排队核对在途操作；`POST /api/tasks/{task_id}/resume` 复查已满足的等待与因瞬时失败/超时/暂停进入 `paused` 的会话，过期输入、撤权或余额不足时记录 `resume_blocked_reason` 而不盲目重启。
+3. **开发者间协作工具**：保存分工后，开发会话自动开放 8 个协作工具：5 个消息与差异工具（`message_send`、`message_inbox`、`message_process`、`message_await`、`peer_diff`）以及 3 个接口变更提案工具（`proposal_submit`、`proposal_await`、`proposal_list`）。`CollaborationSettings` 默认 `reply_timeout_minutes=120`、`rework_limit=3`。
+4. **多 Agent 接口变更提案**：开发途中若发现需要修改跨模块公共类型、接口、路由或调整可写路径，活跃开发者可调用 `proposal_submit`（按 `proposal_key` 幂等去重）提交结构化提案，需要等结果再开工时调用 `proposal_await` 挂起，并可随时调用 `proposal_list` 查看历史记录。
+   - **轻量复核与增量生效**：提案落入 `interface_change_proposals` 后，系统通过 `task.review_interface_proposal` 排队启动一轮 `coordinator`（`named-coordinator-r3`）轻量复核；协调者读取任务进度和待复核提案，按需通过 `peer_diff` 查看同事已提交候选改动，给出 `approved`、`rejected` 或 `human_decision_required` 结论。批准后在任务锁事务内增量更新共享 `contract`（`contract_revision` 递增）与受影响工作项的 `writable_globs`（支持 `path_grants` 新增授权与 `path_transfers` 路径转移，校验两两不重叠且不越出项目允许范围），只清空受影响项的过期候选，向 `interface_change_notices` 写入变更通知并唤醒等待该提案或需要调整（`modify`/`recheck`）的开发者，未受影响开发项保留原产出。
+   - **冲突升级人工处理**：若路径转移涉及原开发者已修改过的文件（`interface_proposal_written_path_conflict`），或协调者判断存在破坏性需求分歧，系统会将提案标为 `escalated` 交由人工拍板。用户可通过 `GET /api/tasks/{task_id}/interface-proposals` 查看列表，并调用 `POST /api/tasks/{task_id}/interface-proposals/{proposal_id}/resolve` 提交人工处理结果。
+5. **通用需求修订**：调用 `POST /api/tasks/{task_id}/work-plan/revise`（需 `task.command`、`workspace.write`、`operation.query`、`project.manage`、`fact.archive`），提交新 `goal`、`contract`、可选 `summary`/`affected_paths` 及覆盖全部在岗开发项的 `changes`（`modify` / `recheck` / `unchanged`）。不受影响且依赖未变的开发项可沿用原候选，其余按新输入版本重新开发和组合。
+6. **任务暂停与恢复**：`POST /api/tasks/{task_id}/pause` 停止后续派发并排队核对在途操作；`POST /api/tasks/{task_id}/resume` 复查已满足的等待与因瞬时失败/超时/暂停进入 `paused` 的会话，过期输入、撤权或余额不足时记录 `resume_blocked_reason` 而不盲目重启。
 
 ## 流式调用、同 Run 自动重试与费用结算
 
@@ -92,19 +96,27 @@
 - 未配置 `dev_environment` 时，按仓库清单自动匹配默认语言镜像：Go（`golang:1.23`）、Rust（`rust:1.83`）、Node（`node:22`）、Python（`python:3.12`）、Java（`eclipse-temurin:21`）、PHP（`php:8.3-cli`）、Ruby（`ruby:3.3`），其余默认 `alpine:3.20`。
 - 自动按生态挂载离线缓存卷（`/cache/uv`、`/cache/npm`、`/cache/gomod`、`/cache/cargo`、`/cache/maven`、`/cache/composer`、`/cache/bundler`、`/cache/nuget`）。
 
-### 开发者工具（`named-r5`）
+### 开发者工具（`named-r6`）
 
-开启 `parallel_tool_calls=True`，单轮最多并行 8 个只读工具调用；所有写入、沙箱执行、提交、构建和等待工具必须单独调用。模型侧使用下划线记名工具名，Gateway 内部动作名带点分隔：
+内循环开启 `parallel_tool_calls=True`，单轮最多并发 8 个只读工具调用（`MAX_READ_ONLY_BATCH = 8`）；所有写入、沙箱执行、提交、构建和等待工具必须单独调用，不能与其他工具合并。模型侧使用下划线记名工具名，Gateway 内部动作名带点分隔：
 
 | 分类 | 工具（内部动作名） | 能力与约束 |
 | --- | --- | --- |
 | 工作区只读 | `workspace.list_directory`、`workspace.read_file`、`workspace.search`、`workspace.status`、`workspace.diff`、`workspace.repo_map` | 只读当前工作项已检出工作区；单文件 ≤ 64 KiB、单次读 ≤ 160 行 / 8 KiB；`search` 支持字面量、正则、glob 与大小写开关；`repo_map` 输出多语言符号摘要；自动跳过敏感路径并脱敏 |
-| 文件编辑 | `workspace.create_file`、`workspace.apply_patch`、`workspace.delete_file` | 校验 `expected_workspace_revision`、`expected_write_generation`、`expected_manifest_digest` 及可写 glob 范围；`create_file` 支持 `create_parents=true`；`apply_patch` 支持最多 16 处顺序唯一替换；拒绝写入明显密钥或修改 `.gitmodules`/`.lfsconfig` |
-| 开发环境 | `workspace.prepare_environment`、`workspace.control_environment`、`workspace.environment_status`、`workspace.environment_logs` | 准备、暂停（`suspend`）、恢复（`resume`）或销毁（`dispose`）隔离开发环境，查看状态和脱敏实时日志（Agent 不可调用 `reset_data`）。共享主机上调用 `build_request` 前须先 `dispose` 开发环境释放重型资源 |
-| 沙箱自测 | `workspace.run_test`、`workspace.run_lint`、`workspace.http_probe`、`sandbox.exec` | 在隔离 `ready` 容器内（断网、非 root、只读根、无 Docker socket/密钥、cgroup 限额）执行 `cloudhelm.project.json` 声明的测试、静态检查、内部 HTTP 探针或白名单 argv 命令（支持项目追加 `allowed_executables`，前后核对工作区未意外篡改）。自测结果仅作开发线索，正式通过结论仍由[正式验收](verification.md)产出 |
+| 同步文件编辑 | `workspace.create_file`、`workspace.apply_patch`、`workspace.delete_file` | 不再要求传入预期工作区版本、写入版本或清单摘要；服务端自动核对工作区状态与实时 `writable_globs`，直接同步原子落盘并返回变更行数（`lines_added`/`lines_removed`/`total_lines`）与最新工作区版本、文件摘要及清单摘要（落盘异常时自动入队 DBOS 兜底）。`create_file` 支持 `create_parents=true`，`apply_patch` 支持最多 16 处顺序唯一替换，拒绝写入明显密钥或修改 `.gitmodules`/`.lfsconfig` |
+| 开发环境 | `workspace.prepare_environment`、`workspace.control_environment`、`workspace.environment_status`、`workspace.environment_logs` | 异步准备、暂停（`suspend`）、恢复（`resume`）或销毁（`dispose`）隔离开发环境（需配合 `await_operation`），查询状态和脱敏实时日志（Agent 不可调用 `reset_data`）。共享主机上调用 `build_request` 前须先 `dispose` 开发环境释放重型资源 |
+| 沙箱自测与调试 | `workspace.run_test`、`workspace.run_lint`、`workspace.http_probe`、`sandbox.exec` | 在断网、非 root、只读根、无 Docker socket/密钥、带 cgroup 限额的 `ready` 容器内执行测试、静态检查、内部 HTTP 探针或白名单命令。`sandbox_exec` 支持常见多语言工具链、`sqlite3`/`psql`/`redis-cli`、常规文本/文件调试命令以及 `env`、`timeout`、`xargs`、`sh -c`/`bash -c` 和经检查的 `python -c`/`node -e`（支持项目通过 `dev_environment.allowed_executables` 补充，仍拦截外联、提权、容器逃逸、`pip install`、危险环境变量与越出 `/workspace` 路径）。纯源码改动自动增量同步进现有开发容器（自定义常驻服务自动重启），无需重新 `resume` 或重建；锁文件、Dockerfile、构建镜像、迁移或服务配置变动时提示调用 `workspace_control_environment(action='resume')` 刷新。自测结果仅作开发线索，正式通过结论由[正式验收](verification.md)产出 |
 | 规格与依赖 | `compose.validate`、`workspace.dependency_plan` | 按 `cloudhelm.compose-r3` 预检仓库内 Compose 或草稿并给出字段修改建议；检查依赖清单与锁文件摘要，引导离线缓存更新 |
-| 候选与构建 | `workspace.submit_candidate`、`build.request`、`build.result` | 冻结工作区生成不可变候选，提交容器镜像构建并分页查看构建诊断日志（单次 4～8192 字节） |
+| 候选与构建 | `workspace.submit_candidate`、`build.request`、`build.result` | 异步冻结工作区生成只读候选版本、提交容器镜像构建（均需配合 `await_operation`），并分页查看构建诊断日志（单次 4～8192 字节） |
 | 联网查阅 | `web.search`、`web.fetch` | 仅项目开启联网且任务具备 `web.read` 权限时开放；搜索经本机 SearXNG（`CLOUDHELM_SEARXNG_ENABLED=1`，`127.0.0.1:18080`），抓取经 `url_safety.py` 拦截回环、私网、云元数据与 302 内网跳转。默认每轮限 10 次搜索、15 次抓取，结果带 `untrusted_web_content` 标记；开发和构建容器始终断网 |
+
+### 工具报错现场线索
+
+工具调用被拒绝时，网关通过 `modules/agent_runtime/tool_errors.py` 返回脱敏后的现场线索，便于模型一次定位并修正：
+
+- **补丁失配与歧义**：`workspace_patch_no_match` 返回失配块序号（`hunk_index`/`hunk_number`）、当前 `file_digest`、总行数、换行符或缩进差异提示以及最相近代码段的脱敏行号片段（`nearest_match`）；`workspace_patch_ambiguous` 返回命中次数与行号列表（`match_lines`）。
+- **路径权限与文件缺失**：`workspace_path_not_assigned` 明确区分命中受保护规则（`reason="protected_path"`）与超出当前工作项可写范围（`reason="outside_writable_globs"`），并附当前 `writable_globs`；文件不存在时附同目录相近文件（`nearby_files`），缺少父目录时提示传入 `create_parents=true`。
+- **沙箱命令被拒**：返回具体拒绝原因与提示（如禁止命令、敏感路径、越出 `/workspace` 或非法子命令）；命令不在白名单时附当前可用命令列表（`allowed_executables`）。
 
 ## 工程上下文加载、执行循环与崩溃恢复
 

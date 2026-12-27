@@ -111,6 +111,7 @@ class TaskCommandResult(Contract):
         "already_completed", "already_cancelled", "reconciled", "rejected", "blocked",
         "input_invalidated", "impact_archived", "write_intent_registered",
         "reconciliation_requested", "input_bound", "work_item_accepted", "planned", "ready",
+        "proposal_resolved",
     ]
     code: Identifier
     state: TaskState

@@ -8,7 +8,6 @@ from pydantic import ValidationError
 from pydantic_ai.exceptions import CallDeferred, ToolFailed
 from sqlalchemy import func, insert, select
 
-from database.commands import commands, get_by_id
 from database.uow import UnitOfWork, require_transaction
 from modules.collaboration.command_support import lock_task_access
 from modules.collaboration.errors import TaskBoundaryError
@@ -28,31 +27,33 @@ from modules.sandboxes.development_queries import (
 )
 from modules.workspaces.operations import read_workspace_operation, read_workspace_row
 from modules.workspaces.queries import query_workspace_in_uow, query_workspace_operation_in_uow
+from modules.workspaces.receipts import read_workspace_registration
 from packages.contracts.agent.runtime import RuntimeStartRequest
 from packages.contracts.agent.tool_protocol import NAMED_TOOL_ACTIONS
 from packages.contracts.agent.turns import AcceptedReceipt
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.sandboxes.development_requests import WorkspaceDevelopmentCommandResult
 from packages.contracts.tasks.messages import AwaitAnswer
+from packages.contracts.tasks.proposals import AwaitInterfaceProposal
 from packages.contracts.workspaces.git import WORKSPACE_OPERATION_SCHEMA, WorkspaceBinding
 from packages.contracts.workspaces.requests import MaterializeWorkspaceRequest, WorkspaceCommandResult
 from .admission import current_run
+from .command_idempotency import agent_tool_identity, find_agent_tool_command_in_uow
 from .inbox import check_reply_cycle, require_inbox_access
 from .input_scope import request_for_current_input
 from .operation_tables import agent_operation_waits
+from .proposals import read_proposal_wait_result_in_uow
 from .registration import WORKSPACE_PREPARATION_CALL
 from .tables import agent_runs, agent_sessions
+from .tool_errors import rejected_response
 
 
-def _identity(run_id, tool_call_id):
-    if not isinstance(tool_call_id, str) or not 1 <= len(tool_call_id) <= 160:
-        raise TaskBoundaryError("agent_tool_call_identity_invalid", status_code=422)
-    return hashlib.sha256(rfc8785.dumps([run_id, tool_call_id])).hexdigest()
+_identity = agent_tool_identity
 
 
 def _receipt(result):
     if result.outcome != "accepted":
-        return {"status": "rejected", "code": result.code}
+        return rejected_response(result.code)
     reference = EngineeringRef(kind="operation", object_id=result.operation_id,
         revision=WORKSPACE_OPERATION_SCHEMA, authority="workspaces",
         digest=result.request_digest, digest_algorithm="sha256")
@@ -155,18 +156,12 @@ class OperationGateway:
             binding = WorkspaceBinding.model_validate(workspace["binding_json"])
             if (binding.task_id != task["task_id"] or binding.work_item_id != request.context.work_item_id):
                 raise TaskBoundaryError("agent_workspace_not_found", status_code=404)
-            previous_id = uow.connection.scalar(select(commands.c.command_id).where(
-                commands.c.idempotency_key.startswith(key), commands.c.project_id == task["project_id"],
-                commands.c.resource_kind == "task", commands.c.resource_id == task["task_id"],
-                commands.c.caller_kind == actor.principal.kind, commands.c.subject_id == actor.principal.subject_id,
-                commands.c.delegator_id == actor.principal.delegator_id))
-            if previous_id is not None:
-                previous = get_by_id(uow.connection, previous_id)
-                if previous.envelope.idempotency_key != key:
-                    raise TaskBoundaryError("agent_tool_call_identity_conflict")
+            previous = find_agent_tool_command_in_uow(
+                uow, actor, task, key, key=key, expected_action="workspace.write",
+            )
+            if previous is not None:
                 result = WorkspaceCommandResult.model_validate(previous.result)
-                if (previous.envelope.action != "workspace.write" or result.kind != "materialize"
-                        or result.task_id != task["task_id"] or result.workspace_id != workspace_id):
+                if result.kind != "materialize" or result.task_id != task["task_id"] or result.workspace_id != workspace_id:
                     raise TaskBoundaryError("agent_tool_call_identity_conflict")
                 if result.outcome == "accepted":
                     read_workspace_operation(uow.connection, result.operation_id)
@@ -192,6 +187,10 @@ class OperationGateway:
 
 
 def _wait_result_in_uow(uow, run, request, operation_id, *, process=False):
+    if operation_id.startswith("prop-"):
+        if "proposal.await" not in request.context.tool_names:
+            raise TaskBoundaryError("agent_tool_not_allowed")
+        return read_proposal_wait_result_in_uow(uow, request, operation_id)
     if not operation_id.startswith("msg-"):
         return _result_in_uow(uow, run["source_command_id"], request, operation_id)
     if "message.await" not in request.context.tool_names:
@@ -284,36 +283,63 @@ _INTERRUPTED_READ_OR_CHECK_ACTIONS = frozenset({
     "sandbox.exec", "compose.validate", "workspace.dependency_plan",
     "candidate.list_directory", "candidate.read_file", "candidate.diff",
     "review.evidence", "verification.result", "message.inbox", "peer.diff",
-    "web.search", "web.fetch",
+    "proposal.list", "web.search", "web.fetch",
 })
 
 
 def _recover_write_command_in_uow(uow, actor, task, origin_run_id: str, tool_call_id: str, action: str):
     prefix = "agent-tool-" + _identity(origin_run_id, tool_call_id)
-    previous_id = uow.connection.scalar(select(commands.c.command_id).where(
-        commands.c.idempotency_key.startswith(prefix),
-        commands.c.project_id == task["project_id"],
-        commands.c.resource_kind == "task",
-        commands.c.resource_id == task["task_id"],
-        commands.c.caller_kind == actor.principal.kind,
-        commands.c.subject_id == actor.principal.subject_id,
-        commands.c.delegator_id == actor.principal.delegator_id,
-    ).limit(1))
-    if previous_id is None:
-        return ToolFailed(f"tool_execution_interrupted: previous {action} call was not accepted")
-    previous = get_by_id(uow.connection, previous_id)
+    previous = find_agent_tool_command_in_uow(uow, actor, task, prefix)
+    if previous is None:
+        return ToolFailed(f"上次 {action} 调用未受理即中断，请按需重试。")
     if action in {"workspace.prepare_environment", "workspace.control_environment"}:
         from .workspace_environment import _development_receipt
         try:
             result = WorkspaceDevelopmentCommandResult.model_validate(previous.result)
             return _development_receipt(result)
         except ValidationError:
-            return ToolFailed(f"tool_execution_interrupted: previous {action} receipt unreadable")
+            return ToolFailed(f"上次 {action} 回执无法解析，请先查询环境状态。")
     try:
         result = WorkspaceCommandResult.model_validate(previous.result)
-        return _receipt(result)
     except ValidationError:
-        return ToolFailed(f"tool_execution_interrupted: previous {action} receipt unreadable")
+        return ToolFailed(f"上次 {action} 回执无法解析，请先查询工作区状态。")
+    if action in {"workspace.create_file", "workspace.apply_patch", "workspace.delete_file"} and result.outcome == "accepted":
+        registration = read_workspace_registration(uow.connection, result.operation_id)
+        if registration is not None:
+            after_file = registration.receipt.after_file
+            return {
+                "status": "applied",
+                "action": action,
+                "workspace_id": result.workspace_id,
+                "operation_id": result.operation_id,
+                "workspace_revision": registration.binding_after.workspace_revision,
+                "write_generation": registration.binding_after.write_generation,
+                "manifest_digest": registration.receipt.after_manifest_digest,
+                "file_digest": after_file.content_digest if after_file is not None else None,
+            }
+    return _receipt(result)
+
+
+def _recover_proposal_in_uow(uow, run, request, call, action, origin_run_id):
+    if action == "proposal.submit":
+        return ToolFailed("上次 proposal_submit 中断，请用 proposal_list 确认或沿用原 proposal_key 重试。")
+    pending = uow.connection.scalar(select(task_wait_conditions.c.state).select_from(
+        agent_operation_waits.join(task_wait_conditions)).where(
+        agent_operation_waits.c.from_run_id == origin_run_id,
+        agent_operation_waits.c.tool_call_id == call.tool_call_id,
+        agent_operation_waits.c.continuation_run_id.is_(None)))
+    if pending == "closed":
+        return ToolFailed("任务输入或分工已变化，请用 proposal_list 查看最新接口提案状态。")
+    if pending is not None:
+        return None
+    try:
+        query = AwaitInterfaceProposal.model_validate(call.args_as_dict())
+    except ValidationError:
+        return ToolFailed("上次 proposal_await 参数无效，请先用 proposal_list 查看提案编号。")
+    decision = _wait_result_in_uow(uow, run, request, query.proposal_id, process=True)
+    if decision is None:
+        return ToolFailed("上次等待中断，如需继续等待请重新调用 proposal_await。")
+    return decision
 
 
 def _recover_message_in_uow(uow, run, request, call, action, origin_run_id):
@@ -385,6 +411,11 @@ def load_interrupted_tool_results_in_uow(uow, task, run, request, calls, returne
             )
         elif action in {"message.send", "message.process", "message.await"}:
             recovered = _recover_message_in_uow(uow, run, request, call, action, origin.run_id)
+            if recovered is None:
+                return None
+            resolved[call.tool_call_id] = recovered
+        elif action in {"proposal.submit", "proposal.await"}:
+            recovered = _recover_proposal_in_uow(uow, run, request, call, action, origin.run_id)
             if recovered is None:
                 return None
             resolved[call.tool_call_id] = recovered

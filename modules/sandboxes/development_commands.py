@@ -153,7 +153,7 @@ def prepared_development_spec(callback, binding, request, command_id, environmen
             raise ValueError
         return spec, None
     except Exception as error:
-        category = getattr(error, "category", None)
+        category = getattr(error, "code", None) or getattr(error, "category", None)
         if not isinstance(category, str) or re.fullmatch(r"[a-z][a-z0-9_]{0,63}", category) is None:
             category = "workspace_development_metadata_" + type(error).__name__.lower()
         return None, WorkspaceDevelopmentError(category)

@@ -31,6 +31,7 @@ from packages.contracts.workspaces.git import content_digest
 from .toolchain import ProbeFailure
 
 JOURNAL_SCHEMA = "workspace-development-journal-r1"
+RUNTIME_FINGERPRINT_SCHEMA = "workspace-dev-fingerprint-r1"
 JOURNAL_DIRECTORY = "workspace-development-journal"
 MAX_RECORD_BYTES = 65536
 MAX_ENVIRONMENT_OPERATIONS = 128
@@ -101,6 +102,99 @@ def _json_bytes(value: dict) -> bytes:
     if len(raw) > MAX_RECORD_BYTES:
         raise WorkspaceDevelopmentJournalError("workspace_development_journal_record_too_large")
     return raw
+
+
+def validate_runtime_fingerprint(value: object) -> dict | None:
+    """校验记录在运行态和 journal 中的轻量开发环境指纹。"""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise WorkspaceDevelopmentJournalError("workspace_development_journal_environment_invalid")
+    dockerfiles = value.get("dockerfile_digests")
+    signatures = value.get("service_signatures")
+    setup_commands = value.get("setup_commands")
+    cache_mounts = value.get("cache_mounts")
+    lock_digest = value.get("original_lock_digest")
+    if (
+        not isinstance(dockerfiles, dict)
+        or len(dockerfiles) > 16
+        or any(not isinstance(k, str) or not isinstance(v, str) for k, v in dockerfiles.items())
+        or not isinstance(signatures, dict)
+        or len(signatures) > 16
+        or any(not isinstance(k, str) or not isinstance(v, str) for k, v in signatures.items())
+        or not isinstance(setup_commands, list)
+        or len(setup_commands) > 16
+        or any(not isinstance(cmd, list) or any(not isinstance(arg, str) for arg in cmd) for cmd in setup_commands)
+        or not isinstance(cache_mounts, list)
+        or len(cache_mounts) > 16
+        or any(
+            not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(x, str) for x in pair)
+            for pair in cache_mounts
+        )
+        or (lock_digest is not None and (not isinstance(lock_digest, str) or _DIGEST.fullmatch(lock_digest) is None))
+    ):
+        raise WorkspaceDevelopmentJournalError("workspace_development_journal_environment_invalid")
+    return value
+
+
+def diff_runtime_fingerprints(previous: dict | None, current: dict) -> dict[str, tuple[str, ...]]:
+    """对比新旧环境指纹，返回发生变化的维度和受影响服务名。"""
+    if not isinstance(previous, dict):
+        return {
+            "changed_aspects": ("fingerprint_missing",),
+            "dockerfile_changed_services": (),
+            "config_changed_services": (),
+            "added_services": (),
+            "removed_services": (),
+        }
+
+    aspects: set[str] = set()
+    prev_sigs = previous.get("service_signatures") or {}
+    curr_sigs = current.get("service_signatures") or {}
+    prev_df = previous.get("dockerfile_digests") or {}
+    curr_df = current.get("dockerfile_digests") or {}
+
+    added = tuple(sorted(name for name in curr_sigs if name not in prev_sigs))
+    removed = tuple(sorted(name for name in prev_sigs if name not in curr_sigs))
+    if (
+        added
+        or removed
+        or previous.get("profile_revision") != current.get("profile_revision")
+        or previous.get("primary_service") != current.get("primary_service")
+        or previous.get("service_order") != current.get("service_order")
+    ):
+        aspects.add("topology")
+
+    if previous.get("original_lock_digest") != current.get("original_lock_digest"):
+        aspects.add("lockfile")
+    if previous.get("cache_mounts") != current.get("cache_mounts"):
+        aspects.add("cache_mounts")
+    if previous.get("setup_commands") != current.get("setup_commands"):
+        aspects.add("setup_commands")
+
+    df_changed = tuple(
+        sorted(name for name in set(prev_df) | set(curr_df) if prev_df.get(name) != curr_df.get(name))
+    )
+    if df_changed:
+        aspects.add("dockerfile")
+
+    cfg_changed = tuple(
+        sorted(
+            name
+            for name in set(prev_sigs) & set(curr_sigs)
+            if prev_sigs.get(name) != curr_sigs.get(name)
+        )
+    )
+    if cfg_changed:
+        aspects.add("service_config")
+
+    return {
+        "changed_aspects": tuple(sorted(aspects)),
+        "dockerfile_changed_services": df_changed,
+        "config_changed_services": cfg_changed,
+        "added_services": added,
+        "removed_services": removed,
+    }
 
 
 def _safe_environment(environment_id: str) -> None:
@@ -192,6 +286,8 @@ class _JournalSession:
                 or any(not isinstance(item, str) or _OPERATION_ID.fullmatch(item) is None for item in operation_ids)
                 or len(set(operation_ids)) != len(operation_ids)):
             raise WorkspaceDevelopmentJournalError("workspace_development_journal_environment_invalid")
+        if "runtime_fingerprint" in value:
+            validate_runtime_fingerprint(value.get("runtime_fingerprint"))
         return value
 
     def write_environment(self, value: dict) -> None:
@@ -202,6 +298,8 @@ class _JournalSession:
                 or any(not isinstance(item, str) or _OPERATION_ID.fullmatch(item) is None for item in operations)
                 or len(set(operations)) != len(operations)):
             raise WorkspaceDevelopmentJournalError("workspace_development_journal_operation_limit")
+        if "runtime_fingerprint" in value:
+            validate_runtime_fingerprint(value.get("runtime_fingerprint"))
         _write_atomic(self.root, self.environment_name, value)
 
     def read_operation(self, operation_id: str) -> dict | None:

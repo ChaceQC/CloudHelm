@@ -1,6 +1,6 @@
 # Desktop 客户端与项目同步
 
-Desktop 客户端源码位于 [apps/desktop](../../apps/desktop/README.md)，基于 Tauri 2 + React 19 + TypeScript 开发，当前版本 `0.35.0`，对接 `hub-api-r36` 版本的 Hub API（连接时自动核对协议版本）。首页轻量概览协议为 `overview-r1`，增量事件流协议为 `sync-r1`，待办聚合协议为 `inbox-r1`，Agent Run 实时流协议为 `agent-stream-r1`。
+Desktop 客户端源码位于 [apps/desktop](../../apps/desktop/README.md)，基于 Tauri 2 + React 19 + TypeScript 开发，当前版本 `0.35.0`，对接 `hub-api-r37` 版本的 Hub API（连接时自动核对协议版本）。首页轻量概览协议为 `overview-r1`，增量事件流协议为 `sync-r1`，待办聚合协议为 `inbox-r1`，Agent Run 实时流协议为 `agent-stream-r1`。
 
 ## 启动、构建与连接 Hub
 

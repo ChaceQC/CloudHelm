@@ -87,16 +87,13 @@ class SiteDeveloper(FastDevRouter):
             return super().respond(request)
 
         page = results[-1][1]
-        status = dict(results)["workspace_status"]
-        binding = status["binding"]
+        workspace_id = page["binding"]["workspace_id"]
         # 首次只写标题，收到具体失败检查项后才补全地点。
         feedback = (context.get("human_guidance") or {}).get("message", "")
         title = f"<h1>观星手册</h1><p>{LOCATION}</p>" if "site.home" in feedback else "<h1>观星手册 · 选址</h1>"
         return _sse_tool_call(body["model"], self._next_id("edit"), "workspace_apply_patch", {
-            "workspace_id": binding["workspace_id"], "path": PAGE,
-            "expected_workspace_revision": binding["workspace_revision"],
-            "expected_write_generation": binding["write_generation"],
-            "expected_manifest_digest": status["manifest_digest"], "expected_file_digest": page["digest"],
+            "workspace_id": workspace_id,
+            "path": PAGE,
             "old_text": next(line.strip() for line in page["content"].splitlines() if "<h1>" in line),
             "new_text": title,
         })
@@ -142,7 +139,10 @@ def _worker(fixture, hub):
             hub.worker.normal, hub.client, control_engine=hub.worker.control,
             source_loader=executor.load_source_context, code_reader=executor.read_source_code,
             workspace_reader=executor.read_workspace_code, workspace_editor=executor.read_workspace_code,
-            stage_workspace_content=executor.stage_mutation_content, development_application=executor.development,
+            stage_workspace_content=executor.stage_mutation_content,
+            apply_workspace_edit=executor.apply_workspace_mutation_sync,
+            development_application=executor.development,
+            sync_workspace_environment=executor._development.sync_workspace_development_source,
         )
         turn = partial(application.run_turn, transport=httpx.MockTransport(SiteDeveloper().respond))
         stack.enter_context(patch.object(application, "run_turn", turn))

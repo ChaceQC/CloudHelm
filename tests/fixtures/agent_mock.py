@@ -67,7 +67,25 @@ def _extract_round_state(messages: list[dict]) -> tuple[dict, list[tuple[str, di
                     continue
                 if isinstance(parsed, dict) and "task_id" in parsed:
                     round_start = idx
-                    round_ctx = parsed
+                    round_ctx = dict(parsed)
+                elif isinstance(parsed, dict) and round_start >= 0:
+                    # 保留同一轮工具返回，同时合并续跑增量上下文（如最新契约、可写路径与接口变更通知）
+                    for key in (
+                        "work_item",
+                        "work_item_goal",
+                        "assignment",
+                        "writable_globs",
+                        "dependency_candidates",
+                        "collaboration",
+                        "interface_change_notices",
+                        "human_guidance",
+                        "human_changes",
+                        "rework",
+                        "context",
+                        "requirement",
+                    ):
+                        if key in parsed:
+                            round_ctx[key] = parsed[key]
     tail = messages[round_start + 1:] if round_start >= 0 else messages
     by_id: dict[str, str] = {}
     out: list[tuple[str, dict]] = []
@@ -162,25 +180,14 @@ class FastDevRouter:
         target_path = writable[0] if len(writable) == 1 and writable[0] not in {".", ""} else self._solo_file_for(task_id)
         last_patch = next((c for n, c in reversed(returns) if n == "workspace_apply_patch"), None)
         if last_patch is not None:
-            op_id = last_patch.get("operation_id")
-            if op_id and not any(n == "await_operation" and c.get("operation_id") == op_id for n, c in returns):
-                return _sse_tool_call(model, self._next_id("await-patch"), "await_operation", {"operation_id": op_id})
-            patch_idx = max(i for i, (n, _) in enumerate(returns) if n == "workspace_apply_patch")
-            post_statuses = [c for i, (n, c) in enumerate(returns) if n == "workspace_status" and i > patch_idx]
-            if post_statuses:
-                st = post_statuses[-1]
-                b = st["binding"]
-                return _sse_tool_call(model, self._next_id("submit"), "workspace_submit_candidate", {
-                    "workspace_id": b["workspace_id"],
-                    "expected_workspace_revision": b["workspace_revision"],
-                    "expected_write_generation": b["write_generation"],
-                    "expected_manifest_digest": st["manifest_digest"],
-                })
-            return _sse_tool_call(model, self._next_id("status-post"), "workspace_status", {"workspace_id": workspace_id})
+            assert last_patch.get("status") == "applied", last_patch
+            return _sse_tool_call(model, self._next_id("submit"), "workspace_submit_candidate", {
+                "workspace_id": workspace_id,
+                "expected_workspace_revision": last_patch["workspace_revision"],
+                "expected_write_generation": last_patch["write_generation"],
+                "expected_manifest_digest": last_patch["manifest_digest"],
+            })
 
-        last_status = next((c for n, c in reversed(returns) if n == "workspace_status"), None)
-        if last_status is None:
-            return _sse_tool_call(model, self._next_id("status-pre"), "workspace_status", {"workspace_id": workspace_id})
         last_read = next((c for n, c in reversed(returns) if n == "workspace_read_file"), None)
         if last_read is None:
             return _sse_tool_call(model, self._next_id("read-file"), "workspace_read_file", {
@@ -188,14 +195,9 @@ class FastDevRouter:
             })
         first_line = last_read["content"].splitlines()[0]
         prefix = "// " if target_path.endswith((".ts", ".tsx")) else "# "
-        b = last_status["binding"]
         return _sse_tool_call(model, self._next_id("patch"), "workspace_apply_patch", {
             "workspace_id": workspace_id,
             "path": target_path,
-            "expected_workspace_revision": b["workspace_revision"],
-            "expected_write_generation": b["write_generation"],
-            "expected_manifest_digest": last_status["manifest_digest"],
-            "expected_file_digest": last_read["digest"],
             "old_text": first_line,
             "new_text": f"{first_line}\n{prefix}mock-edit-{self.seq}",
         })

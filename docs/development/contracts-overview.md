@@ -27,7 +27,7 @@
 
 | 路径 | 说明 |
 | --- | --- |
-| `packages/contracts/openapi/hub.json` | Hub 对外 HTTP 接口 OpenAPI 快照（协议版本 `hub-api-r36`，207 条路径、253 个操作、511 个模型） |
+| `packages/contracts/openapi/hub.json` | Hub 对外 HTTP 接口 OpenAPI 快照（协议版本 `hub-api-r37`，209 条路径、255 个操作、519 个模型） |
 | `packages/contracts/openapi/remote.json` | Hub 面向 Remote Agent 的 `/remote/v1` 通道 OpenAPI 快照（协议版本 `0.16.0`，23 条路径） |
 | `packages/contracts/openapi/runner.json` | Hub 面向独立开发 Runner 的 `/runner/v1` 通道 OpenAPI 快照（协议版本 `0.4.0`，13 条路径） |
 | `packages/contracts/data/model_prices/official-model-prices-r2.json` | 内置官方模型标准档（`standard`）价格快照 |

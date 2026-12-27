@@ -445,7 +445,9 @@ export function AgentPanel({ hub, task, nav, progress, onOpenTakeover }: {
         const latestRun = latestRunOf(session);
         if (!latestRun) return false;
         const alreadyProducedOutput = latestRun.state === "succeeded"
-          && (latestRun.reason_code === "agent_plan_ready" || latestRun.reason_code === "agent_rework_suggested");
+          && (latestRun.reason_code === "agent_plan_ready"
+            || latestRun.reason_code === "agent_rework_suggested"
+            || latestRun.reason_code === "agent_proposal_decided");
         return !alreadyProducedOutput;
       }
       return !currentAgent.work_items.some(item => item.work_item_id === session.work_item_id

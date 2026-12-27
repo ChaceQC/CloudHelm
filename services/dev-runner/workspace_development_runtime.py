@@ -34,6 +34,7 @@ from .artifact_environment_docker import EnvironmentGroup
 from .development_storage import DevelopmentStorage
 from .engineering_registry import EngineeringStorage
 from .toolchain import DockerClient, ProbeFailure, private_directory
+from .workspace_development_bootstrap import idle_dev_command
 from .workspace_development_dependencies import (
     WorkspaceDependencyCacheReceipt,
     prepare_workspace_dependency_cache,
@@ -41,13 +42,118 @@ from .workspace_development_dependencies import (
 )
 from .workspace_development_docker import WorkspaceDevelopmentDocker
 from .workspace_development_inputs import (
+    ResolvedDevService,
     WorkspaceDevelopmentPlan,
     resolve_workspace_development_plan,
     workspace_storage_id,
 )
+from .workspace_development_journal import RUNTIME_FINGERPRINT_SCHEMA, diff_runtime_fingerprints
 from .workspace_development_probe import container_process_id, probe_service_health
-from .workspace_development_recipe import SUPPORTED_PROFILES
+from .workspace_development_recipe import SUPPORTED_PROFILES, cache_config_for_ecosystem
 from .workspace_development_source import RUNTIME_DIRECTORY, WorkspaceSourceObservation, observe_workspace_source
+
+_MAX_DOCKERFILE_BYTES = 256 * 1024
+_ASPECT_LABELS = {
+    "fingerprint_missing": "缺少环境指纹记录",
+    "topology": "服务拓扑已变更",
+    "lockfile": "依赖锁文件已变更",
+    "cache_mounts": "依赖缓存挂载已变更",
+    "setup_commands": "初始化命令已变更",
+    "dockerfile": "Dockerfile 已变更",
+    "service_config": "服务配置已变更",
+    "migration": "数据库迁移版本已变更",
+    "unmounted_build_service": "存在未挂载工作区的构建型服务",
+    "network_missing": "隔离网络不存在",
+    "missing_container": "部分服务容器不存在",
+    "container_stopped": "部分服务容器已停止",
+}
+
+
+def _is_custom_resident_service(service: ResolvedDevService) -> bool:
+    """挂载工作区且声明了非空闲常驻启动命令的服务在源码改动后需要重启以重新加载代码。"""
+    return bool(service.mount_workspace and service.command and list(service.command) != idle_dev_command())
+
+
+def _planned_cache_mounts(storage: EngineeringStorage, plan: WorkspaceDevelopmentPlan) -> tuple[tuple[str, str], ...]:
+    base_root = Path(storage.cache_root) / "dev-deps"
+    hash_suffix = (
+        plan.dependency_cache_key.removeprefix("sha256:")[:32]
+        if plan.dependency_cache_key
+        else "default"
+    )
+    mounts: list[tuple[str, str]] = []
+    seen_targets: set[str] = set()
+    for ecosystem in plan.cache_ecosystems or ("generic",):
+        dir_name, container_path, _ = cache_config_for_ecosystem(ecosystem)
+        if container_path in seen_targets:
+            continue
+        seen_targets.add(container_path)
+        mounts.append((str(base_root / dir_name / hash_suffix), container_path))
+    return tuple(mounts)
+
+
+def _service_signature(service: ResolvedDevService) -> str:
+    payload = {
+        "name": service.name,
+        "image": service.image,
+        "dockerfile": service.dockerfile,
+        "build_context": service.build_context,
+        "command": list(service.command),
+        "working_dir": service.working_dir,
+        "environment": [list(item) for item in service.environment],
+        "ports": list(service.ports),
+        "mount_workspace": service.mount_workspace,
+        "depends_on": list(service.depends_on),
+        "healthcheck_kind": service.healthcheck_kind,
+        "healthcheck_path": service.healthcheck_path,
+        "healthcheck_port": service.healthcheck_port,
+        "healthcheck_status_min": service.healthcheck_status_min,
+        "healthcheck_status_max": service.healthcheck_status_max,
+        "healthcheck_command": list(service.healthcheck_command),
+    }
+    return content_digest(rfc8785.dumps(payload))
+
+
+def _dockerfile_digest(workspace_source: str, rel_path: str) -> str:
+    source_root = Path(workspace_source).resolve()
+    target = source_root / rel_path
+    if target.is_symlink() or not target.is_file():
+        return "missing"
+    resolved = target.resolve()
+    if not resolved.is_relative_to(source_root):
+        return "missing"
+    raw = resolved.read_bytes()
+    if len(raw) > _MAX_DOCKERFILE_BYTES:
+        raise ProbeFailure("workspace_development_dockerfile_too_large")
+    return content_digest(raw)
+
+
+def compute_runtime_fingerprint(
+    storage: EngineeringStorage,
+    workspace_source: str,
+    plan: WorkspaceDevelopmentPlan,
+    *,
+    cache_mounts: tuple[tuple[str, str], ...] | None = None,
+) -> dict:
+    """计算轻量开发环境指纹，用于区分纯源码改动与需要重建/重装依赖的结构变化。"""
+    resolved_mounts = cache_mounts if cache_mounts is not None else _planned_cache_mounts(storage, plan)
+    dockerfile_digests = {
+        svc.name: _dockerfile_digest(workspace_source, svc.dockerfile)
+        for svc in plan.services
+        if svc.dockerfile
+    }
+    service_signatures = {svc.name: _service_signature(svc) for svc in plan.services}
+    return {
+        "schema_revision": RUNTIME_FINGERPRINT_SCHEMA,
+        "profile_revision": plan.profile_revision,
+        "primary_service": plan.primary_service,
+        "service_order": [svc.name for svc in plan.services],
+        "dockerfile_digests": dockerfile_digests,
+        "original_lock_digest": plan.original_lock_digest,
+        "service_signatures": service_signatures,
+        "setup_commands": [list(cmd) for cmd in plan.setup_commands],
+        "cache_mounts": [list(pair) for pair in resolved_mounts],
+    }
 
 
 def _invoke_gate(gate, operation_id: str) -> None:
@@ -114,6 +220,7 @@ class WorkspaceDevelopmentRuntime:
         self.data_generation = spec.data_generation
         self.last_source_digest: str | None = None
         self.last_process_id: str | None = None
+        self.runtime_fingerprint: dict | None = None
 
     def acquire_storage_pin(self) -> None:
         if self.pin is not None:
@@ -510,6 +617,9 @@ class WorkspaceDevelopmentRuntime:
         source, process_id, probe_report = self._wait_ready(
             storage, self.spec, plan, self.spec.source_manifest_digest,
         )
+        self.runtime_fingerprint = compute_runtime_fingerprint(
+            storage, self.workspace_source, plan, cache_mounts=receipt.cache_mounts,
+        )
         has_stateful = any(not svc.mount_workspace for svc in plan.services)
         data_generation = max(1, self.spec.data_generation + 1) if has_stateful else self.spec.data_generation
         return self._ready_observation(
@@ -557,6 +667,18 @@ class WorkspaceDevelopmentRuntime:
         self.last_source_digest = observe_workspace_source(storage, self.binding).manifest_digest
         return self
 
+    def _rebuild_single_service(self, service: ResolvedDevService, operation_id: str, gate) -> None:
+        _invoke_gate(gate, operation_id)
+        self.docker.ensure_service_image_for(service)
+        if service.name in self.docker.containers:
+            _invoke_gate(gate, operation_id)
+            self.docker.stop(service.name)
+            self.docker.remove_exited(service.name)
+        _invoke_gate(gate, operation_id)
+        self.docker.create_service(service)
+        _invoke_gate(gate, operation_id)
+        self.docker.start(service.name)
+
     def start_existing(
         self,
         request,
@@ -564,6 +686,7 @@ class WorkspaceDevelopmentRuntime:
         *,
         current_spec: WorkspaceDevelopmentEnvironmentSpec | None = None,
         gate=None,
+        previous_fingerprint: dict | None = None,
     ) -> WorkspaceDevelopmentEnvironmentObservation:
         if self.docker is None:
             raise ProbeFailure("workspace_development_environment_not_discovered")
@@ -598,19 +721,89 @@ class WorkspaceDevelopmentRuntime:
         operation_id = request.operation_id
         self.latest_operation_id = operation_id
         self.latest_request_digest = workspace_development_operation_digest(request)
-        _invoke_gate(gate, operation_id)
-        self.docker.ensure_images()
+
+        current_fingerprint = compute_runtime_fingerprint(
+            storage, self.workspace_source, plan, cache_mounts=receipt.cache_mounts,
+        )
+        baseline_fingerprint = previous_fingerprint if previous_fingerprint is not None else self.runtime_fingerprint
+        diff = diff_runtime_fingerprints(baseline_fingerprint, current_fingerprint)
+        changed_aspects = set(diff["changed_aspects"])
+        planned_names = {svc.name for svc in plan.services}
+        for obsolete in sorted(name for name in list(self.docker.containers) if name not in planned_names):
+            _invoke_gate(gate, operation_id)
+            self.docker.stop(obsolete)
+            self.docker.remove_exited(obsolete)
+
+        unmounted_build_services = {svc.name for svc in plan.services if svc.dockerfile and not svc.mount_workspace}
+        running_map = {
+            name: bool(self.docker.inspect(name)["State"].get("Running"))
+            for name in self.docker.containers
+            if name in planned_names
+        }
+        all_containers_present = planned_names.issubset(self.docker.containers)
+        all_running = all_containers_present and all(running_map.get(name, False) for name in planned_names)
+
         if self.docker.network_id is None:
             _invoke_gate(gate, operation_id)
+            self.docker.ensure_images()
+            _invoke_gate(gate, operation_id)
             self.docker.create_network()
-        for service in plan.services:
-            if service.name not in self.docker.containers:
-                _invoke_gate(gate, operation_id)
-                self.docker.create_service(service)
-            if not self.docker.inspect(service.name)["State"].get("Running"):
-                _invoke_gate(gate, operation_id)
-                self.docker.start(service.name)
-        if plan.setup_commands and plan.primary_service in self.docker.containers:
+            for service in plan.services:
+                if service.name not in self.docker.containers:
+                    _invoke_gate(gate, operation_id)
+                    self.docker.create_service(service)
+                if not self.docker.inspect(service.name)["State"].get("Running"):
+                    _invoke_gate(gate, operation_id)
+                    self.docker.start(service.name)
+            need_setup = bool(plan.setup_commands)
+        elif not changed_aspects and all_running and not diff["removed_services"]:
+            # 仅源码文件变动且全部容器运行中：跳过镜像准备与 setup_commands，仅按需重启常驻应用服务或重建未挂载工作区的构建服务。
+            for service in plan.services:
+                if service.name in unmounted_build_services:
+                    self._rebuild_single_service(service, operation_id, gate)
+                elif _is_custom_resident_service(service):
+                    _invoke_gate(gate, operation_id)
+                    self.docker.restart_service(service.name)
+            need_setup = bool(plan.setup_commands) and type(request) is ResetWorkspaceDevelopmentData
+        elif not changed_aspects and all_containers_present and not diff["removed_services"] and not unmounted_build_services:
+            # 锁文件、Dockerfile、服务拓扑与初始化命令均未变（例如 suspend 后恢复）：直接拉起已停止容器，不重建镜像也不销毁中间件数据。
+            for service in plan.services:
+                if not running_map.get(service.name, False):
+                    _invoke_gate(gate, operation_id)
+                    self.docker.start(service.name)
+                elif _is_custom_resident_service(service):
+                    _invoke_gate(gate, operation_id)
+                    self.docker.restart_service(service.name)
+            need_setup = bool(plan.setup_commands) and type(request) is ResetWorkspaceDevelopmentData
+        else:
+            # 仅重建受 Dockerfile、服务配置或缓存挂载变化影响的服务，保留网络与未变动的数据库/Redis 等中间件容器及数据目录。
+            affected_services: set[str] = (
+                set(diff["dockerfile_changed_services"])
+                | set(diff["config_changed_services"])
+                | set(diff["added_services"])
+                | unmounted_build_services
+                | {svc.name for svc in plan.services if svc.name not in self.docker.containers}
+            )
+            if "cache_mounts" in changed_aspects or "fingerprint_missing" in changed_aspects:
+                affected_services |= {svc.name for svc in plan.services if svc.mount_workspace}
+
+            for service in plan.services:
+                if service.name in affected_services:
+                    self._rebuild_single_service(service, operation_id, gate)
+                elif not running_map.get(service.name, False):
+                    _invoke_gate(gate, operation_id)
+                    self.docker.start(service.name)
+                elif _is_custom_resident_service(service):
+                    _invoke_gate(gate, operation_id)
+                    self.docker.restart_service(service.name)
+
+            need_setup = bool(plan.setup_commands) and (
+                type(request) is ResetWorkspaceDevelopmentData
+                or bool(changed_aspects & {"lockfile", "cache_mounts", "setup_commands", "fingerprint_missing"})
+                or plan.primary_service in affected_services
+            )
+
+        if need_setup and plan.primary_service in self.docker.containers:
             _invoke_gate(gate, operation_id)
             primary_svc = self.docker.service_map[plan.primary_service]
             run_setup_commands(
@@ -622,9 +815,91 @@ class WorkspaceDevelopmentRuntime:
         source, process_id, probe_report = self._wait_ready(
             storage, spec, plan, spec.source_manifest_digest,
         )
+        self.runtime_fingerprint = current_fingerprint
         return self._ready_observation(
             operation_id, self.latest_request_digest, spec,
             source, process_id, probe_report, data_generation,
+        )
+
+    def sync_source(
+        self,
+        current_spec: WorkspaceDevelopmentEnvironmentSpec,
+        storage: EngineeringStorage,
+        *,
+        operation_id: str | None = None,
+        request_digest: str | None = None,
+        previous_fingerprint: dict | None = None,
+    ) -> WorkspaceDevelopmentEnvironmentObservation:
+        """在容器已就绪且环境指纹匹配时直接做轻量源码同步，不重建容器与依赖。"""
+        self._validate_spec(current_spec)
+        self._hold_pin(storage)
+        self._validate_storage(storage)
+        effective_op_id = operation_id or self.latest_operation_id or self.prepare_operation_id
+        effective_digest = request_digest or self.latest_request_digest
+        if not isinstance(effective_op_id, str) or not isinstance(effective_digest, str):
+            raise ProbeFailure("workspace_development_operation_not_found")
+        _safe_id(
+            effective_op_id,
+            r"workspace-dev-env-(prepare|suspend|resume|reset_data|dispose)-[0-9a-f]{32}",
+            "workspace_development_operation_id_invalid",
+        )
+        _safe_id(effective_digest, r"sha256:[0-9a-f]{64}", "workspace_development_request_digest_invalid")
+
+        if self.docker is None:
+            if self.prepare_operation_id is None:
+                raise ProbeFailure("workspace_development_environment_not_discovered")
+            self.discover(storage, prepare_operation_id=self.prepare_operation_id)
+
+        source = self._open_workspace_files(storage, current_spec.binding)
+        if source.manifest_digest != current_spec.source_manifest_digest:
+            raise ProbeFailure("workspace_development_source_spec_stale")
+
+        plan = resolve_workspace_development_plan(storage, current_spec.binding)
+        current_fingerprint = compute_runtime_fingerprint(storage, self.workspace_source, plan)
+        baseline_fingerprint = previous_fingerprint if previous_fingerprint is not None else self.runtime_fingerprint
+        diff = diff_runtime_fingerprints(baseline_fingerprint, current_fingerprint)
+        aspects: set[str] = set(diff["changed_aspects"])
+
+        if source.migration is not None and source.migration.revision != current_spec.migration_revision:
+            aspects.add("migration")
+        if any(svc.dockerfile and not svc.mount_workspace for svc in plan.services):
+            aspects.add("unmounted_build_service")
+        if self.docker.network_id is None:
+            aspects.add("network_missing")
+        for service in plan.services:
+            if service.name not in self.docker.containers:
+                aspects.add("missing_container")
+                continue
+            if not self.docker.inspect(service.name)["State"].get("Running"):
+                aspects.add("container_stopped")
+
+        if aspects:
+            sorted_aspects = sorted(aspects)
+            labels = [_ASPECT_LABELS.get(item, item) for item in sorted_aspects]
+            raise ProbeFailure(
+                "workspace_development_sync_requires_resume",
+                details={
+                    "reason": f"检测到{'、'.join(labels)}，不能直接增量同步，请恢复开发环境。",
+                    "changed_aspects": sorted_aspects,
+                },
+            )
+
+        self.plan = plan
+        self.docker.services = plan.services
+        self.docker.service_map = {svc.name: svc for svc in plan.services}
+        self.docker.primary_service = plan.primary_service
+        if self.group.lock is None:
+            self.group.acquire()
+        for service in plan.services:
+            if _is_custom_resident_service(service):
+                self.docker.restart_service(service.name)
+        source, process_id, probe_report = self._wait_ready(
+            storage, current_spec, plan, current_spec.source_manifest_digest,
+        )
+        self.runtime_fingerprint = current_fingerprint
+        return self._ready_observation(
+            effective_op_id, effective_digest, current_spec,
+            source, process_id, probe_report, current_spec.data_generation,
         )
 
     def observe_current(

@@ -51,10 +51,55 @@ class DevelopmentLoop:
         self.repeated = self.repeated + 1 if fingerprint in self.seen else 0
         self.seen.add(fingerprint)
         self.calls += 1
-        self.feedback.append({"tool": name, "tool_call_id": tool_call_id, "result_digest": digest})
+        entry = {"tool": name, "tool_call_id": tool_call_id, "result_digest": digest}
+        if isinstance(result, dict):
+            status = result.get("status") or result.get("state")
+            if isinstance(status, str) and status:
+                entry["status"] = status
+            code = result.get("code")
+            if isinstance(code, str) and code:
+                entry["code"] = code
+        path = None
+        if isinstance(result, dict) and isinstance(result.get("path"), str) and result["path"]:
+            path = result["path"]
+        elif isinstance(arguments, dict) and isinstance(arguments.get("path"), str) and arguments["path"]:
+            path = arguments["path"]
+        if path:
+            entry["path"] = safe_context_text(path)[:256]
+        self.feedback.append(entry)
 
     def stop_reason(self):
         return "agent_no_progress" if self.repeated >= self.limit else None
+
+    def _recent_clues(self) -> str:
+        clues = []
+        for item in list(self.feedback)[-3:]:
+            parts = []
+            if item.get("code"):
+                parts.append(str(item["code"]))
+            elif item.get("status"):
+                parts.append(str(item["status"]))
+            if item.get("path"):
+                parts.append(str(item["path"]))
+            label = f"{item['tool']}（{'，'.join(parts)}）" if parts else str(item["tool"])
+            if label not in clues:
+                clues.append(label)
+        return "、".join(clues)
+
+    def _stop_messages(self, stop_reason: str) -> tuple[str, str]:
+        clues = self._recent_clues()
+        if stop_reason == "agent_no_progress":
+            if clues:
+                summary = f"连续 {self.repeated} 次工具调用重复返回相同结果，达到无进展上限（{self.limit} 次）后停止；最近调用：{clues}。"
+            else:
+                summary = f"连续 {self.repeated} 次工具调用未产生新进展，达到上限（{self.limit} 次）后停止。"
+            return summary, "请核对最近报错或重复调用的工具及文件路径，调整修改方案后再继续。"
+        if stop_reason == "agent_run_cancelled":
+            return "本轮开发运行已收到取消请求并在安全边界停止。", "请检查已提交历史与在途操作状态后再决定是否继续。"
+        if stop_reason == "agent_run_deadline_exceeded":
+            return "本轮开发运行已达到时间上限并停止。", "请查看当前已完成改动，确认后可重新续跑。"
+        summary = f"运行因 {stop_reason} 停止；最近调用：{clues}。" if clues else f"运行因 {stop_reason} 在安全边界停止。"
+        return summary, "请检查已提交的对话记录、最近工具报错和原操作状态后再决定下一步。"
 
     def handoff(self, output, stop_reason):
         if output is None and stop_reason is None:
@@ -68,11 +113,15 @@ class DevelopmentLoop:
                 "tool_calls": self.calls, "repeated_feedback_calls": self.repeated,
                 "max_no_progress_calls": self.limit, "recent_feedback": list(self.feedback),
             }
+        if output is not None:
+            summary = safe_context_text(output.summary)
+            next_action = safe_context_text(output.next_action)
+        else:
+            summary, next_action = self._stop_messages(stop_reason)
         return {
             "reason": stop_reason or "agent_" + output.reason,
-            "summary": safe_context_text(output.summary) if output else "Run stopped at the recorded boundary.",
-            "next_action": safe_context_text(output.next_action) if output else
-                "Inspect the committed history, request records and original operations before authorizing another Run.",
+            "summary": summary,
+            "next_action": next_action,
             "candidate_operation_id": output.candidate_operation_id if output else None,
             "tool_calls": self.calls, "repeated_feedback_calls": self.repeated,
             "max_no_progress_calls": self.limit, "recent_feedback": list(self.feedback),
@@ -93,6 +142,18 @@ def resolve_candidate_handoff_in_uow(uow, run, request, handoff, *, task=None) -
     if handoff["reason"] != "agent_candidate_ready":
         return False
     operation_id = handoff["candidate_operation_id"]
+    if isinstance(operation_id, str) and operation_id.startswith("candidate-"):
+        workspace_id = request.context.work_item_spec.workspace.workspace_id
+        snapshot_json = uow.connection.scalar(select(workspace_candidates.c.snapshot_json).where(
+            workspace_candidates.c.candidate_id == operation_id,
+            workspace_candidates.c.task_id == request.runtime_input.task_id,
+            workspace_candidates.c.work_item_id == request.context.work_item_id,
+            workspace_candidates.c.workspace_id == workspace_id,
+        ))
+        freeze_op = snapshot_json.get("freeze_operation_id") if isinstance(snapshot_json, dict) else None
+        if isinstance(freeze_op, str) and freeze_op:
+            operation_id = freeze_op
+            handoff["candidate_operation_id"] = freeze_op
     intent, _ = read_workspace_operation(uow.connection, operation_id)
     if intent.result.kind != "candidate":
         raise TaskBoundaryError("agent_candidate_operation_required")

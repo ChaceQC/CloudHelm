@@ -51,7 +51,13 @@ def lock_run_work_item(connection, task_id, work_item_id, *, starting=False, rol
         raise TaskBoundaryError("agent_work_item_not_found", status_code=404)
     if role == "coordinator":
         assignment = item["run_requirements_json"].get("assignment")
-        if assignment and assignment["key"] == "integration" and item["state"] == "blocked":
+        if assignment and assignment["key"] == "integration" and item["state"] in {"blocked", "ready"}:
+            from modules.collaboration.guards import read_task
+            from modules.integration.composition import latest_composition
+
+            composition = latest_composition(connection, read_task(connection, task_id))
+            if composition is not None and composition.state == "queued":
+                raise TaskBoundaryError("composition_pending")
             return item
         if assignment or item["state"] not in {"pending", "ready", "running", "submitted"}:
             raise TaskBoundaryError("agent_coordinator_item_invalid")

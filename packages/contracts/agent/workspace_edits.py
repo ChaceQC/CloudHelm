@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import Field, field_validator, model_validator
 
-from packages.contracts.common.primitives import Contract, Digest, Identifier, Revision
+from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.workspaces.git import workspace_path
 
 
@@ -23,9 +23,6 @@ def _bounded_utf8(value: str, *, max_bytes: int = 65536) -> str:
 class WorkspaceEditRequest(Contract):
     workspace_id: Identifier
     path: str = Field(strict=True, description="Portable path relative to the workspace.")
-    expected_workspace_revision: Revision
-    expected_write_generation: Revision
-    expected_manifest_digest: Digest
 
     @field_validator("path")
     @classmethod
@@ -74,7 +71,6 @@ class WorkspacePatchHunk(Contract):
 class WorkspaceApplyPatch(WorkspaceEditRequest):
     """Replace one or up to 16 uniquely occurring literal text spans in an existing file."""
 
-    expected_file_digest: Digest
     old_text: str | None = Field(
         default=None, strict=True, min_length=1, max_length=65536, repr=False,
         description="Single-hunk literal text occurring exactly once; omit when using edits.",
@@ -110,9 +106,7 @@ class WorkspaceApplyPatch(WorkspaceEditRequest):
 
 
 class WorkspaceDeleteFile(WorkspaceEditRequest):
-    """Delete one existing regular file matching its exact content digest."""
-
-    expected_file_digest: Digest
+    """Delete one existing regular file in the workspace."""
 
 
 WORKSPACE_EDIT_SCHEMAS = {

@@ -12,6 +12,7 @@ from packages.contracts.workspaces.git import GitObjectId, workspace_path
 
 AssignmentKey = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
 NonBlankText = Annotated[str, Field(min_length=1, max_length=4096, pattern=r"\S")]
+ContractText = Annotated[str, Field(min_length=1, max_length=8192, pattern=r"\S")]
 WritablePath = Annotated[str, AfterValidator(workspace_path)]
 
 
@@ -30,7 +31,7 @@ class CollaborationSettings(Contract):
 
 
 class WorkPlan(CollaborationSettings):
-    contract: NonBlankText
+    contract: ContractText
     developers: tuple[DeveloperAssignment, ...] = Field(min_length=2, max_length=8)
 
 
@@ -61,7 +62,7 @@ class WorkItemChange(Contract):
 
 class RequirementRevision(Contract):
     goal: NonBlankText
-    contract: NonBlankText
+    contract: ContractText
     summary: str | None = Field(default=None, min_length=1, max_length=2048)
     affected_paths: tuple[WritableGlob, ...] = Field(default=(), max_length=64)
     changes: tuple[WorkItemChange, ...] = Field(min_length=1, max_length=8)
@@ -100,7 +101,7 @@ class Assignment(CollaborationSettings):
     budget_limit: BudgetAmount | None = None
     base_commit: GitObjectId
     plan_revision: Revision
-    contract: NonBlankText
+    contract: ContractText
     contract_revision: Revision
     confirmed_by: Identifier
     command_id: Identifier

@@ -2,7 +2,7 @@
 
 > 文档版本：v4.13.0
 > 对齐总体设计：v4.13
-> 修订日期：2026-12-26
+> 修订日期：2026-12-27
 > 文档性质：总体设计的配套专题索引与版本清单；实际开发和验收状态见[项目进度](../../PROJECT_PROGRESS.md)。
 
 ## 1. 阅读顺序与文档分工
@@ -40,10 +40,11 @@
 |D05|v4.13.0|v4.13|
 |D06|v4.13.0|v4.13|
 
-现行代码基线：软件版本 `0.35.0`、工作流应用版本 `0.21.0`、DBOS SDK `3.2.0`、Hub API 协议 `hub-api-r36`，其余所有协议、事件、命令和 Compose 标识均已去除阶段前缀（如 `sync-r1`、`agent-stream-r1`、`cloudhelm.compose-r3`、`compose-parser-r3`、`build-definition-r6`、`project-descriptor-r2`、`named-coordinator-r2`、`operations-tools-r2`）。
+现行代码基线：软件版本 `0.35.0`、工作流应用版本 `0.21.0`、DBOS SDK `3.2.0`、Hub API 协议 `hub-api-r37`，其余所有协议、事件、命令和 Compose 标识均已去除阶段前缀（如 `sync-r1`、`agent-stream-r1`、`cloudhelm.compose-r3`、`compose-parser-r3`、`build-definition-r6`、`project-descriptor-r2`、`named-r6`、`named-coordinator-r3`、`operations-tools-r2`）。
 
 近期主要演进摘要：
 
+- **2026-12-27** 升级 Agent 开发内循环与多 Agent 接口变更提案链路：Hub API 协议升至 `hub-api-r37`，开发与协调工具协议升至 `named-r6`、`named-coordinator-r3`；单文件编辑改为同步原子落盘并返回变更统计与脱敏报错现场，支持语义保留历史压缩、开发沙箱常用调试命令与纯源码改动自动增量同步，并补齐多 Agent 公共接口变更提案的协调复核、增量更新与人工升级处理。
 - **2026-12-26** 同步后端重构阶段 0～2 与目录重整成果：更新总设计与 D01～D06 全部专题，对齐 8 条 DBOS 队列、`sandboxes`/`tool_gateway`/`artifacts` 模块归属、脱离 `Task` 的部署分析与故障调查会话、`physical_host_id` 统一资源池、`cloudhelm.compose-r3` 完整 29 项服务字段、逐服务运行配置与机密文件不降级规则、自定义迁移命令与多版本 PostgreSQL、预览 WebSocket 支持以及故障 `resolved` 后复发新建关联规则。
 - **2026-12-25** 总体设计升至 `v4.13`，各专题对齐 `v4.13.0`。按[阶段 0 决定](../decisions/2026-12-25-backend-phase-0.md)引入按环境预授权、提交需求后补齐逐服务运行配置及统一交付进度查询。
 - **2026-12-23** 收口 Compose 解析、Hub 托管加密环境密钥与配置文件分步只读挂载链路；开发与协调/分析工具新增 Hub 侧只读 `web_search`/`web_fetch` 与 SSRF 防护；明确候选预览入口与隔离网络规则。

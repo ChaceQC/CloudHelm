@@ -1,5 +1,6 @@
 """Bounded observations of source in the current, locked workspace."""
 
+import difflib
 import fnmatch
 import json
 import os
@@ -20,19 +21,62 @@ _PAGE_LIMIT = 32 * 1024 - 256
 _SNIPPET_LIMIT = 240
 
 
+def nearby_manifest_files(manifest_files, target_path: str, *, limit: int = 10) -> list[str]:
+    """从当前文件清单中挑选同目录、父目录或名称相近的非敏感文件路径。"""
+    visible = [entry.path for entry in manifest_files if not secret_context_path(entry.path)]
+    if not visible:
+        return []
+    result: list[str] = []
+    seen: set[str] = set()
+
+    def add(paths) -> None:
+        for item in paths:
+            if item not in seen:
+                seen.add(item)
+                result.append(item)
+                if len(result) >= limit:
+                    return
+
+    # 优先给出拼写最相近的路径
+    add(difflib.get_close_matches(target_path, visible, n=min(4, limit), cutoff=0.5))
+    if len(result) >= limit:
+        return result[:limit]
+
+    # 按同目录逐级向上查找相邻文件
+    parts = target_path.split("/")[:-1]
+    while len(result) < limit:
+        prefix = "/".join(parts) + "/" if parts else ""
+        siblings = (
+            [path for path in visible if path.startswith(prefix) and "/" not in path[len(prefix):]]
+            if prefix
+            else [path for path in visible if "/" not in path]
+        )
+        add(sorted(siblings))
+        if not parts:
+            break
+        parts.pop()
+    if len(result) < limit and "/" in target_path:
+        parent_prefix = target_path.rsplit("/", 1)[0] + "/"
+        add(sorted(path for path in visible if path.startswith(parent_prefix)))
+    return result[:limit]
+
+
 def _safe_text(files: int, entry) -> str:
     if entry.size_bytes > _FILE_LIMIT:
-        raise WorkspaceFileError("workspace_code_file_too_large")
+        raise WorkspaceFileError(
+            "workspace_code_file_too_large",
+            details={"path": entry.path, "size_bytes": entry.size_bytes, "max_bytes": _FILE_LIMIT},
+        )
     with file_parent(files, entry.path) as (parent, name):
         data = read_regular(parent, name, _FILE_LIMIT)
     if content_digest(data) != entry.content_digest:
-        raise WorkspaceFileError("workspace_file_changed")
+        raise WorkspaceFileError("workspace_file_changed", details={"path": entry.path})
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
-        raise WorkspaceFileError("workspace_code_not_text") from None
+        raise WorkspaceFileError("workspace_code_not_text", details={"path": entry.path}) from None
     if "\x00" in text:
-        raise WorkspaceFileError("workspace_code_not_text")
+        raise WorkspaceFileError("workspace_code_not_text", details={"path": entry.path})
     return safe_context_text(text)
 
 
@@ -70,7 +114,7 @@ def _list_directory(files: int, request, observed, base: dict) -> dict:
                     children.append({"path": path, "kind": "file", "digest": entry.content_digest,
                                      "size_bytes": entry.size_bytes})
     except OSError:
-        raise WorkspaceFileError("workspace_directory_unavailable") from None
+        raise WorkspaceFileError("workspace_directory_unavailable", details={"path": request.path}) from None
     result = {**base, "path": request.path, "offset": request.offset, "total_entries": len(children),
               "entries": [], "truncated": True, "next_offset": request.offset}
     for item in children[request.offset:]:
@@ -81,13 +125,27 @@ def _list_directory(files: int, request, observed, base: dict) -> dict:
     return result
 
 
-def _text_range(text: str, request, *, limit_utf8_bytes: bool = False) -> dict:
+def _text_range(text: str, request, *, limit_utf8_bytes: bool = False, path: str | None = None) -> dict:
     lines = text.splitlines(keepends=True)
     if request.start_line > max(1, len(lines)):
-        raise WorkspaceFileError("workspace_code_line_out_of_range")
+        details: dict[str, object] = {
+            "total_lines": len(lines),
+            "requested_start_line": request.start_line,
+        }
+        if path:
+            details["path"] = path
+        raise WorkspaceFileError("workspace_code_line_out_of_range", details=details)
     index, column = request.start_line - 1, request.start_column - 1
     if (not lines and column) or (lines and column >= len(lines[index])):
-        raise WorkspaceFileError("workspace_code_column_out_of_range")
+        line_length = len(lines[index]) if lines else 0
+        details = {
+            "line_length": line_length,
+            "requested_start_line": request.start_line,
+            "requested_start_column": request.start_column,
+        }
+        if path:
+            details["path"] = path
+        raise WorkspaceFileError("workspace_code_column_out_of_range", details=details)
     pieces, touched, remaining = [], 0, _TEXT_LIMIT
     while index < len(lines) and touched < request.max_lines and remaining:
         part = lines[index][column:]
@@ -116,9 +174,15 @@ def _text_range(text: str, request, *, limit_utf8_bytes: bool = False) -> dict:
 def _read_file(files: int, request, observed, base: dict) -> dict:
     entry = next((entry for entry in observed.manifest.files if entry.path == request.path), None)
     if entry is None:
-        raise WorkspaceFileError("workspace_code_file_not_found")
+        raise WorkspaceFileError(
+            "workspace_code_file_not_found",
+            details={
+                "path": request.path,
+                "nearby_files": nearby_manifest_files(observed.manifest.files, request.path),
+            },
+        )
     return {**base, "path": entry.path, "digest": entry.content_digest, "size_bytes": entry.size_bytes,
-            **_text_range(_safe_text(files, entry), request)}
+            **_text_range(_safe_text(files, entry), request, path=entry.path)}
 
 
 def _glob_matches(path: str, pattern: str | None) -> bool:
@@ -188,11 +252,14 @@ def _search(files: int, request, observed, base: dict) -> dict:
 def read_workspace_code(files: int, binding: WorkspaceBinding, name: str, request) -> dict:
     """Read only under the caller's current workspace authorization and root lock."""
     if request.path and secret_context_path(request.path):
-        raise WorkspaceFileError("workspace_code_secret_path")
+        raise WorkspaceFileError("workspace_code_secret_path", details={"path": request.path})
     observed = observe(files)
     manifest_digest = observed.digest
     if request.expected_manifest_digest is not None and request.expected_manifest_digest != manifest_digest:
-        raise WorkspaceFileError("workspace_manifest_mismatch")
+        raise WorkspaceFileError(
+            "workspace_manifest_mismatch",
+            details={"current_manifest_digest": manifest_digest},
+        )
     base = {"binding": binding.model_dump(mode="json"), "manifest_digest": manifest_digest}
     if name == "workspace.list_directory":
         return _list_directory(files, request, observed, base)

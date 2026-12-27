@@ -2,7 +2,7 @@
 
 > 文档版本：v4.13.0
 > 对齐总体设计：v4.13
-> 修订日期：2026-12-26
+> 修订日期：2026-12-27
 > 状态：设计说明；实际开发进度与验收结果见[项目进度](../../PROJECT_PROGRESS.md)。
 
 每次提交需求，项目入口在创建任务的事务中登记 `delivery_id`、需求来源、目标顺序和策略版本。交付查询从任务、构建、发布和环境记录汇总进度。后续故障关联原部署，修复使用新的交付编号。
@@ -17,7 +17,7 @@
 |---|---|---|
 |`identity`|`User`、`DeviceSession`、`RoleBinding`、`Policy`、`Approval`；应急授权配置的签发与审计|查询当前权限、提交审批请求；目标机应急授权的使用按 D05 执行，不能代替人工审批|
 |`projects`|`Project`、仓库来源与导入、项目策略与自动化设置、`deployment_analyses`（只读部署分析）|读取项目基线、策略与源码版本；部署分析独立管理权限与预算，不写 `work_items`|
-|`collaboration`|`Task`、`WorkItem`、`Decision`、`ContractRevision`、`Message`、`WaitCondition`、`DependencyLink`|提交带版本号的分配、交付、变更、取消和完成命令；只有本模块写 `work_items`|
+|`collaboration`|`Task`、`WorkItem`、`Decision`、`ContractRevision`、`Message`、`WaitCondition`、`DependencyLink`、`interface_change_proposals`、`interface_change_notices`|提交带版本号的分配、交付、变更、提案处理、取消和完成命令；只有本模块写 `work_items`|
 |`agent_runtime`|`AgentMember`、`AgentSession`、`AgentRun`、`ContextPackage`、`ModelRequestRecord`、模型配置与计费|调度模型请求、读取执行结果；不能凭模型输出直接改部署状态|
 |`workspaces`|`Workspace` 写入权与交接（`workspace_handoffs`）、Git 文件视图、`workspace_candidates`（开发候选快照）|按写入权版本读写工作区、提交候选；不负责预览或开发环境生命周期|
 |`sandboxes`|`workspace_development_environments`（增量开发环境）、`preview_environments`（候选预览环境）、`preview_authorizations`（预览授权与撤销）|申请与管理隔离开发和预览实例，执行预览访问鉴权与撤销确认|
@@ -196,13 +196,24 @@ Run 遇到延迟工具、等待条件、结果提交或单轮限额时，保存�
 开发过程直接复用现有的 `Task`/`WorkItem`、`AgentSession`/`AgentRun`、`Message`、`WaitCondition`，不另建第二套状态机：
 
 1. 读懂目标、工作项、需求与验收版本、接口约定、代码基线、可写路径和未决问题；缺少信息或有冲突就直接提问，不瞎猜。
-2. 在获准工作区里看仓库规范、目录和调用链，定改动方案。
-3. 按当前工作区版本和写入权改文件并核对 diff；不能靠改低正式验收资产凑通过。
-4. 跑改动相关的自测、静态检查或构建（构建前先锁输入），读真实日志、退出码和产物，不把受理响应当成功。
+2. 在获准工作区里看仓库规范、目录和调用链，定改动方案；只读工具单轮最多并发 8 个调用，写入、沙箱执行与等待工具单独发起。
+3. 直接调用同步单文件编辑工具（`workspace_create_file`/`workspace_apply_patch`/`workspace_delete_file`）修改文件，服务端自动核对工作区状态与实时可写范围并原子落盘，返回变更行数和最新摘要，失败时带回脱敏现场线索（如补丁失配块与邻近行、路径越界与受保护区分）；不能靠改低正式验收资产凑通过。
+4. 在隔离开发容器内跑改动相关的自测、静态检查或常用调试命令（含 `env`、`sh -c` 等，仍保持断网、非 root、无密钥与资源限额）。纯源码改动自动增量同步进已就绪开发容器，无需重建；依赖、镜像或服务拓扑变动时按提示刷新环境。构建、环境准备和候选冻结继续走异步操作并配合 `await_operation`，读真实日志、退出码和产物。
 5. 根据失败日志或评审意见修改并重跑受影响的检查；结果不明时先按原 `operation_id` 查询，不盲目重跑。
 6. 提交锁定的候选版本和 `InputSet`，交给独立验证和审查；需要返工就退回开发。最后由项目合并队列生成最终集成提交，按 D03 做完整构建、验证和审查。
 
 遇到人工决策、人工接管、撤权、预算用完、连续无进展或结果不明时，记清原因和相关引用后结束本轮交接。任务是否完成最终仍由第 2.1 节的 `complete_task` 检查决定，不看模型的文字声明。
+
+### 4.3 多 Agent 接口变更提案
+
+多人并行开发期间，如果某个开发项发现需要修改跨模块公共接口、数据结构或调整可写路径，可以走增量接口变更提案，不必推翻整份分工重来。相关数据由 `collaboration` 模块的 `interface_change_proposals`（状态 `open`/`reviewing`/`approved`/`rejected`/`escalated`/`superseded`）和 `interface_change_notices`（状态 `pending`/`delivered`/`acknowledged`，影响类型 `modify`/`recheck`/`unchanged`）维护。
+
+流转规则如下：
+
+1. **提交与按需等待**：活跃开发项调用 `proposal_submit`（按 `proposal_key` 幂等去重）提交结构化变更说明、期望新增的可写路径或路径转移请求以及受影响同事列表；需要等结果才能继续时调用 `proposal_await` 挂起，随时可用 `proposal_list` 查看提案列表。
+2. **协调者轻量复核**：提案落库后，系统通过 `task.review_interface_proposal` 排队启动一轮 `coordinator`（`named-coordinator-r3`）复核。协调者查看任务进度、提案内容，必要时用 `peer_diff` 查看同事已提交候选的代码改动，输出 `approved`、`rejected` 或 `human_decision_required` 结论。
+3. **增量更新与唤醒**：批准结论在任务锁事务内生效：更新共享 `contract` 并递增 `contract_revision`，按 `path_grants`/`path_transfers` 更新受影响工作项的 `writable_globs`（校验两两不重叠且不越出项目允许范围），只清空受影响项的过期候选，向 `interface_change_notices` 写入变更通知，并唤醒等待该提案或需要按新接口调整（`modify`/`recheck`）的开发会话；未受影响的开发项保留原产出。
+4. **冲突升级人工处理**：如果路径转移命中原开发者已经修改过的文件（`interface_proposal_written_path_conflict`），或者协调者认为存在破坏性需求分歧，提案自动转为 `escalated` 等待人工决定。有权限的用户通过 `GET /api/tasks/{task_id}/interface-proposals` 查看提案，并调用 `POST /api/tasks/{task_id}/interface-proposals/{proposal_id}/resolve` 提交最终处理结果。
 
 ## 5. 消息、收件箱与等待
 
@@ -270,7 +281,7 @@ Runtime 把短查询、长任务提交和等待屏障拆到不同批次，避免
 
 规则更新要写明替代了哪个旧版本。不能只靠在末尾加一句低优先级提示去覆盖前面高优先级的旧规则，必要时直接切新 Epoch。一旦撤权导致需要隐藏工具或删敏感内容，立刻切新 Epoch，绝不为保缓存命中留着已撤销的数据。
 
-上下文快满、单轮费用偏高或无关历史太多时触发压缩，生成只读摘要并开新 Epoch。压缩摘要必须保留当前验收标准、生效约束、关键证据和未决问题引用；压缩本身的调用费和缓存失效开销算进任务总成本。
+上下文快满或单轮历史过长时触发确定性语义保留压缩，按 PostgreSQL `jsonb::text` 256 KiB 上限约束折叠早期原子工具块并开新 Epoch（不额外调用模型）。压缩摘要保留当前任务目标、已改文件、近期报错、关键检查发现以及生效约束与未决问题引用。
 
 模型商的缓存能力表要记清核验日期、适用模型、缓存方式、最小缓存长度、有效期、usage 字段映射和计费规则。模型商提供的外部缓存按权限隔离，失效时回退普通请求，撤权后能否删外部缓存如实记录。
 
@@ -297,8 +308,8 @@ Runtime 入口 `advance_session` 接收 `session_id`、`run_id`、`expected_sess
 
 各角色使用的工具协议版本统一去除阶段前缀，定义在 `packages/contracts/agent/turns.py`：
 
-- **开发角色（`named-r5`）**：读写工作区文件、查看代码结构、做静态检查和参数化测试、运行容器内 HTTP 探针、预检 Compose，并在隔离开发容器内执行白名单命令（`sandbox.exec`）。项目开启联网开关且任务策略包含 `web.read` 时，可调用 Hub 侧只读工具 `web_search`（通过本机 SearXNG）和 `web_fetch`（抓取公开 HTTP/HTTPS 页面并提取正文）；开发与构建容器仍保持断网。`tool_gateway` 校验权限、工作区版本、写入版本和 `manifest_digest`，核对命令参数、超时和输出大小并过滤敏感内容。结果只作开发自测（`developer_self_check_only`），正式验收另行执行。确认分工后，开发会话可使用 `message_send`、`message_inbox`、`message_process` 和 `message_await`；临时加人时原会话下一轮读取新的可写文件和同事列表，工具协议版本保持不变。
-- **协调角色（`named-coordinator-r2`）**：提出分工、依赖调整与返工建议；项目开启联网且具备 `web.read` 时，可使用 `web_search` 和 `web_fetch` 查公开文档；保存分工由有权限的用户或获准策略提交。
+- **开发角色（`named-r6`）**：包含 28 个基础开发工具（只读浏览、同步单文件编辑、开发环境管理、沙箱自测/调试、Compose 预检、依赖查看、候选与构建、以及按项目策略开放的只读联网工具 `web_search`/`web_fetch`），保存多 Agent 分工后自动增加 8 个协作工具（`message_send`、`message_inbox`、`message_process`、`message_await`、`peer_diff`、`proposal_submit`、`proposal_await`、`proposal_list`），共 36 个。单轮最多并发 8 个只读工具调用，写操作、沙箱执行与等待工具单独调用；单文件编辑由服务端自动核对工作区状态与实时可写范围并同步落盘；沙箱执行（`sandbox.exec`）放宽了常用测试与调试命令（含 `env`、`sh -c` 等），纯源码改动自动增量同步进现有开发容器，开发与构建容器始终保持断网、非 root、无密钥和资源限额。自测结果仅作开发线索（`developer_self_check_only`），正式验收另行执行；临时加人时原会话下一轮读取新的可写文件和同事列表，工具协议版本保持不变。
+- **协调角色（`named-coordinator-r3`）**：包含 7 个只读工具（`task_read`、`code_list_files`、`code_read_file`、`code_search`、`code_repo_map`、`proposal_list`、`peer_diff`）与 2 个可选联网工具（`web_search`、`web_fetch`），共 9 个；负责初始分工、接口变更提案轻量复核与返工建议，保存初始分工或处理升级提案由有权限的用户或获准策略提交。
 - **部署分析角色（`deployment-tools-r2`）**：在独立 `analysis_id` 会话下只读读取过滤后的源码材料、预检 Compose 草稿、查询获准目标摘要和操作结果；项目开启联网且具备 `web.read` 时可使用只读联网工具。
 - **运维调查角色（`operations-tools-r2`）**：在独立 `incident_id` 会话下只读读取故障上下文、线上生效版本、限额日志、指标与历史部署记录，输出诊断建议。
 - **审查角色（`named-review-r1`）**：只读任务、候选版本、diff 和已登记的构建与验收记录。
@@ -339,7 +350,7 @@ Runtime 入口 `advance_session` 接收 `session_id`、`run_id`、`expected_sess
 
 ## 10. 接口与验收范围
 
-对外 API（协议基线 `hub-api-r36`，OpenAPI 定义维护在 `packages/contracts/openapi/hub.json`）提供项目、源码、部署分析、任务、工作项、会话、消息、决策、上下文和报告等资源，所有写接口都要传 `Idempotency-Key` 和需要的 `expected_version`。协调工具走同一套领域权限校验，不暴露直接改底层表的接口。
+对外 API（协议基线 `hub-api-r37`，OpenAPI 定义维护在 `packages/contracts/openapi/hub.json`）提供项目、源码、部署分析、任务、工作项、接口变更提案、会话、消息、决策、上下文和报告等资源，所有写接口都要传 `Idempotency-Key` 和需要的 `expected_version`。协调工具走同一套领域权限校验，不暴露直接改底层表的接口。
 
 核心接口验收覆盖：
 - `start_task` 对目标、需求/验收版本、权限、预算和资源范围的校验；

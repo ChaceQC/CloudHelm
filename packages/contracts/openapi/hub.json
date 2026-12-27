@@ -4156,6 +4156,395 @@
         }
       }
     },
+    "/api/tasks/{task_id}/interface-proposals": {
+      "get": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Tasks.List Interface Proposals",
+        "operationId": "tasks_list_interface_proposals_api_tasks__task_id__interface_proposals_get",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "all",
+                "open",
+                "decided"
+              ],
+              "type": "string",
+              "default": "all",
+              "title": "State"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 64,
+              "minimum": 1,
+              "default": 32,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InterfaceProposalListView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/tasks/{task_id}/interface-proposals/{proposal_id}/resolve": {
+      "post": {
+        "tags": [
+          "tasks"
+        ],
+        "summary": "Tasks.Resolve Interface Proposal",
+        "operationId": "tasks_resolve_interface_proposal_api_tasks__task_id__interface_proposals__proposal_id__resolve_post",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Proposal Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveInterfaceProposalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskCommandResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TaskCommandResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 403 Tasks Resolve Interface Proposal Api Tasks  Task Id  Interface Proposals  Proposal Id  Resolve Post"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TaskCommandResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 404 Tasks Resolve Interface Proposal Api Tasks  Task Id  Interface Proposals  Proposal Id  Resolve Post"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TaskCommandResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 409 Tasks Resolve Interface Proposal Api Tasks  Task Id  Interface Proposals  Proposal Id  Resolve Post"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TaskCommandResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 422 Tasks Resolve Interface Proposal Api Tasks  Task Id  Interface Proposals  Proposal Id  Resolve Post"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskCommandResult"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskCommandResult"
+                }
+              }
+            },
+            "description": "Accepted"
+          }
+        }
+      }
+    },
     "/api/tasks/{task_id}/complete": {
       "post": {
         "tags": [
@@ -42853,7 +43242,7 @@
           },
           "contract": {
             "type": "string",
-            "maxLength": 4096,
+            "maxLength": 8192,
             "minLength": 1,
             "pattern": "\\S",
             "title": "Contract"
@@ -59597,6 +59986,421 @@
         ],
         "title": "IntegrationReview"
       },
+      "InterfaceChangeDecision": {
+        "properties": {
+          "proposal_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Proposal Id"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "rejected",
+              "human_decision_required"
+            ],
+            "title": "Outcome"
+          },
+          "updated_contract": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 8192,
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated Contract"
+          },
+          "path_grants": {
+            "items": {
+              "$ref": "#/components/schemas/InterfacePathGrant"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Path Grants",
+            "default": []
+          },
+          "path_transfers": {
+            "items": {
+              "$ref": "#/components/schemas/InterfacePathTransfer"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Path Transfers",
+            "default": []
+          },
+          "work_item_effects": {
+            "items": {
+              "$ref": "#/components/schemas/InterfaceWorkItemEffect"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Work Item Effects",
+            "default": []
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Summary"
+          },
+          "next_action": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Next Action"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "proposal_id",
+          "outcome",
+          "summary",
+          "next_action"
+        ],
+        "title": "InterfaceChangeDecision"
+      },
+      "InterfaceChangeProposalView": {
+        "properties": {
+          "proposal_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Proposal Id"
+          },
+          "task_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Task Id"
+          },
+          "declaration_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Declaration Id"
+          },
+          "proposer_work_item_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Proposer Work Item Id"
+          },
+          "proposer_session_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Proposer Session Id"
+          },
+          "proposer_run_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Proposer Run Id"
+          },
+          "proposer_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+            "title": "Proposer Key"
+          },
+          "proposal_key": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Proposal Key"
+          },
+          "base_plan_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Base Plan Revision"
+          },
+          "base_contract_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Base Contract Revision"
+          },
+          "control_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Control Revision"
+          },
+          "input_validity_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Input Validity Revision"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "rationale": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Rationale"
+          },
+          "proposed_contract_delta": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Proposed Contract Delta"
+          },
+          "requested_writable_globs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Requested Writable Globs",
+            "default": []
+          },
+          "requested_path_transfers": {
+            "items": {
+              "$ref": "#/components/schemas/InterfacePathTransfer"
+            },
+            "type": "array",
+            "maxItems": 4,
+            "title": "Requested Path Transfers",
+            "default": []
+          },
+          "affected_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Affected Keys",
+            "default": []
+          },
+          "breaking_change": {
+            "type": "boolean",
+            "title": "Breaking Change",
+            "default": false
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "reviewing",
+              "approved",
+              "rejected",
+              "escalated",
+              "superseded"
+            ],
+            "title": "State"
+          },
+          "coordinator_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coordinator Run Id"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InterfaceChangeDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "applied_command_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applied Command Id"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "proposal_id",
+          "task_id",
+          "declaration_id",
+          "proposer_work_item_id",
+          "proposer_session_id",
+          "proposer_run_id",
+          "proposer_key",
+          "proposal_key",
+          "base_plan_revision",
+          "base_contract_revision",
+          "control_revision",
+          "input_validity_revision",
+          "title",
+          "rationale",
+          "proposed_contract_delta",
+          "state",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "InterfaceChangeProposalView"
+      },
+      "InterfacePathGrant": {
+        "properties": {
+          "work_item_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+            "title": "Work Item Key"
+          },
+          "globs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Globs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "work_item_key",
+          "globs"
+        ],
+        "title": "InterfacePathGrant"
+      },
+      "InterfacePathTransfer": {
+        "properties": {
+          "from_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+            "title": "From Key"
+          },
+          "to_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+            "title": "To Key"
+          },
+          "pattern": {
+            "type": "string",
+            "title": "Pattern"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "from_key",
+          "to_key",
+          "pattern"
+        ],
+        "title": "InterfacePathTransfer"
+      },
+      "InterfaceProposalListView": {
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Task Id"
+          },
+          "proposals": {
+            "items": {
+              "$ref": "#/components/schemas/InterfaceChangeProposalView"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Proposals",
+            "default": []
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "task_id"
+        ],
+        "title": "InterfaceProposalListView"
+      },
+      "InterfaceWorkItemEffect": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+            "title": "Key"
+          },
+          "effect": {
+            "type": "string",
+            "enum": [
+              "modify",
+              "recheck",
+              "unchanged"
+            ],
+            "title": "Effect"
+          },
+          "guidance": {
+            "type": "string",
+            "maxLength": 1024,
+            "title": "Guidance",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "effect"
+        ],
+        "title": "InterfaceWorkItemEffect"
+      },
       "InvestigationRequest": {
         "properties": {
           "budget": {
@@ -67439,10 +68243,10 @@
           "tool_protocol_revision": {
             "type": "string",
             "enum": [
-              "named-r5",
+              "named-r6",
               "named-review-r1",
               "named-verify-r1",
-              "named-coordinator-r2",
+              "named-coordinator-r3",
               "operations-tools-r2",
               "deployment-tools-r2"
             ],
@@ -70531,7 +71335,7 @@
           },
           "contract": {
             "type": "string",
-            "maxLength": 4096,
+            "maxLength": 8192,
             "minLength": 1,
             "pattern": "\\S",
             "title": "Contract"
@@ -70780,6 +71584,40 @@
           "target_data_revision"
         ],
         "title": "ResetWorkspaceDevelopmentDataRequest"
+      },
+      "ResolveInterfaceProposalRequest": {
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Version"
+          },
+          "expected_control_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Control Revision"
+          },
+          "expected_input_validity_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Input Validity Revision"
+          },
+          "decision": {
+            "$ref": "#/components/schemas/InterfaceChangeDecision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_version",
+          "expected_control_revision",
+          "expected_input_validity_revision",
+          "decision"
+        ],
+        "title": "ResolveInterfaceProposalRequest"
       },
       "ResolveReworkRequest": {
         "properties": {
@@ -72223,7 +73061,7 @@
           },
           "contract": {
             "type": "string",
-            "maxLength": 4096,
+            "maxLength": 8192,
             "minLength": 1,
             "pattern": "\\S",
             "title": "Contract"
@@ -76618,6 +77456,16 @@
               }
             ]
           },
+          "proposal_decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InterfaceChangeDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "summary": {
             "type": "string",
             "maxLength": 2048,
@@ -77101,10 +77949,10 @@
           "tool_protocol_revision": {
             "type": "string",
             "enum": [
-              "named-r5",
+              "named-r6",
               "named-review-r1",
               "named-verify-r1",
-              "named-coordinator-r2",
+              "named-coordinator-r3",
               "operations-tools-r2",
               "deployment-tools-r2"
             ],
@@ -77354,10 +78202,10 @@
           "tool_protocol_revision": {
             "type": "string",
             "enum": [
-              "named-r5",
+              "named-r6",
               "named-review-r1",
               "named-verify-r1",
-              "named-coordinator-r2",
+              "named-coordinator-r3",
               "operations-tools-r2",
               "deployment-tools-r2"
             ],
@@ -77577,6 +78425,15 @@
             "type": "array",
             "maxItems": 32,
             "title": "Messages"
+          },
+          "interface_proposals": {
+            "items": {
+              "$ref": "#/components/schemas/InterfaceChangeProposalView"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Interface Proposals",
+            "default": []
           },
           "budget": {
             "$ref": "#/components/schemas/TaskAgentBudgetSummary"
@@ -78143,7 +79000,8 @@
               "input_bound",
               "work_item_accepted",
               "planned",
-              "ready"
+              "ready",
+              "proposal_resolved"
             ],
             "title": "Outcome"
           },
@@ -80678,7 +81536,7 @@
           },
           "contract": {
             "type": "string",
-            "maxLength": 4096,
+            "maxLength": 8192,
             "minLength": 1,
             "pattern": "\\S",
             "title": "Contract"
@@ -82523,5 +83381,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "hub-api-r36"
+  "x-cloudhelm-schema-revision": "hub-api-r37"
 }

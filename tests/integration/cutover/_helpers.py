@@ -254,15 +254,14 @@ class StreamingPauseRouter(FastDevRouter):
             )
             return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=stream)
         if returns and returns[-1][0] == "workspace_read_file":
-            page, ws_status = returns[-1][1], dict(returns)["workspace_status"]
-            b = ws_status["binding"]
+            page = returns[-1][1]
+            workspace_id = page["binding"]["workspace_id"]
             old_h1 = next(line.strip() for line in page["content"].splitlines() if "<h1>" in line)
             return _sse_tool_call(model, self._next_id("edit"), "workspace_apply_patch", {
-                "workspace_id": b["workspace_id"], "path": self._page_path,
-                "expected_workspace_revision": b["workspace_revision"],
-                "expected_write_generation": b["write_generation"],
-                "expected_manifest_digest": ws_status["manifest_digest"],
-                "expected_file_digest": page["digest"], "old_text": old_h1, "new_text": self._replacement_h1,
+                "workspace_id": workspace_id,
+                "path": self._page_path,
+                "old_text": old_h1,
+                "new_text": self._replacement_h1,
             })
         return super().respond(request)
 
@@ -305,7 +304,9 @@ def start_mock_dev_worker(fixture, hub, router: StreamingPauseRouter, stack: Exi
         hub.worker.normal, hub.client, control_engine=hub.worker.control, source_loader=executor.load_source_context,
         code_reader=executor.read_source_code, workspace_reader=executor.read_workspace_code,
         workspace_editor=executor.read_workspace_code, stage_workspace_content=executor.stage_mutation_content,
+        apply_workspace_edit=executor.apply_workspace_mutation_sync,
         development_application=executor.development,
+        sync_workspace_environment=executor._development.sync_workspace_development_source,
     )
     stack.enter_context(patch.object(agent_app_mod, "run_turn", partial(agent_app_mod.run_turn, transport=httpx.MockTransport(router.respond))))
     stack.enter_context(patch("modules.workspaces.candidate_freeze._container_ids", lambda: ()))

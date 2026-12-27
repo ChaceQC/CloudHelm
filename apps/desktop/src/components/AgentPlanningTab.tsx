@@ -122,10 +122,11 @@ export function AgentPlanningTab({
                   if (ownerSessionId !== null && ownerSessionId !== session.session_id) return false;
                   // 分工已变更或工作项修订已推进时，不复用旧阶段的协调会话
                   if (targetWorkItem && latestRun.work_item_revision !== targetWorkItem.revision) return false;
-                  // 已成功产出完整规划或返工建议的协调会话不再复用，由用户重发时开启全新会话
+                  // 已成功产出完整规划、返工建议或提案复核结论的协调会话不再复用，由用户重发时开启全新会话
                   const completedPlan = latestRun.state === "succeeded"
                     && (latestRun.reason_code === "agent_plan_ready"
-                      || latestRun.reason_code === "agent_rework_suggested");
+                      || latestRun.reason_code === "agent_rework_suggested"
+                      || latestRun.reason_code === "agent_proposal_decided");
                   return !completedPlan;
                 })
                 .sort((a, b) =>

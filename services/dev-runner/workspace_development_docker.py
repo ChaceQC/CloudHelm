@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
+import io
 import json
 import os
 import re
+import socket
+import tarfile
+from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import quote
 
@@ -16,6 +21,7 @@ from packages.contracts.projects.descriptor import (
     MAX_DESCRIPTOR_BYTES,
     parse_project_descriptor_bytes,
 )
+from packages.contracts.workspaces.git import workspace_path
 
 from .artifact_environment_docker import engine
 from .preview_network import (
@@ -28,7 +34,9 @@ from .workspace_development_recipe import PROFILE_CONTAINER, SUPPORTED_PROFILES
 
 SCOPE = "workspace-development"
 METHOD = "workspace-development-r1"
-DEFAULT_MEMORY_BYTES = 512 * 1024**2
+DEFAULT_MEMORY_BYTES = 1024 * 1024**2
+DEFAULT_TMPFS_BYTES = 256 * 1024**2
+MAX_INCREMENTAL_COPY_BYTES = 64 * 1024**2
 DEFAULT_CPU_QUOTA = 100_000
 DEFAULT_CPU_PERIOD = 100_000
 DEFAULT_PIDS_LIMIT = 256
@@ -189,15 +197,20 @@ class WorkspaceDevelopmentDocker:
             values["cloudhelm.role"] = service_name
         return values
 
+    def ensure_service_image_for(self, service: ResolvedDevService) -> str:
+        image_id = ensure_service_image(
+            self.client,
+            service,
+            environment_id=self.environment_id,
+            workspace_source=self.workspace_source,
+        )
+        self.images[service.name] = image_id
+        return image_id
+
     def ensure_images(self) -> dict[str, str]:
         self.images = {}
         for service in self.services:
-            self.images[service.name] = ensure_service_image(
-                self.client,
-                service,
-                environment_id=self.environment_id,
-                workspace_source=self.workspace_source,
-            )
+            self.ensure_service_image_for(service)
         return dict(self.images)
 
     def _service_ports(self, service: ResolvedDevService) -> tuple[int, ...]:
@@ -404,9 +417,9 @@ class WorkspaceDevelopmentDocker:
             "Mounts": self._service_mounts(service),
             "Tmpfs": {
                 "/tmp": (
-                    "rw,exec,nosuid,nodev,size=134217728,mode=1777"
+                    f"rw,exec,nosuid,nodev,size={DEFAULT_TMPFS_BYTES},mode=1777"
                     if service.mount_workspace
-                    else "rw,nosuid,nodev,noexec,size=134217728,mode=1777"
+                    else f"rw,nosuid,nodev,noexec,size={DEFAULT_TMPFS_BYTES},mode=1777"
                 ),
             },
         }
@@ -423,6 +436,7 @@ class WorkspaceDevelopmentDocker:
             env_dict["HOME"] = "/tmp"
             env_dict["TMPDIR"] = "/tmp"
             env_dict["XDG_CACHE_HOME"] = "/tmp/.cache"
+            env_dict["PYTHONDONTWRITEBYTECODE"] = "1"
             for key, value in self.cache_env:
                 env_dict[key] = value
         for key, value in service.environment:
@@ -463,6 +477,92 @@ class WorkspaceDevelopmentDocker:
             self.resource_binding.authorize_network(self.network_id)
         engine("POST", "/containers/" + self.containers[service_name] + "/start", expected=(204,))
         self.verify_container(service_name, require_running=True)
+
+    def restart_service(self, service_name: str) -> dict:
+        """重启已存在的非空闲服务容器，重新加载最新工作区代码并复验安全边界。"""
+        if service_name not in self.containers:
+            raise ProbeFailure("workspace_development_container_not_registered")
+        self.inspect(service_name)
+        if preview_enabled(self.resource_binding) and self.network_id:
+            self.resource_binding.authorize_network(self.network_id)
+        engine("POST", "/containers/" + self.containers[service_name] + "/restart?t=10", expected=(204,))
+        return self.verify_container(service_name, require_running=True)
+
+    def copy_changed_files_to_container(
+        self,
+        service_name: str,
+        workspace_source: str,
+        changed_paths: Sequence[str],
+        dest_dir: str = "/workspace",
+    ) -> int:
+        """将工作区改动文件打包为 tar 流增量写入未挂载 /workspace 的目标容器。"""
+        if service_name not in self.containers:
+            raise ProbeFailure("workspace_development_container_not_registered")
+        if not isinstance(dest_dir, str) or not dest_dir.startswith("/") or "\x00" in dest_dir or ".." in dest_dir.split("/"):
+            raise ProbeFailure("workspace_development_copy_dest_invalid")
+        self.inspect(service_name)
+        source_root = Path(workspace_source).resolve()
+        if not source_root.is_dir():
+            raise ProbeFailure("workspace_development_source_path_invalid")
+
+        archive_buf = io.BytesIO()
+        copied = 0
+        total_bytes = 0
+        uid, gid = runtime_uid(), runtime_gid()
+        with tarfile.open(fileobj=archive_buf, mode="w") as archive:
+            for raw_rel in changed_paths:
+                try:
+                    rel = workspace_path(raw_rel)
+                except ValueError:
+                    raise ProbeFailure("workspace_development_copy_path_invalid") from None
+                target = source_root / rel
+                if target.is_symlink():
+                    raise ProbeFailure("workspace_development_copy_symlink_forbidden")
+                if not target.is_file():
+                    continue
+                resolved = target.resolve()
+                if not resolved.is_relative_to(source_root):
+                    raise ProbeFailure("workspace_development_copy_path_invalid")
+                data = resolved.read_bytes()
+                total_bytes += len(data)
+                if total_bytes > MAX_INCREMENTAL_COPY_BYTES:
+                    raise ProbeFailure("workspace_development_copy_size_exceeded")
+                info = tarfile.TarInfo(name=rel)
+                info.size = len(data)
+                info.mode = resolved.stat().st_mode & 0o755
+                info.uid = uid
+                info.gid = gid
+                archive.addfile(info, io.BytesIO(data))
+                copied += 1
+
+        if copied == 0:
+            return 0
+
+        container_id = self.containers[service_name]
+        endpoint_sock = self.client.endpoint
+        connection = http.client.HTTPConnection("localhost", timeout=30)
+        try:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(30)
+            sock.connect(endpoint_sock)
+            connection.sock = sock
+            connection.request(
+                "PUT",
+                f"/containers/{container_id}/archive?path={quote(dest_dir, safe='/')}",
+                body=archive_buf.getvalue(),
+                headers={"Content-Type": "application/x-tar"},
+            )
+            response = connection.getresponse()
+            response.read(65536)
+            if response.status != 200:
+                raise ProbeFailure("workspace_development_incremental_copy_failed", f"http_{response.status}")
+        except ProbeFailure:
+            raise
+        except (OSError, http.client.HTTPException):
+            raise ProbeFailure("workspace_development_incremental_copy_failed") from None
+        finally:
+            connection.close()
+        return copied
 
     def inspect(self, service_name: str) -> dict:
         if service_name not in self.containers:

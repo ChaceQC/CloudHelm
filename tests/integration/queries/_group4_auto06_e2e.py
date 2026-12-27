@@ -391,25 +391,12 @@ class _OfflineAutopilotModel(FastDevRouter):
                 "operation_id": last_submit["operation_id"],
             })
 
-        # 如果有刚发出的 patch 尚未 await -> 先 await
+        # 同步编辑直接落盘返回最新工作区版本与清单摘要，无需再调 await_operation
         patches = [(i, c) for i, (n, c) in enumerate(returns) if n == "workspace_apply_patch"]
-        if patches:
-            last_patch_idx, last_patch = patches[-1]
-            op_id = last_patch.get("operation_id")
-            if op_id and not any(n == "await_operation" and c.get("operation_id") == op_id for n, c in returns):
-                return _sse_tool_call(model, self._next_id("await-patch"), "await_operation", {"operation_id": op_id})
-            # 获取最新 workspace_status
-            statuses_after = [c for i, (n, c) in enumerate(returns) if n == "workspace_status" and i > last_patch_idx]
-            if not statuses_after:
-                return _sse_tool_call(model, self._next_id("status-post"), "workspace_status", {"workspace_id": workspace_id})
-            latest_status = statuses_after[-1]
-        else:
-            statuses = [c for n, c in returns if n == "workspace_status"]
-            if not statuses:
-                return _sse_tool_call(model, self._next_id("status-pre"), "workspace_status", {"workspace_id": workspace_id})
-            latest_status = statuses[-1]
-
-        b = latest_status["binding"]
+        statuses = [c for n, c in returns if n == "workspace_status"]
+        if not statuses:
+            return _sse_tool_call(model, self._next_id("status-pre"), "workspace_status", {"workspace_id": workspace_id})
+        latest_status = statuses[-1]
 
         # 决定本模式需要改哪些文件（按顺序执行，全部改完再提交候选）
         if self.mode == "safe_default_param":
@@ -419,18 +406,19 @@ class _OfflineAutopilotModel(FastDevRouter):
         else:
             targets = [PAGE_PATH]
 
-        patched_paths = [c.get("path") for n, c in returns if n == "workspace_apply_patch"]
         # 如果是 repair 模式，记录工作区文件列表和页面原文以核验不包含主线未发布特性
         if self.mode in {"hotfix_v1", "always_fail_rework"} and not self.repair_seen_files:
             files_in_ws = [item.get("path", "") for item in (latest_status.get("files") or ())]
             self.repair_seen_files = files_in_ws
 
         if len(patches) >= len(targets):
+            last_patch = patches[-1][1]
+            assert last_patch.get("status") == "applied", last_patch
             return _sse_tool_call(model, self._next_id("submit"), "workspace_submit_candidate", {
-                "workspace_id": b["workspace_id"],
-                "expected_workspace_revision": b["workspace_revision"],
-                "expected_write_generation": b["write_generation"],
-                "expected_manifest_digest": latest_status["manifest_digest"],
+                "workspace_id": workspace_id,
+                "expected_workspace_revision": last_patch["workspace_revision"],
+                "expected_write_generation": last_patch["write_generation"],
+                "expected_manifest_digest": last_patch["manifest_digest"],
             })
 
         next_path = targets[len(patches)]
@@ -461,12 +449,8 @@ class _OfflineAutopilotModel(FastDevRouter):
                 }
             new_compose = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True)
             return _sse_tool_call(model, self._next_id("patch-compose"), "workspace_apply_patch", {
-                "workspace_id": b["workspace_id"],
+                "workspace_id": workspace_id,
                 "path": COMPOSE_PATH,
-                "expected_workspace_revision": b["workspace_revision"],
-                "expected_write_generation": b["write_generation"],
-                "expected_manifest_digest": latest_status["manifest_digest"],
-                "expected_file_digest": read_entry["digest"],
                 "old_text": content,
                 "new_text": new_compose,
             })
@@ -481,12 +465,8 @@ class _OfflineAutopilotModel(FastDevRouter):
         else:
             replacement = f"<h1>观星手册</h1><p>{BANNER_CHECK_TEXT}</p>"
         return _sse_tool_call(model, self._next_id("patch-page"), "workspace_apply_patch", {
-            "workspace_id": b["workspace_id"],
+            "workspace_id": workspace_id,
             "path": PAGE_PATH,
-            "expected_workspace_revision": b["workspace_revision"],
-            "expected_write_generation": b["write_generation"],
-            "expected_manifest_digest": latest_status["manifest_digest"],
-            "expected_file_digest": read_entry["digest"],
             "old_text": h1_line,
             "new_text": replacement,
         })
@@ -679,7 +659,9 @@ def _worker_subprocess_main(config: dict, ready_evt, stop_evt, err_queue) -> Non
                 workspace_reader=executor.read_workspace_code,
                 workspace_editor=executor.read_workspace_code,
                 stage_workspace_content=executor.stage_mutation_content,
+                apply_workspace_edit=executor.apply_workspace_mutation_sync,
                 development_application=executor.development,
+                sync_workspace_environment=executor._development.sync_workspace_development_source,
             )
             turn = partial(agent_app_mod.run_turn, transport=httpx.MockTransport(model.respond))
             stack.enter_context(patch.object(agent_app_mod, "run_turn", turn))

@@ -1312,9 +1312,6 @@ def _managed_dev_sandbox(
             common_guard = {
                 "workspace_id": workspace_id,
                 "environment_id": env_id,
-                "expected_workspace_revision": binding.workspace_revision,
-                "expected_write_generation": binding.write_generation,
-                "expected_manifest_digest": manifest_digest,
             }
             yield controller, spec, env_id, prep_obs, common_guard
 

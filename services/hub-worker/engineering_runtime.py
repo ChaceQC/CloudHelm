@@ -314,7 +314,10 @@ class EngineeringRuntime:
                     service.close()
             if (query.expected_manifest_digest is not None
                     and query.expected_manifest_digest != status.current_manifest_digest):
-                raise WorkspaceFileError("workspace_manifest_mismatch")
+                raise WorkspaceFileError(
+                    "workspace_manifest_mismatch",
+                    details={"current_manifest_digest": status.current_manifest_digest},
+                )
             changes = [
                 item.model_dump(mode="json")
                 for item in status.changes
@@ -533,6 +536,20 @@ class EngineeringRuntime:
                            registration=value.model_dump(mode="json"))
         finally:
             store.close()
+
+    def apply_workspace_mutation_sync(self, operation_id: str) -> dict:
+        """同步落盘单文件修改，完成本地原子写入并在数据库登记最新工作区版本与事件。"""
+        with self.registry.admit(MAX_SOURCE_BYTES) as storage:
+            intent = self._intent(operation_id)
+            if intent.result.kind != "mutate":
+                raise WorkspaceFileError("workspace_operation_kind_invalid")
+            with self._git(
+                storage,
+                intent.result.binding.project_id,
+                intent.result.task_id,
+                source_id=intent.result.binding.source_id,
+            ) as git:
+                return self._mutate(storage, git, operation_id)
 
     def workspace_operation(self, operation_id):
         if operation_id.startswith("workspace-handoff-"):

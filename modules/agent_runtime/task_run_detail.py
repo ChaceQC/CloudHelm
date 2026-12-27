@@ -100,6 +100,7 @@ def _project_handoff(raw_handoff) -> TaskAgentHandoffSummary | None:
         return TaskAgentHandoffSummary(
             reason=reason,
             plan=raw_handoff.get("plan") if reason == "agent_plan_ready" else None,
+            proposal_decision=raw_handoff.get("proposal_decision") if reason == "agent_proposal_decided" else None,
             summary=safe_context_text(summary)[:2048],
             next_action=safe_context_text(next_action)[:1024],
             candidate_operation_id=cand_op if isinstance(cand_op, str) and 1 <= len(cand_op) <= 160 else None,
@@ -312,7 +313,7 @@ def _read_tool_timeline(connection, run, waits, continuation_wait):
                 duration_ms = _bounded_ms(chunk.get("duration_ms"))
                 if output_summary is None and isinstance(chunk.get("output_summary"), str) and chunk["output_summary"]:
                     output_summary = chunk["output_summary"][:1024]
-        if operation_id is not None and operation_id.startswith("msg-"):
+        if operation_id is not None and operation_id.startswith(("msg-", "prop-")):
             operation_id = None
         if operation_id is not None:
             operation_ids.append(operation_id)
@@ -386,7 +387,7 @@ def query_agent_run_in_uow(uow, task, run_id, *, analysis_id=None, incident_id=N
     operations = tuple(dict.fromkeys(operation_id for operation_id in (
         *(wait["operation_id"] for wait in waits[:_WAIT_LIMIT]),
         candidate.get("freeze_operation_id"), review.get("build_operation_id"), *tool_operations,
-    ) if operation_id is not None and not operation_id.startswith("msg-")))
+    ) if operation_id is not None and not operation_id.startswith(("msg-", "prop-"))))
     return TaskAgentRunDetail(
         **detail, task_id=task_id, work_item_id=context["work_item_id"],
         workspace_id=workspace["workspace_id"] if workspace else None,

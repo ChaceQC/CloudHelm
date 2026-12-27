@@ -17,6 +17,10 @@ from modules.collaboration.errors import TaskBoundaryError
 from modules.collaboration.facts import read_completion_report
 from modules.collaboration.guards import read_task
 from modules.collaboration.input_commands import bind_initial_input_in_uow, invalidate_input, register_write_intent
+from modules.collaboration.interface_proposals import (
+    list_interface_proposals_in_uow,
+    resolve_interface_proposal_in_uow,
+)
 from modules.collaboration.lifecycle_commands import create_task, start_task_in_uow
 from modules.collaboration.path_transfer import transfer_path
 from modules.collaboration.queries import task_view
@@ -29,6 +33,7 @@ from modules.projects.tables import project_deliveries
 from modules.workflow.version import CONTROL_WORKFLOW, INITIAL_WORKFLOW
 from packages.contracts.integration.composition import ComposeCandidatesRequest
 from packages.contracts.tasks.control import TaskCompletionReport
+from packages.contracts.tasks.proposals import InterfaceProposalListView, ResolveInterfaceProposalRequest
 from packages.contracts.tasks.requests import (
     AcceptWorkItemResultRequest,
     CancelTaskRequest,
@@ -227,6 +232,46 @@ class TaskApplication:
             if report is None:
                 raise TaskBoundaryError("completion_report_not_available")
             return report
+
+    def list_interface_proposals(
+        self, actor: Actor, task_id: str, *, state: str = "all", limit: int = 32,
+    ) -> InterfaceProposalListView:
+        validate_actor(actor)
+        bounded = max(1, min(int(limit), 64))
+        with UnitOfWork(self.engine) as uow:
+            lock_task_access(uow, actor, task_id, "resource.read")
+            items = list_interface_proposals_in_uow(uow, task_id, state=state, limit=bounded + 1)
+            return InterfaceProposalListView(
+                task_id=task_id,
+                proposals=items[:bounded],
+                truncated=len(items) > bounded,
+            )
+
+    def resolve_interface_proposal(
+        self,
+        actor: Actor,
+        task_id: str,
+        proposal_id: str,
+        request: ResolveInterfaceProposalRequest,
+        *,
+        idempotency_key: str,
+    ) -> TaskHttpResult:
+        if type(request) is not ResolveInterfaceProposalRequest:
+            raise TaskBoundaryError("task_request_schema_invalid", status_code=422)
+        validate_actor(actor)
+        try:
+            with UnitOfWork(self.engine) as uow:
+                return resolve_interface_proposal_in_uow(
+                    uow,
+                    self.dbos_client,
+                    actor,
+                    task_id,
+                    proposal_id,
+                    request,
+                    idempotency_key=idempotency_key,
+                )
+        except CommandConflict as error:
+            raise TaskBoundaryError(str(error)) from None
 
     def run_initial(self, command_id: str) -> TaskCommandResult:
         return run_step(self.engine, command_id, INITIAL_WORKFLOW, client=self.dbos_client)

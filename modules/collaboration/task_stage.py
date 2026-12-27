@@ -13,6 +13,7 @@ from sqlalchemy.engine import Connection
 from database.json_access import json_text
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.collaboration.autopilot import has_active_handoff
+from modules.collaboration.proposal_tables import interface_change_proposals
 from modules.collaboration.tables import task_wait_conditions
 from modules.integration.human_test_tables import human_test_sessions
 from modules.integration.merge_tables import merge_queue
@@ -62,6 +63,8 @@ MANUAL_RUN_REASON_CODES = frozenset({
 CONTINUE_RUN_CODES = frozenset({
     "agent_candidate_ready",
     "agent_plan_ready",
+    "agent_proposal_decided",
+    "agent_proposal_waiting",
     "agent_continue_required",
     "turn_limit_reached",
     "agent_run_deadline_exceeded",
@@ -126,6 +129,7 @@ class TaskStageInputs:
     has_release: bool = False
     has_pending_delivery_release_job: bool = False
     latest_release_job: Mapping[str, Any] | None = None
+    escalated_proposal: Mapping[str, Any] | None = None
 
 
 def _trim_text(value: str | None, limit: int = 240) -> str | None:
@@ -918,6 +922,13 @@ def load_task_stage_inputs(
         if merge_entry is None and (not work_items or all(item.state == "pending" for item in work_items))
         else None
     )
+    p = interface_change_proposals.c
+    escalated_proposal = connection.execute(
+        select(p.proposal_id, p.proposal_json, p.decision_json)
+        .where(p.task_id == task["task_id"], p.state == "escalated")
+        .order_by(p.updated_at.desc(), p.proposal_id.desc())
+        .limit(1)
+    ).mappings().one_or_none()
 
     return TaskStageInputs(
         task=task,
@@ -938,6 +949,7 @@ def load_task_stage_inputs(
         has_unknown_dev_op=has_unknown_dev,
         has_unknown_merge_op=has_unknown_merge,
         initial_permission_denied_reason=init_perm_reason,
+        escalated_proposal=escalated_proposal,
     )
 
 
@@ -1010,6 +1022,19 @@ def evaluate_task_stage(inputs: TaskStageInputs) -> tuple[TaskStage, TaskAttenti
             code=reason,
             summary="已收到操作结果，原会话暂时无法继续。",
             next_action=action,
+        )
+
+    if inputs.escalated_proposal is not None:
+        proposal_payload = inputs.escalated_proposal.get("proposal_json") or {}
+        decision_payload = inputs.escalated_proposal.get("decision_json") or {}
+        title = _trim_text(proposal_payload.get("title"), limit=120) or inputs.escalated_proposal["proposal_id"]
+        summary = _trim_text(decision_payload.get("summary"), limit=512) or f"接口变更提案「{title}」需要你拍板决定。"
+        next_action = _trim_text(decision_payload.get("next_action"), limit=512) or "查看接口变更提案详情并决定批准或驳回。"
+        return "needs_attention", TaskAttention(
+            kind="human_decision",
+            code="interface_proposal_escalated",
+            summary=summary,
+            next_action=next_action,
         )
 
     active_roles = inputs.active_roles

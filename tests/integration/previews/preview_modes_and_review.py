@@ -185,39 +185,23 @@ class _FastDevRouter:
         target_path = writable[0] if writable else "web/version.txt"
         last_patch = next((c for n, c in reversed(returns) if n == "workspace_apply_patch"), None)
         if last_patch is not None:
-            op_id = last_patch.get("operation_id")
-            if op_id and not any(n == "await_operation" and c.get("operation_id") == op_id for n, c in returns):
-                return _sse_tool_call(model, self._next_id("await-patch"), "await_operation", {"operation_id": op_id})
-            patch_idx = max(i for i, (n, _) in enumerate(returns) if n == "workspace_apply_patch")
-            post_statuses = [c for i, (n, c) in enumerate(returns) if n == "workspace_status" and i > patch_idx]
-            if post_statuses:
-                st = post_statuses[-1]
-                b = st["binding"]
-                return _sse_tool_call(model, self._next_id("submit"), "workspace_submit_candidate", {
-                    "workspace_id": b["workspace_id"],
-                    "expected_workspace_revision": b["workspace_revision"],
-                    "expected_write_generation": b["write_generation"],
-                    "expected_manifest_digest": st["manifest_digest"],
-                })
-            return _sse_tool_call(model, self._next_id("status-post"), "workspace_status", {"workspace_id": workspace_id})
+            assert last_patch.get("status") == "applied", last_patch
+            return _sse_tool_call(model, self._next_id("submit"), "workspace_submit_candidate", {
+                "workspace_id": workspace_id,
+                "expected_workspace_revision": last_patch["workspace_revision"],
+                "expected_write_generation": last_patch["write_generation"],
+                "expected_manifest_digest": last_patch["manifest_digest"],
+            })
 
-        last_status = next((c for n, c in reversed(returns) if n == "workspace_status"), None)
-        if last_status is None:
-            return _sse_tool_call(model, self._next_id("status-pre"), "workspace_status", {"workspace_id": workspace_id})
         last_read = next((c for n, c in reversed(returns) if n == "workspace_read_file"), None)
         if last_read is None:
             return _sse_tool_call(model, self._next_id("read-file"), "workspace_read_file", {
                 "workspace_id": workspace_id, "path": target_path,
             })
         first_line = last_read["content"].splitlines()[0]
-        b = last_status["binding"]
         return _sse_tool_call(model, self._next_id("patch"), "workspace_apply_patch", {
             "workspace_id": workspace_id,
             "path": target_path,
-            "expected_workspace_revision": b["workspace_revision"],
-            "expected_write_generation": b["write_generation"],
-            "expected_manifest_digest": last_status["manifest_digest"],
-            "expected_file_digest": last_read["digest"],
             "old_text": first_line,
             "new_text": f"{first_line}\n# stage-a-edit-{self.seq}",
         })
@@ -1093,11 +1077,13 @@ def check_a5_artifact_review_e2e() -> dict[str, object]:
                 workspace_reader=engineering.read_workspace_code,
                 workspace_editor=engineering.read_workspace_code,
                 stage_workspace_content=engineering.stage_mutation_content,
+                apply_workspace_edit=engineering.apply_workspace_mutation_sync,
                 development_application=engineering.development,
                 environment_log_reader=engineering._development.read_logs,
                 build_definition_loader=engineering.build_definition,
                 build_result_reader=engineering.read_build_result,
                 workspace_sandbox_runner=engineering._development.run_sandbox_tool,
+                sync_workspace_environment=engineering._development.sync_workspace_development_source,
                 candidate_reader=engineering.read_candidate_code,
                 engineering_registration=temp_reg.registration,
             )

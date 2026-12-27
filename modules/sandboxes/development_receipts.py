@@ -235,6 +235,69 @@ def register_verified_observation_in_uow(uow, operation_id, verified):
     return observation
 
 
+def apply_synced_observation_in_uow(uow, environment, spec, observation):
+    """在短事务内将增量源码同步观测原子写入开发环境表，并严格保持状态与绑定约束一致。"""
+    require_transaction(uow.connection)
+    if environment is None or environment.get("state") != "ready":
+        raise WorkspaceDevelopmentError("workspace_development_state_conflict")
+    try:
+        obs = (
+            WorkspaceDevelopmentEnvironmentObservation.model_validate(observation.model_dump(mode="python"))
+            if isinstance(observation, WorkspaceDevelopmentEnvironmentObservation)
+            else WorkspaceDevelopmentEnvironmentObservation.model_validate(observation)
+        )
+        _runner_identity(obs)
+    except WorkspaceDevelopmentError:
+        raise
+    except (AttributeError, TypeError, ValueError):
+        raise WorkspaceDevelopmentError("workspace_development_observation_invalid") from None
+
+    if obs.state != "ready" or obs.runtime_fact is None or obs.runtime_fact.status != "running":
+        raise WorkspaceDevelopmentError("workspace_development_observation_invalid")
+    if (
+        obs.environment_id != environment["environment_id"]
+        or obs.binding != spec.binding
+        or obs.binding.workspace_id != environment["workspace_id"]
+        or obs.binding.project_id != environment["project_id"]
+        or obs.binding.task_id != environment["task_id"]
+        or obs.binding.work_item_id != environment["work_item_id"]
+        or obs.binding.owner_user_id != environment["owner_user_id"]
+        or obs.binding.source_id != environment["source_id"]
+        or obs.binding.source_revision != environment["source_revision"]
+        or obs.storage_ref.model_dump(mode="json") != environment["storage_ref_json"]
+        or obs.profile_revision != environment["profile_revision"]
+        or obs.data_generation != environment["data_generation"]
+        or obs.data_revision != environment["data_revision"]
+        or obs.migration_revision != environment["migration_revision"]
+    ):
+        raise WorkspaceDevelopmentError("workspace_development_observation_binding_mismatch")
+
+    next_revision = environment["environment_revision"] + 1
+    result = uow.connection.execute(
+        update(environment_table)
+        .where(
+            environment_table.c.environment_id == environment["environment_id"],
+            environment_table.c.environment_revision == environment["environment_revision"],
+            environment_table.c.state == "ready",
+        )
+        .values(
+            workspace_revision=obs.binding.workspace_revision,
+            write_generation=obs.binding.write_generation,
+            binding_json=obs.binding.model_dump(mode="json"),
+            binding_digest=workspace_metadata_digest(obs.binding),
+            source_manifest_digest=obs.source_manifest_digest,
+            runtime_fact_json=obs.runtime_fact.model_dump(mode="json"),
+            health_probe_json=(obs.health_probe.model_dump(mode="json") if obs.health_probe else None),
+            ready_probe_json=(obs.ready_probe.model_dump(mode="json") if obs.ready_probe else None),
+            environment_revision=next_revision,
+            updated_at=func.now(),
+        )
+    )
+    if result.rowcount != 1:
+        raise WorkspaceDevelopmentError("workspace_development_revision_conflict")
+    return read_development_environment(uow.connection, environment["environment_id"], for_update=True)
+
+
 def register_development_observation(engine, operation_id, runtime, *, notify=None, notify_disposed=None):
     verified = verify_development_observation(operation_id, runtime)
     with UnitOfWork(engine) as uow:

@@ -13,7 +13,14 @@ IMMUTABLE_TABLES = (
     "build_runs", "artifact_contents", "project_deliveries", "engineering_operations",
     "releases", "environment_configs", "deployment_plans", "deployment_approvals", "environment_revisions",
 )
-TASK_MUTABLE_TABLES = ("tasks", "work_items", "task_wait_conditions", "task_run_links")
+TASK_MUTABLE_TABLES = (
+    "tasks",
+    "work_items",
+    "task_wait_conditions",
+    "task_run_links",
+    "interface_change_proposals",
+    "interface_change_notices",
+)
 WORKSPACE_INSERTS = {
     "api": ("repositories", "repository_operations", "workspaces"),
     "worker": ("repositories", "workspaces", "workspace_candidates"),

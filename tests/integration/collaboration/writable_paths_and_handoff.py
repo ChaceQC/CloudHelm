@@ -266,17 +266,25 @@ def exercise(hub, worker):
     second, run = checkout(next(item for item in current().work_items if item.assignment.key == "site"), ("site/**",), "site")
     assert execute(hub, worker, write(second, ENV_EXAMPLE, b"PORT=8080\n", "env-example")).outcome == "applied"
     live = status(hub, second)
-    gateway = WorkspaceEditGateway(hub.worker.normal, hub.client, worker.read_workspace_code, worker.stage_mutation_content)
-    create = WorkspaceCreateFile(workspace_id=second, path=DOCKER, content_utf8="FROM scratch\n", create_parents=True,
-        expected_workspace_revision=live.binding.workspace_revision, expected_write_generation=live.binding.write_generation,
-        expected_manifest_digest=live.current_manifest_digest)
+    gateway = WorkspaceEditGateway(
+        hub.worker.normal,
+        hub.client,
+        worker.read_workspace_code,
+        worker.stage_mutation_content,
+        apply_edit=worker.apply_workspace_mutation_sync,
+    )
+    create = WorkspaceCreateFile(workspace_id=second, path=DOCKER, content_utf8="FROM scratch\n", create_parents=True)
     denied = gateway.submit(run.run_id, "other", "workspace.create_file", create.model_copy(update={"path": COMPOSE}))
-    assert denied["code"] == "workspace_path_not_assigned"
+    assert denied["status"] == "rejected" and denied["code"] == "workspace_path_not_assigned"
+    assert denied["reason"] == "outside_writable_globs" and denied["writable_globs"] == ["site/**"]
     denied_env = gateway.submit(run.run_id, "env", "workspace.create_file", create.model_copy(update={"path": "site/.env"}))
-    assert denied_env["code"] == "workspace_path_not_assigned"
+    assert denied_env["status"] == "rejected" and denied_env["code"] == "workspace_path_not_assigned"
+    assert denied_env["reason"] == "protected_path"
     saved = gateway.submit(run.run_id, "docker", "workspace.create_file", create)
-    assert saved["status"] == "accepted", saved.get("code")
-    assert worker.workspace_operation(saved["operation_id"])["state"] == "registered"
+    assert saved["status"] == "applied", saved
+    assert saved["workspace_revision"] == live.binding.workspace_revision + 1
+    assert saved["write_generation"] == live.binding.write_generation + 1
+    assert saved["lines_added"] == 1 and saved["total_lines"] == 1
     receipt = hub.spaces.query_operation(actor, second, saved["operation_id"]).registration
     assert receipt.applicable and receipt.receipt.outcome == "applied"
     stop(run, "site")

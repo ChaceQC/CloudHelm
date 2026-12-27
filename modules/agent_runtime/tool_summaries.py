@@ -44,7 +44,7 @@ _WHITELIST_SCALAR_KEYS = (
     "working_dir",
     "binding_id", "environment_id", "plan_id", "release_id",
     "operation_id", "candidate_id", "work_item_id", "incident_id",
-    "question_id", "message_id", "reply_to", "to_work_item_id", "workspace_id",
+    "question_id", "message_id", "reply_to", "to_work_item_id", "workspace_id", "proposal_id",
 )
 
 _FAILURE_STATUSES = frozenset({

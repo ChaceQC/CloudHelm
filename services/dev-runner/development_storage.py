@@ -140,13 +140,14 @@ def instance_descriptors(storage_id: str):
 
 
 @contextmanager
-def instance_lock(instance: int, *, wait_seconds: float = 0):
-    descriptor = regular_at(instance, "admission.lock", flags=os.O_RDWR)
+def instance_lock(instance: int, *, wait_seconds: float = 0, shared: bool = False):
+    descriptor = regular_at(instance, "admission.lock", flags=os.O_RDONLY if shared else os.O_RDWR)
+    lock_mode = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB
     try:
         deadline = time.monotonic() + wait_seconds
         while True:
             try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(descriptor, lock_mode)
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
@@ -324,11 +325,23 @@ class DevelopmentStorage:
                 instance_revision=registration.instance_revision, purpose=purpose)
 
     @contextmanager
-    def admit_ref(self, reference: DevelopmentStorageRef, *, requested_bytes: int, wait_seconds: float = 0):
+    def admit_ref(
+        self,
+        reference: DevelopmentStorageRef,
+        *,
+        requested_bytes: int,
+        wait_seconds: float = 0,
+        shared: bool | None = None,
+    ):
         if not isinstance(reference, DevelopmentStorageRef) or reference.storage_id != self.storage_id:
             raise DevelopmentStorageError("storage_reference_identity_mismatch")
-        with self.admit(expected_instance_revision=reference.instance_revision,
-                        requested_bytes=requested_bytes, purpose=reference.purpose, wait_seconds=wait_seconds) as admission:
+        with self.admit(
+            expected_instance_revision=reference.instance_revision,
+            requested_bytes=requested_bytes,
+            purpose=reference.purpose,
+            wait_seconds=wait_seconds,
+            shared=shared,
+        ) as admission:
             yield admission
 
     @contextmanager
@@ -348,12 +361,25 @@ class DevelopmentStorage:
             yield lifetime
 
     @contextmanager
-    def admit(self, *, expected_instance_revision: str, requested_bytes: int, purpose: StoragePurpose,
-              wait_seconds: float = 0):
+    def admit(
+        self,
+        *,
+        expected_instance_revision: str,
+        requested_bytes: int,
+        purpose: StoragePurpose,
+        wait_seconds: float = 0,
+        shared: bool | None = None,
+    ):
         if (os.getuid() != UID or type(requested_bytes) is not int or requested_bytes < 0
                 or purpose not in PURPOSE_DIRECTORIES):
             raise DevelopmentStorageError("storage_admission_request_invalid")
-        with instance_descriptors(self.storage_id) as (_, instance), instance_lock(instance, wait_seconds=wait_seconds):
+        if shared is True and requested_bytes > 0:
+            raise DevelopmentStorageError("storage_admission_request_invalid")
+        use_shared = (requested_bytes == 0) if shared is None else bool(shared)
+        with (
+            instance_descriptors(self.storage_id) as (_, instance),
+            instance_lock(instance, wait_seconds=wait_seconds, shared=use_shared),
+        ):
             registration = registration_at(instance, self.storage_id)
             if registration.instance_revision != expected_instance_revision:
                 raise DevelopmentStorageError("storage_instance_revision_stale")

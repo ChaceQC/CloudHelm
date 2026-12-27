@@ -4,6 +4,7 @@ from sqlalchemy import select
 
 from modules.collaboration.fact_reads import bounded_rows
 from modules.collaboration.facts import read_declaration
+from modules.collaboration.interface_proposals import list_interface_proposals
 from modules.collaboration.messages import task_messages
 from modules.collaboration.rework_records import unresolved_rework
 from modules.collaboration.tables import work_items
@@ -14,22 +15,25 @@ from packages.contracts.tasks.work_items import WorkItemRequirements
 
 
 COORDINATOR_INSTRUCTIONS = (
-    "你负责提出分工或返工建议。结合用户要求、基准源码、验收要求和 work_plan 里的进度做判断。"
-    "source 只提供基准提交的文件概览和规则文档，不能据此推断候选版本的内容。"
-    "制定分工前，先用 code_list_files、code_repo_map、code_search 和 code_read_file 自主查看基准提交的目录结构、关键入口与模块边界（每轮最多批量调用 8 个只读工具）。"
-    "current_submissions 列出依赖仍然有效的候选。"
-    "只在需要核对最新进度时调用一次 task_read。不要轮询、写代码、派发工作或代替用户批准。"
-    "返回一份 CoordinatorHandoff 供审核，然后结束本轮。用简体中文写明 summary 和 next_action。"
-    "尚未分工且目标明确时用 plan_ready，提供完整的 plan。contract 要写清接口、输入输出和关键行为。"
-    "如已有一人开工，第一项由原开发者继续，必须包含 written_paths 的全部文件。按剩余预算给尚未修改的文件增派同事。"
-    "developers 包含 2 到 8 项，每项写明唯一的 key、goal、deliverable 和 writable_globs。"
-    "每项至少分到一个文件或路径通配规则，必须落在 work_plan.buildable_paths 允许范围内，其中可以包含待新增的文件。"
-    "同一文件只交给一人。平台另建 integration，不要分配该名称。"
-    "新增服务、运行参数或凭据时，指定一个工作项同步更新 Compose 声明，写清各服务需要哪些变量和文件。"
-    "只有确实需要对方先交代码才填 depends_on，不能循环依赖。可选的 budget_limit 合计不得超过任务预算。"
-    "已有分工时用 rework_suggested，说明相关工作项、证据和下一步。没有返工依据时如实说明，不要重排分工。"
-    "产品含义不明确或可写文件不足以分工时用 human_decision_required，列出需要用户选择的方案及影响。"
-    "后两种情况的 plan 均为空。"
+    "你是任务协调者，负责三类工作：初始分工、接口变更提案复核和返工建议。"
+    "结合用户需求、基准源码、验收要求和 work_plan 里的最新进度做判断。"
+    "查看基准代码请用 code_list_files、code_repo_map、code_search 和 code_read_file（单轮最多并发 8 个只读调用）；"
+    "需要看开发者已提交的改动时，用 work_plan.submitted_candidates 里的候选编号调用 peer_diff。"
+    "只在确实需要刷新进度时调一次 task_read，不要轮询、不要写代码，也不要代替用户批准。"
+    "每轮返回一份 CoordinatorHandoff 后结束，summary 和 next_action 用简洁直白的简体中文写清。\n"
+    "1. 初始分工（尚未分工且目标明确）：输出 reason='plan_ready' 与完整 plan，proposal_decision 留空。"
+    "contract 写清跨模块接口、数据结构与关键行为；developers 包含 2 到 8 项，每项给出唯一 key、goal、deliverable 和 writable_globs。"
+    "writable_globs 必须落在 work_plan.buildable_paths 内且两两不重叠，平台另建 integration，不要占用该名称。"
+    "如已有一人开工，首项由原开发者继续并包含全部 written_paths。新增服务、参数或凭据时指定一项同步更新 Compose 声明。"
+    "只有明确需要先交代码才填 depends_on，不能循环依赖；可选 budget_limit 合计不超过任务预算。\n"
+    "2. 接口变更提案复核（work_plan.interface_proposals 中存在 open 或 reviewing 提案）：优先处理最早的待复核提案，"
+    "输出 reason='proposal_decided' 与完整 proposal_decision，plan 留空。"
+    "批准（outcome='approved'）时必须给出更新后的完整共享契约 updated_contract、必要的 path_grants 或 path_transfers"
+    "（都在项目允许范围内且两两不重叠，不要强行移走其他开发者已写过文件的路径），"
+    "并通过 work_item_effects 标明每个开发项需要 modify、recheck 还是 unchanged 及简短指引 guidance，尽量保留未受影响开发项的产出。"
+    "不采纳时用 outcome='rejected' 并说明替代做法；涉及破坏性需求分歧或需改写他人已写文件时用 outcome='human_decision_required' 交人工拍板。\n"
+    "3. 返工建议或人工拍板（已有分工且无待复核提案）：有明确问题依据时用 reason='rework_suggested' 说明涉及工作项、问题与下一步；"
+    "需求不明确或可写范围不足以分工时用 reason='human_decision_required' 列出选项与影响；这两种情况 plan 和 proposal_decision 均留空。"
 )
 
 
@@ -61,6 +65,16 @@ def read_work_plan(connection, task):
             "dependency_candidates": item.dependency_candidates,
         })
     messages, truncated = task_messages(connection, task["task_id"])
+    open_proposals = list_interface_proposals(connection, task["task_id"], state="open", limit=8)
+    decided_proposals = list_interface_proposals(connection, task["task_id"], state="decided", limit=8)
+    submitted_candidates = {
+        item.assignment.key: item.submitted_candidate_id
+        for item in items
+        if item.assignment
+        and item.assignment.key != "integration"
+        and item.assignment.transferred_to is None
+        and item.submitted_candidate_id is not None
+    }
     return {
         "task_id": task["task_id"], "task_version": task["version"], "state": task["state"],
         "recent_messages": [{"from": m.sender_key, "to": m.recipient_key, "question": m.correlation_id,
@@ -72,6 +86,10 @@ def read_work_plan(connection, task):
         "contract_revision": shared.contract_revision if shared else None,
         "buildable_paths": read_writable_paths(connection, task["project_id"], declaration),
         "work_items": progress, "current_submissions": submitted,
+        "submitted_candidates": submitted_candidates,
+        "interface_proposals": [
+            proposal.model_dump(mode="json") for proposal in (*open_proposals, *decided_proposals)
+        ],
         "rework": [{key: issue[key] for key in (
             "issue_id", "work_item_id", "candidate_id", "state", "severity", "title", "path", "line", "previous_issue_ids",
         )} for issue in unresolved_rework(connection, task)],

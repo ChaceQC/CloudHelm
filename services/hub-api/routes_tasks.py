@@ -1,6 +1,6 @@
 """Task HTTP adapter; the domain application owns every command and control rule."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 from starlette.responses import JSONResponse
@@ -12,6 +12,7 @@ from packages.contracts.integration.composition import ComposeCandidatesRequest
 from packages.contracts.queries.pages import TaskPage
 from packages.contracts.queries.sync import CursorToken
 from packages.contracts.tasks.control import TaskCompletionReport
+from packages.contracts.tasks.proposals import InterfaceProposalListView, ResolveInterfaceProposalRequest
 from packages.contracts.tasks.requests import (
     AcceptWorkItemResultRequest,
     CancelTaskRequest,
@@ -157,6 +158,33 @@ def compose_candidates(request: Request, task_id: Identifier, actor: NormalActor
 def task_transfer_path(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
                        body: TransferPathRequest = Depends(strict_body(TransferPathRequest))):
     return _result(get_runtime(request).tasks.transfer_path(actor, task_id, body, idempotency_key=idempotency_key))
+
+
+@router.get("/api/tasks/{task_id}/interface-proposals", response_model=InterfaceProposalListView,
+            name="tasks.list_interface_proposals")
+def task_list_interface_proposals(
+    request: Request,
+    task_id: Identifier,
+    actor: ControlActor,
+    state: Annotated[Literal["all", "open", "decided"], Query()] = "all",
+    limit: Annotated[int, Query(ge=1, le=64)] = 32,
+):
+    return get_runtime(request).tasks.list_interface_proposals(actor, task_id, state=state, limit=limit)
+
+
+@router.post("/api/tasks/{task_id}/interface-proposals/{proposal_id}/resolve", response_model=TaskCommandResult,
+             responses=_COMMAND_RESPONSES, name="tasks.resolve_interface_proposal")
+def task_resolve_interface_proposal(
+    request: Request,
+    task_id: Identifier,
+    proposal_id: Identifier,
+    actor: NormalActor,
+    idempotency_key: IdempotencyKey,
+    body: ResolveInterfaceProposalRequest = Depends(strict_body(ResolveInterfaceProposalRequest)),
+):
+    return _result(get_runtime(request).tasks.resolve_interface_proposal(
+        actor, task_id, proposal_id, body, idempotency_key=idempotency_key,
+    ))
 
 
 @router.post("/api/tasks/{task_id}/complete", response_model=TaskCommandResult,

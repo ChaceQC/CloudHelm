@@ -18,6 +18,7 @@ from packages.contracts.common.primitives import Contract, Identifier, Revision
 from packages.contracts.common.references import EngineeringRef, UtcTimestamp
 from packages.contracts.tasks.control import TaskState
 from packages.contracts.tasks.messages import MessageView
+from packages.contracts.tasks.proposals import InterfaceChangeDecision, InterfaceChangeProposalView
 from packages.contracts.tasks.requests import BudgetAmount, PublicGoal, StartTaskRequest
 from packages.contracts.tasks.results import WorkItemState
 from packages.contracts.tasks.work_items import WorkItemCapabilities
@@ -292,6 +293,7 @@ class TaskAgentSummary(Contract):
     sessions: tuple[TaskAgentSessionSummary, ...] = Field(max_length=8)
     waits: tuple[TaskAgentWait, ...] = Field(max_length=8)
     messages: tuple[MessageView, ...] = Field(max_length=32)
+    interface_proposals: tuple[InterfaceChangeProposalView, ...] = Field(default=(), max_length=32)
     budget: TaskAgentBudgetSummary
     fees: TaskAgentFeeSummary
     truncated: bool
@@ -345,6 +347,7 @@ class TaskAgentHandoffSummary(Contract):
 
     reason: Identifier
     plan: WorkPlan | None = None
+    proposal_decision: InterfaceChangeDecision | None = None
     summary: Annotated[str, Field(min_length=1, max_length=2048)]
     next_action: Annotated[str, Field(min_length=1, max_length=1024)]
     candidate_operation_id: Identifier | None = None

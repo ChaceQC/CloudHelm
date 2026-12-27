@@ -9,6 +9,7 @@ from sqlalchemy.engine import Connection
 
 from database.uow import UnitOfWork
 from modules.collaboration.facts import read_declaration
+from modules.collaboration.interface_proposals import list_interface_proposals
 from modules.collaboration.messages import task_messages
 from modules.collaboration.tables import task_wait_conditions, work_items
 from modules.identity.actors import Actor
@@ -196,6 +197,9 @@ def query_agent_summary_in_uow(
         preview_installation=preview_installation, descriptors=descriptors)
     sessions, sessions_truncated = _read_sessions(connection, task_id, task["project_id"])
     messages, messages_truncated = task_messages(connection, task_id)
+    proposals_raw = list_interface_proposals(connection, task_id, limit=33)
+    proposals_truncated = len(proposals_raw) > 32
+    proposals = proposals_raw[:32]
     budget, item_budgets = _read_budgets(connection, task_id, read_declaration(connection, task).budget,
         {row["work_item_id"]: row["budget_limit"] for row in items})
     wait, condition = agent_operation_waits.c, task_wait_conditions.c
@@ -219,5 +223,6 @@ def query_agent_summary_in_uow(
             capabilities=capability, budget=item_budgets[row["work_item_id"]],
         ) for row, capability in zip(items, capabilities, strict=True)), sessions=sessions,
         waits=tuple(TaskAgentWait(**row) for row in waits[:_WAIT_LIMIT]), messages=messages,
+        interface_proposals=proposals,
         budget=budget, fees=_read_fees(connection, budget.currency, [run.run_id for session in sessions for run in session.runs]),
-        truncated=messages_truncated or sessions_truncated or len(item_rows) > _WORK_ITEM_LIMIT or len(waits) > _WAIT_LIMIT)
+        truncated=messages_truncated or proposals_truncated or sessions_truncated or len(item_rows) > _WORK_ITEM_LIMIT or len(waits) > _WAIT_LIMIT)

@@ -17,10 +17,56 @@ from packages.contracts.agent.tool_protocol import PeerDiff
 from packages.contracts.tasks.work_items import WorkItemRequirements
 from .admission import RunDisqualified, current_run
 from .tables import agent_sessions
+from .tool_errors import rejected_response
+
+
+def _coordinator_candidates(uow, task, run, request, candidate_id=None):
+    context = request.context
+    item = work_items.c
+    rows = uow.connection.execute(
+        select(item.work_item_id, item.run_requirements_json).where(
+            item.task_id == task["task_id"],
+            item.declaration_id == task["declaration_id"],
+            item.state.in_(("ready", "running", "submitted", "accepted")),
+        )
+    )
+    actor = actor_for_command(uow, run["source_command_id"])
+    for row in rows:
+        requirements = WorkItemRequirements.model_validate(row.run_requirements_json)
+        peer = requirements.assignment
+        selected = requirements.submitted_candidate_id
+        if (
+            not peer
+            or peer.key == "integration"
+            or peer.transferred_to is not None
+            or not peer.writable_globs
+            or selected is None
+        ):
+            continue
+        if candidate_id is not None and selected != candidate_id:
+            continue
+        try:
+            snapshot, source, inputs = read_developer_candidate(uow.connection, task, selected)
+            _operation_access(uow, actor, task, snapshot.freeze_operation_id)
+        except (TaskBoundaryError, IdentityError):
+            if candidate_id is not None:
+                raise
+            continue
+        if (
+            snapshot.binding.work_item_id != row.work_item_id
+            or snapshot.parent_commit != peer.base_commit
+            or inputs != context.input_set_ref
+            or source.source_id != context.source_ref.object_id
+        ):
+            continue
+        yield peer.key, CandidateReadSpec(snapshot, source, inputs, inputs.object_id, inputs.digest)
 
 
 def _peer_candidates(uow, task, run, request, candidate_id=None):
     """current_run 已核对原调用人的任务读取权限。这里只交出有权查询的保存结果。"""
+    if request.policy.role == "coordinator":
+        yield from _coordinator_candidates(uow, task, run, request, candidate_id=candidate_id)
+        return
     context, incoming = request.context, request.runtime_input
     spec = context.work_item_spec
     assignment = spec.assignment if spec else None
@@ -35,7 +81,14 @@ def _peer_candidates(uow, task, run, request, candidate_id=None):
     items = {row.work_item_id: (row.owner_session_id, WorkItemRequirements.model_validate(row.run_requirements_json))
              for row in rows}
     owner, own = items.get(context.work_item_id, (None, None))
-    if owner != incoming.session_id or own.assignment != assignment:
+    if (
+        owner != incoming.session_id
+        or own is None
+        or own.assignment is None
+        or own.assignment.key != assignment.key
+        or own.assignment.transferred_to is not None
+        or own.assignment.base_commit != assignment.base_commit
+    ):
         raise TaskBoundaryError("agent_work_item_not_current")
     submitted = current_submissions(requirements for _, requirements in items.values())
     if waiting_for(own, submitted) or own.dependency_candidates != spec.dependency_candidates:
@@ -43,9 +96,14 @@ def _peer_candidates(uow, task, run, request, candidate_id=None):
     actor = actor_for_command(uow, run["source_command_id"])
     for item_id, (session_id, requirements) in items.items():
         peer = requirements.assignment
-        if (session_id == owner or not peer or not peer.writable_globs or peer.key == assignment.key
-                or peer.command_id != assignment.command_id or peer.plan_revision != assignment.plan_revision
-                or peer.contract_revision != assignment.contract_revision or peer.base_commit != assignment.base_commit):
+        if (
+            session_id == owner
+            or not peer
+            or not peer.writable_globs
+            or peer.transferred_to is not None
+            or peer.key == assignment.key
+            or peer.base_commit != assignment.base_commit
+        ):
             continue
         selected = submitted.get(peer.key)
         if selected is None or (candidate_id is not None and selected != candidate_id):
@@ -91,4 +149,4 @@ def read_peer_diff(engine, run_id, reader, query: PeerDiff):
     except RunDisqualified:
         raise
     except (TaskBoundaryError, IdentityError, WorkspaceFileError) as error:
-        return {"status": "rejected", "code": error.code}
+        return rejected_response(error)
