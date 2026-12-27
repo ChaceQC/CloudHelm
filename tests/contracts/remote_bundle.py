@@ -1,0 +1,432 @@
+"""Remote Agent 独立归档自包含性、依赖隔离与隔离运行契约测试。"""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+from modules.delivery import deployment_planning, step_planning
+from modules.delivery.remote_packager import build_remote_agent_bundle
+
+METHOD = "remote-bundle-r1"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+LOCAL_ROOTS = frozenset({"apps", "database", "modules", "packages", "scripts", "services"})
+FORBIDDEN_TOP_MODULES = frozenset({"alembic", "database", "dbos", "fastapi", "pydantic_ai", "uvicorn"})
+FORBIDDEN_INTERNAL_PREFIXES = (
+    "database",
+    "modules.artifacts.locations",
+    "modules.artifacts.registry_store",
+    "modules.artifacts.tables",
+    "modules.delivery.deployment_planning",
+    "modules.delivery.deployment_store",
+    "modules.delivery.deployment_tables",
+    "modules.delivery.target_facts",
+    "modules.maintenance",
+    "modules.releases",
+)
+STEP_PLANNING_FORBIDDEN = (
+    "database",
+    "dbos",
+    "fastapi",
+    "modules.artifacts",
+    "modules.delivery.deployment_store",
+    "modules.delivery.deployment_tables",
+    "modules.delivery.target_facts",
+    "modules.maintenance",
+    "modules.releases",
+    "pydantic_ai",
+    "sqlalchemy",
+)
+EXPECTED_IMPORT_MODULES = (
+    "services.remote-agent.backend",
+    "services.remote-agent.runtime",
+    "services.remote-agent.probes",
+    "services.remote-agent.backups",
+    "services.remote-agent.emergency",
+    "services.remote-agent.archive_worker",
+    "services.remote-agent.closeout",
+    "services.remote-agent.restart",
+)
+THIRD_PARTY_TO_DIST = {
+    "httpx": "httpx",
+    "psycopg": "psycopg[binary]",
+    "pydantic": "pydantic",
+    "rfc8785": "rfc8785",
+    "sqlalchemy": "sqlalchemy",
+    "yaml": "pyyaml",
+}
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise AssertionError(message)
+
+
+def _matches_prefix(module_name: str, prefixes: tuple[str, ...]) -> bool:
+    return any(module_name == p or module_name.startswith(p + ".") for p in prefixes)
+
+
+def _is_type_checking_if(node: ast.If) -> bool:
+    test = node.test
+    if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
+        return True
+    if isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING":
+        return True
+    return False
+
+
+def _iter_runtime_imports(tree: ast.AST):
+    def _walk(node: ast.AST):
+        if isinstance(node, ast.If) and _is_type_checking_if(node):
+            for child in node.orelse:
+                yield from _walk(child)
+            return
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            yield node
+            return
+        for child in ast.iter_child_nodes(node):
+            yield from _walk(child)
+
+    yield from _walk(tree)
+
+
+def _resolve_module_in_root(root: Path, mod_name: str) -> Path | None:
+    parts = mod_name.split(".")
+    as_file = root.joinpath(*parts).with_suffix(".py")
+    if as_file.is_file():
+        return as_file
+    as_pkg = root.joinpath(*parts, "__init__.py")
+    if as_pkg.is_file():
+        return as_pkg
+    return None
+
+
+def _parse_module_imports(root: Path, path: Path, current_mod: str) -> tuple[set[str], set[str]]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    internal: set[str] = set()
+    external: set[str] = set()
+    is_pkg = path.name == "__init__.py"
+    pkg_parts = current_mod.split(".") if is_pkg else current_mod.split(".")[:-1]
+
+    def record(mod_name: str, subnames: list[str] | tuple[str, ...] = ()) -> None:
+        top = mod_name.split(".", 1)[0]
+        if top in LOCAL_ROOTS:
+            internal.add(mod_name)
+            for sub in subnames:
+                candidate = f"{mod_name}.{sub}"
+                if _resolve_module_in_root(root, candidate) is not None:
+                    internal.add(candidate)
+        else:
+            external.add(top)
+
+    for node in _iter_runtime_imports(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                record(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level > 0:
+                base = pkg_parts[: len(pkg_parts) - (node.level - 1)]
+                if node.module:
+                    target = ".".join(base + node.module.split("."))
+                    record(target, [a.name for a in node.names if a.name != "*"])
+                else:
+                    for alias in node.names:
+                        if alias.name != "*":
+                            record(".".join(base + [alias.name]))
+            elif node.module:
+                record(node.module, [a.name for a in node.names if a.name != "*"])
+    return internal, external
+
+
+def test_step_planning_purity_and_compat() -> None:
+    src = REPO_ROOT / "modules/delivery/step_planning.py"
+    require(src.is_file(), "缺少 modules/delivery/step_planning.py")
+    internal, external = _parse_module_imports(REPO_ROOT, src, "modules.delivery.step_planning")
+    for mod in sorted(internal | external):
+        require(
+            not _matches_prefix(mod, STEP_PLANNING_FORBIDDEN),
+            f"step_planning.py 包含禁止导入：{mod}",
+        )
+    for symbol in (
+        "STEP_KINDS",
+        "SUPPORTED_STEPS",
+        "plan_steps",
+        "make_steps",
+        "service_config_digest",
+        "_service_config_digest",
+        "_release_migrations",
+        "_database_service_role",
+        "_database_related_secret_slots",
+    ):
+        require(
+            getattr(deployment_planning, symbol) is getattr(step_planning, symbol),
+            f"deployment_planning.{symbol} 未保持与 step_planning.{symbol} 一致",
+        )
+
+
+def _extract_bundle(archive_path: Path, dest: Path) -> list[str]:
+    members: list[str] = []
+    with tarfile.open(archive_path, mode="r:gz") as tar:
+        for info in tar.getmembers():
+            name = info.name
+            parts = Path(name).parts
+            require(
+                not name.startswith("/") and ".." not in parts,
+                f"归档包含非法路径：{name}",
+            )
+            require(info.isfile(), f"归档包含非普通文件条目：{name}")
+            members.append(name)
+        tar.extractall(dest, filter="data")
+    return members
+
+
+def _check_bundle_ast_closure(extract_dir: Path, members: list[str]) -> dict[str, object]:
+    for member in members:
+        require(
+            not member.startswith(("database/", "modules/releases/", "modules/maintenance/")),
+            f"归档泄漏控制面/数据库文件：{member}",
+        )
+    require(
+        "modules/delivery/deployment_planning.py" not in members,
+        "归档不应包含 modules/delivery/deployment_planning.py",
+    )
+    require(
+        "services/remote-agent/release_validation.py" not in members,
+        "归档不应包含 dev-runner 专用的 release_validation.py",
+    )
+
+    seeds = sorted((extract_dir / "services/remote-agent").glob("*.py"))
+    require(bool(seeds), "归档内缺少 services/remote-agent/*.py")
+
+    visited: set[Path] = set()
+    queue: list[tuple[Path, str, list[str]]] = []
+    for path in seeds:
+        rel = path.relative_to(extract_dir).with_suffix("")
+        mod = ".".join(rel.parts)
+        queue.append((path, mod, [mod]))
+
+    third_party: set[str] = set()
+    stdlib = sys.stdlib_module_names
+    while queue:
+        path, mod, chain = queue.pop(0)
+        if path in visited:
+            continue
+        visited.add(path)
+
+        parts = mod.split(".")[:-1]
+        for idx in range(1, len(parts) + 1):
+            pkg_mod = ".".join(parts[:idx])
+            pkg_init = extract_dir.joinpath(*parts[:idx], "__init__.py")
+            require(pkg_init.is_file(), f"缺少父包标记文件：{pkg_init.relative_to(extract_dir)}")
+            if pkg_init not in visited:
+                queue.append((pkg_init, pkg_mod, [*chain, f"{pkg_mod}.__init__"]))
+
+        internal, external = _parse_module_imports(extract_dir, path, mod)
+        for ext in sorted(external):
+            require(
+                ext not in FORBIDDEN_TOP_MODULES,
+                f"归档依赖泄漏禁止外部包 {ext}：{' -> '.join(chain)}",
+            )
+            if ext not in stdlib:
+                third_party.add(ext)
+
+        for dep in sorted(internal):
+            require(
+                not _matches_prefix(dep, FORBIDDEN_INTERNAL_PREFIXES),
+                f"归档依赖泄漏禁止内部模块 {dep}：{' -> '.join(chain)}",
+            )
+            dep_path = _resolve_module_in_root(extract_dir, dep)
+            require(
+                dep_path is not None,
+                f"归档缺少传递依赖 {dep}（调用链：{' -> '.join(chain)}）",
+            )
+            if dep_path not in visited:
+                queue.append((dep_path, dep, [*chain, dep]))
+
+    req_file = extract_dir / "requirements-remote.txt"
+    require(req_file.is_file(), "归档缺少 requirements-remote.txt")
+    req_names = {
+        line.strip().split("==", 1)[0].lower()
+        for line in req_file.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    for forbidden in ("alembic", "dbos", "fastapi", "pydantic-ai", "pydantic-ai-slim", "uvicorn"):
+        require(forbidden not in req_names, f"requirements-remote.txt 包含禁止依赖：{forbidden}")
+    for pkg in sorted(third_party):
+        require(pkg in THIRD_PARTY_TO_DIST, f"检测到未登记第三方依赖：{pkg}")
+        expected_dist = THIRD_PARTY_TO_DIST[pkg]
+        require(
+            expected_dist in req_names,
+            f"requirements-remote.txt 缺少第三方依赖 {expected_dist}（来自导入 {pkg}）",
+        )
+    return {
+        "visited_files": len(visited),
+        "remote_agent_files": len(seeds),
+        "third_party_imports": sorted(third_party),
+    }
+
+
+def _check_isolated_execution(extract_dir: Path) -> dict[str, object]:
+    # 1. 清空 PYTHONPATH 仅指向解压目录、cwd 设为解压目录，实际运行 -m services.remote-agent --help
+    clean_env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("PYTHON")
+    }
+    clean_env["PYTHONPATH"] = str(extract_dir)
+    help_proc = subprocess.run(
+        [sys.executable, "-s", "-B", "-m", "services.remote-agent", "--help"],
+        cwd=str(extract_dir),
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    require(
+        help_proc.returncode == 0,
+        f"隔离执行 --help 失败（rc={help_proc.returncode}）：{help_proc.stderr.strip() or help_proc.stdout.strip()}",
+    )
+    require(
+        "CloudHelm Remote Agent" in help_proc.stdout and "--config" in help_proc.stdout,
+        f"--help 输出不符合预期：{help_proc.stdout!r}",
+    )
+
+    # 2. 使用 -I 彻底隔离环境变量与用户目录，仅将解压目录放入 sys.path[0]，导入核心模块并校验来源路径
+    probe_script = r"""
+import importlib, json, sys
+from pathlib import Path
+
+extract_dir = Path(sys.argv[1]).resolve()
+repo_root = Path(sys.argv[2]).resolve()
+targets = json.loads(sys.argv[3])
+
+sys.path[:] = [
+    str(extract_dir),
+    *[
+        entry for entry in sys.path
+        if entry and not (
+            Path(entry).resolve() == repo_root
+            or (
+                Path(entry).resolve().is_relative_to(repo_root)
+                and ".venv" not in Path(entry).resolve().parts
+            )
+        )
+    ],
+]
+
+imported = {}
+for name in targets:
+    mod = importlib.import_module(name)
+    mod_file = Path(mod.__file__).resolve()
+    assert mod_file.is_relative_to(extract_dir), f"module outside extract_dir: {name} -> {mod_file}"
+    imported[name] = str(mod_file.relative_to(extract_dir))
+
+backend_mod = sys.modules["services.remote-agent.backend"]
+assert backend_mod.plan_steps.__module__ == "modules.delivery.step_planning", backend_mod.plan_steps.__module__
+
+forbidden_loaded = [
+    name for name in sys.modules
+    if name in {"alembic", "database", "dbos", "fastapi", "pydantic_ai", "uvicorn"}
+    or name.startswith((
+        "alembic.", "database.", "dbos.", "fastapi.", "pydantic_ai.", "uvicorn.",
+        "modules.releases.", "modules.maintenance.", "modules.delivery.deployment_planning",
+    ))
+    or name in {"modules.releases", "modules.maintenance", "modules.delivery.deployment_planning"}
+]
+assert not forbidden_loaded, f"forbidden modules loaded: {forbidden_loaded}"
+
+for name, mod in list(sys.modules.items()):
+    if name.split(".", 1)[0] not in {"services", "modules", "packages"}:
+        continue
+    mod_file = getattr(mod, "__file__", None)
+    if mod_file is not None:
+        resolved = Path(mod_file).resolve()
+        assert resolved.is_relative_to(extract_dir), f"transitive module from repo: {name} -> {resolved}"
+
+for blocked in ("database.connection", "modules.delivery.deployment_planning", "modules.releases.validation_recipe"):
+    try:
+        importlib.import_module(blocked)
+    except ModuleNotFoundError:
+        pass
+    else:
+        raise AssertionError(f"blocked module unexpectedly importable: {blocked}")
+
+print(json.dumps({"imported_count": len(imported), "imported": imported}, ensure_ascii=False))
+"""
+    import_proc = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            probe_script,
+            str(extract_dir),
+            str(REPO_ROOT),
+            json.dumps(list(EXPECTED_IMPORT_MODULES)),
+        ],
+        cwd=str(extract_dir),
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    require(
+        import_proc.returncode == 0,
+        f"隔离导入测试失败（rc={import_proc.returncode}）：{import_proc.stderr.strip() or import_proc.stdout.strip()}",
+    )
+    payload = json.loads(import_proc.stdout)
+    return {
+        "cli_help_ok": True,
+        "imported_count": payload["imported_count"],
+    }
+
+
+def main() -> int:
+    try:
+        test_step_planning_purity_and_compat()
+        with tempfile.TemporaryDirectory(prefix="cloudhelm-remote-bundle-") as tmp:
+            tmp_path = Path(tmp)
+            out_dir = tmp_path / "dist"
+            extract_dir = tmp_path / "extracted"
+            extract_dir.mkdir(parents=True)
+
+            bundle = build_remote_agent_bundle(repo_root=REPO_ROOT, output_dir=out_dir)
+            bundle_again = build_remote_agent_bundle(repo_root=REPO_ROOT, output_dir=out_dir)
+            require(bundle.archive_path.is_file(), "归档文件未生成")
+            require(bundle.sha256.startswith("sha256:") and len(bundle.sha256) == 71, "归档 sha256 格式异常")
+            require(bundle == bundle_again, "同源重复打包结果应完全一致")
+
+            members = _extract_bundle(bundle.archive_path, extract_dir)
+            require(len(members) == bundle.file_count, "解压文件数与归档元数据不符")
+            ast_summary = _check_bundle_ast_closure(extract_dir, members)
+            exec_summary = _check_isolated_execution(extract_dir)
+
+        print(json.dumps({
+            "status": "passed",
+            "method": METHOD,
+            "bundle_sha256": bundle.sha256,
+            "file_count": bundle.file_count,
+            "size_bytes": bundle.size_bytes,
+            "ast": ast_summary,
+            "isolated_exec": exec_summary,
+        }, ensure_ascii=False))
+        return 0
+    except Exception as error:
+        print(json.dumps({
+            "status": "failed",
+            "method": METHOD,
+            "error": f"{type(error).__name__}: {error}",
+        }, ensure_ascii=False))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -4,7 +4,7 @@ Remote Agent 运行在目标 Linux 主机上，主动连接 Hub 拉取获批的�
 
 ## 1. 通道职责与接口清单
 
-Hub 侧通道由 `modules.delivery.remote_http:create_app` 提供，复用 Worker 的 `control` 连接池，不额外启动 DBOS Worker。Remote Agent 使用独立的 `chra1_` 不透明令牌认证（与用户登录会话隔离），明文仅保存在目标机私有文件中；通道强制 HTTPS 与证书校验（仅本机回环允许 HTTP 调试），单条请求体上限 512 KiB。
+Hub 侧通道由 `modules.delivery.remote_http:create_app` 提供，使用 `cloudhelm_worker` 角色的独立 `remote` 业务连接池（4 连接）与 `dbos_client` 连接池（2 连接），不占用 Worker 的 `control` 连接池，也不额外启动 DBOS Worker（连接池分配见[Hub 开发与维护](hub.md#1-环境准备与一键运行栈)）。Remote Agent 使用独立的 `chra1_` 不透明令牌认证（与用户登录会话隔离），明文仅保存在目标机私有文件中；通道强制 HTTPS 与证书校验（仅本机回环允许 HTTP 调试），单条请求体上限 512 KiB。
 
 完整 OpenAPI 定义见 [remote.json](../../packages/contracts/openapi/remote.json)（协议版本 `0.16.0`，共 23 条路径，路由前缀 `/remote/v1`）：
 
@@ -60,7 +60,7 @@ uv run --locked --offline --no-sync python -m modules.delivery.remote_cli list-t
 
 具备 `project.manage` 权限的用户可在 Desktop「发布与环境 → 服务器节点」点击「接入新节点」（对应 `POST /api/projects/{id}/targets/ssh-probe` 与 `/bootstrap-ssh`），核对目标机 SSH 主机 SHA-256 指纹后自动部署限额文件系统、systemd slice、专属 `dockerd` 与 `0600` 配置文件，支持直连 HTTPS 和 SSH 反向隧道（反向隧道同时用于 Desktop「打开已部署应用」）。
 
-应用的环境变量密钥、机密文件和环境配置文件均由 Hub 托管。Remote Agent 在停容器前凭步级许可通过 `bundle-inputs` 按步骤与服务最小化拉取并校验 SHA-256，以 `0400` 权限落盘到节点私有目录并校验属主（属主设置失败直接报错停止，不降级为 `0444`），机密与配置文件只读 bind 挂载到容器，断网重启复用本地副本，旧配置副本确认不再使用后安全清理。
+应用的环境变量密钥、机密文件和环境配置文件均由 Hub 托管。Remote Agent 在停容器前凭步级许可通过 `bundle-inputs` 按步骤与服务最小化拉取并校验 SHA-256：机密文件严格以 `0400`/`0440` 权限落盘并核对容器运行属主，属主设置失败直接报错停止；机密与配置文件均只读 bind 挂载到容器，断网重启复用本地副本，旧配置副本确认不再使用后安全清理。
 
 ### 启动、补报与重启后重新登记
 
@@ -93,13 +93,15 @@ uv run --locked --offline --no-sync python -B -m services.remote-agent \
 
 ### 2.2 同机只读归档交接
 
-当独立开发 Runner 与 Remote Agent 位于同一宿主机时，可在 Remote Agent 服务中配置登记好的归档库 ID 与只读目录，避免重复经 Hub 网络下载镜像归档（先按[独立 Runner 说明](independent-runner.md)登记归档库）：
+当独立开发 Runner 与 Remote Agent 位于同一宿主机时，使用 `bash scripts/cloudhelm.sh --profile L3 connect-runner` 接入节点会自动为 Remote Agent 生成只读归档 drop-in（`node-artifacts.conf`）并完成 Hub 绑定（参数用法见[独立 Runner 说明](independent-runner.md#使用-connect-runner-接入同机构建节点)）。手工部署时，可在对应 `cloudhelm-remote-agent-<target_slug>.service.d/node-artifacts.conf` 中配置登记好的归档库 ID 与只读目录，避免重复经 Hub 网络下载镜像归档：
 
 ```ini
+[Unit]
+After=cloudhelm-<runner_name>-host.service
 [Service]
-Environment=CLOUDHELM_ARCHIVE_STORE_ID=archive-site
-Environment=CLOUDHELM_NODE_ARTIFACT_ROOT=/srv/cloudhelm/runner/artifacts
-ReadOnlyPaths=/srv/cloudhelm/runner/artifacts
+BindReadOnlyPaths=/var/lib/cloudhelm-runner/<runner_name>/development-storage/<storage_id>/data/archive/artifacts
+Environment=CLOUDHELM_NODE_ARTIFACT_ROOT=/var/lib/cloudhelm-runner/<runner_name>/development-storage/<storage_id>/data/archive/artifacts
+Environment=CLOUDHELM_ARCHIVE_STORE_ID=<archive_store_id>
 ```
 
 节点在 `artifact_prepare` 阶段核对 `archive_store_id`、只读权限、普通文件类型（拒绝符号链接/FIFO）、OCI 摘要与磁盘余量后复制到私有工作目录；若专属 `dockerd` 已有匹配镜像（ID、平台和各层 `diff_ids` 一致），直接打本地标签。可用以下测试脚本离线校验交接规则：

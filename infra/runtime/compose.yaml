@@ -30,7 +30,7 @@ services:
       - -c
       - log_min_error_statement=panic
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U cloudhelm_bootstrap_admin -d cloudhelm"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U cloudhelm_bootstrap_admin -d cloudhelm"]
       interval: 1s
       timeout: 3s
       retries: 30

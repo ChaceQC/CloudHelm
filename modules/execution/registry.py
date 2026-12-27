@@ -10,9 +10,16 @@ from packages.contracts.execution.protocol import PoolRegistration, RunnerRegist
 from .tables import resource_pools, resource_runners
 
 
-def register_pool_in_uow(uow, registration: PoolRegistration):
+def register_pool_in_uow(
+    uow,
+    registration: PoolRegistration,
+    *,
+    allow_api_bootstrap: bool = False,
+    ignore_existing_host: bool = False,
+):
     require_transaction(uow.connection)
-    require_maintenance_role(uow.connection)
+    if not allow_api_bootstrap:
+        require_maintenance_role(uow.connection)
     uow.connection.execute(text("SELECT pg_advisory_xact_lock(73913001)"))
     pool = registration.pool
     row = uow.connection.execute(select(resource_pools).where(
@@ -21,6 +28,8 @@ def register_pool_in_uow(uow, registration: PoolRegistration):
     ).with_for_update()).mappings().first()
     payload = registration.model_dump(mode="json")
     if row is not None:
+        if ignore_existing_host and row["physical_host_id"] == pool.physical_host_id:
+            return
         if row["registration_json"] != payload:
             raise ValueError("physical_host_pool_already_registered")
         return

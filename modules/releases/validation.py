@@ -6,9 +6,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import hashlib
 from importlib import import_module
+import logging
 import re
 from typing import Any
 from uuid import uuid4
+
+logger = logging.getLogger(__name__)
 
 from dbos import DBOS
 from pydantic import ValidationError
@@ -1256,6 +1259,13 @@ def execute_release_validation(runtime, operation_id: str) -> ReleaseValidationR
             return settled
     except Exception as error:
         code = _classify_error_code(error)
+        if code == "validation_execution_error":
+            logger.warning(
+                "release_validation_unexpected_error operation_id=%s stage=%s error_type=%s",
+                operation_id,
+                record.stage,
+                type(error).__name__,
+            )
         if code in _CLEANUP_UNCERTAIN_CODES or record.stage == "cleanup":
             return _transition_validation(
                 runtime,

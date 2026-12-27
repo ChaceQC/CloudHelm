@@ -145,6 +145,12 @@ jobs:
           uv run --frozen python -m tests.contracts.workspace_git
           uv run --frozen python -m tests.contracts.artifact_content
 
+      - name: 校验运行栈、节点脚本与 Remote Agent 独立归档
+        run: |
+          uv run --frozen python -m tests.contracts.node_scripts
+          uv run --frozen python -m tests.contracts.remote_bundle
+          uv run --frozen python -m tests.contracts.stack_runtime
+
       - name: 检查示例项目后端依赖锁
         run: uv lock --check --directory examples/standalone-project/backend
 

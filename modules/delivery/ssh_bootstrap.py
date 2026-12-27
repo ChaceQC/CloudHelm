@@ -15,6 +15,7 @@ from uuid import uuid4
 from pydantic import SecretStr
 from sqlalchemy import select
 
+from database.readiness import assert_schema_ready
 from database.uow import UnitOfWork
 from modules.collaboration.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
@@ -30,8 +31,11 @@ from modules.delivery.target_facts import (
     collect_target_registration, complete_target_executor_reconciliation, register_target,
     replay_target_executor_reconciliation,
 )
+from modules.execution.registry import register_pool_in_uow
 from modules.identity.actors import AuthenticatedActor
 from packages.contracts.deployments.records import TargetRegistration
+from packages.contracts.execution.protocol import PoolRegistration
+from packages.contracts.execution.resources import HostResourcePool, ResourceVector
 from packages.contracts.nodes.remote_bootstrap import (
     RemoteBootstrapRequest,
     RemoteBootstrapResult,
@@ -550,6 +554,25 @@ class RemoteBootstrapApplication:
 
         with UnitOfWork(self.engine) as uow:
             delivery_context(uow, actor, project_id, "project.manage")
+            hub_incarnation = assert_schema_ready(uow.connection).installation_id
+            pool = HostResourcePool(
+                host_resource_pool_id=f"pool-{registration.physical_host_id}",
+                physical_host_id=registration.physical_host_id,
+                executor_instance_ids=(registration.executor_instance,),
+                capacity_revision=1,
+                configured_budget=registration.capacity,
+                measured_allocatable_capacity=registration.capacity,
+                unknown_occupancy_upper_bound=ResourceVector(),
+                host_identity_evidence_ref=f"ssh-host-{registration.installation_id}",
+                capacity_evidence_ref=f"ssh-capacity-{registration.installation_id}",
+                group_limits_evidence_ref=f"ssh-limits-{registration.installation_id}",
+            )
+            register_pool_in_uow(
+                uow,
+                PoolRegistration(pool=pool, hub_incarnation=hub_incarnation, resource_generation=1),
+                allow_api_bootstrap=True,
+                ignore_existing_host=True,
+            )
             register_target(uow, project_id, proof, allow_api_bootstrap=True)
             enroll_remote(
                 uow, credential_id=credential_id, project_id=project_id,

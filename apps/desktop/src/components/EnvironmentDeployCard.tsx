@@ -188,10 +188,12 @@ export function EnvironmentDeployCard({
 
   const runtime = envDetail?.runtime ?? null;
   const runningPlan = envPlans.find(p =>
-    ACTIVE_PLAN_STATUSES.has(p.status)
-    || p.cancellation_status === "cancel_requested"
-    || Boolean(envDetail?.active_operation_id && p.operation_id === envDetail.active_operation_id)
-    || Boolean(runtime?.target_plan_id && p.object_id === runtime.target_plan_id && runtime.active_operation_id),
+    p.cancellation_status !== "stopped" && (
+      ACTIVE_PLAN_STATUSES.has(p.status)
+      || p.cancellation_status === "cancel_requested"
+      || Boolean(envDetail?.active_operation_id && p.operation_id === envDetail.active_operation_id)
+      || Boolean(runtime?.target_plan_id && p.object_id === runtime.target_plan_id && runtime.active_operation_id)
+    ),
   );
   const currentEnvRevision = envDetail?.environment_revision ?? envRef.revision ?? 0;
   const attentionPlan = pickAttentionPlan(envPlans, envDetail?.active_operation_id ?? envRef.active_operation_id);

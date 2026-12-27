@@ -1,0 +1,147 @@
+# =============================================================================
+# CloudHelm Hub API HTTPS 反向代理配置模板（Nginx）
+#
+# 使用方式一（接入 Ubuntu / Debian 系统 Nginx）：
+#   1. 运行 ./scripts/cloudhelm.sh render-proxy 生成实例配置文件与证书
+#   2. 复制到系统目录：
+#        sudo cp <instance_dir>/nginx/cloudhelm-hub.conf /etc/nginx/conf.d/cloudhelm-hub.conf
+#   3. 校验并重载：
+#        sudo nginx -t && sudo systemctl reload nginx
+#   注：若同一台系统 Nginx 中部署多个 CloudHelm 实例，请只保留一份
+#   map $http_upgrade $cloudhelm_connection_upgrade 定义。
+#
+# 使用方式二（由运行栈独立启动 Nginx 进程）：
+#   在 .env 中设置 CLOUDHELM_HUB_HTTPS_ENABLED=1 后运行 ./scripts/cloudhelm.sh up，
+#   或直接运行 ./scripts/cloudhelm.sh render-proxy --start，
+#   脚本会自动使用 <instance_dir>/nginx/nginx.conf 引入本文件并管理进程启停。
+#
+# 模板占位符（由 scripts/stack/runtime_io.py 渲染）：
+#   {{INSTANCE_NAME}}   当前实例名称
+#   {{INSTANCE_SLUG}}   规范化后的实例标识（用于隔离 TLS 会话缓存区）
+#   {{LISTEN_ADDR}}     监听地址与端口（如 0.0.0.0:19444 或 [::]:19444）
+#   {{TLS_CERT_PATH}}   服务端证书路径
+#   {{TLS_KEY_PATH}}    服务端私钥路径
+#   {{UPSTREAM_TARGET}} Hub API 上游地址：
+#                         - TCP 回环：http://127.0.0.1:<port>
+#                         - Unix 套接字：http://unix:<uds_path>:
+# =============================================================================
+
+# WebSocket 请求透传 upgrade，普通 HTTP 与 SSE 请求保持空值以复用长连接
+map $http_upgrade $cloudhelm_connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+
+server {
+    listen {{LISTEN_ADDR}} ssl;
+    server_name _;
+
+    # 隐藏 Nginx 版本号
+    server_tokens off;
+
+    # 仅启用 TLS 1.2 与 TLS 1.3
+    ssl_certificate {{TLS_CERT_PATH}};
+    ssl_certificate_key {{TLS_KEY_PATH}};
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
+    ssl_prefer_server_ciphers off;
+    ssl_session_timeout 1d;
+    ssl_session_cache shared:cloudhelm_tls_{{INSTANCE_SLUG}}:10m;
+    ssl_session_tickets off;
+
+    # 允许上传项目包与附件，同时保持请求体上限清晰可控
+    client_max_body_size 64m;
+
+    # 管理接口与同步事件流（SSE）：禁止改写状态码与重定向，透传全部平台请求头
+    location /api/ {
+        proxy_pass {{UPSTREAM_TARGET}};
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+
+        proxy_pass_request_headers on;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header X-CloudHelm-Api-Schema $http_x_cloudhelm_api_schema;
+        proxy_set_header Idempotency-Key $http_idempotency_key;
+        proxy_set_header Last-Event-ID $http_last_event_id;
+
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $cloudhelm_connection_upgrade;
+
+        proxy_redirect off;
+        proxy_intercept_errors off;
+        proxy_buffering off;
+        proxy_cache off;
+        chunked_transfer_encoding on;
+
+        proxy_connect_timeout 15s;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    # 健康检查接口：保持原始响应码，不做跳转与错误页替换
+    location /health/ {
+        proxy_pass {{UPSTREAM_TARGET}};
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+
+        proxy_pass_request_headers on;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header X-CloudHelm-Api-Schema $http_x_cloudhelm_api_schema;
+        proxy_set_header Idempotency-Key $http_idempotency_key;
+        proxy_set_header Last-Event-ID $http_last_event_id;
+
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $cloudhelm_connection_upgrade;
+
+        proxy_redirect off;
+        proxy_intercept_errors off;
+        proxy_buffering off;
+        proxy_cache off;
+        chunked_transfer_encoding on;
+
+        proxy_connect_timeout 15s;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    # 预览入口与其他应用流量：完整透传 HTTP、SSE 与 WebSocket 长连接
+    location / {
+        proxy_pass {{UPSTREAM_TARGET}};
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+
+        proxy_pass_request_headers on;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header X-CloudHelm-Api-Schema $http_x_cloudhelm_api_schema;
+        proxy_set_header Idempotency-Key $http_idempotency_key;
+        proxy_set_header Last-Event-ID $http_last_event_id;
+
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $cloudhelm_connection_upgrade;
+
+        proxy_redirect off;
+        proxy_intercept_errors off;
+        proxy_buffering off;
+        proxy_cache off;
+        chunked_transfer_encoding on;
+
+        proxy_connect_timeout 15s;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+}

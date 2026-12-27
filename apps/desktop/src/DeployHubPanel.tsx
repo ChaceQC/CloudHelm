@@ -45,6 +45,7 @@ export function DeployHubPanel({
   onBindEnvironment,
   onDeployOther,
   onConfigureEnvironment,
+  onCreateRelease,
 }: {
   hub: Hub;
   nav: AppNavigation;
@@ -54,6 +55,7 @@ export function DeployHubPanel({
   onBindEnvironment: (target?: Pick<TargetListItemView, "target_id" | "installation_id">) => void;
   onDeployOther: (bindingId?: string, releaseId?: string) => void;
   onConfigureEnvironment?: (bindingId: string, releaseId?: string) => void;
+  onCreateRelease?: () => void;
 }) {
   const overview = hub.overview;
   const [localTab, setLocalTab] = useState<DeployViewTab>(tab);
@@ -377,14 +379,28 @@ export function DeployHubPanel({
                 已加载 {releaseItems.length} / 共 {totalReleases} 个已打包版本
               </p>
             </div>
-            <div className="ch-search-box" style={{ width: 260 }}>
-              <IconSearch size={13} />
-              <input
-                className="ch-search-input"
-                value={releaseSearch}
-                onChange={e => setReleaseSearch(e.target.value)}
-                placeholder="筛选已加载版本的标题或提交…"
-              />
+            <div className="ch-btn-group" style={{ flexWrap: "wrap" }}>
+              <div className="ch-search-box" style={{ width: 260 }}>
+                <IconSearch size={13} />
+                <input
+                  className="ch-search-input"
+                  value={releaseSearch}
+                  onChange={e => setReleaseSearch(e.target.value)}
+                  placeholder="筛选已加载版本的标题或提交…"
+                />
+              </div>
+              {onCreateRelease && (
+                <ActionButton
+                  variant="primary"
+                  size="sm"
+                  disabled={!canManage}
+                  disabledReason={manageDisabledReason}
+                  onClick={onCreateRelease}
+                >
+                  <IconPlus size={12} />
+                  <span>验证并打包版本</span>
+                </ActionButton>
+              )}
             </div>
           </div>
           {releasesQuery.loading && releaseItems.length === 0 ? (
@@ -393,7 +409,19 @@ export function DeployHubPanel({
             <EmptyState
               icon={<IconPackage size={20} />}
               title={totalReleases === 0 ? "还没有已打包版本" : "没有匹配的版本"}
-              description={totalReleases === 0 ? "研发任务通过验收并合入后会自动打包生成版本。" : undefined}
+              description={totalReleases === 0 ? "研发任务通过验收并合入后会自动打包生成版本，也可以手动发起发布验证并打包。" : undefined}
+              action={totalReleases === 0 && onCreateRelease ? (
+                <ActionButton
+                  variant="primary"
+                  size="sm"
+                  disabled={!canManage}
+                  disabledReason={manageDisabledReason}
+                  onClick={onCreateRelease}
+                >
+                  <IconPlus size={12} />
+                  <span>验证并打包版本</span>
+                </ActionButton>
+              ) : undefined}
             />
           ) : (
             <div className="ch-form-stack">

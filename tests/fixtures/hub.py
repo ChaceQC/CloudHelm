@@ -186,6 +186,8 @@ def seed_release_in_uow(
     repository_id: str | None = None,
     source_revision_id: str | None = None,
     source_commit: str | None = None,
+    source_tree_id: str | None = None,
+    source_manifest_digest: str | None = None,
     target_branch: str = "refs/heads/main",
     delivery_id: str | None = None,
     registry_references: dict[str, tuple[str, ...]] | None = None,
@@ -269,10 +271,12 @@ def seed_release_in_uow(
     )).mappings().one_or_none()
     if srev_row is None:
         srev_env, srev_auth = _save_seed_command(uow, actor, project_id, "seed-source-rev-r1", release_tag)
-        tree_id = hashlib.sha1(f"tree:{repo_id}:{commit_sha}:{resolved_subdir}".encode("utf-8")).hexdigest()
-        manifest_file_digest = "sha256:" + hashlib.sha256(
-            f"manifest:{repo_id}:{commit_sha}:{resolved_subdir}".encode("utf-8")
-        ).hexdigest()
+        tree_id = source_tree_id or hashlib.sha1(f"tree:{repo_id}:{commit_sha}:{resolved_subdir}".encode("utf-8")).hexdigest()
+        manifest_file_digest = source_manifest_digest or (
+            "sha256:" + hashlib.sha256(
+                f"manifest:{repo_id}:{commit_sha}:{resolved_subdir}".encode("utf-8")
+            ).hexdigest()
+        )
         rev_record = SourceRevisionRecord(
             source_revision_id=srev_id,
             project_id=project_id,
@@ -340,7 +344,7 @@ def seed_release_in_uow(
         storage_id = "oci-" + arch_digest.removeprefix("sha256:")
         if storage_id not in unique_contents:
             layer_digest = "sha256:" + hashlib.sha256(
-                f"layer:{project_id}:{release_tag}:{role}:{arch_digest}".encode("utf-8")
+                f"layer:{arch_digest}".encode("utf-8")
             ).hexdigest()
             unique_contents[storage_id] = ArtifactContent(
                 storage_id=storage_id,

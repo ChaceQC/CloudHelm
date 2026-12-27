@@ -54,7 +54,7 @@
 ### 配置、密钥与配额要点
 
 - **首次部署不借验证参数**：发布验证使用的隔离样本留在验证记录中，不进入正式环境。首次部署缺少无默认值必填参数、密钥或配置文件时返回 `outcome=config_needed` 并落库持久化待办；用户通过配置预览补齐并保存采用后，自动按原交付与原 Release 继续准备部署。
-- **密钥托管隔离与按步骤最小下发**：环境密钥由 Hub 使用 `CLOUDHELM_DELIVERY_SECRET_KEY_FILE` 加密保存（`scripts/cloudhelm.sh up` 自动生成 `0600` 文件）。Remote Agent 在部署步骤凭有效许可调用 `bundle-inputs` 按步骤和服务最小化拉取材料：`runtime_input_check` 与 `health_verify` 不下发密钥，`artifact_prepare` 仅发仓库凭据，`service_update` 仅下发受影响服务声明槽位绑定的密钥与配置文件（多服务同名环境变量按声明槽位区分）。只读机密文件在停容器前完成落盘和属主校验，属主设置失败直接停止，不再降级为 `0444`。
+- **密钥托管隔离与按步骤最小下发**：环境密钥由 Hub 使用 `CLOUDHELM_DELIVERY_SECRET_KEY_FILE` 加密保存（`scripts/cloudhelm.sh up` 自动生成 `0600` 文件）。Remote Agent 在部署步骤凭有效许可调用 `bundle-inputs` 按步骤和服务最小化拉取材料：`runtime_input_check` 与 `health_verify` 不下发密钥，`artifact_prepare` 仅发仓库凭据，`service_update` 仅下发受影响服务声明槽位绑定的密钥与配置文件（多服务同名环境变量按声明槽位区分）。机密文件在停容器前严格按 `0400`/`0440` 权限落盘并核对容器运行属主，属主设置失败直接中止部署。
 - **逐服务配置差异与配额申报**：通过 `ResourceVector` 申报 `cpu_millicores`、`memory_mib`、`disk_bytes` 与 `pids`，不得超过宿主机与目标安装的剩余额度。首次部署省略 `resources` 时依次尝试环境历史配置与项目 `delivery_policy.default_resources`，均缺失时返回 `outcome=config_needed`、`missing_resources=true`。计划按各服务完整启动输入计算 `service_config_digest`（写入容器标签 `cloudhelm.service_config_digest`），精确得出需要重启的 `downtime_services`。
 - **典型部署步骤**：按项目需要依次编排 `artifact_prepare` → `runtime_input_check` →（如需初始化或轮换库密码）`database_prepare` →（如有迁移）`database_migrate` → `service_update`（按依赖拓扑只替换变更服务）→ `health_verify`（支持多端口 HTTP/TCP 与零端口进程存活校验）。应用回滚与正常部署、中断恢复共用 `create_plan` / `plan_steps`，不动业务库，缺少线上库版本或迁移链不兼容时直接返回 409。
 

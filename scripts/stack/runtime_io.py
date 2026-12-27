@@ -1,4 +1,4 @@
-"""Filesystem, .env parsing, private credential materialization, TLS and health helpers."""
+"""运行态文件、.env 解析、私有凭据生成、统一 CA/TLS 证书与 Nginx 反代配置辅助。"""
 
 from __future__ import annotations
 
@@ -23,9 +23,13 @@ from sqlalchemy.engine import URL
 
 from database.readiness import ROLE_NAMES
 from modules.platform_paths import resource_control_socket, runtime_gid, runtime_uid, state_root
+from packages.contracts.execution.storage import MAX_STORAGE_BYTES
 
 ROOT = Path(__file__).resolve().parents[2]
+HUB_NGINX_TEMPLATE = ROOT / "infra/runtime/nginx/cloudhelm-hub.conf.template"
+MAX_STORAGE_GIB = MAX_STORAGE_BYTES // (1024**3)
 _INSTANCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$")
+_UNSAFE_NGINX_VALUE_RE = re.compile(r"[\r\n;{}\s]")
 
 
 def runner(name: str):
@@ -47,12 +51,22 @@ class StackConfig:
     pg_port: int
     api_port: int
     api_uds: str | None
+    hub_https_enabled: bool
+    hub_https_bind_host: str
+    hub_https_port: int
+    hub_tls_san_hosts: tuple[str, ...]
+    hub_tls_cert_file: str | None
+    hub_tls_key_file: str | None
     remote_bind_host: str
     remote_port: int
     remote_tls_san_hosts: tuple[str, ...]
     engineering_registry_file: str | None
     resource_host_config: str | None
     resource_control_socket: str
+    dev_storage_gib: int
+    resource_host_auto_manage: bool
+    preview_proxy_cgroup: str | None
+    enable_preview_slot: bool
     allow_private_model_endpoints: bool
     searxng_enabled: bool
     searxng_bind_host: str
@@ -77,10 +91,32 @@ class StackConfig:
         return f"cloudhelm-rt-{self.instance_name.lower().replace('_', '-')}"
 
     @property
+    def instance_slug(self) -> str:
+        return re.sub(r"[^a-z0-9_]", "_", self.instance_name.lower())
+
+    @property
+    def nginx_dir(self) -> Path:
+        return self.instance_dir / "nginx"
+
+    @property
     def api_base_url(self) -> str:
         if self.api_uds:
             return f"unix://{self.api_uds}"
         return f"http://127.0.0.1:{self.api_port}"
+
+    @property
+    def api_upstream_target(self) -> str:
+        if self.api_uds:
+            return f"http://unix:{self.api_uds}:"
+        return f"http://127.0.0.1:{self.api_port}"
+
+    def suggested_hub_https_url(self, host_ip: str | None = None) -> str:
+        host = self.hub_https_bind_host
+        if host in {"0.0.0.0", "::", "[::]"}:
+            host = host_ip or "127.0.0.1"
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        return f"https://{host}:{self.hub_https_port}"
 
 
 def parse_env_file(path: Path) -> dict[str, str]:
@@ -113,21 +149,21 @@ def _is_windows_mount(path: Path) -> bool:
 
 def ensure_private_dir(path: Path) -> Path:
     if _is_windows_mount(path):
-        raise RuntimeError(f"linux_native_path_required:{path}")
+        raise RuntimeError(f"运行目录必须位于 Linux 原生文件系统，不能放在 Windows 挂载路径下：{path}")
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(path, 0o700)
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise RuntimeError(f"private_directory_permissions_invalid:{path}")
+        raise RuntimeError(f"私有目录权限或属主不符合 0700 要求：{path}")
     return path
 
 
 def write_private_file(path: Path, content: str, *, overwrite: bool = False) -> bool:
-    """Create or update a 0600 file atomically; returns True if written."""
+    """原子创建或更新 0600 私有文件，实际写入时返回 True。"""
     if path.exists() and not overwrite:
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
-            raise RuntimeError(f"private_file_ownership_invalid:{path}")
+            raise RuntimeError(f"私有文件属主不符合要求：{path}")
         if info.st_mode & 0o077:
             os.chmod(path, 0o600)
         return False
@@ -146,7 +182,7 @@ def write_private_file(path: Path, content: str, *, overwrite: bool = False) -> 
 
 
 def detect_host_ipv4() -> str | None:
-    """Detect current primary Linux/WSL eth0 IPv4 address without external traffic."""
+    """在不触发外网流量的前提下探测当前 Linux / WSL 主网卡 IPv4 地址。"""
     fallback: str | None = None
     try:
         res = subprocess.run(
@@ -184,78 +220,115 @@ def _env_int(env: dict[str, str], key: str, default: int, *, low: int, high: int
     if not raw:
         return default
     if not raw.isdigit():
-        raise RuntimeError(f"invalid_integer_env:{key}")
+        raise RuntimeError(f"环境变量 {key} 必须为非负整数。")
     val = int(raw)
     if not low <= val <= high:
-        raise RuntimeError(f"out_of_range_env:{key}")
+        raise RuntimeError(f"环境变量 {key} 超出允许范围（{low}..{high}）。")
     return val
 
 
-def load_stack_config(
-    *, env_file: Path | None = None, profile_override: str | None = None, instance_override: str | None = None,
-    restore_demo: bool = False, starting: bool = False,
-) -> StackConfig:
-    if restore_demo:
-        if env_file or instance_override not in {None, "demo-full"} or profile_override == "L1":
-            raise RuntimeError("恢复仅适用于原 demo-full 实例，支持 L2、L3，不能指定环境文件。")
-        if os.getuid() == 0:
-            raise RuntimeError("请使用原演示账户运行，挂载和启动资源服务时会单独调用 sudo。")
-        root = Path.home() / ".local/state/cloudhelm"
-        inst = root / "instances/demo-full"
-        compose = parse_env_file(inst / "compose.env")
-        if (compose.get("CLOUDHELM_RUNTIME_SECRETS_DIR") != str(inst / "secrets")
-                or compose.get("CLOUDHELM_PG_BIND_HOST") != "127.0.0.1"
-                or not compose.get("CLOUDHELM_PG_PORT", "").strip()):
-            raise RuntimeError("找不到原 demo-full 的 compose.env，或其中的目录和监听地址与原实例不符。")
-        # 创建演示时只有数据库端口写进了 compose.env。其余值沿用当时的启动参数。
-        merged = {
-            "CLOUDHELM_INSTANCE_NAME": "demo-full", "CLOUDHELM_PROFILE": "L2",
-            "CLOUDHELM_STATE_ROOT": str(root), "CLOUDHELM_RUNTIME_UID": str(os.getuid()),
-            "CLOUDHELM_RUNTIME_GID": str(os.getgid()), "CLOUDHELM_PG_PORT": compose["CLOUDHELM_PG_PORT"],
-            "CLOUDHELM_API_PORT": "19082", "CLOUDHELM_REMOTE_PORT": "19443",
-            "CLOUDHELM_ENGINEERING_REGISTRY_FILE": str(inst / "engineering.json"),
-            "CLOUDHELM_RESOURCE_HOST_CONFIG": str(inst / "host.json"),
-            "CLOUDHELM_RESOURCE_CONTROL_SOCKET": "/run/cloudhelm-demo-full-resource.sock",
-            "CLOUDHELM_DEMO_PROJECT_NAME": "CloudHelm 完整流程演示",
-        }
-    else:
-        if env_file is not None and not env_file.is_file():
-            raise RuntimeError("指定的环境文件不存在。")
-        merged = parse_env_file(env_file or (ROOT / ".env"))
-        merged.update((key, val) for key, val in os.environ.items() if key.startswith("CLOUDHELM_"))
+def _env_bool(env: dict[str, str], key: str, default: bool) -> bool:
+    raw = env.get(key, "").strip().lower()
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    raise RuntimeError(f"环境变量 {key} 只能设为 0 或 1。")
 
-    # Propagate path/UID overrides before resolving state_root()
-    for path_key in ("CLOUDHELM_STATE_ROOT", "CLOUDHELM_RUNTIME_UID", "CLOUDHELM_RUNTIME_GID",
-                     "CLOUDHELM_RESOURCE_CONTROL_SOCKET"):
+
+def _parse_san_hosts(raw: str) -> tuple[str, ...]:
+    items: list[str] = []
+    for part in raw.split(","):
+        value = part.strip()
+        if value and value not in items:
+            items.append(value)
+    return tuple(items)
+
+
+def _try_resolve_l3_artifact_dir(eng_reg: str) -> Path | None:
+    if not Path(eng_reg).is_file():
+        return None
+    engineering = runner("engineering_registry")
+    storage_mod = runner("development_storage")
+    try:
+        registration = engineering.load_registration(eng_reg)
+        if registration is None:
+            return None
+        data_dir = storage_mod.ROOT / registration.storage.storage_id / "data"
+        if not data_dir.is_mount():
+            return None
+        registry = engineering.EngineeringRegistry(registration)
+        with registry.admit(0) as storage:
+            return storage.archive_root / "artifacts"
+    except Exception:
+        return None
+
+
+def load_stack_config(
+    *,
+    env_file: Path | None = None,
+    profile_override: str | None = None,
+    instance_override: str | None = None,
+    starting: bool = False,
+) -> StackConfig:
+    if env_file is not None and not env_file.is_file():
+        raise RuntimeError(f"指定的环境文件不存在：{env_file}")
+    merged = parse_env_file(env_file or (ROOT / ".env"))
+    merged.update((key, val) for key, val in os.environ.items() if key.startswith("CLOUDHELM_"))
+
+    # 先同步路径与 UID/GID 环境变量，再解析 state_root() 等底层路径
+    for path_key in (
+        "CLOUDHELM_STATE_ROOT",
+        "CLOUDHELM_RUNTIME_UID",
+        "CLOUDHELM_RUNTIME_GID",
+        "CLOUDHELM_RESOURCE_CONTROL_SOCKET",
+    ):
         if merged.get(path_key, "").strip():
             os.environ[path_key] = merged[path_key].strip()
 
     instance = (instance_override or merged.get("CLOUDHELM_INSTANCE_NAME") or "default").strip()
     if not _INSTANCE_RE.fullmatch(instance):
-        raise RuntimeError("invalid_instance_name")
+        raise RuntimeError("实例名称无效，只允许字母、数字、连字符和下划线，且须以字母或数字开头。")
     profile = (profile_override or merged.get("CLOUDHELM_PROFILE") or "L1").strip().upper()
     if profile not in {"L1", "L2", "L3"}:
-        raise RuntimeError("invalid_profile")
+        raise RuntimeError("启动档位无效，仅支持 L1、L2 或 L3。")
 
     s_root = state_root()
     if _is_windows_mount(s_root):
-        raise RuntimeError("state_root_must_be_linux_native")
+        raise RuntimeError(f"CLOUDHELM_STATE_ROOT 必须位于 Linux 原生文件系统：{s_root}")
     inst_dir = s_root / "instances" / instance
-    san_raw = merged.get("CLOUDHELM_REMOTE_TLS_SAN_HOSTS", "")
-    san_hosts = tuple(item.strip() for item in san_raw.split(",") if item.strip())
+
+    remote_san_hosts = _parse_san_hosts(merged.get("CLOUDHELM_REMOTE_TLS_SAN_HOSTS", ""))
+    hub_san_raw = merged.get("CLOUDHELM_HUB_TLS_SAN_HOSTS", "")
+    hub_san_hosts = _parse_san_hosts(hub_san_raw) if hub_san_raw.strip() else remote_san_hosts
+
+    hub_tls_cert = merged.get("CLOUDHELM_HUB_TLS_CERT_FILE", "").strip() or None
+    hub_tls_key = merged.get("CLOUDHELM_HUB_TLS_KEY_FILE", "").strip() or None
+    if bool(hub_tls_cert) != bool(hub_tls_key):
+        raise RuntimeError("CLOUDHELM_HUB_TLS_CERT_FILE 与 CLOUDHELM_HUB_TLS_KEY_FILE 必须同时填写，或同时留空。")
+
+    eng_raw = merged.get("CLOUDHELM_ENGINEERING_REGISTRY_FILE", "").strip()
+    res_raw = merged.get("CLOUDHELM_RESOURCE_HOST_CONFIG", "").strip()
+    if profile in {"L2", "L3"}:
+        eng_reg = eng_raw or str(inst_dir / "engineering.json")
+        res_cfg = res_raw or str(inst_dir / "host.json")
+    else:
+        eng_reg = eng_raw or None
+        res_cfg = res_raw or None
+
     artifact_raw = merged.get("CLOUDHELM_REMOTE_ARTIFACT_ROOT", "").strip()
     artifact_dir = Path(artifact_raw) if artifact_raw else inst_dir / "artifacts"
-    api_uds = merged.get("CLOUDHELM_API_UDS", "").strip() or None
-    eng_reg = merged.get("CLOUDHELM_ENGINEERING_REGISTRY_FILE", "").strip() or None
     if starting and profile == "L3" and eng_reg and not artifact_raw:
-        engineering = runner("engineering_registry")
-        registry = engineering.EngineeringRegistry(engineering.load_registration(eng_reg))
-        with registry.admit(0) as storage:
-            artifact_dir = storage.archive_root / "artifacts"
-    res_cfg = merged.get("CLOUDHELM_RESOURCE_HOST_CONFIG", "").strip() or None
+        resolved_artifacts = _try_resolve_l3_artifact_dir(eng_reg)
+        if resolved_artifacts is not None:
+            artifact_dir = resolved_artifacts
+
+    api_uds = merged.get("CLOUDHELM_API_UDS", "").strip() or None
     export_dir = merged.get("CLOUDHELM_DEMO_SESSION_EXPORT_DIR", "").strip() or None
-    integrations = os.environ if restore_demo else merged
-    searxng_enabled = merged.get("CLOUDHELM_SEARXNG_ENABLED", "0").strip() == "1"
+    preview_proxy_cgroup = merged.get("CLOUDHELM_PREVIEW_PROXY_CGROUP", "").strip() or None
+    searxng_enabled = _env_bool(merged, "CLOUDHELM_SEARXNG_ENABLED", False)
     searxng_bind_host = merged.get("CLOUDHELM_SEARXNG_BIND_HOST", "127.0.0.1").strip() or "127.0.0.1"
     searxng_port = _env_int(merged, "CLOUDHELM_SEARXNG_PORT", 18080, low=1024, high=65535)
     searxng_base_url = (
@@ -281,32 +354,60 @@ def load_stack_config(
         pg_port=_env_int(merged, "CLOUDHELM_PG_PORT", 55432, low=1024, high=65535),
         api_port=_env_int(merged, "CLOUDHELM_API_PORT", 19080, low=1024, high=65535),
         api_uds=api_uds,
+        hub_https_enabled=_env_bool(merged, "CLOUDHELM_HUB_HTTPS_ENABLED", False),
+        hub_https_bind_host=merged.get("CLOUDHELM_HUB_HTTPS_BIND_HOST", "0.0.0.0").strip() or "0.0.0.0",
+        hub_https_port=_env_int(merged, "CLOUDHELM_HUB_HTTPS_PORT", 19444, low=1, high=65535),
+        hub_tls_san_hosts=hub_san_hosts,
+        hub_tls_cert_file=hub_tls_cert,
+        hub_tls_key_file=hub_tls_key,
         remote_bind_host=merged.get("CLOUDHELM_REMOTE_BIND_HOST", "0.0.0.0").strip() or "0.0.0.0",
         remote_port=_env_int(merged, "CLOUDHELM_REMOTE_PORT", 19443, low=1024, high=65535),
-        remote_tls_san_hosts=san_hosts,
+        remote_tls_san_hosts=remote_san_hosts,
         engineering_registry_file=eng_reg,
         resource_host_config=res_cfg,
         resource_control_socket=resource_control_socket(),
-        allow_private_model_endpoints=merged.get("CLOUDHELM_ALLOW_PRIVATE_MODEL_ENDPOINTS", "0").strip() == "1",
+        dev_storage_gib=_env_int(merged, "CLOUDHELM_DEV_STORAGE_GIB", 12, low=6, high=MAX_STORAGE_GIB),
+        resource_host_auto_manage=_env_bool(
+            merged, "CLOUDHELM_RESOURCE_HOST_AUTO_MANAGE", profile in {"L2", "L3"},
+        ),
+        preview_proxy_cgroup=preview_proxy_cgroup,
+        enable_preview_slot=_env_bool(merged, "CLOUDHELM_ENABLE_PREVIEW_SLOT", False),
+        allow_private_model_endpoints=_env_bool(merged, "CLOUDHELM_ALLOW_PRIVATE_MODEL_ENDPOINTS", False),
         searxng_enabled=searxng_enabled,
         searxng_bind_host=searxng_bind_host,
         searxng_port=searxng_port,
         searxng_base_url=searxng_base_url,
         searxng_engines=searxng_engines,
-        web_allow_fake_ip_dns=merged.get("CLOUDHELM_WEB_ALLOW_FAKE_IP_DNS", "0").strip() == "1",
-        operations_env={name: merged[name].strip() for name in (
-            "CLOUDHELM_HUB_MONITOR_CONFIGURED",
-            "CLOUDHELM_GIT_PROXY",
-            "CLOUDHELM_GIT_NO_PROXY",
-            "CLOUDHELM_TARGET_BUILD_REQUIRED",
-            "CLOUDHELM_BUILD_ARTIFACT_DESTINATION",
-            "CLOUDHELM_ENGINE_BIN_DIR",
-        ) if name in merged and merged[name].strip()},
-        integration_env={name: integrations[name].strip() for name in (
-            "CLOUDHELM_ACTIONS_PROJECT_ID", "CLOUDHELM_ACTIONS_REPOSITORY",
-            "CLOUDHELM_ACTIONS_WORKFLOW_ID", "CLOUDHELM_ACTIONS_COMMIT", "CLOUDHELM_ACTIONS_READ_TOKEN_FILE",
-            "CLOUDHELM_ACTIONS_ALLOW_DISPATCH", "CLOUDHELM_ACTIONS_DISPATCH_TOKEN_FILE",
-        ) if name in integrations},
+        web_allow_fake_ip_dns=_env_bool(merged, "CLOUDHELM_WEB_ALLOW_FAKE_IP_DNS", False),
+        operations_env={
+            name: merged[name].strip()
+            for name in (
+                "CLOUDHELM_HUB_MONITOR_CONFIGURED",
+                "CLOUDHELM_GIT_PROXY",
+                "CLOUDHELM_GIT_NO_PROXY",
+                "CLOUDHELM_TARGET_BUILD_REQUIRED",
+                "CLOUDHELM_BUILD_ARTIFACT_DESTINATION",
+                "CLOUDHELM_ENGINE_BIN_DIR",
+                "CLOUDHELM_BUILDKIT_APPARMOR_PROFILE",
+                "CLOUDHELM_DOCKER_REGISTRY_MIRRORS",
+                "CLOUDHELM_PREVIEW_DESCRIPTOR",
+                "CLOUDHELM_PREVIEW_TEST_INPUTS_FILE",
+            )
+            if name in merged and merged[name].strip()
+        },
+        integration_env={
+            name: merged[name].strip()
+            for name in (
+                "CLOUDHELM_ACTIONS_PROJECT_ID",
+                "CLOUDHELM_ACTIONS_REPOSITORY",
+                "CLOUDHELM_ACTIONS_WORKFLOW_ID",
+                "CLOUDHELM_ACTIONS_COMMIT",
+                "CLOUDHELM_ACTIONS_READ_TOKEN_FILE",
+                "CLOUDHELM_ACTIONS_ALLOW_DISPATCH",
+                "CLOUDHELM_ACTIONS_DISPATCH_TOKEN_FILE",
+            )
+            if name in merged
+        },
         worker_shutdown_grace=_env_int(merged, "CLOUDHELM_WORKER_SHUTDOWN_GRACE", 10, low=0, high=30),
         demo_user_id=merged.get("CLOUDHELM_DEMO_USER_ID", "demo-owner").strip() or "demo-owner",
         demo_user_name=merged.get("CLOUDHELM_DEMO_USER_NAME", "演示负责人").strip() or "演示负责人",
@@ -320,11 +421,17 @@ def load_stack_config(
 
 
 def materialize_secrets(cfg: StackConfig) -> dict[str, Path]:
-    """Idempotently create Linux 0700 dirs and 0600 credential / key / compose.env files."""
-    if cfg.compose_project == "cloudhelm-rt-demo-full":
-        raise RuntimeError("请使用 restore 检查原 demo-full 实例，避免改写数据库连接和演示配置。")
-    for directory in (cfg.state_dir, cfg.state_dir / "instances", cfg.instance_dir,
-                      cfg.secrets_dir, cfg.tls_dir, cfg.run_dir, cfg.log_dir, cfg.artifact_dir):
+    """幂等创建 Linux 0700 私有目录和 0600 凭据、加密主密钥及 compose.env。"""
+    for directory in (
+        cfg.state_dir,
+        cfg.state_dir / "instances",
+        cfg.instance_dir,
+        cfg.secrets_dir,
+        cfg.tls_dir,
+        cfg.run_dir,
+        cfg.log_dir,
+        cfg.artifact_dir,
+    ):
         ensure_private_dir(directory)
 
     bootstrap_path = cfg.secrets_dir / "bootstrap_password"
@@ -353,7 +460,6 @@ def materialize_secrets(cfg: StackConfig) -> dict[str, Path]:
             )
             write_private_file(url_path, url.render_as_string(hide_password=False), overwrite=False)
         else:
-            # Keep existing password intact; update port if .env changed port
             from sqlalchemy.engine import make_url
 
             existing = make_url(url_path.read_text(encoding="utf-8").strip())
@@ -386,9 +492,9 @@ def materialize_secrets(cfg: StackConfig) -> dict[str, Path]:
     }
 
 
-def _san_entries(cfg: StackConfig, host_ip: str | None) -> tuple[str, ...]:
+def _san_entries(hosts: tuple[str, ...], host_ip: str | None) -> tuple[str, ...]:
     items: list[str] = ["IP:127.0.0.1", "DNS:localhost"]
-    candidates = [*( [host_ip] if host_ip else [] ), *cfg.remote_tls_san_hosts]
+    candidates = [*([host_ip] if host_ip else []), *hosts]
     for raw in candidates:
         try:
             ipaddress.ip_address(raw)
@@ -400,39 +506,63 @@ def _san_entries(cfg: StackConfig, host_ip: str | None) -> tuple[str, ...]:
     return tuple(items)
 
 
-def ensure_remote_tls(cfg: StackConfig) -> dict[str, object]:
-    """Generate/refresh self-signed CA + server cert with dynamic SANs (keeping CA stable)."""
+def _require_openssl() -> str:
     openssl = shutil.which("openssl")
     if not openssl:
-        raise RuntimeError("openssl_binary_required_for_l3_tls")
+        raise RuntimeError("本机未找到 openssl，请先安装 openssl 后再生成 TLS 证书。")
+    return openssl
 
+
+def _ensure_instance_ca(cfg: StackConfig, openssl: str) -> tuple[Path, Path]:
+    for directory in (cfg.state_dir, cfg.state_dir / "instances", cfg.instance_dir, cfg.tls_dir):
+        ensure_private_dir(directory)
     ca_key = cfg.tls_dir / "hub-ca.key"
     ca_cert = cfg.tls_dir / "hub-ca.pem"
-    srv_key = cfg.tls_dir / "remote-server.key"
-    srv_cert = cfg.tls_dir / "remote-server.crt"
-    san_stamp = cfg.tls_dir / "san.sha256"
-
-    host_ip = detect_host_ipv4()
-    san_list = _san_entries(cfg, host_ip)
-    san_value = ",".join(san_list)
-    digest = hashlib.sha256(san_value.encode("utf-8")).hexdigest()
-
     if ca_key.is_file() != ca_cert.is_file():
-        raise RuntimeError("本实例的 CA 文件不完整，请先找回原文件。")
+        raise RuntimeError("本实例的 CA 证书和私钥不完整，请先找回原文件后再继续。")
     if not ca_cert.is_file():
         subprocess.run(
-            [openssl, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-             "-nodes", "-days", "3650", "-subj", f"/CN=CloudHelm Hub CA ({cfg.instance_name})",
-             "-keyout", str(ca_key), "-out", str(ca_cert)],
+            [
+                openssl, "req", "-x509", "-newkey", "ec",
+                "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                "-nodes", "-days", "3650",
+                "-subj", f"/CN=CloudHelm Hub CA ({cfg.instance_name})",
+                "-addext", "basicConstraints=critical,CA:TRUE",
+                "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                "-keyout", str(ca_key), "-out", str(ca_cert),
+            ],
             check=True, capture_output=True, text=True, timeout=20,
         )
         os.chmod(ca_key, 0o600)
         os.chmod(ca_cert, 0o644)
+    return ca_cert, ca_key
+
+
+def _ensure_signed_server_cert(
+    cfg: StackConfig,
+    *,
+    openssl: str,
+    ca_cert: Path,
+    ca_key: Path,
+    common_name: str,
+    san_hosts: tuple[str, ...],
+    cert_name: str,
+    key_name: str,
+    stamp_name: str,
+) -> dict[str, object]:
+    srv_key = cfg.tls_dir / key_name
+    srv_cert = cfg.tls_dir / cert_name
+    san_stamp = cfg.tls_dir / stamp_name
+
+    host_ip = detect_host_ipv4()
+    san_list = _san_entries(san_hosts, host_ip)
+    san_value = ",".join(san_list)
+    digest = hashlib.sha256(san_value.encode("utf-8")).hexdigest()
 
     current_stamp = san_stamp.read_text(encoding="utf-8").strip() if san_stamp.is_file() else ""
     if not (srv_key.is_file() and srv_cert.is_file()) or current_stamp != digest:
-        csr = cfg.tls_dir / "remote-server.csr"
-        ext = cfg.tls_dir / "remote-server.ext"
+        csr = cfg.tls_dir / f"{cert_name}.csr"
+        ext = cfg.tls_dir / f"{cert_name}.ext"
         ext.write_text(
             "basicConstraints=CA:FALSE\n"
             "keyUsage=digitalSignature,keyEncipherment\n"
@@ -442,15 +572,21 @@ def ensure_remote_tls(cfg: StackConfig) -> dict[str, object]:
         )
         try:
             subprocess.run(
-                [openssl, "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-                 "-nodes", "-subj", f"/CN=cloudhelm-remote-{cfg.instance_name}",
-                 "-keyout", str(srv_key), "-out", str(csr)],
+                [
+                    openssl, "req", "-new", "-newkey", "ec",
+                    "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                    "-nodes", "-subj", f"/CN={common_name}",
+                    "-keyout", str(srv_key), "-out", str(csr),
+                ],
                 check=True, capture_output=True, text=True, timeout=20,
             )
             subprocess.run(
-                [openssl, "x509", "-req", "-in", str(csr), "-CA", str(ca_cert), "-CAkey", str(ca_key),
-                 "-CAcreateserial", "-out", str(srv_cert), "-days", "825", "-sha256",
-                 "-extfile", str(ext)],
+                [
+                    openssl, "x509", "-req", "-in", str(csr),
+                    "-CA", str(ca_cert), "-CAkey", str(ca_key),
+                    "-CAcreateserial", "-out", str(srv_cert),
+                    "-days", "825", "-sha256", "-extfile", str(ext),
+                ],
                 check=True, capture_output=True, text=True, timeout=20,
             )
             os.chmod(srv_key, 0o600)
@@ -469,18 +605,176 @@ def ensure_remote_tls(cfg: StackConfig) -> dict[str, object]:
     }
 
 
+def ensure_remote_tls(cfg: StackConfig) -> dict[str, object]:
+    """使用实例统一 CA 签发或按 SAN 变化续签 L3 远端通道服务端证书。"""
+    openssl = _require_openssl()
+    ca_cert, ca_key = _ensure_instance_ca(cfg, openssl)
+    return _ensure_signed_server_cert(
+        cfg,
+        openssl=openssl,
+        ca_cert=ca_cert,
+        ca_key=ca_key,
+        common_name=f"cloudhelm-remote-{cfg.instance_name}",
+        san_hosts=cfg.remote_tls_san_hosts,
+        cert_name="remote-server.crt",
+        key_name="remote-server.key",
+        stamp_name="san.sha256",
+    )
+
+
+def ensure_hub_tls(cfg: StackConfig) -> dict[str, object]:
+    """准备 Hub API HTTPS 反代证书：优先使用用户提供的正式证书，否则复用实例 CA 自动签发。"""
+    if cfg.hub_tls_cert_file and cfg.hub_tls_key_file:
+        cert_path = Path(cfg.hub_tls_cert_file)
+        key_path = Path(cfg.hub_tls_key_file)
+        if not cert_path.is_file():
+            raise RuntimeError(f"指定的 Hub TLS 证书文件不存在：{cert_path}")
+        if not key_path.is_file():
+            raise RuntimeError(f"指定的 Hub TLS 私钥文件不存在：{key_path}")
+        ca_cert = cfg.tls_dir / "hub-ca.pem"
+        host_ip = detect_host_ipv4()
+        return {
+            "mode": "custom",
+            "ca_cert": str(ca_cert) if ca_cert.is_file() else None,
+            "server_cert": str(cert_path),
+            "server_key": str(key_path),
+            "san": list(_san_entries(cfg.hub_tls_san_hosts, host_ip)),
+            "detected_host_ip": host_ip,
+        }
+
+    openssl = _require_openssl()
+    ca_cert, ca_key = _ensure_instance_ca(cfg, openssl)
+    issued = _ensure_signed_server_cert(
+        cfg,
+        openssl=openssl,
+        ca_cert=ca_cert,
+        ca_key=ca_key,
+        common_name=f"cloudhelm-hub-{cfg.instance_name}",
+        san_hosts=cfg.hub_tls_san_hosts,
+        cert_name="hub-api-server.crt",
+        key_name="hub-api-server.key",
+        stamp_name="hub-san.sha256",
+    )
+    return {"mode": "instance_ca", **issued}
+
+
+def _safe_nginx_value(value: str, label: str) -> str:
+    if not value or _UNSAFE_NGINX_VALUE_RE.search(value):
+        raise RuntimeError(f"Nginx 配置项 {label} 包含不允许的空白或控制字符。")
+    return value
+
+
+def render_hub_nginx_config(
+    cfg: StackConfig,
+    *,
+    cert_path: str | Path,
+    key_path: str | Path,
+) -> str:
+    """按模板渲染标准 Nginx HTTPS 反向代理 server 片段配置。"""
+    if not HUB_NGINX_TEMPLATE.is_file():
+        raise RuntimeError(f"找不到 Nginx 反向代理模板：{HUB_NGINX_TEMPLATE}")
+    bind_host = _safe_nginx_value(cfg.hub_https_bind_host, "CLOUDHELM_HUB_HTTPS_BIND_HOST")
+    if ":" in bind_host and not bind_host.startswith("["):
+        listen_addr = f"[{bind_host}]:{cfg.hub_https_port}"
+    else:
+        listen_addr = f"{bind_host}:{cfg.hub_https_port}"
+
+    replacements = {
+        "{{INSTANCE_NAME}}": _safe_nginx_value(cfg.instance_name, "CLOUDHELM_INSTANCE_NAME"),
+        "{{INSTANCE_SLUG}}": _safe_nginx_value(cfg.instance_slug, "instance_slug"),
+        "{{LISTEN_ADDR}}": listen_addr,
+        "{{TLS_CERT_PATH}}": _safe_nginx_value(str(cert_path), "TLS_CERT_PATH"),
+        "{{TLS_KEY_PATH}}": _safe_nginx_value(str(key_path), "TLS_KEY_PATH"),
+        "{{UPSTREAM_TARGET}}": _safe_nginx_value(cfg.api_upstream_target, "UPSTREAM_TARGET"),
+    }
+    rendered = HUB_NGINX_TEMPLATE.read_text(encoding="utf-8")
+    for placeholder, value in replacements.items():
+        rendered = rendered.replace(placeholder, value)
+    if "{{" in rendered or "}}" in rendered:
+        raise RuntimeError("Nginx 模板存在未替换的占位符，请检查模板定义。")
+    return rendered
+
+
+def render_hub_nginx_main_config(cfg: StackConfig, *, site_conf_path: Path) -> str:
+    """渲染独立运行的实例级 Nginx 主配置，避免改动宿主机 /etc/nginx。"""
+    pid_path = _safe_nginx_value(str(cfg.run_dir / "hub-nginx.pid"), "pid")
+    error_log = _safe_nginx_value(str(cfg.log_dir / "hub-nginx-error.log"), "error_log")
+    access_log = _safe_nginx_value(str(cfg.log_dir / "hub-nginx-access.log"), "access_log")
+    tmp_root = _safe_nginx_value(str(cfg.nginx_dir / "tmp"), "tmp_root")
+    site_path = _safe_nginx_value(str(site_conf_path), "site_conf_path")
+    return (
+        "# CloudHelm 实例独立 Nginx 主配置（自动生成，不修改系统 /etc/nginx）\n"
+        "worker_processes auto;\n"
+        "daemon on;\n"
+        f"pid {pid_path};\n"
+        f"error_log {error_log} warn;\n"
+        "\n"
+        "events {\n"
+        "    worker_connections 1024;\n"
+        "}\n"
+        "\n"
+        "http {\n"
+        "    server_tokens off;\n"
+        "    default_type application/octet-stream;\n"
+        "    sendfile on;\n"
+        "    keepalive_timeout 65;\n"
+        f"    access_log {access_log};\n"
+        f"    client_body_temp_path {tmp_root}/client_body;\n"
+        f"    proxy_temp_path {tmp_root}/proxy;\n"
+        f"    fastcgi_temp_path {tmp_root}/fastcgi;\n"
+        f"    uwsgi_temp_path {tmp_root}/uwsgi;\n"
+        f"    scgi_temp_path {tmp_root}/scgi;\n"
+        "\n"
+        f"    include {site_path};\n"
+        "}\n"
+    )
+
+
+def write_hub_nginx_configs(
+    cfg: StackConfig,
+    *,
+    cert_path: str | Path,
+    key_path: str | Path,
+    output_path: Path | None = None,
+) -> tuple[Path, Path]:
+    """将渲染后的反代片段与独立运行主配置写入实例私有目录（或指定路径）。"""
+    for directory in (
+        cfg.state_dir,
+        cfg.state_dir / "instances",
+        cfg.instance_dir,
+        cfg.run_dir,
+        cfg.log_dir,
+        cfg.nginx_dir,
+        cfg.nginx_dir / "tmp",
+    ):
+        ensure_private_dir(directory)
+    for sub in ("client_body", "proxy", "fastcgi", "uwsgi", "scgi"):
+        ensure_private_dir(cfg.nginx_dir / "tmp" / sub)
+
+    site_content = render_hub_nginx_config(cfg, cert_path=cert_path, key_path=key_path)
+    site_path = output_path or (cfg.nginx_dir / "cloudhelm-hub.conf")
+    site_path.parent.mkdir(parents=True, exist_ok=True)
+    write_private_file(site_path, site_content, overwrite=True)
+
+    main_path = cfg.nginx_dir / "nginx.conf"
+    main_content = render_hub_nginx_main_config(cfg, site_conf_path=site_path)
+    write_private_file(main_path, main_content, overwrite=True)
+    return site_path, main_path
+
+
 def pid_alive(pid: int | None) -> bool:
     if not pid or pid <= 0:
         return False
     try:
         os.kill(pid, 0)
-        # Exclude zombie processes on Linux
         stat_path = Path(f"/proc/{pid}/stat")
         if stat_path.is_file():
             content = stat_path.read_text(encoding="utf-8", errors="ignore")
             rparen = content.rfind(")")
             if rparen != -1 and len(content) > rparen + 2 and content[rparen + 2] == "Z":
                 return False
+        return True
+    except PermissionError:
         return True
     except OSError:
         return False
@@ -493,8 +787,13 @@ def read_pid(path: Path) -> int | None:
     return int(raw) if raw.isdigit() else None
 
 
-def wait_http_health(url: str, *, timeout: float = 25.0, ca_file: str | None = None,
-                     expected_statuses: set[int] | None = None) -> bool:
+def wait_http_health(
+    url: str,
+    *,
+    timeout: float = 25.0,
+    ca_file: str | None = None,
+    expected_statuses: set[int] | None = None,
+) -> bool:
     accepted = expected_statuses or {200}
     ctx = ssl.create_default_context(cafile=ca_file) if (url.startswith("https://") and ca_file) else None
     deadline = time.monotonic() + timeout
@@ -520,6 +819,8 @@ def socket_reachable(path: str) -> bool:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
             probe.settimeout(1.0)
             probe.connect(path)
+        return True
+    except PermissionError:
         return True
     except OSError:
         return False

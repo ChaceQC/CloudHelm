@@ -21,6 +21,40 @@ bash scripts/cloudhelm.sh down --stop-db
 
 PostgreSQL 与可选 SearXNG 编排模板位于 [`infra/runtime/compose.yaml`](../../infra/runtime/compose.yaml)（PostgreSQL 默认按 4 核 8G 宿主机配平：`mem_limit: 1024m`、`shared_buffers=256MB`、`max_connections=80`、`work_mem=4MB`；SearXNG 配置见 [`infra/runtime/searxng/settings.yml`](../../infra/runtime/searxng/settings.yml)，仅监听 `127.0.0.1:18080`）。在 `.env` 中设置 `CLOUDHELM_SEARXNG_ENABLED=1` 后，`cloudhelm.sh up` 会自动拉起 SearXNG 并注入服务地址。凭据、主密钥与动态 SAN TLS 证书均保存在 `0700`/`0600` 权限的 Linux 私有目录中。
 
+### 1.1 Hub API HTTPS 反向代理（Nginx）
+
+仓库提供标准 Nginx HTTPS 反向代理模板 [`infra/runtime/nginx/cloudhelm-hub.conf.template`](../../infra/runtime/nginx/cloudhelm-hub.conf.template)，支持对接本地回环端口（`CLOUDHELM_API_PORT`，默认 `19080`）或私有 Unix 套接字（`CLOUDHELM_API_UDS`）。`render-proxy` 与 Hub HTTPS 反向代理用于对外承接管理 API 与已部署应用预览，代理关闭缓冲并完整透传平台请求头、SSE 事件流与 WebSocket 长连接；隔离候选预览仍通过 `preview_server` 直接终结 TLS 并按子域分流（详见[预览环境与人工测试](previews.md)）。
+
+服务端证书默认复用实例统一 CA（`<instance_dir>/tls/hub-ca.pem`），启动或渲染时按最新本机 IPv4 与 `CLOUDHELM_HUB_TLS_SAN_HOSTS`（留空时沿用 `CLOUDHELM_REMOTE_TLS_SAN_HOSTS`）自动签发和续签；若已有正式证书，也可成对设置 `CLOUDHELM_HUB_TLS_CERT_FILE` 与 `CLOUDHELM_HUB_TLS_KEY_FILE`。
+
+- **随运行栈自动启停**：在 `.env` 中设置 `CLOUDHELM_HUB_HTTPS_ENABLED=1`（默认监听 `0.0.0.0:19444`，可用 `CLOUDHELM_HUB_HTTPS_BIND_HOST` 与 `CLOUDHELM_HUB_HTTPS_PORT` 调整）后，`bash scripts/cloudhelm.sh up` 会自动生成证书与反代配置；本机已安装 `nginx` 时会启动实例独立的托管 Nginx 进程（写入 `<instance_dir>/nginx/nginx.conf`，不修改系统 `/etc/nginx`），`down` 时一并停止。托管 Nginx 与 Hub 进程均须由非 root 运行账号启动。
+- **接入系统 Nginx**：使用系统 Nginx（如 worker 以 `www-data` 运行）时，应反代回环 TCP 端口（`CLOUDHELM_API_PORT`），不要直接反代仅属主可读的 `0600` UDS。将渲染出的 `<instance_dir>/nginx/cloudhelm-hub.conf`（或通过 `--output <路径>` 生成的文件）复制到 `/etc/nginx/conf.d/cloudhelm-hub.conf`，再执行 `sudo nginx -t && sudo systemctl reload nginx`。
+- **Windows Desktop 连接远端 HTTPS Hub**：使用实例自动签发的证书时，需把 `<instance_dir>/tls/hub-ca.pem` 复制到 Windows 本机，导入当前用户的「受信任的根证书颁发机构」（`Cert:\CurrentUser\Root`，可执行 `certutil -user -addstore Root hub-ca.pem` 或在证书管理器中导入）。导入后，Desktop 主窗口和已部署应用预览窗口都可正常校验 TLS。
+
+单独渲染或启停实例托管 Nginx 可使用以下命令：
+
+```bash
+bash scripts/cloudhelm.sh render-proxy                 # 签发证书并渲染实例 Nginx 配置
+bash scripts/cloudhelm.sh render-proxy --start         # 渲染并启动实例独立的托管 Nginx
+bash scripts/cloudhelm.sh render-proxy --stop          # 停止实例托管 Nginx
+```
+
+### 1.2 L2 / L3 本地 ResourceHost 与开发盘自动管理
+
+在 `L2` 和 `L3` 档位下，[`scripts/stack/resource_host_setup.py`](../../scripts/stack/resource_host_setup.py) 自动完成宿主机容量实测、开发盘创建、`<instance_dir>/engineering.json` 与 `<instance_dir>/host.json` 生成、本地资源账本初始化以及 Hub 数据库资源池与执行器注册，无需手工编写登记 JSON。开发盘容量由 `CLOUDHELM_DEV_STORAGE_GIB` 控制（默认 `12` GiB，允许范围 `6..16` GiB）。
+
+- **随运行栈自动拉起与停机**：`L2`/`L3` 档位默认启用 `CLOUDHELM_RESOURCE_HOST_AUTO_MANAGE=1`。执行 `bash scripts/cloudhelm.sh --profile L2 up`（或 `L3`）时会自动初始化、核对开发盘挂载并拉起本地 `ResourceHost`，执行 `down` 时按逆序停止（加 `--keep-resource-host` 可保留运行）。当前账号未配置免密 `sudo` 时，脚本会输出可直接执行的单条提权命令。
+- **独立管理子命令**：可单独执行初始化、启动、停止或状态检查，并按需传入 `--storage-gib`、`--enable-preview-slot` 与 `--preview-proxy-cgroup`：
+
+```bash
+bash scripts/cloudhelm.sh --profile L2 resource-host init
+bash scripts/cloudhelm.sh --profile L2 resource-host up
+bash scripts/cloudhelm.sh --profile L2 resource-host status
+bash scripts/cloudhelm.sh --profile L2 resource-host down
+```
+
+本地控制套接字由 `CLOUDHELM_RESOURCE_CONTROL_SOCKET` 指定（默认 `/run/cloudhelm-resource-control.sock`，同机隔离多实例时可设为不同路径）；如需使用已有登记文件，可通过 `CLOUDHELM_ENGINEERING_REGISTRY_FILE` 与 `CLOUDHELM_RESOURCE_HOST_CONFIG` 指定自定义路径。
+
 L3 档位在同一 HTTPS 端口提供 `/runner/v1` 与 `/remote/v1`，两个通道分别认证并使用独立的 `remote`（4 连接）与 `dbos_client`（2 连接）连接池，不占用控制连接。手动分终端启动时，先同步依赖并通过独立角色凭据文件（`0600` UTF-8 文本，存放连接 URL）分别连接数据库（每个角色只能在 `*_DATABASE_URL` 与 `*_DATABASE_URL_FILE` 中二选一）：
 
 | 用途 | 环境变量 | 数据库角色 / 连接上限 |

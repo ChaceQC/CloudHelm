@@ -4,7 +4,7 @@
 
 ## 当前可用能力
 
-目前可从源码启动 Hub 控制面、执行端组件和 Windows 开发版 Desktop（尚未打包正式安装包）。开发阶段各组件同版配对并从空库初始化，安装步骤见 [Hub 开发与维护](docs/development/hub.md#2-数据库初始化与-10-个-dbos-队列)。当前软件版本见 [pyproject.toml](pyproject.toml)，总体设计书为 `v4.13`。
+目前可从源码启动 Hub 控制面、执行端组件和 Windows 开发版 Desktop（尚未打包正式安装包）。开发阶段各组件同版配对并从空库初始化，安装步骤见 [Hub 开发与维护](docs/development/hub.md#2-数据库初始化与-10-个-dbos-队列)。使用 [`scripts/cloudhelm.sh`](scripts/cloudhelm.sh) 可按 `L1`/`L2`/`L3` 档位管理运行栈，搭配 [`infra/runtime/nginx/cloudhelm-hub.conf.template`](infra/runtime/nginx/cloudhelm-hub.conf.template) 以标准 HTTPS 接入远端 Hub，并在 `L2`/`L3` 下自动初始化与管理本地 `ResourceHost`。当前软件版本见 [pyproject.toml](pyproject.toml)，总体设计书为 `v4.13`。
 
 - **通用开发与多 Agent 协作**：在 WSL 启动 Hub API（`hub-api-r37`）与单进程 DBOS Worker，通过 [Windows Desktop](docs/development/desktop.md) 管理项目、导入 Git 源码并分析部署要求。支持单/多开发会话分工、独立只读部署分析、流式输出与按轮计费，所有模型与工具调用分别校验权限和预算（见 [Agent 运行时](docs/development/agent-runtime.md)）。
 - **候选验收、人工接管与合并队列**：在隔离环境中编写和构建代码，锁定[候选版本](docs/development/candidates.md)并执行[正式验收](docs/development/verification.md)、[代码审查](docs/development/review.md)与[反馈返工](docs/development/rework.md)，支持[人工接管交还](docs/development/handoffs.md)及[应用预览与可选人工测试](docs/development/previews.md)。并行产出统一通过[合并队列](docs/development/merge-queue.md)重新构建验收后合入。
@@ -15,7 +15,7 @@
 
 | 用途 | 说明 |
 | --- | --- |
-| [Hub 开发与维护](docs/development/hub.md) | 在 WSL 安装依赖、配置数据库角色、初始化用户与项目，启停 API 与单 Worker |
+| [Hub 开发与维护](docs/development/hub.md) | 在 WSL 按档位启停运行栈、配置 Nginx HTTPS 反代与自动管理本地 `ResourceHost`，以及数据库角色、用户与项目维护 |
 | [Agent 运行时说明](docs/development/agent-runtime.md) | 配置模型与密钥，了解单轮执行、联网过滤、工具权限与预算计费规则 |
 | [Windows Desktop 工作台](apps/desktop/README.md) | 构建和启动桌面客户端，连接 Hub 处理研发、审批、部署与运维操作 |
 | [Git、工作区与隔离构建](docs/development/engineering.md) | 代码导入、部署要求分析、工作区读写与离线镜像构建入口 |

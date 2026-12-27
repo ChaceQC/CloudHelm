@@ -14,38 +14,29 @@ from modules.platform_paths import state_path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# Exact minimal source globs required for `python -m services.remote-agent`
-# to run on an isolated target host without copying frontend, docs, or tests.
+# Exact minimal source globs required for `python -B -m services.remote-agent`
+# to run on an isolated target host without Hub control-plane, DB, or DBOS modules.
 _BUNDLE_PATTERNS: tuple[str, ...] = (
     "services/remote-agent/*.py",
     "packages/contracts/**/*.py",
-    "modules/artifacts/*.py",
-    "modules/delivery/*.py",
-    "modules/secret_box.py",
+    "modules/artifacts/content_files.py",
+    "modules/artifacts/errors.py",
+    "modules/artifacts/oci_archive.py",
     "modules/collaboration/errors.py",
-    "modules/collaboration/tables.py",
-    "modules/execution/operation_index.py",
-    "modules/execution/registry.py",
-    "modules/execution/tables.py",
-    "modules/identity/actors.py",
-    "modules/identity/errors.py",
-    "modules/identity/tables.py",
-    "modules/operations/http_probe.py",
-    "modules/tool_gateway/url_safety.py",
-    "modules/projects/tables.py",
-    "modules/sync/events.py",
-    "modules/sync/tables.py",
-    "modules/workflow/version.py",
+    "modules/delivery/compose.py",
+    "modules/delivery/compose_fields.py",
+    "modules/delivery/permit_clock.py",
+    "modules/delivery/step_planning.py",
     "modules/platform_paths.py",
-    "database/metadata.py",
-    "database/tables.py",
-    "database/readiness.py",
-    "database/uow.py",
-    "database/settings.py",
-    "database/connection.py",
-    "database/commands.py",
-    "database/permissions.py",
+    "modules/secret_box.py",
 )
+
+# `release_validation.py` is a dev-runner/Hub local release verification module that
+# imports `modules.delivery.node_runtime` and `services.dev-runner.*`; it is not
+# executed on standalone Remote Agent target hosts.
+_EXCLUDED_FILES: frozenset[str] = frozenset({
+    "services/remote-agent/release_validation.py",
+})
 
 _RUNTIME_PACKAGES: tuple[tuple[str, str], ...] = (
     ("pydantic", "pydantic"),
@@ -53,7 +44,6 @@ _RUNTIME_PACKAGES: tuple[tuple[str, str], ...] = (
     ("rfc8785", "rfc8785"),
     ("sqlalchemy", "SQLAlchemy"),
     ("psycopg", "psycopg[binary]"),
-    ("alembic", "alembic"),
     ("PyYAML", "PyYAML"),
 )
 
@@ -83,15 +73,16 @@ def _collect_files(repo_root: Path) -> list[tuple[str, bytes]]:
         for path in sorted(repo_root.glob(pattern)):
             if path.is_file() and "__pycache__" not in path.parts:
                 rel = path.relative_to(repo_root).as_posix()
-                seen[rel] = path.read_bytes()
-    # Ensure Python package __init__.py markers exist for every parent directory in the bundle.
+                if rel not in _EXCLUDED_FILES:
+                    seen[rel] = path.read_bytes()
+    # Ensure empty package __init__.py markers exist for every parent directory without
+    # pulling in Hub control-plane re-export facades (such as modules/artifacts/__init__.py).
     for rel in list(seen):
         parts = rel.split("/")[:-1]
         for idx in range(1, len(parts) + 1):
             init_rel = "/".join(parts[:idx]) + "/__init__.py"
             if init_rel not in seen:
-                src_init = repo_root / init_rel
-                seen[init_rel] = src_init.read_bytes() if src_init.is_file() else b""
+                seen[init_rel] = b""
     seen["requirements-remote.txt"] = _pinned_requirements()
     return sorted(seen.items(), key=lambda item: item[0])
 

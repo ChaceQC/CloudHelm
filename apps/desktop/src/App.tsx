@@ -546,6 +546,7 @@ export default function App() {
                   bindingId,
                   releaseId,
                 })}
+                onCreateRelease={() => setDeliveryModal({ kind: "release" })}
               />
             ) : (
               <ProjectIncidents

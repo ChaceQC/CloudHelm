@@ -1184,7 +1184,7 @@ def _manifest_for_adopted_config(
             continue
         if parameter_contract_digest(manifest.runtime) == target_digest:
             return manifest
-    plan_release_id = connection.scalar(
+    matched_plan_release_id = connection.scalar(
         select(plan_release_id())
         .where(
             deployment_plans.c.project_id == project_id,
@@ -1193,9 +1193,9 @@ def _manifest_for_adopted_config(
         .order_by(deployment_plans.c.created_at.desc())
         .limit(1)
     )
-    if plan_release_id:
+    if matched_plan_release_id:
         try:
-            return read_object(connection, project_id, "release", plan_release_id).value
+            return read_object(connection, project_id, "release", matched_plan_release_id).value
         except TaskBoundaryError:
             pass
     rows = connection.execute(

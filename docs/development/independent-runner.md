@@ -110,14 +110,73 @@ sudo .venv/bin/python -B -m services.dev-runner.resource_host serve-independent 
 
 ### 节点工具检查与安装
 
-在 WSL 仓库根目录运行 [`scripts.stack.node_tools`](../../scripts/stack/node_tools.py) 检查目标机的工具与 Python 锁版本（公开依赖只在目标机下载缓存，不从 Hub 传输；目标目录需有超过 18 GiB 可用空间）：
+在 WSL 仓库根目录运行 [`scripts.stack.node_tools`](../../scripts/stack/node_tools.py) 检查目标机的工具与 Python 锁定依赖（公开依赖只在目标机下载缓存，不从 Hub 传输；目标目录默认要求超过 `18` GiB 可用空间）。脚本默认面向无头目标机，只检查 `setfacl`、`apparmor_parser`、`runtime/bin/python3.12` 与 `bin/` 下的专用容器引擎二进制，不再要求安装浏览器或 Playwright；只有需要目标机浏览器验收时才附加 `--with-browser`。
+
+命令行参数优先于对应的 `CLOUDHELM_NODE_*` 环境变量：
+
+| 参数 | 对应环境变量 | 说明 |
+| --- | --- | --- |
+| `--target` | `CLOUDHELM_NODE_SSH_TARGET` | 必填，目标节点 SSH 地址（如 `root@10.8.0.4`） |
+| `--identity-file` | `CLOUDHELM_NODE_SSH_IDENTITY_FILE` | 必填，控制端 SSH 私钥路径 |
+| `--port` | `CLOUDHELM_NODE_SSH_PORT` | SSH 端口，默认 `22` |
+| `--tools-dir` | `CLOUDHELM_NODE_TOOLS_DIR` | 必填，目标机工具目录（Linux 原生绝对路径，禁止 `/mnt/`） |
+| `--ssh-client` | `CLOUDHELM_NODE_SSH_CLIENT` | SSH 客户端类型：`auto`/`ssh`（默认）或 `windows` |
+| `--min-free-gib` | `CLOUDHELM_NODE_MIN_FREE_GIB` | 目标机最小剩余磁盘空间（GiB），默认 `18` |
+| `--known-hosts-file` | `CLOUDHELM_NODE_KNOWN_HOSTS_FILE` | 可选，指定 SSH `known_hosts` 文件路径 |
+| `--strict-host-key` | `CLOUDHELM_NODE_STRICT_HOST_KEY` | 主机密钥校验策略：`yes`（默认）或 `accept-new` |
+| `--check-recovery` | `CLOUDHELM_NODE_CHECK_RECOVERY` | 同时检查控制端与目标机上的 `age` 与 `age-keygen`（环境变量设 `1` 开启） |
+| `--prepare-python` | — | 导出仓库锁定依赖哈希，并用目标机 `uv` 安装到 `runtime/` 与 `deps/` |
+| `--with-browser` | — | 额外检查 `microsoft-edge`，并在配合 `--prepare-python` 时安装 `playwright==1.59.0` |
+
+常用检查与安装命令：
 
 ```bash
-# 仅检查目标节点环境（需设置 P4_SFTP_TARGET、P4_SFTP_IDENTITY_FILE、P4_NODE_TOOLS）
-uv run --locked --offline --no-sync python -X utf8 -B -m scripts.stack.node_tools
+# 仅检查无头目标节点环境（也可用同名 CLOUDHELM_NODE_* 环境变量提供参数）
+uv run --locked --offline --no-sync python -X utf8 -B -m scripts.stack.node_tools \
+  --target root@10.8.0.4 \
+  --identity-file ~/.ssh/id_ed25519 \
+  --port 22 \
+  --tools-dir /opt/cloudhelm-runner
 
-# 目标机缺少锁定 Python 3.12 环境时，导出仓库锁哈希并在节点安装
-uv run --locked --offline --no-sync python -X utf8 -B -m scripts.stack.node_tools --prepare-python
+# 目标机缺少锁定 Python 3.12 环境时，导出仓库锁哈希并在节点安装（需浏览器验收时再加 --with-browser）
+uv run --locked --offline --no-sync python -X utf8 -B -m scripts.stack.node_tools \
+  --target root@10.8.0.4 \
+  --identity-file ~/.ssh/id_ed25519 \
+  --tools-dir /opt/cloudhelm-runner \
+  --prepare-python
 ```
+
+### 使用 `connect-runner` 接入同机构建节点
+
+目标节点完成 Remote Agent SSH 引导安装（且运行栈已按 `L3` 档位启动）后，可用 [`scripts/cloudhelm.sh`](../../scripts/cloudhelm.sh) 的 `connect-runner` 子命令（底层调用 [`scripts/stack/node_connect.py`](../../scripts/stack/node_connect.py)）一键完成目标机构建盘初始化、BuildKit 预热、systemd 服务安装（`cloudhelm-<runner_name>-host.service` 与 `cloudhelm-<runner_name>-runner.service`）、同机 Remote Agent 只读归档目录挂载及 Hub 构建绑定：
+
+```bash
+bash scripts/cloudhelm.sh --profile L3 connect-runner \
+  --project-id <project_id> \
+  --target-id <target_id> \
+  --identity-file ~/.ssh/id_ed25519 \
+  --tools-dir /opt/cloudhelm-runner \
+  --state-root /var/lib/cloudhelm-runner/builder-01 \
+  --runtime-uid 2001 \
+  --runtime-gid 2001 \
+  --storage-gib 12 \
+  --runner-name builder-01 \
+  --hub-url https://10.8.0.88:19443
+```
+
+参数说明：
+
+| 参数 | 是否必填 | 说明与默认值 |
+| --- | --- | --- |
+| `--project-id` / `--target-id` | 必填 | Hub 中已登记的项目 ID 与目标节点 ID |
+| `--identity-file` | 必填 | 目标机 `root` 管理员 SSH 私钥文件路径 |
+| `--tools-dir` | 必填 | 目标机 Runner 工具目录（Linux 原生绝对路径） |
+| `--state-root` | 可选 | 目标机状态根目录，默认 `/var/lib/cloudhelm-runner/<runner_name>` |
+| `--runtime-uid` / `--runtime-gid` | 可选 | Runner 运行账号 UID/GID（`1000..65534`）；未指定 UID 时自动在目标机探测空闲 ID，未指定 GID 时默认与 UID 一致 |
+| `--storage-gib` | 可选 | 目标机构建盘容量（`4..16` GiB），默认 `9` |
+| `--runner-name` | 可选 | Runner 实例名（小写字母开头，含小写字母、数字和连字符，2～32 位），默认自动生成 `runner-<12位十六进制>` |
+| `--hub-url` | 可选 | 目标机直连 Hub Runner 通道的 HTTPS 地址（仅协议、主机和端口）；省略时复用桌面端已连通的 SSH 反向隧道 |
+| `--session-file` | 可选 | 具备 `project.manage` 权限的会话凭据文件，默认使用当前实例演示用户会话 |
+| `--with-browser` | 可选 | 开启后要求检查目标机 `microsoft-edge`；默认关闭，无头目标机无需传入 |
 
 Runner 日志为单行 JSON，通道拒绝时附带 `code` 与 `action`（`check_registration` / `correct_request` / `reconcile_original` / `reconnect` / `check_protocol`）。构建记录与通道状态分别保存在工作盘 `archive/build-operations/<command_id>/` 与 `archive/runner-channel/<command_id>/`（不存令牌）。独立 Runner 绑定与归档交接的定向检查命令见[日常检查与测试命令](checks.md)。

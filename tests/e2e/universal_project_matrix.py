@@ -616,7 +616,8 @@ class _MatrixRegistry(_ENG_REGISTRY_MOD.EngineeringRegistry):
         )
 
     @contextmanager
-    def _storage(self, requested_bytes: int, *, build_pin: bool):
+    def _storage(self, requested_bytes: int, *, build_pin: bool, shared: bool | None = None):
+        _ = shared
         assert shutil.disk_usage(self.storage.workspace_root).free >= requested_bytes
         previous = self._active.get()
         if previous is self.storage:

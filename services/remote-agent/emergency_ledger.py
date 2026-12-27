@@ -85,6 +85,8 @@ def check_normal_binding(ledger, binding_id: str, generation: int, environment_r
 
 
 def check_normal(ledger, deployment):
+    if not _paired(ledger):
+        return
     plan = deployment.plan
     check_normal_binding(
         ledger,

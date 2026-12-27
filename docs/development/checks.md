@@ -13,11 +13,14 @@ GitHub Actions 工作流 [.github/workflows/check.yml](../../.github/workflows/c
 | `uv run --frozen python -m tests.contracts.public_openapi` | 校验 Hub API、Remote Agent 与 Runner 三份 OpenAPI 快照（`packages/contracts/openapi/{hub,remote,runner}.json`）与现行代码完全一致 |
 | `uv run --frozen python -m tests.contracts.workspace_git` | 校验 Git 文件视图、安全路径、符号链接防护与读取大小上限 |
 | `uv run --frozen python -m tests.contracts.artifact_content` | 校验 OCI 归档结构、摘要计算、成员路径与超限拒绝规则 |
+| `uv run --frozen python -m tests.contracts.node_scripts` | 校验 `node_tools`、`node_connect`、`node_builder` 与 `node_services` 的参数与环境变量解析、安全路径约束、默认无头行为及 systemd 单元渲染 |
+| `uv run --frozen python -m tests.contracts.remote_bundle` | 校验 Remote Agent 独立归档的重复打包一致性、传递依赖自包含与控制面隔离、`requirements-remote.txt` 完整性，以及解压后在隔离环境运行 `--help` 与导入核心模块 |
+| `uv run --frozen python -m tests.contracts.stack_runtime` | 校验 `L1`/`L2`/`L3` 运行栈配置加载、Nginx HTTPS 反向代理模板渲染（回环与 UDS 上游）、实例统一 CA 与 SAN 证书续签、`ResourceHost` 自动配置生成及 `scripts.stack.cli` 子命令参数 |
 | `uv lock --check --directory examples/standalone-project/backend` | 校验独立示例后端依赖锁未漂移 |
 | `npm --prefix examples/standalone-project/frontend run build` | 构建独立示例前端 |
 | `git show --format= --check HEAD` | 检查提交空白字符与换行差异格式 |
 
-CI 同时会验证仓库必需文件清单、UTF-8 编码、禁用入库路径（`.thesis-work`、`.venv`、`node_modules`、`__pycache__`、`.env` 与私钥文件）、后端全部 Python 模块语法与内部导入完整性、核心模型 JSON Schema、独立示例后端 OpenAPI 快照以及 Desktop 前端构建。
+本地离线复跑上述 Python 契约校验时，可将 `uv run --frozen python` 替换为 `uv run --locked --offline --no-sync python -B`。CI 同时会验证仓库必需文件清单、UTF-8 编码、禁用入库路径（`.thesis-work`、`.venv`、`node_modules`、`__pycache__`、`.env` 与私钥文件）、后端全部 Python 模块语法与内部导入完整性、核心模型 JSON Schema、独立示例后端 OpenAPI 快照以及 Desktop 前端构建。
 
 ## 2. 领域集成测试（`tests.integration.*`）
 
@@ -44,7 +47,7 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | 执行与资源 | `tests.integration.execution.host_capacity` / `resource_access` | 共享宿主机物理容量核算、跨项目占用隔离与资源查询权限 |
 | 执行与资源 | `tests.integration.execution.operation_isolation` / `runner_binding` / `runner_ledger` | 操作隔离、独立 Runner 绑定、资源预留账本与停止核对 |
 | 交付与部署 | `tests.integration.releases.phase4_pipeline` | 独立仓库与 `SourceRevision`、零任务构建与复用、多副本制品切换、发布验证与测试配置隔离、独立 Release 与证据撤销、三路失败分流及按序部署续跑 |
-| 交付与部署 | `tests.integration.delivery.phase5_environment` | 逐服务线上版本与三态密钥、统一回滚计划与迁移兼容拦截、按步骤最小化下发密钥与取消 `0444` 降级、独立维护权限与在线许可、分批探针与异步采证、预授权撤权停止与首轮监测唤醒 |
+| 交付与部署 | `tests.integration.delivery.phase5_environment` | 逐服务线上版本与三态密钥、统一回滚计划与迁移兼容拦截、按步骤最小化下发密钥与机密文件 `0400`/`0440` 属主校验、独立维护权限与在线许可、分批探针与异步采证、预授权撤权停止与首轮监测唤醒 |
 | 交付与部署 | `tests.integration.delivery.deployment_requirements` / `deployment_materials` / `deployment_analysis` | 静态部署要求检查、分析材料脱敏、只读 AI 部署分析与建议采纳 |
 | 交付与部署 | `tests.integration.delivery.deployment_authorization` / `release_preview` / `release_request_order` | 环境预授权、发布前验证与请求排序 |
 | 交付与部署 | `tests.integration.delivery.secrets_and_mounts` / `dual_env_static_site` / `node_artifact_handoff` / `archive_closeout` | 托管密钥与只读挂载、单机多环境共存、同机只读归档交接与迁移前清理 |

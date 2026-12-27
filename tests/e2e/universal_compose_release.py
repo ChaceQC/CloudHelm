@@ -71,7 +71,7 @@ from modules.projects.commands import ProjectApplication
 from modules.queries.application import QueryApplication
 from packages.contracts.common.primitives import delivery_digest
 from packages.contracts.common.references import EngineeringRef, InputSet, input_set_digest
-from packages.contracts.deployments.cancellation import CancelDeploymentRequest, RemoteStopReceipt
+from packages.contracts.deployments.cancellation import CancelDeploymentRequest
 from packages.contracts.deployments.permits import (
     ONLINE_RATE_MARGIN_PPM,
     ONLINE_READ_ERROR_US,
@@ -126,6 +126,7 @@ remote_loopback = import_module("services.remote-agent.loopback")
 remote_migration = import_module("services.remote-agent.migration")
 remote_obs = import_module("services.remote-agent.observations")
 remote_release_val = import_module("services.remote-agent.release_validation")
+remote_runtime = import_module("services.remote-agent.runtime")
 
 PROJECT = "cr-universal"
 API_SCHEMA = import_module("services.hub-api.contracts").API_SCHEMA_REVISION
@@ -2705,7 +2706,7 @@ def _run_full_e2e_checks(
             rec_state = next_r
             _observe_and_send(remote_app, tok_rec, reg_rec, env_rec, rec_state)
 
-        # 发起取消并上报 RemoteStopReceipt，再生成 recovery_of 恢复计划
+        # 发起取消并走真实 Remote Agent confirm_stop 同步本地账本停机状态与 Hub 回执，再生成 recovery_of 恢复计划
         cancel_res = cancel_deployment(
             hub.api.control,
             hub.actor,
@@ -2719,18 +2720,18 @@ def _run_full_e2e_checks(
         )
         assert cancel_res.status == "cancel_requested" and cancel_res.control_revision == 2
 
-        stop_receipt = RemoteStopReceipt(
-            operation_id=op_rec_orig_id,
-            plan_digest=dep_rec_orig.plan_digest,
-            control_revision=cancel_res.control_revision,
-            executor_instance=reg_rec.executor_instance,
-            generation=1,
-            closed_grant_ids=(),
-            result_digests={item.step_id: delivery_digest(item) for item in rec_orig_results},
-            state=rec_state,
-            observed_at=datetime.now(UTC),
+        stop_poll = remote_app.poll(
+            SecretStr(tok_rec), RemotePoll(executor_instance=reg_rec.executor_instance, generation=1),
         )
-        remote_app.stop(SecretStr(tok_rec), stop_receipt)
+        assert (
+            stop_poll.kind == "deployment"
+            and stop_poll.code == "stop_requested"
+            and stop_poll.deployment is not None
+        ), stop_poll
+        with closing(remote_runtime.Agent(book_rec, channel_rec, None, backend_rec, reg_rec)) as agent_rec:
+            assert agent_rec.confirm_stop(stop_poll) == "stopped"
+        backend_rec.loopback = None
+        rec_state = backend_rec.observe(dep_rec_orig)
         _observe_and_send(remote_app, tok_rec, reg_rec, env_rec, rec_state)
 
         rec_plan_res = delivery_app.command(
@@ -2771,14 +2772,37 @@ def _run_full_e2e_checks(
         backend_rec.validate(dep_rec2)
         book_rec.receive(dep_rec2)
 
-        # 模拟换节点或本地缓存丢失：彻底清空节点私有缓存目录
-        for cache_dir in (backend_rec.managed_secrets_dir, backend_rec.managed_configs_dir):
+        # 模拟待重建服务本地密钥/配置缓存丢失（保留运行中数据库容器所需托管凭据以通过零漂移观测）
+        rec_downtime = tuple(dep_rec2.plan.step_inputs["service_update"]["downtime_services"])
+        retained_services = set(dep_rec2.plan.normalized_spec.services) - set(rec_downtime)
+        retained_secret_keys = {
+            remote_backend._managed_key(
+                dep_rec2.plan.configuration.configuration.secret_refs[slot],
+                dep_rec2.plan.configuration.secret_digests[slot],
+            )
+            for slot, spec in dep_rec2.manifest.runtime.secret_reference_contract.items()
+            if retained_services.intersection(spec.services)
+            and slot in dep_rec2.plan.configuration.configuration.secret_refs
+            and slot in dep_rec2.plan.configuration.secret_digests
+        }
+        retained_config_keys = {
+            remote_backend._managed_key(file_ref.file_version_id, file_ref.content_sha256)
+            for name, spec in dep_rec2.manifest.runtime.config_file_contract.items()
+            if retained_services.intersection(spec.services)
+            and (file_ref := dep_rec2.plan.configuration.configuration.config_files.get(name)) is not None
+        }
+        for cache_dir, keep_keys in (
+            (backend_rec.managed_secrets_dir, retained_secret_keys),
+            (backend_rec.managed_configs_dir, retained_config_keys),
+        ):
             for entry in cache_dir.iterdir():
+                if entry.name in keep_keys:
+                    continue
                 if entry.is_dir():
                     shutil.rmtree(entry)
                 else:
                     entry.unlink()
-        assert not backend_rec.has_managed_inputs(dep_rec2)
+        assert not backend_rec.has_managed_inputs(dep_rec2, services=rec_downtime)
 
         step_rec_rt = next(s for s in dep_rec2.plan.steps if s.step_id == "runtime_input_check")
         permit_rec_rt = _issue_permit(remote_app, tok_rec, reg_rec, dep_rec2, "runtime_input_check", rec_state, [])
@@ -2788,6 +2812,7 @@ def _run_full_e2e_checks(
             dep_rec2, step_rec_rt, rec_state.environment_revision + 1, grant_id=permit_rec_rt.grant.grant_id,
         )
         assert out_rec_rt["status"] == "succeeded", out_rec_rt
+        assert not backend_rec.has_managed_inputs(dep_rec2, services=rec_downtime)
         res_rec_rt = RemoteStepResult(
             operation_id=dep_rec2.operation_id,
             plan_digest=dep_rec2.plan_digest,
@@ -2807,7 +2832,6 @@ def _run_full_e2e_checks(
         permit_rec_svc = _issue_permit(
             remote_app, tok_rec, reg_rec, dep_rec2, "service_update", res_rec_rt.state, [res_rec_rt],
         )
-        rec_downtime = tuple(dep_rec2.plan.step_inputs["service_update"]["downtime_services"])
         backend_rec._ensure_bundle_inputs(dep_rec2, permit_rec_svc.grant.grant_id, services=rec_downtime)
         assert backend_rec.has_managed_inputs(dep_rec2, services=rec_downtime), (
             "recovery plan failed to re-fetch bundle-inputs after cache wipe"

@@ -58,7 +58,7 @@ controllers_ready() {
     [ -d /sys/fs/cgroup/cpu ] && [ -d /sys/fs/cgroup/memory ] && [ -d /sys/fs/cgroup/pids ] &&
         [ -f /sys/fs/cgroup/cpu/cpu.cfs_quota_us ] &&
         [ -f /sys/fs/cgroup/memory/memory.limit_in_bytes ] &&
-        [ -f /sys/fs/cgroup/pids/pids.max ]
+        { [ -f /sys/fs/cgroup/pids/pids.max ] || [ -f /sys/fs/cgroup/pids/system.slice/pids.max ] || [ -f /sys/fs/cgroup/pids/cgroup.procs ]; }
 }
 check systemd systemd_ready
 check cgroup controllers_ready
@@ -139,8 +139,8 @@ def _installation_checks(request, facts, privilege, ca_pem):
         f"需要 Linux amd64（x86_64）或 arm64（aarch64），当前为 {facts['kernel']} {facts['arch']}",
     )
     check("systemd", facts["systemd"] == "1", "systemd 正在运行", "检查 systemd、systemd-run 和 journalctl")
-    check("cgroup", facts["cgroup"] == "1", "cgroup v2 可限制 CPU、内存和进程数",
-          "需要 cgroup v2 的 cpu、memory、pids 控制器")
+    check("cgroup", facts["cgroup"] == "1", "cgroup 可限制 CPU、内存和进程数",
+          "需要 cgroup 的 cpu、memory、pids 控制器")
     check("dockerd", facts["dockerd"] == "1", "已安装 Docker Engine", "在 /usr/bin 和 /usr/sbin 中找不到可执行的 dockerd")
     check("docker", facts["docker"] == "1", "已安装 Docker CLI", "找不到可用的 docker 命令")
     check("iptables", facts["iptables"] == "1", "已安装 iptables", "缺少 /usr/sbin/iptables 或无法执行")

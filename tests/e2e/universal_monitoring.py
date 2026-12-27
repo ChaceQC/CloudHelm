@@ -87,6 +87,7 @@ import uvicorn
 from database.commands import save_result
 from database.uow import UnitOfWork
 from modules.agent_runtime.task_entry import TaskAgentApplication
+from modules.collaboration.application import TaskApplication
 from modules.collaboration.facts import read_declaration
 from modules.collaboration.guards import read_task
 from modules.collaboration.tables import work_items
@@ -307,6 +308,25 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+'''
+
+DB_PSQL_SH = r'''#!/usr/bin/env python3
+import os
+import socket
+import sys
+
+expected = os.environ.get("POSTGRES_PASSWORD", "")
+actual = os.environ.get("PGPASSWORD", "")
+if not expected or actual != expected:
+    sys.exit(1)
+try:
+    with socket.create_connection(("127.0.0.1", 5432), timeout=3.0) as conn:
+        conn.sendall(b"PING\n")
+        if not conn.recv(128):
+            sys.exit(1)
+except OSError:
+    sys.exit(1)
+print("1")
 '''
 
 CACHE_SERVER_PY = r'''"""轻量 Redis 兼容 PING/PONG 缓存服务（监听 6379）。"""
@@ -768,11 +788,12 @@ def _build_lightweight_images(
 
     specs: dict[str, tuple[dict[str, str], str]] = {
         "db": (
-            {"db_server.py": DB_SERVER_PY},
+            {"db_server.py": DB_SERVER_PY, "psql": DB_PSQL_SH},
             f"""FROM {python_base}
 WORKDIR /app
 COPY db_server.py /app/db_server.py
-RUN mkdir -p /var/lib/appdb && chmod 0777 /var/lib/appdb
+COPY psql /usr/local/bin/psql
+RUN mkdir -p /var/lib/appdb && chmod 0777 /var/lib/appdb && chmod 0755 /usr/local/bin/psql
 EXPOSE 5432
 CMD ["python3", "/app/db_server.py"]
 """,
@@ -1278,7 +1299,8 @@ class _MonitorRegistry(_ENG_REGISTRY_MOD.EngineeringRegistry):
         )
 
     @contextmanager
-    def _storage(self, requested_bytes: int, *, build_pin: bool):
+    def _storage(self, requested_bytes: int, *, build_pin: bool, shared: bool | None = None):
+        _ = shared
         assert shutil.disk_usage(self.storage.workspace_root).free >= requested_bytes
         previous = self._active.get()
         if previous is self.storage:
@@ -1418,6 +1440,9 @@ def _seed_nodb_real_build_and_release(
         )
     task_id = created.task.task_id
     input_ref = created.input_set_ref
+    worker_tasks = TaskApplication(hub.worker.normal, hub.worker.control, hub.client)
+    initial = worker_tasks.run_initial(created.task.command_id)
+    assert initial.outcome == "ready", initial.code
     with UnitOfWork(hub.api.control) as uow:
         decl = read_declaration(uow.connection, read_task(uow.connection, task_id))
 
@@ -1555,6 +1580,9 @@ def _seed_nodb_real_build_and_release(
     _, worker_image_id = worker_image
     manifest_digest = _sha(f"manifest:linux/amd64:worker:{worker_image_id}".encode("utf-8"))
     archive_digest = _sha(f"archive:linux/amd64:worker:{worker_image_id}".encode("utf-8"))
+    with closing(GitObjectStore(registry.storage.git_root)) as git_store:
+        git_store.register_source(managed_repo)
+        commit_tree = git_store.inspect_commit(managed_repo, snap.candidate_commit)
     with UnitOfWork(hub.api.normal) as uow:
         manifest = seed_release_in_uow(
             uow,
@@ -1565,7 +1593,10 @@ def _seed_nodb_real_build_and_release(
             release_tag="nodb-" + snap.candidate_commit[:12],
             repository_id=managed_repo.source_id,
             source_commit=snap.candidate_commit,
+            source_tree_id=commit_tree.tree_id,
+            source_manifest_digest=commit_tree.manifest_digest,
             target_branch=managed_repo.target_branch,
+            archive_bytes=8192,
         )
     return manifest, snap.candidate_commit
 
@@ -1693,6 +1724,8 @@ def _deploy_plan_real(
     env_rev = initial_state.environment_revision + 1
 
     for step in deployment.plan.steps:
+        ports = backend.loopback.active_ports(deployment.plan.binding.binding_id) if backend.loopback else ()
+        _observe_and_send(remote_app, remote_token, reg, deployment.plan.binding.binding_id, current_state, active_ports=ports)
         permit = _issue_permit(remote_app, remote_token, reg, deployment, step.step_id, current_state, step_results)
         book.accept(op_id, step.step_id, permit)
         book.intent(op_id, step.step_id, step.input_digest, permit.grant.grant_id)
@@ -2360,15 +2393,28 @@ def _run_monitoring_e2e(
         assert captured_bindings, "agent_main.run_once did not fetch bindings"
         dispatched_keys = sorted(job.probe_key for job in captured_bindings[0].probes)
         assert len(captured_bindings[0].probes) == 2 and dispatched_keys == ["api-http", "cache-tcp"], dispatched_keys
-        run_external_probe(hub.worker.normal)
+        ext_recorded = run_external_probe(hub.worker.normal)
+        t_last_ext_probe = time.monotonic()
         assert ext_probe_srv.hits >= 1, "external_http probe did not hit local server"
 
-        probes_view = http.get(f"/api/projects/{PROJECT}/environments/{env_multi}/probes", headers=hdr)
-        assert probes_view.status_code == 200, probes_view.text
-        entries_map = {item["probe_key"]: item for item in probes_view.json()["entries"]}
+        # 等待后台 AsyncProbeWorker 完成 api-http / cache-tcp 上报
+        probes_deadline = time.monotonic() + 5.0
+        entries_map = {}
+        while True:
+            probes_view = http.get(f"/api/projects/{PROJECT}/environments/{env_multi}/probes", headers=hdr)
+            assert probes_view.status_code == 200, probes_view.text
+            entries_map = {item["probe_key"]: item for item in probes_view.json()["entries"]}
+            if (
+                set(entries_map) == {"api-http", "cache-tcp", "ext-web"}
+                and all(entries_map[k]["latest"] is not None for k in ("api-http", "cache-tcp", "ext-web"))
+            ) or time.monotonic() >= probes_deadline:
+                break
+            time.sleep(0.1)
         assert set(entries_map) == {"api-http", "cache-tcp", "ext-web"}, entries_map.keys()
         for key in ("api-http", "cache-tcp", "ext-web"):
-            assert entries_map[key]["latest"] is not None, f"missing sample for {key}"
+            assert entries_map[key]["latest"] is not None, (
+                f"missing sample for {key} (ext_recorded={ext_recorded}): {entries_map[key]}"
+            )
             assert entries_map[key]["latest"]["result"]["passed"] is True, entries_map[key]["latest"]
 
         # 验证 POST .../probes/{probe_key}/delete 逻辑停用 cache-tcp
@@ -2388,6 +2434,10 @@ def _run_monitoring_e2e(
         assert nodb_probes["entries"] == []
         docker_nodb.api("POST", f"/containers/{ns_nodb}-worker/stop?t=2", expected=(204, 304))
         agent_nodb.run_once()
+        # 无探针环境巡检有 15 秒节流周期，等满窗口再触发下一轮外部巡检评估
+        idle_wait = 15.3 - (time.monotonic() - t_last_ext_probe)
+        if idle_wait > 0:
+            time.sleep(idle_wait)
         run_external_probe(hub.worker.normal)
 
         inc_list_nodb = http.get(f"/api/projects/{PROJECT}/incidents", headers=hdr).json()["items"]

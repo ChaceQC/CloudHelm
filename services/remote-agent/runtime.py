@@ -22,7 +22,11 @@ from .channel import RemoteChannelError
 from .ledger import RemoteError
 from .loopback import FrontendLoopback
 
-BINDING_WAIT_CODES = ("delivery_target_unavailable", "remote_executor_stale")
+BINDING_WAIT_CODES = (
+    "delivery_target_unavailable",
+    "remote_executor_stale",
+    "remote_authentication_failed",
+)
 _MAX_PROBE_BATCHES = 8
 
 

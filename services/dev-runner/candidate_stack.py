@@ -94,7 +94,7 @@ def _validate_build_and_candidate(candidate: FixedCandidateRecord | HumanTestSes
     artifacts = {item.role: item for item in content.artifacts}
     if (
         len(build_refs) != 1
-        or build_refs[0].authority != "delivery"
+        or build_refs[0].authority != "builds"
         or build_refs[0].digest != build_digest(record)
         or any(item.content_ref not in refs for item in artifacts.values())
     ):

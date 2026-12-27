@@ -294,6 +294,7 @@ def apply_runtime_permissions(connection: Connection) -> None:
         if role == "api":
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.projects, cloudhelm.project_policies TO {name}")
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.role_bindings TO {name}")
+            connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.resource_pools TO {name}")
             connection.exec_driver_sql(
                 f"GRANT INSERT, UPDATE (registration_json, digest, executor_reconciliation) "
                 f"ON cloudhelm.delivery_targets TO {name}"
