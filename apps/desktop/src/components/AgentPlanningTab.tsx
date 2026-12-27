@@ -1,4 +1,4 @@
-import type { AgentRunDetail, AgentSummary } from "../agent-contract.generated";
+import type { AgentRunDetail, AgentSummary } from "../hub-contract.generated";
 import { buildOperationJump, type AppNavigation } from "../lib/navigation";
 import type { Task } from "../types";
 import type { CommandOutcome, Hub } from "../useHub";

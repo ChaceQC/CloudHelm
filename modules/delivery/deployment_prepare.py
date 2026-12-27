@@ -49,7 +49,11 @@ from modules.delivery.deployment_tables import deployment_approvals, deployment_
 from modules.delivery.environment_commands import create_config
 from modules.delivery.environment_secrets import active_binding_secrets, binding_config_files
 from modules.delivery.environment_state import resolve_environment_runtime
-from modules.delivery.remote_capacity import remaining_target_capacity
+from modules.delivery.remote_capacity import (
+    recommended_target_resources,
+    remaining_target_capacity,
+    target_hard_limits,
+)
 from modules.delivery.target_facts import fresh_target, read_target, target_reconciliation_pending
 from modules.projects.tables import project_deliveries
 from modules.compose.validation_recipe import delivery_digest, parameter_contract_digest
@@ -354,12 +358,17 @@ def _record_prepare_config_needed(
         missing_config_files=analysis.missing_config_files,
         summary=summary,
     )
+    available_cap = remaining_target_capacity(uow.connection, target=prepared.target, exclude_binding_id=binding_id)
+    minimum_res = target_hard_limits(uow.connection, prepared.target)
+    recommended_res = recommended_target_resources(uow.connection, prepared.target, available=available_cap)
     result = PrepareDeploymentResult(
         command_id=context.envelope.command_id, project_id=project_id, binding_id=binding_id,
         release_id=request.release_id, delivery_id=request.delivery_id, todo_id=todo_id,
         outcome="config_needed", code="deployment_configuration_required",
         resources=prepared.resources, missing_resources=prepared.resources is None,
-        available_capacity=remaining_target_capacity(uow.connection, target=prepared.target, exclude_binding_id=binding_id),
+        available_capacity=available_cap,
+        recommended_resources=recommended_res,
+        minimum_resources=minimum_res,
         missing_parameters=analysis.missing_parameters,
         missing_secret_slots=analysis.missing_secret_slots,
         missing_config_files=analysis.missing_config_files,
@@ -470,6 +479,7 @@ def prepare_deployment(
         context = delivery_context(uow, actor, project_id, "project.manage")
         if replay := _prepare_envelope(context, binding_id, request, idempotency_key):
             return replay
+        prepared = None
         try:
             with uow.connection.begin_nested():
                 prepared = _load_prepared_context(uow.connection, project_id, binding_id, request)
@@ -491,10 +501,18 @@ def prepare_deployment(
         except TaskBoundaryError as error:
             if error.status_code not in {409, 422}:
                 raise
+            minimum_res = target_hard_limits(uow.connection, prepared.target) if prepared is not None else None
+            recommended_res = (
+                recommended_target_resources(uow.connection, prepared.target)
+                if prepared is not None
+                else None
+            )
             result = PrepareDeploymentResult(
                 command_id=context.envelope.command_id, project_id=project_id, binding_id=binding_id,
                 release_id=request.release_id, delivery_id=request.delivery_id,
                 outcome="rejected", code=error.code,
+                recommended_resources=recommended_res,
+                minimum_resources=minimum_res,
             )
             status = error.status_code
         save_result(

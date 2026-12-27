@@ -11,6 +11,7 @@ from modules.compose.compose import bind_environment_config
 from modules.delivery.deployment_store import lock_binding, read_object, write_object
 from modules.delivery.deployment_tables import delivery_config_todos, environment_bindings
 from modules.delivery.environment_secrets import validate_binding_references
+from modules.delivery.remote_capacity import check_target_hard_limits
 from modules.compose.validation_recipe import delivery_digest, parameter_contract_digest
 from modules.delivery.target_facts import read_target
 from modules.projects.tables import project_deliveries
@@ -207,6 +208,7 @@ def create_config(context, binding_id, request, *, resume_todos: bool = True):
         raise TaskBoundaryError("configuration_revision_exhausted")
     target = read_target(context.uow.connection, context.project_id, binding.target_id, binding.installation_id)
     check_resources(request.resources, target)
+    check_target_hard_limits(context.uow.connection, request.resources, target)
     _validate_clear_config_files(release.runtime, request)
     normalized = bind_environment_config(release.runtime, request.configuration)
     _check_multi_service_slots(release.runtime, normalized)

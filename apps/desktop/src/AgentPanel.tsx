@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AgentRunDetail, AgentSummary } from "./agent-contract.generated";
+import type { AgentRunDetail, AgentSummary } from "./hub-contract.generated";
 import { AgentSessionModal } from "./AgentSessionModal";
 import { codeOf, sessionChanged, taskPath } from "./api";
 import { AgentBudgetBar } from "./components/AgentBudgetBar";

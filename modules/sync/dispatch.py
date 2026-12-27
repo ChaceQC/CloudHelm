@@ -10,6 +10,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database.uow import UnitOfWork
 from modules.common.errors import SyncBoundaryError
+from modules.sync.domains import resolve_event_effects
 from modules.sync.tables import dispatch_events, event_log, outbox, streams
 from packages.contracts.queries.sync import SyncBatch, SyncEvent
 
@@ -138,10 +139,30 @@ def read_batch(connection, project_id, head, epoch, after):
     rows = connection.execute(select(
         dispatch_events.c.cursor, event_log.c.event_id, event_log.c.project_id,
         event_log.c.aggregate_kind, event_log.c.aggregate_id, event_log.c.aggregate_version,
-        event_log.c.event_type, event_log.c.schema_version,
+        event_log.c.event_type, event_log.c.schema_version, event_log.c.payload,
     ).join(event_log, dispatch_events.c.event_id == event_log.c.event_id).where(
         dispatch_events.c.project_id == project_id, dispatch_events.c.cursor > after,
     ).order_by(dispatch_events.c.cursor).limit(_READ_BATCH_SIZE)).mappings().all()
-    events = tuple(SyncEvent(**row) for row in rows)
+    events = []
+    for row in rows:
+        domains, binding_ids = resolve_event_effects(
+            row["aggregate_kind"],
+            row["aggregate_id"],
+            row["event_type"],
+            row["payload"],
+        )
+        events.append(SyncEvent(
+            cursor=row["cursor"],
+            event_id=row["event_id"],
+            project_id=row["project_id"],
+            aggregate_kind=row["aggregate_kind"],
+            aggregate_id=row["aggregate_id"],
+            aggregate_version=row["aggregate_version"],
+            event_type=row["event_type"],
+            schema_version=row["schema_version"],
+            affected_domains=domains,
+            affected_binding_ids=binding_ids,
+        ))
+    event_tuple = tuple(events)
     return SyncBatch(stream_id=public_stream_id(head, epoch),
-                     cursor=events[-1].cursor if events else after, events=events)
+                     cursor=event_tuple[-1].cursor if event_tuple else after, events=event_tuple)

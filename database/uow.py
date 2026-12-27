@@ -10,6 +10,12 @@ from typing import Any, Self
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
 
+from database.request_trace import (
+    begin_transaction_trace,
+    commit_transaction_trace,
+    rollback_transaction_trace,
+)
+
 
 class DatabaseFailure(RuntimeError):
     """对外暴露的固定数据库错误分类，不透传底层驱动异常。"""
@@ -21,6 +27,7 @@ class UnitOfWork:
         self._context: AbstractContextManager[Connection] | None = None
         self._connection: Connection | None = None
         self._auth_cache: dict[str, Any] = {}
+        self._trace_depth: int | None = None
 
     @property
     def connection(self) -> Connection:
@@ -106,6 +113,7 @@ class UnitOfWork:
             raise DatabaseFailure("database_unavailable") from None
         self._context = context
         self._auth_cache = {}
+        self._trace_depth = begin_transaction_trace()
         return self
 
     def __exit__(
@@ -116,12 +124,20 @@ class UnitOfWork:
     ) -> None:
         if self._context is None:
             raise RuntimeError("unit_of_work_not_active")
+        trace_depth = self._trace_depth
+        committed = False
         try:
             self._context.__exit__(exc_type, exc, traceback)
+            committed = exc_type is None
         except SQLAlchemyError:
             code = "database_commit_unconfirmed" if exc is None else "database_rollback_failed"
             raise DatabaseFailure(code) from None
         finally:
+            self._trace_depth = None
+            if committed:
+                commit_transaction_trace(trace_depth)
+            else:
+                rollback_transaction_trace(trace_depth)
             self._auth_cache.clear()
             self._context = None
             self._connection = None

@@ -31,6 +31,7 @@ const DEFAULT_AUTOMATION: ProjectAutomationSettings = {
     auto_deploy: false,
     monitoring: "disabled",
     incident_actions: ["investigate"],
+    auto_close_resolved_incidents: false,
   },
   web_access_enabled: false,
   web_allowed_domains: [],

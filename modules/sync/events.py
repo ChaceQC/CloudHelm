@@ -5,7 +5,9 @@ from uuid import uuid4
 from sqlalchemy import func, insert, text, update
 from sqlalchemy.engine import Connection
 
+from database.request_trace import record_affected
 from database.uow import require_transaction
+from modules.sync.domains import resolve_event_effects
 from modules.sync.tables import event_log, outbox, streams
 from packages.contracts.common.primitives import Contract
 from packages.contracts.workflow.commands import EventEnvelope, contract_payload
@@ -42,6 +44,10 @@ def append_event(
     connection.execute(insert(event_log).values(**event.model_dump(mode="json")))
     connection.execute(insert(outbox).values(event_id=event.event_id))
     connection.execute(text("SELECT pg_notify('cloudhelm_sync_events', :pid)"), {"pid": project_id})
+    domains, binding_ids = resolve_event_effects(
+        aggregate_kind, aggregate_id, event_type, public_payload,
+    )
+    record_affected(domains, binding_ids)
     return event.event_id
 
 

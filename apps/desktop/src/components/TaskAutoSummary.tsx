@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AgentSummary } from "../agent-contract.generated";
+import type { AgentSummary } from "../hub-contract.generated";
 import { taskPath } from "../api";
 import { workItemName } from "../lib/format";
 import type { AppNavigation, TaskDiffIntent, TaskTab } from "../lib/navigation";
 import { TASK_ATTENTION_LABELS, TASK_STAGE_LABELS } from "../lib/status";
 import { useCommandAction } from "../lib/useCommandAction";
 import { useScopedQuery } from "../lib/useScopedQuery";
+import { useUxMode } from "../lib/uxMode";
 import type {
   GitPushConfigView,
   Json,
@@ -151,6 +152,7 @@ export function TaskAutoSummary({
   onOpenDiff?: (workItemId?: string) => void;
   canOpenDiff?: boolean;
 }) {
+  const { isExpert } = useUxMode();
   const [confirmPushOpen, setConfirmPushOpen] = useState(false);
   const [pushNotice, setPushNotice] = useState("");
   const handledDiffNonce = useRef<number>(0);
@@ -340,9 +342,31 @@ export function TaskAutoSummary({
   })();
 
   const attention = task.attention;
+  const isCompletedReleaseAttention = task.state === "completed" && Boolean(attention);
+  const isVerificationFailureAttention = Boolean(
+    attention
+    && task.state !== "completed"
+    && (
+      attention.code === "final_build_failed"
+      || attention.code === "project_descriptor_required"
+      || attention.code === "workspace_project_descriptor_invalid"
+      || attention.code === "build_dockerfile_missing"
+      || attention.code === "build_context_path_invalid"
+      || attention.code === "build_dockerfile_path_invalid"
+      || attention.code === "service_count_out_of_bounds"
+      || attention.code === "undeclared_controlled_variable"
+      || attention.code.startsWith("compose_")
+      || attention.code.startsWith("verification_")
+    ),
+  );
   const resumeDisabledReason = hub.whyCannot("task.command")
     ?? (task.state === "paused" && task.input_status !== "valid"
       ? "先确认人工交还的改动，再继续任务" : undefined);
+
+  const openReleaseTarget = () => {
+    if (taskHasRelease) nav.openDeploy();
+    else nav.openDeploy(undefined, "releases");
+  };
 
   const handleStepClick = (stepKey: (typeof PIPELINE_STEPS)[number]["key"]) => {
     if (stepKey === "start" || stepKey === "dev") {
@@ -352,13 +376,71 @@ export function TaskAutoSummary({
     } else if (stepKey === "merge") {
       onSwitchTab("merge_resources");
     } else if (stepKey === "release") {
-      if (task.state === "completed") nav.openDeploy();
+      if (task.state === "completed") openReleaseTarget();
       else onSwitchTab("merge_resources");
     }
   };
 
+  const attentionTitle = (() => {
+    if (!attention) return "";
+    if (isCompletedReleaseAttention) return "代码任务已完成，当前卡在发布验证阶段";
+    if (isVerificationFailureAttention) return "构建或自动验收未通过";
+    return TASK_ATTENTION_LABELS[attention.kind] ?? "需要处理";
+  })();
+
   const renderAttentionAction = () => {
     if (!attention) return null;
+    if (isCompletedReleaseAttention) {
+      return (
+        <div className="ch-btn-group">
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm ch-btn-primary"
+            onClick={() => nav.openDeploy(undefined, "releases")}
+          >
+            前往版本库重新验证并打包
+          </button>
+          {delivery?.release_check?.object_id && (
+            <button
+              type="button"
+              className="ch-btn ch-btn-sm"
+              onClick={() => nav.openOperation({
+                kind: "release_check",
+                operationId: delivery.release_check!.object_id!,
+                autoQuery: true,
+              })}
+            >
+              查看发布验证记录
+            </button>
+          )}
+          {attention.kind === "operation_unknown" && (
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openOperation()}>
+              核对操作状态
+            </button>
+          )}
+        </div>
+      );
+    }
+    if (isVerificationFailureAttention) {
+      return (
+        <div className="ch-btn-group">
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm ch-btn-primary"
+            onClick={() => onSwitchTab("verification")}
+          >
+            前往验收与测试排查
+          </button>
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm"
+            onClick={() => nav.openMergeQueue(undefined, task.task_id)}
+          >
+            前往合并队列
+          </button>
+        </div>
+      );
+    }
     switch (attention.kind) {
       case "paused":
         return (
@@ -394,6 +476,12 @@ export function TaskAutoSummary({
             打开人工接管
           </button>
         );
+      case "human_decision":
+        return (
+          <button type="button" className="ch-btn ch-btn-sm ch-btn-primary" onClick={() => onSwitchTab("agent")}>
+            {attention.code === "interface_proposal_escalated" ? "前往处理接口提案" : "前往开发与会话确认"}
+          </button>
+        );
       case "merge_conflict":
         return (
           <button
@@ -419,7 +507,7 @@ export function TaskAutoSummary({
       default:
         return (
           <button type="button" className="ch-btn ch-btn-sm" onClick={() => onSwitchTab("agent")}>
-            去开发与会话处理
+            前往开发与会话处理
           </button>
         );
     }
@@ -440,7 +528,7 @@ export function TaskAutoSummary({
       <section className="ch-auto-progress-bar" aria-label="任务进度">
         <div className="ch-workflow-steps">
           {PIPELINE_STEPS.map((step, idx) => (
-            <span key={step.key} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <span key={step.key} className="ch-inline-row ch-gap-xs">
               <button
                 type="button"
                 className={`ch-step-pill ch-step-pill-btn ${stepStates[idx]}`}
@@ -454,8 +542,8 @@ export function TaskAutoSummary({
             </span>
           ))}
         </div>
-        <span className="ch-muted" style={{ fontSize: 12 }}>
-          当前：<strong>{task.delivery_id && task.state === "completed" ? "开发已完成" : TASK_STAGE_LABELS[stage] ?? stage}</strong>
+        <span className="ch-muted">
+          当前：<strong>{task.delivery_id && task.state === "completed" ? (isCompletedReleaseAttention ? "开发已完成 · 发布验证待处理" : "开发已完成") : TASK_STAGE_LABELS[stage] ?? stage}</strong>
         </span>
       </section>
 
@@ -472,16 +560,16 @@ export function TaskAutoSummary({
 
       {attention && (
         <Callout
-          tone={attention.kind === "failed" ? "danger" : "warn"}
-          title={TASK_ATTENTION_LABELS[attention.kind] ?? "需要处理"}
+          tone={attention.kind === "failed" || (isCompletedReleaseAttention && delivery?.release_check?.state === "failed") ? "danger" : "warn"}
+          title={attentionTitle}
           action={renderAttentionAction()}
         >
-          <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <div className="ch-stack-xs">
+            <div className="ch-row ch-row-wrap">
               <span>{attention.summary}</span>
-              <span className="ch-code-tag">{attention.code}</span>
+              {isExpert && <span className="ch-code-tag">{attention.code}</span>}
             </div>
-            <div style={{ opacity: 0.9 }}>下一步：{attention.next_action}</div>
+            <div className="ch-secondary">下一步：{attention.next_action}</div>
           </div>
         </Callout>
       )}
@@ -551,8 +639,8 @@ export function TaskAutoSummary({
         <button
           type="button"
           className="ch-stat-tile ch-stat-tile-btn"
-          title={task.state === "completed" ? "前往发布与环境" : "前往合入与资源"}
-          onClick={() => (task.state === "completed" ? nav.openDeploy() : onSwitchTab("merge_resources"))}
+          title={task.state === "completed" ? (taskHasRelease ? "前往发布与环境" : "前往版本库查看并打包版本") : "前往合入与资源"}
+          onClick={() => (task.state === "completed" ? openReleaseTarget() : onSwitchTab("merge_resources"))}
         >
           <span className="ch-stat-tile-head">
             <span className="ch-stat-label">发布准备</span>
@@ -599,7 +687,7 @@ export function TaskAutoSummary({
       {activeRun && (
         <section className="ch-card">
           <div className="ch-section-head">
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div className="ch-row">
               <h3 className="ch-section-title">实时输出</h3>
               <StatusBadge value={activeRun.run.state} domain="run" label={activeRun.run.state === "running" ? "运行中" : "排队中"} />
             </div>
@@ -626,10 +714,10 @@ export function TaskAutoSummary({
               全部会话
             </button>
           </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <div className="ch-stack-sm">
             {latestSummaries.map((entry, idx) => (
               <div className="ch-card-subtle" key={`${entry.label}-${idx}`}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <div className="ch-row-between">
                   <strong>{entry.label}</strong>
                   <TimeText value={entry.createdAt} />
                 </div>
@@ -643,7 +731,7 @@ export function TaskAutoSummary({
       {latestReport && !showCompletionCard && (
         <section className="ch-card">
           <div className="ch-section-head">
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div className="ch-row">
               <IconFileCheck size={15} />
               <h3 className="ch-section-title">最近一次正式验收</h3>
               <StatusBadge
@@ -652,7 +740,7 @@ export function TaskAutoSummary({
               />
             </div>
             <button type="button" className="ch-btn ch-btn-sm" onClick={() => onSwitchTab("verification")}>
-              查看完整报告
+              前往验收与测试
             </button>
           </div>
           <div className="ch-inbox-meta-row">
@@ -664,10 +752,10 @@ export function TaskAutoSummary({
       )}
 
       {!attention && task.blockers.length > 0 && task.state !== "completed" && (
-        <div className="ch-muted" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, fontSize: 12 }}>
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+        <div className="ch-muted ch-row-between">
+          <span className="ch-inline-row ch-gap-xs">
             <IconAlert size={13} />
-            <span>还有 {task.blockers.length} 项待自动完成的步骤</span>
+            <span>还有 {task.blockers.length} 项待满足条件</span>
           </span>
           <button type="button" className="ch-btn ch-btn-sm" onClick={() => onSwitchTab("merge_resources")}>
             查看合入与资源

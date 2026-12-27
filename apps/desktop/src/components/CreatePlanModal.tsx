@@ -13,7 +13,11 @@ import type { Hub } from "../useHub";
 import {
   type ConfigFileSlotSpec, DeliveryConfigFields, type ParamSlotSpec, type SecretSlotSpec,
 } from "./DeliveryConfigFields";
-import { DeploymentResourceFields } from "./DeploymentResourceFields";
+import {
+  DeploymentResourceFields,
+  meetsMinimumResources,
+  resolveDefaultResources,
+} from "./DeploymentResourceFields";
 import { IconChevronDown, IconPlus, IconRocket } from "./Icons";
 import { MissingConfigForm } from "./MissingConfigForm";
 import { ModalShell } from "./ModalShell";
@@ -36,9 +40,13 @@ export interface ReleaseArtifactMeta {
   platform?: BuildPlatform;
 }
 
-export function normalizeRegistrySources(rows: RegistrySourceDraft[]): RegistryImageSource[] {
+export type RegistryImageSourceDraftPayload = Omit<RegistryImageSource, "max_bytes" | "archive_layout" | "credential_id"> & {
+  credential_id?: string | null;
+};
+
+export function normalizeRegistrySources(rows: RegistrySourceDraft[]): RegistryImageSourceDraftPayload[] {
   const seen = new Set<string>();
-  const result: RegistryImageSource[] = [];
+  const result: RegistryImageSourceDraftPayload[] = [];
   for (const row of rows) {
     const role = row.role.trim();
     const registry_host = row.registry_host.trim();
@@ -414,7 +422,28 @@ export function CreatePlanModal({
     [envDetails],
   );
   const environment = envDetailMap.get(bindingId);
-  const resources = resourceDraft ?? missingResult?.resources ?? configPreview?.resources ?? environment?.resources ?? null;
+  const effectiveRecommended = missingResult?.recommended_resources ?? configPreview?.recommended_resources ?? null;
+  const effectiveMinimum = missingResult?.minimum_resources ?? configPreview?.minimum_resources ?? null;
+  const resolvedResources = useMemo(
+    () => resolveDefaultResources({
+      draft: resourceDraft,
+      saved: missingResult?.resources ?? configPreview?.resources ?? environment?.resources ?? null,
+      recommended: effectiveRecommended,
+      minimum: effectiveMinimum,
+      missingResources: missingResult?.missing_resources ?? configPreview?.missing_resources,
+    }),
+    [
+      resourceDraft,
+      missingResult?.resources,
+      missingResult?.missing_resources,
+      configPreview?.resources,
+      configPreview?.missing_resources,
+      environment?.resources,
+      effectiveRecommended,
+      effectiveMinimum,
+    ],
+  );
+  const resources = resolvedResources.value;
 
   const selectedReleaseItem = useMemo(
     () => serverReleases.find(rel => rel.object_id === releaseId) ?? null,
@@ -551,6 +580,10 @@ export function CreatePlanModal({
   const selectedReleaseInvalid = selectedReleaseItem?.valid === false;
   const selectedReleaseInvalidReasons = selectedReleaseItem?.invalid_reasons ?? [];
 
+  const quotaBelowMinimum = Boolean(
+    effectiveMinimum && resources && !meetsMinimumResources(resources, effectiveMinimum),
+  );
+
   const disabledReason = hub.whyCannot("project.manage")
     ?? (!bindingId
       ? "请先绑定目标环境"
@@ -564,9 +597,11 @@ export function CreatePlanModal({
               ? `所选版本已撤销${selectedReleaseItem?.revoked_reason ? `（${selectedReleaseItem.revoked_reason}）` : ""}，无法部署`
               : selectedReleaseInvalid
                 ? `所选版本已失效${selectedReleaseInvalidReasons.length ? `（${selectedReleaseInvalidReasons.join("、")}）` : ""}，无法部署`
-                : undefined);
+                : quotaBelowMinimum
+                  ? "资源配额低于当前单安装节点的固定硬上限，请调整或恢复推荐配额"
+                  : undefined);
 
-  let validatedSources: RegistryImageSource[] = [];
+  let validatedSources: RegistryImageSourceDraftPayload[] = [];
   let sourcesError = "";
   try {
     validatedSources = normalizeRegistrySources(registryRows);
@@ -794,6 +829,9 @@ export function CreatePlanModal({
             value={resources}
             onChange={next => { setResourceDraft(next); setConfigTouched(true); }}
             availableCapacity={configPreview?.available_capacity ?? environment?.available_capacity ?? null}
+            recommendedResources={effectiveRecommended}
+            minimumResources={effectiveMinimum}
+            isUsingRecommendedDefault={resolvedResources.usingRecommended}
             disabled={submitting || savingConfig}
           />
         )}
@@ -913,6 +951,8 @@ export function CreatePlanModal({
             initialResources={resources}
             onResourcesChange={setResourceDraft}
             availableCapacity={missingResult.available_capacity}
+            recommendedResources={effectiveRecommended}
+            minimumResources={effectiveMinimum}
             registrySources={validatedSources}
             allowDatabaseRestart={allowDatabaseRestart}
             disabledReason={hub.whyCannot("project.manage")}

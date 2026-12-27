@@ -1,4 +1,4 @@
-import type { ProjectEnvironmentRef, SyncEvent } from "../types";
+import type { ProjectEnvironmentRef, SyncDomain, SyncEvent } from "../types";
 
 export interface DomainRevs {
   overview: number;
@@ -48,6 +48,23 @@ export interface PendingEventEffects {
   bindingIds: Set<string>;
 }
 
+type DomainEffectKey = Exclude<keyof PendingEventEffects, "bindingIds">;
+
+const SYNC_DOMAIN_TO_EFFECT_KEY: Record<SyncDomain, DomainEffectKey> = {
+  overview: "overview",
+  inbox: "inbox",
+  tasks: "tasks",
+  merge_queue: "mergeQueue",
+  releases: "releases",
+  deployments: "deployments",
+  environments: "environments",
+  incidents: "incidents",
+  operations: "operations",
+  deliveries: "deliveries",
+  project: "project",
+  actions: "actions",
+};
+
 export function createEmptyEffects(): PendingEventEffects {
   return {
     overview: false,
@@ -66,107 +83,52 @@ export function createEmptyEffects(): PendingEventEffects {
   };
 }
 
-const TASK_KINDS = new Set([
-  "task", "agent_run", "workspace", "workspace_development_environment",
-  "candidate", "verification", "product_check", "human_test", "human_test_session",
-  "preview", "preview_authorization", "rework_issue", "build", "resource_reservation",
-]);
+function recordDomainsAndBindings(
+  target: PendingEventEffects,
+  domains?: readonly string[] | null,
+  bindingIds?: readonly string[] | null,
+): void {
+  if (Array.isArray(domains)) {
+    for (const raw of domains) {
+      const key = SYNC_DOMAIN_TO_EFFECT_KEY[raw as SyncDomain];
+      if (key) {
+        target[key] = true;
+      }
+    }
+  }
+  if (Array.isArray(bindingIds)) {
+    for (const raw of bindingIds) {
+      const trimmed = typeof raw === "string" ? raw.trim() : "";
+      if (trimmed) {
+        target.bindingIds.add(trimmed);
+        target.environments = true;
+      }
+    }
+  }
+}
 
-const MERGE_KINDS = new Set(["integration", "git_push", "git_push_config"]);
-
-const RELEASE_KINDS = new Set([
-  "release", "release_validation", "source_acceptance", "build", "artifact_runtime",
-]);
-
-const DEPLOYMENT_KINDS = new Set([
-  "deployment", "deployment_plan", "delivery", "delivery_config", "config_todo",
-  "maintenance", "environment_restart", "environment_backup", "environment_restore",
-  "environment_authorization", "probe-policy", "artifact_runtime",
-]);
-
-const ENVIRONMENT_KINDS = new Set([
-  "delivery", "delivery_config", "deployment", "deployment_plan", "config_todo",
-  "environment_restart", "environment_backup", "environment_restore",
-  "environment_authorization", "probe-policy", "maintenance", "incident", "incident_restart",
-]);
-
-const INCIDENT_KINDS = new Set([
-  "incident", "incident_investigation", "incident_repair", "incident_restart",
-  "incident_response", "environment_restart", "emergency_budget", "emergency_priority",
-  "probe-policy", "notification_policy",
-]);
-
-const OPERATION_KINDS = new Set([
-  "build", "workspace", "workspace_development_environment", "repository", "source_revision",
-  "deployment", "deployment_plan", "release_validation", "verification", "integration",
-  "preview", "preview_authorization", "git_push", "github_actions",
-  "environment_restart", "environment_backup", "environment_restore", "resource_reservation",
-]);
-
-const DELIVERY_KINDS = new Set([
-  "delivery", "delivery_config", "task", "integration", "git_push", "build",
-  "verification", "release_validation", "source_acceptance", "release",
-  "deployment_plan", "deployment", "config_todo", "incident", "incident_repair", "incident_restart",
-  "human_test", "human_test_session",
-]);
-
-const PROJECT_KINDS = new Set([
-  "project", "repository", "source_revision", "source_acceptance", "deployment_analysis",
-]);
-
-const OVERVIEW_KINDS = new Set([
-  "project", "task", "release", "deployment_plan", "deployment", "delivery",
-  "delivery_config", "config_todo", "incident", "human_test", "human_test_session",
-  "maintenance", "environment_authorization", "environment_restart",
-]);
-
-const INBOX_KINDS = new Set([
-  "task", "agent_run", "work_item", "human_test", "human_test_session", "rework_issue",
-  "deployment_plan", "deployment", "delivery", "delivery_config", "config_todo",
-  "incident", "incident_investigation", "incident_repair", "incident_restart",
-  "integration", "release", "release_validation",
-]);
-
+/**
+ * 直接依据后端同步事件下发的 `affected_domains` 与 `affected_binding_ids` 收集需要刷新的查询域。
+ */
 export function collectEventEffects(
   target: PendingEventEffects,
-  batchEvents: SyncEvent[],
-  environments: readonly ProjectEnvironmentRef[],
+  batchEvents: readonly SyncEvent[],
+  environments: readonly ProjectEnvironmentRef[] = [],
 ): void {
-  const envByBinding = new Map(environments.map(env => [env.binding_id, env]));
   const envByOp = new Map<string, string>();
   for (const env of environments) {
     if (env.active_operation_id) envByOp.set(env.active_operation_id, env.binding_id);
   }
 
   for (const ev of batchEvents) {
-    const kind = ev.aggregate_kind;
-    if (TASK_KINDS.has(kind)) target.tasks = true;
-    if (MERGE_KINDS.has(kind)) target.mergeQueue = true;
-    if (RELEASE_KINDS.has(kind)) target.releases = true;
-    if (DEPLOYMENT_KINDS.has(kind)) target.deployments = true;
-    if (ENVIRONMENT_KINDS.has(kind)) target.environments = true;
-    if (INCIDENT_KINDS.has(kind)) target.incidents = true;
-    if (OPERATION_KINDS.has(kind)) target.operations = true;
-    if (DELIVERY_KINDS.has(kind)) target.deliveries = true;
-    if (PROJECT_KINDS.has(kind)) target.project = true;
-    if (kind === "github_actions") target.actions = true;
-    if (OVERVIEW_KINDS.has(kind)) target.overview = true;
-    if (INBOX_KINDS.has(kind)) target.inbox = true;
-
-    if (ENVIRONMENT_KINDS.has(kind)) {
-      if (envByBinding.has(ev.aggregate_id)) {
-        target.bindingIds.add(ev.aggregate_id);
-      } else if (envByOp.has(ev.aggregate_id)) {
-        target.bindingIds.add(envByOp.get(ev.aggregate_id)!);
-      } else if (
-        kind === "delivery_config"
-        || kind === "probe-policy"
-        || kind === "environment_restart"
-        || kind === "environment_backup"
-        || kind === "environment_restore"
-        || kind === "environment_authorization"
-      ) {
-        target.bindingIds.add(ev.aggregate_id);
+    recordDomainsAndBindings(target, ev.affected_domains, ev.affected_binding_ids);
+    if (
+      ev.affected_domains?.includes("environments")
+      && (!ev.affected_binding_ids || ev.affected_binding_ids.length === 0)
+    ) {
+      const matchedBinding = envByOp.get(ev.aggregate_id);
+      if (matchedBinding) {
+        target.bindingIds.add(matchedBinding);
       }
     }
   }
@@ -205,6 +167,20 @@ export function applyEffectsToDomainRevs(prev: DomainRevs, effects: PendingEvent
   };
 }
 
+/**
+ * 根据后端写命令响应头返回的受影响同步域与环境绑定 ID 精准递增对应域版本；
+ * 若无受影响域（例如无领域事件写入），保持原状态不乱全刷。
+ */
+export function applyReceiptDomainEffects(
+  prev: DomainRevs,
+  affectedDomains?: readonly string[],
+  affectedBindingIds?: readonly string[],
+): DomainRevs {
+  const effects = createEmptyEffects();
+  recordDomainsAndBindings(effects, affectedDomains, affectedBindingIds);
+  return applyEffectsToDomainRevs(prev, effects);
+}
+
 export function bumpAllDomainRevs(prev: DomainRevs, bindingIds: Iterable<string> = []): DomainRevs {
   const environmentById = { ...prev.environmentById };
   for (const bid of bindingIds) {
@@ -228,70 +204,6 @@ export function bumpAllDomainRevs(prev: DomainRevs, bindingIds: Iterable<string>
     project: prev.project + 1,
     actions: prev.actions + 1,
   };
-}
-
-export function applyRouteDomainBumps(prev: DomainRevs, route: string): DomainRevs {
-  const path = route.split("?")[0];
-  const effects = createEmptyEffects();
-  effects.overview = true;
-  effects.inbox = true;
-  effects.operations = true;
-
-  if (path.includes("/incidents/") || path.includes("/restarts") || path.includes("/notification-policy")) {
-    effects.incidents = true;
-    effects.deliveries = true;
-  }
-  if (path.includes("/merge-queue") || path.includes("/pushes") || path.includes("/push-config")) {
-    effects.mergeQueue = true;
-    effects.deliveries = true;
-  }
-  if (path.includes("/github-actions")) effects.actions = true;
-  if (
-    path.includes("/tasks/") || path.includes("/project-tasks") || path.includes("/reference-tasks")
-    || path.includes("/tasks") || path.includes("/workspaces/")
-    || path.includes("/preview-environments/") || path.includes("/human-tests")
-    || path.includes("/agent-sessions") || path.includes("/agent-runs") || path.includes("/rework")
-    || path.includes("/builds")
-    || (path.includes("/incidents/") && path.includes("/repair"))
-  ) {
-    effects.tasks = true;
-    effects.deliveries = true;
-  }
-  if (
-    path.includes("/releases") || path.includes("/release-validations")
-    || path.includes("/source-acceptances") || path.includes("/builds")
-  ) {
-    effects.releases = true;
-    effects.deliveries = true;
-  }
-  if (
-    path.includes("/environments") || path.includes("/deployment-plans")
-    || path.includes("/deliveries") || path.includes("/config-preview")
-    || path.includes("/prepare-deployment") || path.includes("/rollbacks") || path.includes("/restarts")
-    || path.includes("/backups") || path.includes("/restores") || path.includes("/probes")
-    || path.includes("/notification-channels") || path.includes("/notification-policy")
-    || path.includes("/targets") || path.includes("/maintenance")
-    || path.includes("/registry-credentials")
-  ) {
-    effects.deployments = true;
-    effects.environments = true;
-    effects.deliveries = true;
-  }
-  if (
-    path.includes("/repositories") || path.includes("/source-revisions") || path.includes("/source-acceptances")
-    || path.includes("/deployment-analyses") || path.includes("/deployment-requirements")
-    || path.includes("/automation") || path.includes("/role-bindings")
-    || /^\/api\/projects\/[^/]+$/.test(path)
-  ) {
-    effects.project = true;
-  }
-
-  const envMatch = /\/environments\/([^/]+)/.exec(path);
-  if (envMatch) {
-    effects.bindingIds.add(decodeURIComponent(envMatch[1]));
-  }
-
-  return applyEffectsToDomainRevs(prev, effects);
 }
 
 export function diffChangedBindings(

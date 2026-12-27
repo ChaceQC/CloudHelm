@@ -1,15 +1,16 @@
 import { useState } from "react";
 import { workItemName as itemName } from "../lib/format";
-import type { RequirementChange, Task } from "../types";
+import type { ReviseWorkPlanRequest, Task } from "../types";
+type RequirementChangeDraft = Pick<ReviseWorkPlanRequest, "goal" | "contract" | "changes" | "summary" | "affected_paths">;
 import type { CommandOutcome } from "../useHub";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { IconChevronDown } from "./Icons";
 import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid, TimeText } from "./Primitives";
 
-type Action = RequirementChange["changes"][number]["action"];
+type Action = RequirementChangeDraft["changes"][number]["action"];
 const actions: Record<Action, string> = { modify: "修改代码", recheck: "保留代码并复查", unchanged: "不受影响" };
 
-function ChangeSummary({ change, previous }: { change: RequirementChange; previous: string }) {
+function ChangeSummary({ change, previous }: { change: RequirementChangeDraft; previous: string }) {
   return (
     <div className="ch-form-stack" style={{ overflowWrap: "anywhere" }}>
       <KeyValueGrid items={[
@@ -88,13 +89,13 @@ function DeveloperFields({ item }: { item: Developer }) {
 
 type RevisionProps = {
   task: Task; disabledReason?: string; onInspect: (id: string) => void;
-  onSave: (change: RequirementChange) => Promise<CommandOutcome>;
+  onSave: (change: RequirementChangeDraft) => Promise<CommandOutcome>;
 };
 
 function RevisionForm({ task, developers, disabledReason, onInspect, onSave }: RevisionProps & {
   developers: Developer[];
 }) {
-  const [pending, setPending] = useState<{ change: RequirementChange; version: number } | null>(null);
+  const [pending, setPending] = useState<{ change: RequirementChangeDraft; version: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [dialogError, setDialogError] = useState("");
@@ -130,7 +131,7 @@ function RevisionForm({ task, developers, disabledReason, onInspect, onSave }: R
     }
     setError("");
     setDialogError("");
-    const change: RequirementChange = {
+    const change: RequirementChangeDraft = {
       goal,
       contract,
       changes,

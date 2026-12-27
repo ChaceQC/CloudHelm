@@ -5,7 +5,6 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import JSONResponse
 
 from database.settings import DatabaseSettings
 from modules.bootstrap_hooks import register_all_hooks
@@ -17,7 +16,7 @@ from packages.contracts.queries.stack_health import StackHealthView
 from .auth import control_actor, get_runtime
 from .contracts import API_SCHEMA_REVISION, ApiErrorResponse, Liveness
 from .stack_health import read_stack_health
-from .errors import install_error_handlers
+from .errors import error_response, install_error_handlers
 from .middleware import SafeHttpBoundary
 from .routes_identity import router as identity_router
 from .routes_projects import router as projects_router
@@ -77,7 +76,7 @@ def create_app(settings: DatabaseSettings | None = None) -> FastAPI:
             app.state.runtime = None
             await run_in_threadpool(runtime.close)
 
-    errors = {code: {"model": ApiErrorResponse} for code in (400, 401, 403, 404, 409, 413, 415, 422, 500, 503)}
+    errors = {code: {"model": ApiErrorResponse} for code in (400, 401, 403, 404, 409, 413, 415, 422, 429, 500, 503)}
     app = FastAPI(
         title="CloudHelm Hub API", version=APPLICATION_VERSION,
         description="Identity, Task control, bounded engineering and shared resource intents and queries.",
@@ -100,10 +99,7 @@ def create_app(settings: DatabaseSettings | None = None) -> FastAPI:
     @app.exception_handler(SyncBoundaryError)
     async def sync_error(request: Request, error: SyncBoundaryError):
         status = error.status_code if error.status_code in {403, 404, 409, 422, 503} else 500
-        return JSONResponse(
-            status_code=status,
-            content=ApiErrorResponse(code=error.code).model_dump(mode="json", exclude_defaults=True),
-        )
+        return error_response(error.code, status)
     app.include_router(identity_router)
     app.include_router(projects_router)
     app.include_router(tasks_router)

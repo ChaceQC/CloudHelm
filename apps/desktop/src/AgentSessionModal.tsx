@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import type { AgentSummary } from "./agent-contract.generated";
+import type { AgentSummary } from "./hub-contract.generated";
 import { codeOf, sessionChanged } from "./api";
 import { IconChevronDown, IconPlay, IconSliders } from "./components/Icons";
 import { ModalShell } from "./components/ModalShell";

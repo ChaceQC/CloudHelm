@@ -1,0 +1,59 @@
+/* 正式验收面板局部排版与语义色辅助类 */
+
+.ch-verify-title-sm {
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.ch-verify-title-md {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.ch-verify-danger-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--danger-fg);
+}
+
+.ch-verify-num-ok {
+  color: var(--success-fg);
+}
+
+.ch-verify-num-fail {
+  color: var(--danger-fg);
+}
+
+.ch-verify-num-warn {
+  color: var(--warn-fg);
+}
+
+.ch-verify-code-sm {
+  font-size: var(--text-xs);
+}
+
+.ch-verify-text-pre {
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ch-verify-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--text-xs);
+}
+
+.ch-verify-cell-title {
+  font-weight: 500;
+}
+
+.ch-verify-expand-btn {
+  padding: 2px 6px;
+}
+
+.ch-verify-detail-cell {
+  background: var(--bg-subtle);
+  padding: 10px;
+}

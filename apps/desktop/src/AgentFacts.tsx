@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import type { AgentRunDetail, AgentSummary } from "./agent-contract.generated";
+import type { AgentRunDetail, AgentSummary } from "./hub-contract.generated";
 import { formatDurationMs } from "./components/AgentRunLiveStream";
 import { IconCheck, IconChevronDown, IconInfo } from "./components/Icons";
 import { MarkdownView } from "./components/MarkdownView";

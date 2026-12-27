@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { AgentSummary } from "../agent-contract.generated";
+import type { AgentSummary } from "../hub-contract.generated";
 import { codeOf, sessionChanged } from "../api";
 import { buildOperationJump, type AppNavigation } from "../lib/navigation";
 import { useCommandAction } from "../lib/useCommandAction";

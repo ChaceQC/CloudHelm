@@ -1,0 +1,29 @@
+/* 合并队列详情局部排版与语义色辅助类 */
+
+.ch-mq-success-icon {
+  color: var(--success-fg);
+  flex-shrink: 0;
+}
+
+.ch-mq-success-heading {
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.ch-mq-paragraph {
+  margin: 0;
+}
+
+.ch-mq-hero-main {
+  flex: 1;
+  min-width: 220px;
+}
+
+.ch-mq-meta-strong {
+  color: var(--text-primary);
+}
+
+.ch-mq-conflict-count {
+  color: var(--danger-fg);
+  font-weight: 500;
+}

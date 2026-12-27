@@ -12,6 +12,7 @@ from uuid import uuid4
 from sqlalchemy import func, select
 
 from database.commands import lock_and_get, save_result
+from database.request_trace import record_command_id
 from database.uow import UnitOfWork
 from modules.common.text_safety import safe_context_text
 from modules.orchestration.development_rework import accept_deployment_code_rework_in_uow
@@ -98,6 +99,8 @@ _NODE_OR_CAPACITY_CODES = frozenset({
     "host_capacity_insufficient",
     "deployment_target_capacity_exceeded",
     "deployment_resources_out_of_bounds",
+    "remote_disk_hard_limit_exceeds_reservation",
+    "remote_kernel_limit_exceeds_reservation",
     "resource_pool_not_registered",
     "disk_space_insufficient",
     "deployment_archive_space_insufficient",
@@ -714,6 +717,7 @@ def create_deployment_rework(
         if previous := lock_and_get(uow.connection, command):
             return DeploymentReworkResult.model_validate(previous.result)
         if existing := existing_rework_for_plan(uow.connection, project_id, plan_id):
+            record_command_id(existing.command_id)
             return existing
         plan_obj = read_object(uow.connection, project_id, "plan", plan_id)
         release_obj = read_object(uow.connection, project_id, "release", plan_obj.value.release_id)
@@ -732,6 +736,7 @@ def create_deployment_rework(
 
     with UnitOfWork(agents.control_engine) as uow:
         if existing := existing_rework_for_plan(uow.connection, project_id, plan_id):
+            record_command_id(existing.command_id)
             return existing
         diag = _diagnose_plan_in_uow(uow, actor, project_id, plan_id, delivery_checks=delivery_checks)
         if trigger == "manual" and not diag.problem_lines and not (request.reason and request.reason.strip()):
@@ -746,6 +751,7 @@ def create_deployment_rework(
     with UnitOfWork(agents.control_engine) as uow:
         _authorize_rework_code(uow, actor, project_id)
         if existing := existing_rework_for_plan(uow.connection, project_id, plan_id):
+            record_command_id(existing.command_id)
             return existing
         if trigger == "auto":
             proj_row = uow.connection.execute(select(
@@ -805,6 +811,7 @@ def create_deployment_rework(
         if previous := lock_and_get(uow.connection, command):
             return DeploymentReworkResult.model_validate(previous.result)
         if existing := existing_rework_for_plan(uow.connection, project_id, plan_id):
+            record_command_id(existing.command_id)
             return existing
         if trigger == "auto":
             context = delivery_context(uow, actor, project_id, "resource.read")

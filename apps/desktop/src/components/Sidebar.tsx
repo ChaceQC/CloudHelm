@@ -1,5 +1,6 @@
 import type { ComponentType } from "react";
 import type { AppPage } from "../lib/navigation";
+import { useUxMode } from "../lib/uxMode";
 import {
   IconInbox, IconRocket, IconSettings, IconShieldAlert, IconSidebar, IconTasks,
 } from "./Icons";
@@ -39,11 +40,13 @@ export function Sidebar({
   onOpenConnection: () => void;
   onToggleCollapse: () => void;
 }) {
+  const { isExpert } = useUxMode();
+
   const primaryItems: NavItem[] = [
     {
       key: "inbox",
       label: "工作台",
-      hint: "待办事项、冷启动引导与正在运行的任务",
+      hint: isExpert ? "交付进度总览、待办队列与同步诊断" : "交付主干进度、项目引导与待处理事项",
       icon: IconInbox,
       badge: inboxCount > 0 ? inboxCount : undefined,
       badgeTone: incidentCount > 0 ? "danger" : "warn",
@@ -70,7 +73,7 @@ export function Sidebar({
     {
       key: "incidents",
       label: "故障",
-      hint: "线上异常诊断、重启与修复",
+      hint: "线上异常诊断、重启与自动修复",
       icon: IconShieldAlert,
       badge: incidentCount > 0 ? incidentCount : undefined,
       badgeTone: "danger",
@@ -81,7 +84,7 @@ export function Sidebar({
   const settingsItem: NavItem = {
     key: "settings",
     label: "设置",
-    hint: "项目设置、代码仓库、成员、模型与诊断工具",
+    hint: isExpert ? "项目设置、源码、成员、模型与底层连接诊断" : "项目设置、代码仓库、成员、模型与账号",
     icon: IconSettings,
     requiresConnection: false,
   };
@@ -119,7 +122,7 @@ export function Sidebar({
         {!collapsed && (
           <div className="ch-brand-text">
             <span className="ch-brand-name">CloudHelm</span>
-            <span className="ch-brand-sub">研发与交付</span>
+            <span className="ch-brand-sub">{isExpert ? "专家运维" : "研发与交付"}</span>
           </div>
         )}
       </div>
@@ -140,7 +143,7 @@ export function Sidebar({
             type="button"
             className="ch-user-pill"
             onClick={onOpenConnection}
-            title={userName ? `当前用户：${userName}（连接与诊断）` : "连接 Hub"}
+            title={userName ? `当前账号：${userName}（连接与账号）` : "连接 Hub"}
           >
             <span className="ch-user-avatar">{initial}</span>
             <span className="ch-user-name">{userName ?? "未连接"}</span>

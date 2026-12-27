@@ -1,4 +1,4 @@
-import type { ReadonlyAgentRunDetail } from "../agent-contract.generated";
+import type { ReadonlyAgentRunDetail } from "../hub-contract.generated";
 import type { EngineeringRef } from "../types";
 import type { DeploymentBudget } from "./DeploymentFields";
 

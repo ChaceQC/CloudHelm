@@ -24,7 +24,7 @@ from modules.delivery.deployment_control import (
 from modules.delivery.deployment_planning import validate_registry_credentials
 from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import deployment_approvals
-from modules.delivery.remote_capacity import remaining_target_capacity
+from modules.delivery.remote_capacity import remaining_target_capacity, target_hard_limits
 from modules.delivery.ssh_https import channel_available
 from modules.releases.validity import check_release_validity
 from packages.contracts.deployments.readiness import DeploymentCheck, DeploymentReadiness
@@ -320,6 +320,27 @@ def _current_checks(context, plan):
                 if getattr(resources, key) > getattr(remaining, key)
             ]
             detail = "可用资源不足，请核对同机构建和各环境的用量。" + "，".join(exceeded)
+        elif error.code == "remote_disk_hard_limit_exceeds_reservation":
+            limits = target_hard_limits(context.uow.connection, target) or target.capacity
+            detail = (
+                f"单安装专用节点要求部署申请的磁盘配额不能低于节点硬上限："
+                f"当前申请 {resources.disk_bytes} 字节，节点磁盘硬上限为 {limits.disk_bytes} 字节。"
+                f"建议将磁盘配额调整为至少 {limits.disk_bytes} 字节（推荐配额：内存 {limits.memory_mib} MiB、"
+                f"CPU {limits.cpu_millicores} 毫核、磁盘 {limits.disk_bytes} 字节、进程数 {limits.pids}）后重新生成计划。"
+            )
+        elif error.code == "remote_kernel_limit_exceeds_reservation":
+            limits = target_hard_limits(context.uow.connection, target) or target.capacity
+            below = [
+                f"{label} 申请 {getattr(resources, key)} / 节点硬上限 {getattr(limits, key)}"
+                for key, label in labels[:4]
+                if getattr(resources, key) < getattr(limits, key)
+            ]
+            detail = (
+                "单安装专用节点要求部署申请的内核资源配额不能低于节点硬上限："
+                + "，".join(below)
+                + f"。建议调整为推荐配额（内存 {limits.memory_mib} MiB、CPU {limits.cpu_millicores} 毫核、"
+                f"磁盘 {limits.disk_bytes} 字节、进程数 {limits.pids}）后重新生成计划。"
+            )
         elif error.code == "deployment_resources_out_of_bounds":
             invalid = [
                 f"{label} {getattr(resources, key)}/{getattr(target.capacity, key)}"

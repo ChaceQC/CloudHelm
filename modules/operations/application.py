@@ -8,6 +8,7 @@ from uuid import uuid4
 from sqlalchemy import delete, func, insert, or_, select, text, update
 
 from database.commands import lock_and_get, save_result
+from database.request_trace import record_affected, record_command_id
 from database.uow import UnitOfWork
 from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
@@ -349,6 +350,7 @@ def create_notification_channel(
         row = db.execute(
             select(notification_channels).where(notification_channels.c.channel_id == channel_id)
         ).mappings().one()
+        record_affected(("deployments", "environments", "incidents"), (binding_id,))
         return channel_view_from_row(row)
 
 
@@ -375,6 +377,8 @@ def delete_notification_channel(
             raise TaskBoundaryError("notification_channel_not_found", status_code=404)
         view = channel_view_from_row(row)
         db.execute(delete(notification_channels).where(c.channel_id == channel_id))
+        record_command_id(view.channel_id)
+        record_affected(("deployments", "environments", "incidents"), (binding_id,))
         return view.model_copy(update={"enabled": False})
 
 

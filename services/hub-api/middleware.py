@@ -4,6 +4,11 @@ import asyncio
 import logging
 from uuid import uuid4
 
+from database.request_trace import (
+    reset_request_trace,
+    restore_request_trace,
+    snapshot_request_trace,
+)
 from .contracts import API_SCHEMA_REVISION
 from .errors import ApiRequestError, error_response
 from .requests import body_limit_for_path, is_deployed_app_proxy_path
@@ -84,6 +89,7 @@ class SafeHttpBoundary:
             nonlocal started
             if message["type"] == "http.response.start":
                 started = True
+                status = int(message.get("status", 500))
                 headers = list(message.get("headers", ()))
                 existing = {key.lower() for key, _ in headers}
                 if not is_proxy or b"cache-control" not in existing:
@@ -92,9 +98,22 @@ class SafeHttpBoundary:
                     headers.append((b"x-content-type-options", b"nosniff"))
                 headers.append((b"x-cloudhelm-api-schema", API_SCHEMA_REVISION.encode("ascii")))
                 headers.append((b"x-request-id", request_id.encode("ascii")))
+                if not is_proxy and 200 <= status < 500:
+                    trace = snapshot_request_trace()
+                    if trace.command_id and b"x-cloudhelm-command-id" not in existing:
+                        headers.append((b"x-cloudhelm-command-id", trace.command_id.encode("ascii")))
+                    if trace.affected_domains and b"x-cloudhelm-affected-domains" not in existing:
+                        headers.append(
+                            (b"x-cloudhelm-affected-domains", ",".join(trace.affected_domains).encode("ascii"))
+                        )
+                    if trace.affected_binding_ids and b"x-cloudhelm-affected-bindings" not in existing:
+                        headers.append(
+                            (b"x-cloudhelm-affected-bindings", ",".join(trace.affected_binding_ids).encode("ascii"))
+                        )
                 message = {**message, "headers": headers}
             await send(message)
 
+        trace_token = reset_request_trace()
         try:
             _headers(scope)
             await self.app(scope, limited_receive, safe_send)
@@ -107,3 +126,5 @@ class SafeHttpBoundary:
                 await error_response("internal_error", 500)(scope, receive, safe_send)
             else:
                 await send({"type": "http.response.body", "body": b"", "more_body": False})
+        finally:
+            restore_request_trace(trace_token)

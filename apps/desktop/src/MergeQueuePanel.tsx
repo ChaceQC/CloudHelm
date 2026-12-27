@@ -2,13 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { codeOf, sessionChanged } from "./api";
 import { IconGitMerge, IconPlus, IconRefresh, IconSearch } from "./components/Icons";
 import { MergeEnqueueModal } from "./components/MergeEnqueueModal";
-import { MergeQueueDetail } from "./components/MergeQueueDetail";
+import { MergeQueueDetail, type MergedEntryNotice } from "./components/MergeQueueDetail";
 import { ActionButton, EmptyState, ErrorNotice, StatusBadge, TimeText } from "./components/Primitives";
 import { shortenId } from "./lib/format";
 import type { AppNavigation, MergeQueueJumpTarget } from "./lib/navigation";
 import { useScopedQuery } from "./lib/useScopedQuery";
 import "./styles/merge-test.css";
-import type { MergeQueueEntry, MergeQueuePage, TaskPage } from "./types";
+import type { MergeQueueEntry, MergeQueuePage, MergeQueueView, TaskPage } from "./types";
 import type { Hub } from "./useHub";
 
 type QueueFilter = "all" | "awaiting_evidence" | "conflict" | "active" | "merged" | "withdrawn";
@@ -65,18 +65,26 @@ export function MergeQueuePanel({
   const [loadMoreError, setLoadMoreError] = useState("");
   const [enqueueOpen, setEnqueueOpen] = useState(false);
   const [enqueueTaskId, setEnqueueTaskId] = useState<string | undefined>(undefined);
+  const [mergedNotice, setMergedNotice] = useState<MergedEntryNotice | null>(null);
   const lastNonce = useRef(0);
   const loadMoreSeqRef = useRef(0);
+  const lastPendingEntryRef = useRef<{
+    entryId: string;
+    taskId: string;
+    taskTitle: string;
+    targetBranch?: string | null;
+  } | null>(null);
   const projectId = hub.project?.project_id ?? "";
 
   // 后端不传 state 默认返回活跃队列；查看历史已合入/已撤回时按精确 state 查询
   const queryState = filter === "merged" || filter === "withdrawn" ? filter : undefined;
 
-  const buildRoute = (cursor?: number | null) => {
+  const buildRoute = (cursor?: number | null, stateOverride?: string | null, limitOverride = PAGE_LIMIT) => {
     const params = new URLSearchParams();
-    params.set("limit", String(PAGE_LIMIT));
+    params.set("limit", String(limitOverride));
     if (branchFilter) params.set("target_branch", branchFilter);
-    if (queryState) params.set("state", queryState);
+    const effectiveState = stateOverride === undefined ? queryState : stateOverride;
+    if (effectiveState) params.set("state", effectiveState);
     if (cursor !== undefined && cursor !== null) params.set("cursor", String(cursor));
     return `/api/projects/${encodeURIComponent(projectId)}/merge-queue?${params.toString()}`;
   };
@@ -88,7 +96,7 @@ export function MergeQueuePanel({
     refreshing,
     error,
     refreshError,
-    reload: reloadList,
+    reload: reloadFirstPage,
   } = useScopedQuery<MergeQueuePage>({
     hub,
     enabled: Boolean(projectId),
@@ -100,12 +108,41 @@ export function MergeQueuePanel({
     },
   });
 
+  const countsQuery = useScopedQuery<{ pending: number; merged: number; withdrawn: number }>({
+    hub,
+    enabled: Boolean(projectId),
+    resetKey: `${hub.generation ?? ""}\0${projectId}\0${branchFilter}\0mq-counts`,
+    deps: [hub.domainRevs.mergeQueue],
+    fetcher: async isCurrent => {
+      const [pendingRaw, mergedRaw, withdrawnRaw] = await Promise.all([
+        hub.query<MergeQueuePage | MergeQueueEntry[]>(buildRoute(null, null, 1), isCurrent),
+        hub.query<MergeQueuePage | MergeQueueEntry[]>(buildRoute(null, "merged", 1), isCurrent),
+        hub.query<MergeQueuePage | MergeQueueEntry[]>(buildRoute(null, "withdrawn", 1), isCurrent),
+      ]);
+      return {
+        pending: normalizePage(pendingRaw).total,
+        merged: normalizePage(mergedRaw).total,
+        withdrawn: normalizePage(withdrawnRaw).total,
+      };
+    },
+  });
+
+  const reloadList = () => {
+    reloadFirstPage();
+    countsQuery.reload();
+  };
+
   useEffect(() => {
     loadMoreSeqRef.current += 1;
     setLoadingMore(false);
     setLoadMoreError("");
     setExtraState(null);
+    lastPendingEntryRef.current = null;
   }, [projectId, branchFilter, queryState, hub.generation]);
+
+  useEffect(() => {
+    setMergedNotice(null);
+  }, [projectId, branchFilter, hub.generation]);
 
   const activeExtra = firstPage && extraState?.basePage === firstPage ? extraState : null;
   const entries = useMemo(() => {
@@ -175,6 +212,7 @@ export function MergeQueuePanel({
     setSearch(jumpTarget.entryId ? "" : jumpTarget.taskId ?? "");
     setFilter("all");
     setBranchFilter("");
+    setMergedNotice(null);
   }, [jumpTarget?.nonce]);
 
   const knownBranches = useMemo(() => {
@@ -235,6 +273,52 @@ export function MergeQueuePanel({
   const activeEntryId = selectedId || filtered[0]?.entry_id || "";
   const queueRank = activeEntryId ? (rankByEntry.get(activeEntryId) ?? null) : null;
 
+  const pendingCount = !queryState && firstPage ? firstPage.total : (countsQuery.data?.pending ?? 0);
+  const mergedCount = queryState === "merged" && firstPage ? firstPage.total : (countsQuery.data?.merged ?? 0);
+  const withdrawnCount = queryState === "withdrawn" && firstPage ? firstPage.total : (countsQuery.data?.withdrawn ?? 0);
+  const awaitingCount = !queryState ? entries.filter(i => i.state === "awaiting_evidence").length : 0;
+  const conflictCount = !queryState ? entries.filter(i => i.state === "conflict").length : 0;
+  const executingCount = !queryState ? entries.filter(i => ["queued", "preparing", "applying"].includes(i.state)).length : 0;
+
+  // 记住当前在「待处理」列表中查看的条目；一旦它自动通过验收并合入移出列表，立即查证并在右侧给出合入成功提示卡
+  useEffect(() => {
+    if (queryState || loading || !firstPage) return;
+    if (activeEntryId) {
+      const currentItem = entries.find(item => item.entry_id === activeEntryId);
+      if (currentItem && !isTerminalMergeState(currentItem.state)) {
+        lastPendingEntryRef.current = {
+          entryId: currentItem.entry_id,
+          taskId: currentItem.task_id,
+          taskTitle: taskTitleMap.get(currentItem.task_id) ?? `任务 ${shortenId(currentItem.task_id, 10, 4)}`,
+          targetBranch: currentItem.source?.target_branch ?? null,
+        };
+        return;
+      }
+    }
+    const prev = lastPendingEntryRef.current;
+    if (!prev) return;
+    const stillInPending = entries.some(item => item.entry_id === prev.entryId);
+    if (stillInPending) return;
+    lastPendingEntryRef.current = null;
+    let alive = true;
+    void hub.query<MergeQueueView>(`/api/merge-queue/${encodeURIComponent(prev.entryId)}`, () => alive)
+      .then(detail => {
+        if (!alive || detail.entry.state !== "merged") return;
+        setMergedNotice({
+          entryId: detail.entry.entry_id,
+          taskId: detail.entry.task_id,
+          taskTitle: prev.taskTitle,
+          targetBranch: detail.entry.source?.target_branch ?? prev.targetBranch,
+          verificationReportId: detail.entry.verification_report_id,
+          buildOperationId: detail.entry.build_operation_id,
+          mergedCommit: detail.attempt?.snapshot?.candidate_commit ?? null,
+        });
+        setSelectedId(cur => (cur === prev.entryId ? "" : cur));
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [queryState, loading, firstPage, entries, activeEntryId, taskTitleMap, hub]);
+
   const emptyCopy = filter === "merged"
     ? { title: "暂无已合入记录", description: "完成代码审查并合入目标分支后，历史记录会显示在这里。" }
     : filter === "withdrawn"
@@ -248,7 +332,7 @@ export function MergeQueuePanel({
       <section className="ch-list-pane" aria-label="项目合并队列列表">
         <div className="ch-list-header">
           <div className="ch-list-title-row">
-            <div style={{ display: "flex", alignItems: "baseline", gap: 6 }}>
+            <div className="ch-row ch-gap-xs" style={{ alignItems: "baseline" }}>
               <h1 className="ch-list-title">合并队列</h1>
               <span className="ch-list-count">{filtered.length}/{total || entries.length}</span>
             </div>
@@ -304,18 +388,22 @@ export function MergeQueuePanel({
 
           <div className="ch-filter-chips">
             {([
-              ["all", queryState ? "待处理" : `待处理 ${entries.length}`],
-              ["awaiting_evidence", "待审查"],
-              ["conflict", "冲突"],
-              ["active", "排队/执行"],
-              ["merged", "已合入"],
-              ["withdrawn", "已撤回"],
+              ["all", `待处理 (${pendingCount})`],
+              ["awaiting_evidence", awaitingCount > 0 ? `待审查 (${awaitingCount})` : "待审查"],
+              ["conflict", conflictCount > 0 ? `冲突 (${conflictCount})` : "冲突"],
+              ["active", executingCount > 0 ? `排队/执行 (${executingCount})` : "排队/执行"],
+              ["merged", `已合入 (${mergedCount})`],
+              ["withdrawn", `已撤回 (${withdrawnCount})`],
             ] as const).map(([key, label]) => (
               <button
                 key={key}
                 type="button"
                 className={`ch-filter-chip ${filter === key ? "active" : ""}`}
-                onClick={() => { setFilter(key); setSelectedId(""); }}
+                onClick={() => {
+                  setMergedNotice(null);
+                  setFilter(key);
+                  setSelectedId("");
+                }}
               >
                 {label}
               </button>
@@ -402,8 +490,11 @@ export function MergeQueuePanel({
                   <button
                     type="button"
                     key={item.entry_id}
-                    className={`ch-list-row ${activeEntryId === item.entry_id ? "selected" : ""}`}
-                    onClick={() => setSelectedId(item.entry_id)}
+                    className={`ch-list-row ${!mergedNotice && activeEntryId === item.entry_id ? "selected" : ""}`}
+                    onClick={() => {
+                      setMergedNotice(null);
+                      setSelectedId(item.entry_id);
+                    }}
                   >
                     <div className="ch-row-top">
                       <span className="ch-row-title" title={taskTitle ?? item.task_id}>
@@ -460,12 +551,35 @@ export function MergeQueuePanel({
       </section>
 
       <MergeQueueDetail
-        key={activeEntryId}
+        key={mergedNotice ? `merged:${mergedNotice.entryId}` : activeEntryId}
         hub={hub}
-        entryId={activeEntryId}
-        queueRank={queueRank}
+        entryId={mergedNotice ? "" : activeEntryId}
+        queueRank={mergedNotice ? null : queueRank}
         nav={nav}
         onMutated={reloadList}
+        mergedNotice={mergedNotice}
+        onEntryMerged={notice => {
+          if (!queryState) {
+            lastPendingEntryRef.current = null;
+            setMergedNotice(notice);
+            setSelectedId("");
+            reloadList();
+          }
+        }}
+        onViewMergedRecord={id => {
+          setMergedNotice(null);
+          setFilter("merged");
+          setSelectedId(id);
+        }}
+        onContinueNextPending={
+          mergedNotice && filtered.length > 0
+            ? () => {
+              setMergedNotice(null);
+              setSelectedId(filtered[0].entry_id);
+            }
+            : undefined
+        }
+        onDismissMergedNotice={() => setMergedNotice(null)}
       />
 
       {enqueueOpen && (
@@ -474,6 +588,7 @@ export function MergeQueuePanel({
           initialTaskId={enqueueTaskId}
           close={() => setEnqueueOpen(false)}
           onSuccess={id => {
+            setMergedNotice(null);
             setSelectedId(id);
             setSearch("");
             setFilter("all");

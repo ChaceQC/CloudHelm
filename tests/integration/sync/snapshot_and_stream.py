@@ -40,7 +40,9 @@ from modules.queries.application import QueryApplication
 from modules.sync.application import SyncApplication
 from modules.sync.dispatch import dispatch_pending, stream_head
 from modules.common.errors import SyncBoundaryError
+from modules.sync.events import append_event
 from modules.sync.tables import dispatch_events, event_log, outbox, streams
+from packages.contracts.common.primitives import Contract
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.identity.sessions import (
     CreateUserRequest,
@@ -363,6 +365,39 @@ def check(fixture) -> dict[str, object]:
             assert ov_json["cursor"] == 1 and ov_json["stream_id"] == after.stream_id
             assert ov_json["project"]["name"] == "Committed" and ov_json["permission_revision"] == 1
 
+            # 3.1b 真实 HTTP 写命令响应头携带 X-CloudHelm-Command-Id 与 X-CloudHelm-Affected-Domains，幂等重放保持一致
+            http_rename = http.patch(
+                f"/api/projects/{project_id}",
+                headers={**owner_hdr, "Idempotency-Key": "sync-http-rename-1"},
+                json={"expected_project_revision": 2, "name": "Committed-HTTP"},
+            )
+            assert http_rename.status_code == 200, http_rename.text
+            rename_body = http_rename.json()
+            assert http_rename.headers.get("x-cloudhelm-command-id") == rename_body["command_id"], (
+                f"响应头 X-CloudHelm-Command-Id 不匹配：{http_rename.headers}"
+            )
+            rename_domains = (http_rename.headers.get("x-cloudhelm-affected-domains") or "").split(",")
+            assert {"overview", "project"}.issubset(set(rename_domains)), (
+                f"响应头 X-CloudHelm-Affected-Domains 缺少预期影响域：{rename_domains}"
+            )
+            http_rename_replay = http.patch(
+                f"/api/projects/{project_id}",
+                headers={**owner_hdr, "Idempotency-Key": "sync-http-rename-1"},
+                json={"expected_project_revision": 2, "name": "Committed-HTTP"},
+            )
+            assert http_rename_replay.status_code == 200
+            assert http_rename_replay.headers.get("x-cloudhelm-command-id") == rename_body["command_id"]
+            http_rename_back = http.patch(
+                f"/api/projects/{project_id}",
+                headers={**owner_hdr, "Idempotency-Key": "sync-http-rename-back"},
+                json={"expected_project_revision": 3, "name": "Committed"},
+            )
+            assert http_rename_back.status_code == 200
+            # 把重命名推进同步游标，并记录后续任务创建的项目版本
+            post_rename_batch = sync.poll(owner, project_id, after.stream_id, 1, 1)
+            assert post_rename_batch.cursor == 3
+            assert all("project" in ev.affected_domains and "overview" in ev.affected_domains for ev in post_rename_batch.events)
+
             # 3.2 HTTP GET /events 对游标越界和 API 重启（epoch 变化）返回 409 snapshot_required
             oob_resp = http.get(
                 f"/api/projects/{project_id}/events",
@@ -375,7 +410,7 @@ def check(fixture) -> dict[str, object]:
             bad_epoch_resp = http.get(
                 f"/api/projects/{project_id}/events",
                 headers=owner_hdr,
-                params={"stream_id": after.stream_id.replace("epoch-a", "epoch-old"), "after": 1, "permission_revision": 1},
+                params={"stream_id": after.stream_id.replace("epoch-a", "epoch-old"), "after": 3, "permission_revision": 1},
             )
             assert bad_epoch_resp.status_code == 409 and bad_epoch_resp.json()["code"] == "snapshot_required", (
                 f"API 重启 epoch 变更预期 409 snapshot_required，实际得到 {bad_epoch_resp.status_code}: {bad_epoch_resp.text}"
@@ -386,15 +421,15 @@ def check(fixture) -> dict[str, object]:
             initial_tasks = []
             for idx in range(5):
                 created = _create_draft_task(
-                    pools.normal, tasks_app, owner, project_id, 2, source_ref, f"同步分页任务-{idx}", f"init-{idx}",
+                    pools.normal, tasks_app, owner, project_id, 4, source_ref, f"同步分页任务-{idx}", f"init-{idx}",
                 )
                 initial_tasks.append(created)
                 time.sleep(0.01)
 
             # 同步游标推进到创建 5 个任务之后
-            pre_del_batch = sync.poll(owner, project_id, after.stream_id, 1, 1)
+            pre_del_batch = sync.poll(owner, project_id, after.stream_id, 3, 1)
             cursor_before_mutation = pre_del_batch.cursor
-            assert cursor_before_mutation >= 6
+            assert cursor_before_mutation >= 8
 
             # 翻页第 1 页（limit=2）
             page1 = http.get(f"/api/projects/{project_id}/tasks", headers=owner_hdr, params={"limit": 2})
@@ -405,7 +440,7 @@ def check(fixture) -> dict[str, object]:
 
             # 翻页期间：新建 1 个任务（更新于第 1 页），并删除位于后续页的 oldest 任务 initial_tasks[0]
             new_during_paging = _create_draft_task(
-                pools.normal, tasks_app, owner, project_id, 2, source_ref, "翻页期间新建任务", "during-page-new",
+                pools.normal, tasks_app, owner, project_id, 4, source_ref, "翻页期间新建任务", "during-page-new",
             )
             target_delete = initial_tasks[0]
             deleted = tasks_app.delete(
@@ -452,13 +487,43 @@ def check(fixture) -> dict[str, object]:
             assert set(dumped_ev.keys()) == {
                 "cursor", "event_id", "project_id", "aggregate_kind",
                 "aggregate_id", "aggregate_version", "event_type", "schema_version",
+                "affected_domains", "affected_binding_ids",
             }
+            assert set(deleted_events[0].affected_domains) == {"deliveries", "inbox", "overview", "tasks"}
+            assert deleted_events[0].affected_binding_ids == ()
             assert "payload" not in dumped_ev and "敏感正文哨兵" not in json.dumps(dumped_ev, ensure_ascii=False)
 
+            # 3.3b 验证环境类同步事件携带精准 affected_domains 与 affected_binding_ids
+            class _EnvConfigEventPayload(Contract):
+                binding_id: str
+                summary: str
+
+            with UnitOfWork(pools.normal) as uow:
+                append_event(
+                    uow.connection,
+                    command_id=rename_body["command_id"],
+                    project_id=project_id,
+                    aggregate_kind="delivery_config",
+                    aggregate_id="binding-sync-demo",
+                    aggregate_version=1,
+                    event_type="delivery.config_needed",
+                    schema_version="deployment-prepare-r1",
+                    payload=_EnvConfigEventPayload(
+                        binding_id="binding-sync-demo",
+                        summary="敏感正文哨兵-不应外泄",
+                    ),
+                )
+            env_batch = sync.poll(owner, project_id, after.stream_id, del_batch.cursor, 1)
+            env_events = [ev for ev in env_batch.events if ev.aggregate_kind == "delivery_config"]
+            assert len(env_events) == 1
+            assert set(env_events[0].affected_domains) == {"deliveries", "deployments", "environments", "inbox", "overview"}
+            assert env_events[0].affected_binding_ids == ("binding-sync-demo",)
+            assert "敏感正文哨兵" not in json.dumps(env_events[0].model_dump(mode="json"), ensure_ascii=False)
+
             # 3.4 实时 SSE 接收增量 batch（含 task.deleted 轻量帧，无正文）与 SSE reset
-            sse_cursor = del_batch.cursor
+            sse_cursor = env_batch.cursor
             extra_task = _create_draft_task(
-                pools.normal, tasks_app, owner, project_id, 2, source_ref, "实时推送待删任务", "live-del",
+                pools.normal, tasks_app, owner, project_id, 4, source_ref, "实时推送待删任务", "live-del",
             )
             sse_received: list[tuple[str, dict]] = []
             sse_ready = threading.Event()

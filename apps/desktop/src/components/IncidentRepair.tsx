@@ -39,6 +39,7 @@ function normalizeProgressItems(progress: IncidentRepairProgressView): RepairPro
     repair_task_id: progress.repair_task_id,
     repair_state: progress.repair_state,
     maintenance_branch: progress.maintenance_branch ?? null,
+    delivery_id: null,
     integrated_commit: progress.integrated_commit,
     deployed_release_id: progress.deployed_release_id,
     deployment_id: progress.deployment_id,
@@ -46,6 +47,7 @@ function normalizeProgressItems(progress: IncidentRepairProgressView): RepairPro
     backmerge_task_id: progress.backmerge_task_id,
     backmerge_state: progress.backmerge_state,
     backmerge_queue_state: progress.backmerge_queue_state,
+    created_at: null,
   }];
 }
 
@@ -590,8 +592,12 @@ function SourceSummary({ source, nav }: { source: RepairSourceView; nav: AppNavi
                 <td><IdChip value={service.release_id} /></td>
                 <td><IdChip value={service.config_revision_id} /></td>
                 <td>
-                  <IdChip value={service.operation_id} onClick={() =>
-                    nav.openOperation({ kind: "deployment", operationId: service.operation_id, autoQuery: true })} />
+                  <IdChip
+                    value={service.operation_id}
+                    onClick={service.operation_id
+                      ? () => nav.openOperation({ kind: "deployment", operationId: service.operation_id!, autoQuery: true })
+                      : undefined}
+                  />
                 </td>
               </tr>
             ))}

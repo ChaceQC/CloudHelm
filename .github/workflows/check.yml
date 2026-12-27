@@ -175,9 +175,10 @@ jobs:
       - name: 检查提交差异格式
         run: git show --format= --check HEAD
 
-      - name: 构建 Desktop 前端
+      - name: 校验并测试构建 Desktop 前端
         working-directory: apps/desktop
         run: |
-          node scripts/generate-agent-contract.mjs --check
+          node scripts/generate-hub-contract.mjs --check
           npm ci --no-audit --no-fund
+          npm run test
           npm run build

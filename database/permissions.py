@@ -71,6 +71,12 @@ def apply_runtime_permissions(connection: Connection) -> None:
     has_migration_history = bool(
         connection.scalar(text("SELECT to_regclass('cloudhelm.schema_migration_history') IS NOT NULL"))
     )
+    has_user_credentials = bool(
+        connection.scalar(text("SELECT to_regclass('cloudhelm.user_credentials') IS NOT NULL"))
+    )
+    has_login_pairing_codes = bool(
+        connection.scalar(text("SELECT to_regclass('cloudhelm.login_pairing_codes') IS NOT NULL"))
+    )
     for role in ("api", "worker"):
         name = ROLE_NAMES[role]
         connection.exec_driver_sql(f"REVOKE ALL ON SCHEMA cloudhelm FROM {name}")
@@ -299,6 +305,17 @@ def apply_runtime_permissions(connection: Connection) -> None:
                 f"ON cloudhelm.resource_reservations TO {name}"
             )
         if role == "api":
+            connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.device_sessions TO {name}")
+            if has_user_credentials:
+                connection.exec_driver_sql(
+                    "GRANT SELECT, UPDATE (failed_attempts, locked_until, password_hash, "
+                    f"password_updated_at, updated_at) ON cloudhelm.user_credentials TO {name}"
+                )
+            if has_login_pairing_codes:
+                connection.exec_driver_sql(
+                    "GRANT SELECT, INSERT, UPDATE (consumed_at, consumed_session_id) "
+                    f"ON cloudhelm.login_pairing_codes TO {name}"
+                )
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.projects, cloudhelm.project_policies TO {name}")
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.role_bindings TO {name}")
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.resource_pools TO {name}")

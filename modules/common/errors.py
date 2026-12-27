@@ -20,6 +20,14 @@ _IDENTITY_STATUS_CODES: dict[str, int] = {
     "authorization_binding_mismatch": 403,
     "policy_not_current": 403,
     "recorded_actor_not_found": 409,
+    "invalid_credentials": 401,
+    "account_temporarily_locked": 429,
+    "password_not_configured": 403,
+    "password_too_short": 422,
+    "password_invalid": 422,
+    "pairing_code_invalid": 401,
+    "pairing_code_expired": 401,
+    "pairing_code_consumed": 409,
 }
 
 

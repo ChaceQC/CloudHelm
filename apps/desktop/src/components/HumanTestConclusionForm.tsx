@@ -147,7 +147,9 @@ export function HumanTestConclusionForm({
     submitAction.clearError();
   };
 
-  const { choice, summary, steps, expected, actual, skipReason } = form;
+  const { choice: rawChoice, summary, steps, expected, actual, skipReason } = form;
+  const skipAllowed = session.policy.skip_allowed;
+  const choice: ConclusionChoice = !skipAllowed && rawChoice === "skipped" ? "" : rawChoice;
   const hasDraftContent = !isConclusionDraftEmpty(form);
   const isChangesRequested = choice === "changes_requested";
   const showOptionalNotesToggle = choice === "passed" || choice === "skipped";
@@ -157,7 +159,7 @@ export function HumanTestConclusionForm({
     ? "human_test.pass"
     : choice === "changes_requested" ? "human_test.request_changes" : "human_test.skip";
 
-  const skipDisabled = !session.policy.skip_allowed ? "当前任务策略不允许跳过人工测试"
+  const skipDisabled = !skipAllowed ? "当前任务策略要求必须完成人工测试，不支持跳过"
     : session.state === "completed" ? "本轮已提交结论" : hub.whyCannot("human_test.skip", submitLockKey);
   const inactiveReason = session.state === "expired" || session.state === "cancelled"
     ? "本轮已结束，不能再提交通过或需要修改。"
@@ -188,7 +190,7 @@ export function HumanTestConclusionForm({
           : "请先选择测试结论";
 
   const feedbackFields = (
-    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+    <div className="ch-stack">
       <label className="ch-field">
         <span className="ch-field-label">
           <span>{isChangesRequested ? "问题摘要（必填）" : "反馈摘要"}{!isChangesRequested && summaryRequired ? "（必填）" : !isChangesRequested ? "（选填）" : ""}</span>
@@ -288,8 +290,8 @@ export function HumanTestConclusionForm({
         }
       }}
     >
-      <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+      <div className="ch-section-head ch-row-wrap">
+        <div className="ch-row ch-row-wrap">
           <span className="ch-ht-step-badge" aria-hidden="true">3</span>
           <h4 className="ch-section-title">提交测试结论</h4>
           {restored && hasDraftContent && (
@@ -303,9 +305,9 @@ export function HumanTestConclusionForm({
         )}
       </div>
 
-      {!active && assigned && <p className="ch-muted" style={{ margin: 0 }}>{inactiveReason}</p>}
+      {!active && assigned && <p className="ch-muted">{inactiveReason}</p>}
 
-      <div className="ch-choice-grid" role="radiogroup" aria-label="人工测试结论">
+      <div className={skipAllowed ? "ch-choice-grid" : "ch-form-row"} role="radiogroup" aria-label="人工测试结论">
         <button
           type="button"
           role="radio"
@@ -336,23 +338,25 @@ export function HumanTestConclusionForm({
           <span className="ch-muted">发现问题需要返工，需填写问题反馈</span>
         </button>
 
-        <button
-          type="button"
-          role="radio"
-          aria-checked={choice === "skipped"}
-          disabled={!assigned || !!skipDisabled || submitting}
-          title={skipDisabled}
-          className={`ch-choice-card ${choice === "skipped" ? "selected skip" : ""}`}
-          onClick={() => patchForm({ choice: "skipped" })}
-        >
-          <span className="ch-radio-choice-head">
-            <span className="ch-radio-dot" aria-hidden="true" />
-            <span>跳过</span>
-          </span>
-          <span className="ch-muted">
-            {skipDisabled ?? "按策略跳过本轮测试，需填写跳过原因"}
-          </span>
-        </button>
+        {skipAllowed && (
+          <button
+            type="button"
+            role="radio"
+            aria-checked={choice === "skipped"}
+            disabled={!assigned || !!skipDisabled || submitting}
+            title={skipDisabled}
+            className={`ch-choice-card ${choice === "skipped" ? "selected skip" : ""}`}
+            onClick={() => patchForm({ choice: "skipped" })}
+          >
+            <span className="ch-radio-choice-head">
+              <span className="ch-radio-dot" aria-hidden="true" />
+              <span>跳过</span>
+            </span>
+            <span className="ch-muted">
+              {skipDisabled ?? "按策略跳过本轮测试，需填写跳过原因"}
+            </span>
+          </button>
+        )}
       </div>
 
       {choice === "skipped" && (
@@ -422,7 +426,10 @@ export function HumanTestConclusionForm({
         />
       )}
 
-      <div style={{ display: "flex", justifyContent: "flex-end" }}>
+      <div className="ch-row-between ch-row-wrap">
+        {!skipAllowed ? (
+          <p className="ch-muted">当前任务策略要求必须完成人工测试，不支持跳过</p>
+        ) : <span />}
         <ActionButton
           type="submit"
           variant={isChangesRequested ? "default" : "primary"}

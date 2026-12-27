@@ -97,9 +97,10 @@ class SyncApplication:
                 or not head["retained_from"] <= after <= head["last_cursor"]
             ):
                 raise SyncBoundaryError("snapshot_required", status_code=409)
+            # 先检查未分发发件箱再读批次，避免并发搬运刚提交时读批次与判空之间出现漏读窗口。
+            pending = has_pending_outbox(uow.connection, project_id)
             batch = read_batch(uow.connection, project_id, head, self.epoch, after)
-            pending = False if batch.events else has_pending_outbox(uow.connection, project_id)
-            return batch, pending
+            return batch, (False if batch.events else pending)
 
     def poll(self, actor, project_id, stream_id, after, permission_revision) -> SyncBatch:
         """在纯只读事务中拉取同步事件；若存在未搬运 outbox，则退出只读事务后单飞搬运一次再重读。"""

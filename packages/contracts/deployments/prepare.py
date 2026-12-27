@@ -75,6 +75,8 @@ class PrepareDeploymentResult(Contract):
     readiness: DeploymentReadiness | None = None
     resources: ResourceVector | None = None
     available_capacity: ResourceVector | None = None
+    recommended_resources: ResourceVector | None = None
+    minimum_resources: ResourceVector | None = None
     missing_resources: StrictBool = False
     missing_parameters: tuple[MissingParameterSlot, ...] = Field(default=(), max_length=64)
     missing_secret_slots: tuple[MissingSecretSlot, ...] = Field(default=(), max_length=64)
@@ -115,6 +117,8 @@ class EnvironmentConfigPreview(Contract):
     missing_config_files: tuple[MissingConfigFileSlot, ...] = Field(default=(), max_length=64)
     resources: ResourceVector | None = None
     available_capacity: ResourceVector | None = None
+    recommended_resources: ResourceVector | None = None
+    minimum_resources: ResourceVector | None = None
     todo_id: Identifier | None = None
 
 

@@ -1,4 +1,4 @@
-import type { AgentSummary } from "../agent-contract.generated";
+import type { AgentSummary } from "../hub-contract.generated";
 import { taskPath } from "../api";
 import { shortenId } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { AgentSummary } from "../agent-contract.generated";
+import type { AgentSummary } from "../hub-contract.generated";
 import { parseNumberSafe } from "../lib/format";
 import type { Task } from "../types";
 import { IconChevronDown, IconPlay, IconPlus, IconRefresh, IconSliders } from "./Icons";

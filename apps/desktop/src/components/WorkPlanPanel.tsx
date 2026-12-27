@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AgentRunDetail, AgentSummary } from "../agent-contract.generated";
+import type { AgentRunDetail, AgentSummary } from "../hub-contract.generated";
 import { workItemName as roleName } from "../lib/format";
 import type { DeploymentRequirements, SourceRevisionListView, Task, WorkAssignment, WorkItem } from "../types";
 import type { CommandOptions, CommandOutcome, Hub } from "../useHub";

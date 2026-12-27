@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AgentRunDetail, AgentSummary } from "../agent-contract.generated";
+import type { AgentRunDetail, AgentSummary } from "../hub-contract.generated";
 import { AgentRunDetailView, AgentWaitCard, AgentWorkItemCard } from "../AgentFacts";
 import { parseNumberSafe, shortenId } from "../lib/format";
 import { apiProtocolShortLabel, reasoningEffortLabel, serviceTierLabel } from "../lib/modelOptions";

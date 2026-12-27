@@ -37,6 +37,7 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | --- | --- | --- |
 | 数据库 | `tests.integration.database.init_and_roles` | 空库 Alembic 初始化、`api`/`worker` 角色权限隔离、并发互斥与事务回滚 |
 | 数据库增量迁移 | `tests.integration.database.incremental_migration` | 从 `0001_hub_baseline` 写入真实业务数据后执行 `upgrade_database` 升至最新 head，核对数据保留、表/列/索引对齐、权限刷新、幂等重入与断点续跑 |
+| 身份登录与配对 | `tests.integration.identity.password_and_pairing_login` | 账号密码设置与登录（5 次失败锁定）、改密、一次性配对码生成与防重放兑换、登出吊销、统一中文错误响应与单安装节点硬上限校验 |
 | 实时同步 | `tests.integration.sync.snapshot_and_stream` | 项目首屏概览（`overview-r1`）、增量游标分发（`sync-r1`）、`modules/sync/` 零反向依赖、权限重建与 SSE |
 | 查询一致性与索引 | `tests.integration.queries.consistency` | 交叉验证任务/概览/待办/交付/部署/Release 与单对象详情一致、收件箱截断提示、部署按状态 SQL 游标分页及核心表 `EXPLAIN ANALYZE` 走索引 |
 | 查询与联验 | `tests.integration.queries.phase7_queries_and_auto06` | 大规模分页与双版本配置待办、空闲/活跃日志 SSE 与 1 vs 8 工作区 SQL 实测、全链路 `delivery_id` 反查、7 类等待唤醒及 3 组无人值守端到端场景（含重启 Worker） |
@@ -86,20 +87,26 @@ uv run --locked --offline --no-sync python -B docs/acceptance/reference/r1/verif
 
 ## 5. Windows Desktop 检查
 
-修改 Hub API（尤其是 Agent 或 GitHub Actions 接口）后，先在 Windows 仓库根目录核对生成的 TypeScript 契约文件，再执行前端构建与 Rust 原生层测试：
+修改 Hub API 或桌面端代码后，在 Windows 仓库根目录核对全量契约产物，运行前端自动化测试、前端构建、Rust 单测，并在发版时构建正式安装包：
 
 ```powershell
-# 校验 apps/desktop/src/agent-contract.generated.ts 与 packages/contracts/openapi/hub.json 一致
-node apps/desktop/scripts/generate-agent-contract.mjs --check
+# 校验 apps/desktop/src/hub-contract.generated.ts 与 src-tauri/src/routes_generated.rs 与 hub.json 一致
+node apps/desktop/scripts/generate-hub-contract.mjs --check
 
 # 若提示过期，重新生成后再核对一次
-node apps/desktop/scripts/generate-agent-contract.mjs
+node apps/desktop/scripts/generate-hub-contract.mjs
+
+# 前端单元测试与组件测试（Vitest + Testing Library）
+npm.cmd --prefix apps/desktop run test
 
 # TypeScript 类型检查与 Vite 构建
 npm.cmd --prefix apps/desktop run build
 
 # Tauri / Rust 原生层单元测试（锁依赖离线模式）
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline
+
+# 构建 Windows NSIS 正式安装包
+npm.cmd --prefix apps/desktop run desktop:package
 ```
 
-CI 仅在 Linux 环境中执行 Desktop 契约核对与前端构建；Rust/Tauri 编译及原生窗口功能验证须在 Windows 本机完成，详见[Desktop 客户端说明](desktop.md)。
+CI 在 Linux 环境中执行 Desktop 全量契约核对、前端自动化测试与前端构建；Rust/Tauri 编译、正式安装包打包及原生窗口验证须在 Windows 本机完成，详见[Desktop 客户端说明](desktop.md)。

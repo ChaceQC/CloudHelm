@@ -1,4 +1,4 @@
-import type { AgentSummary } from "../agent-contract.generated";
+import type { AgentSummary } from "../hub-contract.generated";
 import { formatLocalTime, workItemName as roleName } from "../lib/format";
 import { IconChevronDown } from "./Icons";
 import { MarkdownView } from "./MarkdownView";

@@ -1,4 +1,4 @@
-import type { AgentSummary } from "../agent-contract.generated";
+import type { AgentSummary } from "../hub-contract.generated";
 import { shortenId, workItemName as roleName } from "../lib/format";
 import { explainCode } from "../lib/status";
 import type { Task, WorkItem } from "../types";
@@ -69,7 +69,7 @@ function WorkItemInfo({ task, agent, work, item }: RowProps) {
   const waiting = cycle ? explainCode("agent_wait_cycle").title : waitingFor(work, agent);
   const decision = cycle || work.blocked_reason === "rework_needs_decision" || latest?.reason_code === "agent_human_decision_required";
   const active = agent.sessions.find(s => s.work_item_id === work.work_item_id && ["running", "queued"].includes(s.state));
-  let state = active?.state ?? work.state;
+  let state: string = active?.state ?? work.state;
   if (!active && work.state === "running" && owner) state = waiting ? "waiting" : owner.state;
   if (handoff_state && handoff_state !== "agent_owned") state = handoff_state;
   const paths = assignment?.writable_globs ?? item.capabilities.build_candidate_mutable_paths;

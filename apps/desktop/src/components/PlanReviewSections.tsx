@@ -548,7 +548,10 @@ export function PlanStepperSection({ deployment }: { deployment: Deployment }) {
   const pending = deployment.status === "approval_pending";
 
   const stepRegistryMap = (stepInputs.artifact_prepare?.registry_sources as Record<string, Json> | undefined) ?? {};
-  const registrySources: RegistryImageSource[] = (planRegistrySources && planRegistrySources.length > 0)
+  const registrySources: Array<Pick<
+    RegistryImageSource,
+    "role" | "registry_host" | "repository" | "manifest_digest" | "config_digest" | "platform" | "credential_id"
+  >> = (planRegistrySources && planRegistrySources.length > 0)
     ? planRegistrySources
     : Object.entries(stepRegistryMap).map(([role, item]) => ({
       role,

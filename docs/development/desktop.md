@@ -1,10 +1,10 @@
 # Desktop 客户端与项目同步
 
-Desktop 客户端源码位于 [apps/desktop](../../apps/desktop/README.md)，基于 Tauri 2 + React 19 + TypeScript 开发，当前版本 `0.35.0`，对接 `hub-api-r37` 版本的 Hub API（连接时自动核对协议版本）。首页轻量概览协议为 `overview-r1`，增量事件流协议为 `sync-r1`，待办聚合协议为 `inbox-r1`，Agent Run 实时流协议为 `agent-stream-r1`。
+Desktop 客户端源码位于 [apps/desktop](../../apps/desktop/README.md)，基于 Tauri 2 + React 19 + TypeScript 开发，当前版本 `0.35.0`，对接 `hub-api-r39` 版本的 Hub API（连接时自动核对协议版本）。全部 TypeScript 接口类型与 Rust 原生路由白名单由 `apps/desktop/scripts/generate-hub-contract.mjs` 从 [hub.json](../../packages/contracts/openapi/hub.json) 统一生成。首页轻量概览协议为 `overview-r1`，增量事件流协议为 `sync-r1`（由后端下发 `affected_domains` 与 `affected_binding_ids`），待办聚合协议为 `inbox-r1`，Agent Run 实时流协议为 `agent-stream-r1`。
 
-## 启动、构建与连接 Hub
+## 启动、构建、打包与连接 Hub
 
-Desktop 的前端依赖、TypeScript 检查与 Rust/Tauri 编译直接在 Windows 本机执行（由 `apps/desktop/package-lock.json` 与 `apps/desktop/src-tauri/Cargo.lock` 锁定依赖）：
+Desktop 的前端依赖、TypeScript 检查、自动化测试、Rust/Tauri 编译与 Windows 安装包打包直接在 Windows 本机执行（由 `apps/desktop/package-lock.json` 与 `apps/desktop/src-tauri/Cargo.lock` 锁定依赖）：
 
 ```powershell
 Set-Location E:\Project\CloudHelm\apps\desktop
@@ -12,26 +12,31 @@ npm.cmd ci --no-audit --no-fund
 npm.cmd run desktop:dev
 ```
 
-打包不含安装器的调试版可执行文件运行 `npm.cmd run desktop:build -- --debug`，产物位于 `apps/desktop/src-tauri/target/debug/cloudhelm-desktop.exe`。图标源文件为 `apps/desktop/src-tauri/icon.svg`，修改后运行 `npx.cmd tauri icon src-tauri/icon.svg --output src-tauri/icons` 重新生成图标集。
+- 构建不含安装器的调试版可执行文件：`npm.cmd run desktop:build -- --debug`（产物位于 `apps/desktop/src-tauri/target/debug/cloudhelm-desktop.exe`）。
+- 构建 Windows 正式 NSIS 安装包：`npm.cmd run desktop:package`（产物位于 `apps/desktop/src-tauri/target/release/bundle/nsis/CloudHelm_0.35.0_x64-setup.exe`）。
+- 图标源文件为 `apps/desktop/src-tauri/icon.svg`，修改后运行 `npx.cmd tauri icon src-tauri/icon.svg --output src-tauri/icons` 重新生成图标集。
 
-Hub、PostgreSQL 与 Worker 运行在 WSL `Ubuntu-24.04`。按[Hub 开发与维护](hub.md)初始化空库、启动服务并建立用户后，在 Desktop 中连接：
+Hub、PostgreSQL 与 Worker 运行在 Linux/WSL 环境。按[Hub 开发与维护](hub.md)初始化或升级数据库、启动服务并建立用户后，在 Desktop 中连接：
 
-1. 首次连接填写 Hub 根地址（正式环境强制 HTTPS 与系统 TLS 校验，禁止重定向及携带凭据、查询参数或路径前缀的 URL）。
-2. 勾选「从本机文件导入会话凭据」并点「连接 Hub」，在文件选择器中选中签发给当前用户的凭据文件。凭据仅在 Rust 原生层读取，不进入 WebView 页面或剪贴板，校验通过后存入 Windows 凭据管理器（服务名 `com.cloudhelm.desktop`，按 Hub 地址分别存储）。
-3. 后续重连取消勾选即可直接复用已存凭据，客户端同时记住最近 5 个连接地址。断开客户端不会中断 Hub 正在自动推进的任务，删除本机凭据也不会吊销服务端会话。
+1. **账号密码登录（推荐）**：填写 Hub 根地址（正式环境强制 HTTPS 与系统 TLS 校验），输入用户名与密码即可登录。密码与返回的会话令牌都在 Rust 原生层处理并写入 Windows 凭据管理器（服务名 `com.cloudhelm.desktop`，按 Hub 地址分别存储），不写入前端存储或本地明文文件。
+2. **一次性配对码登录**：管理员在服务器运行 `modules.identity.cli issue-pairing-code` 或由已登录用户在桌面端生成短配对码（格式 `CH-XXXX-XXXX`，10 分钟内有效，用后即废），在登录页切到「配对码登录」输入即可完成连接。
+3. **复用本机凭据或导入旧版令牌文件**：折叠在登录卡片底部的高级选项中，适合脚本调试或已有会话凭据文件的场景。
+4. 已登录用户可在「设置 → 连接与诊断」修改密码、生成一次性配对码给其他窗口使用，或点击退出登录（调用 `/api/auth/logout` 吊销服务端会话）。断开客户端不会中断 Hub 正在自动推进的任务。
 
 WSL 本机联调时，Hub API 开启 `--dev-loopback-port 19080` 后，客户端可填 `http://127.0.0.1:19080` 并勾选允许本机回环 HTTP 接口。
 
 Desktop 每次收到项目概览或待办聚合时，根据 Hub 返回的 `captured_at` 与请求往返时间校准时钟，用于显示相对时间、审批倒计时及计算提交时的审批有效期；日期按 Windows 本地时区展示，不修改系统时钟。
 
-## 界面布局与 5 项侧边栏导航
+## 界面布局：双层视图与 5 项侧边栏导航
 
-连接 Hub 后，窗口分为顶部栏、可折叠左侧边栏、主工作区、全局右侧抽屉与底部状态栏：
+连接 Hub 后，窗口分为顶部栏、可折叠左侧边栏、主工作区、全局右侧抽屉与底部状态栏，并在顶栏提供 **日常视图 / 专家运维** 双层视图切换（偏好本地记忆，默认日常视图）：
 
-- **顶部栏（`ShellHeader`）**：提供项目切换器（支持按名称搜项目、按项目 ID 直达、分页加载及「新建项目」，创建项目时同事务为创建人授予 `developer` 角色）、`Ctrl+K` 全局命令面板入口、Hub 与 Worker/远端节点在线状态胶囊、深浅色主题切换（同步窗口原生标题栏主题并持久化）与手动刷新按钮。
+- **日常视图**：围绕「建项目 → 提需求 → 单一交付进度卡（看进度、预览人测、补配置、批准上线、一键修复故障）」展开。首次接入远端节点默认走一键探测与推荐配置；环境卡片与任务页优先呈现当前运行状态和下一步操作，节点配额自动按单安装节点硬上限预填推荐值。
+- **专家运维**：完整展开环境 6 页签运维控制台、逐服务混合版本对比、审查与返工底层证据、通知逐次投递与人工核对、回滚、加密备份还原、工作区修订控制与本机应急管理。日常视图中也可按需点击卡片上的展开入口临时查看专家区块。
+- **顶部栏（`ShellHeader`）**：提供项目切换器（支持按名称搜项目、按项目 ID 直达、分页加载及「新建项目」）、`Ctrl+K` 全局命令面板入口、日常/专家模式切换、Hub 与 Worker/远端节点在线状态胶囊、深浅色主题切换（同步窗口原生标题栏主题）与手动刷新按钮。
 - **侧边栏（`Sidebar`）**：采用 5 项一级导航，顶部 4 项为主工作区（**工作台** / **任务** / **发布与环境** / **故障**），底部为 **设置**，并显示实时待办角标与当前用户快捷入口。支持手动折叠，窗口宽度不超过 1120px 时自动折叠。
-- **主分栏与全局抽屉（`DrawerHost`）**：列表与详情分栏及右侧抽屉均支持拖拽调整宽度（`ResizablePane`）并记忆宽度。全局抽屉统一承载交付进度详情（支持从任务、版本、环境、计划、待办、操作与故障页一键跳转并暂停/停止或查看原操作）、操作状态核对、业务事件流、代码差异查看、版本详情、部署计划详情、交付对象详情和当前项目权限明细。
-- **底部状态栏**：左侧展示实时同步状态与上次同步时间（点击打开业务事件流），右侧显示命令记录中心（`ReceiptCenter`）入口与当前客户端版本号。
+- **主分栏、全局抽屉与右下角通知**：列表与详情分栏及右侧抽屉均支持拖拽调整宽度（`ResizablePane`）并记忆宽度；全局抽屉统一承载交付进度、操作核对、业务事件流、代码差异、版本详情、部署计划与权限明细。操作提示条固定在右下角悬浮展示，不遮挡右上角主操作栏；所有业务报错优先直接展示后端返回的中文原因与排障建议。
+- **底部状态栏**：左侧展示实时同步状态与上次同步时间（点击打开业务事件流），右侧显示命令记录中心（`ReceiptCenter`，打开时自动同步未终结后台操作的最新状态）与当前客户端版本号。
 
 ### 1. 工作台（`inbox`）
 
@@ -101,35 +106,42 @@ Desktop 每次收到项目概览或待办聚合时，根据 Hub 返回的 `captu
 | `GET /api/tasks/{task_id}/agent-runs/{run_id}/stream?after=...` | `agent-stream-r1` SSE；走 `normal` 连接池，由 PostgreSQL 通知唤醒并在空闲期释放连接按退避复核，每次发新批次前重新检查读取权限，撤权后立刻停发并断开 |
 | `GET /api/projects/{project_id}/environments/{binding_id}/services/{service}/logs?follow=true` | 容器实时日志 SSE；单连接最长 300 秒，按服务持续推送脱敏日志行与心跳 |
 
-- 客户端收到事件批次后，按序处理全部事件（合并短时间重复刷新、立即移除已删除对象、阻止延迟返回的旧页覆盖新版本），整批完成后再推进本地游标；不再做 20 秒全量待办或 25 秒故障轮询。
+- 客户端收到 `sync-r1` 事件批次或写命令回执后，直接根据后端下发的 `affected_domains` 与 `affected_binding_ids` 精准刷新受影响查询域，并结合 `queryCache` 短窗去重避免重复拉取；整批处理完成后推进本地游标。
+- 所有 SSE 流（项目同步、Agent 实时输出、容器服务日志）在 Rust 原生层统一复用同一套带单测的帧解析器；主窗口关闭时自动清理所有隔离预览窗口与临时目录。
 - API 重启、流 ID 变更或游标过期时收到 `snapshot_required` / `reset`，自动重新拉取 `/overview` 和新游标；项目权限变更或收到 `403` / `access_revoked` 时先通过 `hub_unsubscribe` 断开旧订阅、清空本项目本地数据再重建可见范围（仅 `401` 会话失效时退出登录）。
 
 ## 未确认写命令与本地命令日志
 
-- 发出写请求前，Rust 原生层先将 Hub 地址、用户、路由、请求体与幂等键写入本机 `commands.sqlite3`（最多保留 100 条未确认记录，不保存 Bearer 令牌或业务主数据）。
-- 收到 Hub 返回的命令 ID 并更新本地日志后才把结果交给前端；HTTP `202` 仅表示请求已受理，最终状态通过任务、部署或原操作查询接口核对。
+- 发出写请求前，Rust 原生层通过持久复用的 SQLite 连接（在阻塞线程池执行，不阻塞异步调度）将 Hub 地址、用户、路由、请求体与幂等键写入本机 `commands.sqlite3`（最多保留 100 条未确认记录，不保存令牌、密码或业务主数据）。
+- 原生层直接读取 Hub 统一返回的 `X-CloudHelm-Command-Id` 响应头确认登记并更新本地日志，再把结果与 `affected_domains` 交给前端；HTTP `202` 仅表示请求已受理，最终状态通过任务、部署或原操作查询接口核对。
 - 网络中断、写日志失败或响应不明时，命令保留在顶部未确认列表，点击「按原请求核对 / 重试」会沿用原路由、原请求体和原幂等键查询结果。
-- 协议校验同步返回的 `403`/`404`/`409`/`422` 规范拒绝（不含幂等冲突）展示后自动结清；`401`/`408`/`429`/`5xx`、幂等冲突和网络异常保守留在待核对列表，请勿手工删除本地命令日志库。
+- 协议校验同步返回的 `403`/`404`/`409`/`422` 规范拒绝（含中文说明与排障提示，不含幂等冲突）展示后自动结清；`401`/`408`/`429`/`5xx`、幂等冲突和网络异常保守留在待核对列表，请勿手工删除本地命令日志库。
 
-## Windows 构建与验证命令
+## Windows 构建、测试与验证命令
 
-在 Windows 仓库根目录运行前端与 Rust 原生层校验：
+在 Windows 仓库根目录运行契约校验、前端自动化测试、前端构建、Rust 单测与正式安装包构建：
 
 ```powershell
-node apps/desktop/scripts/generate-agent-contract.mjs --check
+# 校验全量 TS 类型与 Rust 路由白名单与 packages/contracts/openapi/hub.json 一致
+node apps/desktop/scripts/generate-hub-contract.mjs --check
+
+# 前端单元测试与组件集成测试（Vitest + Testing Library）
+npm.cmd --prefix apps/desktop run test
+
+# TypeScript 类型检查与 Vite 构建
 npm.cmd --prefix apps/desktop run build
+
+# Tauri / Rust 原生层单元测试（锁依赖离线模式）
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline
+
+# 构建 Windows NSIS 正式安装包
+npm.cmd --prefix apps/desktop run desktop:package
 ```
 
-需要将最新前端资源打入调试版桌面可执行文件时运行：
-
-```powershell
-cargo build --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline --features custom-protocol
-```
-
-在 WSL `Ubuntu-24.04` 仓库根目录验证后端同步协议与自动研发流（自动启停临时 PostgreSQL）：
+在 WSL `Ubuntu-24.04` 仓库根目录验证后端同步协议、登录迁移与自动研发流（自动启停临时 PostgreSQL）：
 
 ```bash
 uv run --locked --offline --no-sync python -B -m tests.integration.sync.snapshot_and_stream
+uv run --locked --offline --no-sync python -B -m tests.integration.identity.password_and_pairing_login
 uv run --locked --offline --no-sync python -B -m tests.integration.collaboration.autopilot_development
 ```

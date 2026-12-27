@@ -75,6 +75,18 @@ def _runtime_role(fixture: DatabaseFixture, role: str) -> dict[str, object]:
             forbidden.append("SELECT ciphertext FROM cloudhelm.git_credential_payloads LIMIT 1")
             forbidden.append("SELECT ciphertext FROM cloudhelm.registry_credential_payloads LIMIT 1")
             forbidden.append("SELECT ciphertext FROM cloudhelm.notification_channel_secret_payloads LIMIT 1")
+            forbidden.append(
+                "INSERT INTO cloudhelm.user_credentials (user_id, username, password_hash) "
+                "VALUES ('denied', 'denied', 'scrypt$16384$8$1$aa$bb')"
+            )
+            forbidden.append("UPDATE cloudhelm.user_credentials SET username = username WHERE false")
+            forbidden.append("DELETE FROM cloudhelm.user_credentials WHERE false")
+            forbidden.append("DELETE FROM cloudhelm.login_pairing_codes WHERE false")
+        if role == "worker":
+            forbidden.append("UPDATE cloudhelm.user_credentials SET failed_attempts = 0 WHERE false")
+            forbidden.append("DELETE FROM cloudhelm.user_credentials WHERE false")
+            forbidden.append("UPDATE cloudhelm.login_pairing_codes SET consumed_at = now() WHERE false")
+            forbidden.append("DELETE FROM cloudhelm.login_pairing_codes WHERE false")
         for statement in forbidden:
             _expect_denied(pools.normal, statement)
         with UnitOfWork(pools.normal) as uow:

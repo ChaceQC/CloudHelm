@@ -17,6 +17,7 @@ from modules.common.errors import ResourceError
 from modules.repositories.operations import SourceImportError
 from .contracts import ApiErrorResponse
 from .denials import store_identity_denial
+from .error_catalog import lookup_error
 
 
 class ApiRequestError(HTTPException):
@@ -27,7 +28,13 @@ class ApiRequestError(HTTPException):
 
 def error_response(code: str, status: int, *, object_ids=()) -> JSONResponse:
     safe_code = code if re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) else "request_failed"
-    body = ApiErrorResponse(code=safe_code, blocking_object_ids=tuple(object_ids))
+    message, hint = lookup_error(safe_code)
+    body = ApiErrorResponse(
+        code=safe_code,
+        message=message,
+        hint=hint,
+        blocking_object_ids=tuple(object_ids),
+    )
     headers = {"WWW-Authenticate": "Bearer"} if status == 401 else None
     return JSONResponse(status_code=status, content=body.model_dump(mode="json", exclude_defaults=True), headers=headers)
 

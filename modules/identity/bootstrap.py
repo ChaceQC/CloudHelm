@@ -15,15 +15,23 @@ from modules.identity.bootstrap_support import MaintenanceError, require_active_
 from modules.identity.credential_files import validate_destination, write_credential_file
 from modules.identity.grants import MAX_REVISION
 from modules.identity.maintenance_audit import record_maintenance
+from modules.common.errors import IdentityError
 from modules.common.hooks import require_hook
-from modules.identity.tables import device_sessions, users
+from modules.identity.password_auth import (
+    create_pairing_code_in_uow,
+    hash_password,
+    normalize_username,
+)
+from modules.identity.tables import device_sessions, user_credentials, users
 from packages.contracts.identity.sessions import (
     CreateUserRequest,
     DisableUserRequest,
     IssueSessionRequest,
+    MaintenanceIssuePairingCodeRequest,
     MaintenanceResource,
     MaintenanceResult,
     RevokeSessionRequest,
+    SetPasswordRequest,
 )
 from packages.contracts.projects.settings import CreateProjectRequest
 
@@ -136,6 +144,97 @@ class IdentityMaintenance:
             return MaintenanceResult(
                 operation_id=operation_id, outcome="issued", user_id=request.user_id,
                 session_id=session_id, credential_file=path, expires_at=expires_at,
+            )
+
+    def set_password(self, request: SetPasswordRequest, *, password: SecretStr) -> MaintenanceResult:
+        request = _validated(request, SetPasswordRequest)
+        if not isinstance(password, SecretStr):
+            raise MaintenanceError("password_invalid")
+        try:
+            username = normalize_username(request.username)
+        except ValueError:
+            raise MaintenanceError("username_invalid") from None
+        try:
+            password_hash = hash_password(password)
+        except IdentityError as error:
+            raise MaintenanceError(error.code) from None
+        with UnitOfWork(self.engine) as uow:
+            require_maintenance(uow)
+            user = require_active_user(uow, request.user_id, lock=True)
+            db = uow.connection
+            conflict = db.scalar(
+                select(user_credentials.c.user_id).where(
+                    user_credentials.c.username == username,
+                    user_credentials.c.user_id != request.user_id,
+                )
+            )
+            if conflict is not None:
+                raise MaintenanceError("username_already_in_use")
+            existing = db.execute(
+                select(user_credentials.c.user_id)
+                .where(user_credentials.c.user_id == request.user_id)
+                .with_for_update()
+            ).mappings().one_or_none()
+            now = db.scalar(select(func.clock_timestamp()))
+            if existing is None:
+                db.execute(insert(user_credentials).values(
+                    user_id=request.user_id,
+                    username=username,
+                    password_hash=password_hash,
+                    failed_attempts=0,
+                    locked_until=None,
+                    password_updated_at=now,
+                    updated_at=now,
+                ))
+                outcome = "created"
+            else:
+                db.execute(
+                    update(user_credentials)
+                    .where(user_credentials.c.user_id == request.user_id)
+                    .values(
+                        username=username,
+                        password_hash=password_hash,
+                        failed_attempts=0,
+                        locked_until=None,
+                        password_updated_at=now,
+                        updated_at=now,
+                    )
+                )
+                outcome = "updated"
+            operation_id = record_maintenance(uow, "maintenance.user.set_password", MaintenanceResource(
+                resource_kind="user_credential", resource_id=request.user_id, user_id=request.user_id,
+            ), revision=user["revision"])
+            return MaintenanceResult(
+                operation_id=operation_id,
+                outcome=outcome,
+                user_id=request.user_id,
+            )
+
+    def issue_pairing_code(self, request: MaintenanceIssuePairingCodeRequest) -> MaintenanceResult:
+        request = _validated(request, MaintenanceIssuePairingCodeRequest)
+        with UnitOfWork(self.engine) as uow:
+            require_maintenance(uow)
+            user = require_active_user(uow, request.user_id, lock=True)
+            db = uow.connection
+            now = db.scalar(select(func.clock_timestamp()))
+            pairing_id, code, expires_at = create_pairing_code_in_uow(
+                db,
+                user_id=request.user_id,
+                lifetime_seconds=request.lifetime_seconds,
+                code_ttl_seconds=request.code_ttl_seconds,
+                now=now,
+            )
+            operation_id = record_maintenance(uow, "maintenance.pairing.issue", MaintenanceResource(
+                resource_kind="login_pairing_code", resource_id=pairing_id, user_id=request.user_id,
+            ), revision=user["revision"])
+            return MaintenanceResult(
+                operation_id=operation_id,
+                outcome="issued",
+                user_id=request.user_id,
+                pairing_id=pairing_id,
+                pairing_code=code,
+                lifetime_seconds=request.lifetime_seconds,
+                expires_at=expires_at,
             )
 
 

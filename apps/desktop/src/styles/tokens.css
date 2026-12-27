@@ -1,4 +1,7 @@
+/* 设计令牌：排版、间距、圆角、层级、动效及亮/暗双主题色板 */
+
 :root {
+  /* 字体与字号 */
   --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
   --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
 
@@ -9,31 +12,42 @@
   --text-lg: 16.5px;
   --text-xl: 19px;
 
+  /* 间距标尺 */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
   --space-5: 20px;
   --space-6: 24px;
+  --space-7: 28px;
 
+  /* 圆角 */
   --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
   --radius-full: 9999px;
 
+  /* 骨架尺寸 */
   --sidebar-width: 212px;
   --sidebar-collapsed-width: 58px;
   --topbar-height: 46px;
   --statusbar-height: 30px;
   --list-pane-width: 316px;
 
+  /* 层次 z-index */
   --z-sticky: 10;
   --z-popover: 40;
   --z-drawer: 60;
+  --z-toast: 70;
   --z-modal: 80;
+  --z-tooltip: 9999;
 
-  /* Light theme: restrained gray layering, hairline borders */
+  /* 过渡时长 */
+  --transition-fast: 100ms ease;
+  --transition-base: 140ms ease;
+
+  /* 亮色主题表面与画布 */
   --bg-canvas: #eef1f6;
   --bg-sidebar: #f3f5f9;
   --bg-list: #f8f9fc;
@@ -47,7 +61,7 @@
   --bg-pre: #141821;
   --fg-pre: #e5eaf3;
 
-  /* Dark terminal / log viewer palette (constant across light & dark themes, >= 4.5:1 contrast) */
+  /* 深色日志/终端色板（亮暗主题统一高对比度） */
   --term-bg: #12161f;
   --term-border: #252d3d;
   --term-fg: #e2e8f0;
@@ -63,17 +77,20 @@
   --term-highlight-bg: #854d0e;
   --term-highlight-fg: #fef9c3;
 
+  /* 文本色 */
   --text-primary: #101828;
   --text-secondary: #344054;
   --text-muted: #526075;
   --text-faint: #667085;
   --text-code: #1d2939;
 
+  /* 边框与滚动条 */
   --border-subtle: #e4e7ec;
   --border-strong: #d0d5dd;
   --scrollbar-thumb: rgba(102, 112, 133, 0.28);
   --scrollbar-hover: rgba(102, 112, 133, 0.48);
 
+  /* 品牌强调色 */
   --accent: #1d5be6;
   --accent-hover: #1749bd;
   --accent-fg: #ffffff;
@@ -82,8 +99,12 @@
   --accent-border: rgba(29, 91, 230, 0.28);
   --accent-ring: rgba(29, 91, 230, 0.2);
 
+  /* 步骤徽章反色 */
   --step-badge-dark-fg: #0b111e;
+  --step-badge-danger-bg: #b42318;
+  --step-badge-danger-fg: #ffffff;
 
+  /* 语义状态色 */
   --neutral-bg: #f2f4f7;
   --neutral-fg: #344054;
   --neutral-border: #e4e7ec;
@@ -109,6 +130,7 @@
   --danger-border: #fecdca;
   --danger-dot: #f04438;
 
+  /* 差异对比色 */
   --diff-add-bg: #ecfdf3;
   --diff-add-gutter: #d1fadf;
   --diff-add-fg: #065f46;
@@ -118,6 +140,14 @@
   --diff-hunk-bg: #eff4ff;
   --diff-hunk-fg: #175cd3;
 
+  /* 双层交互表面（主干进度卡、专家运维区） */
+  --hero-bg: linear-gradient(180deg, #ffffff 0%, #f6f9ff 100%);
+  --hero-border: rgba(29, 91, 230, 0.22);
+  --expert-bg: #f6f8fb;
+  --expert-border: #d8dee8;
+
+  /* 阴影 */
+  --shadow-inset-hairline: inset 0 1px 0 rgba(16, 24, 40, 0.04);
   --shadow-sm: 0 1px 3px rgba(16, 24, 40, 0.08), 0 1px 2px rgba(16, 24, 40, 0.04);
   --shadow-md: 0 8px 24px -4px rgba(16, 24, 40, 0.12), 0 2px 6px -1px rgba(16, 24, 40, 0.06);
   --shadow-lg: 0 20px 48px -12px rgba(16, 24, 40, 0.24);
@@ -158,6 +188,9 @@
   --accent-border: rgba(96, 165, 250, 0.42);
   --accent-ring: rgba(96, 165, 250, 0.36);
 
+  --step-badge-danger-bg: #f97066;
+  --step-badge-danger-fg: #0b111e;
+
   --neutral-bg: #232936;
   --neutral-fg: #c3cbd9;
   --neutral-border: #323b4c;
@@ -192,6 +225,12 @@
   --diff-hunk-bg: rgba(82, 139, 255, 0.12);
   --diff-hunk-fg: #93c5fd;
 
+  --hero-bg: linear-gradient(180deg, #1d2330 0%, #171c26 100%);
+  --hero-border: rgba(96, 165, 250, 0.34);
+  --expert-bg: #171b24;
+  --expert-border: #2c3445;
+
+  --shadow-inset-hairline: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.32);
   --shadow-md: 0 10px 28px -4px rgba(0, 0, 0, 0.45);
   --shadow-lg: 0 24px 56px -12px rgba(0, 0, 0, 0.68);

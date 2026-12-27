@@ -17,7 +17,7 @@ from modules.delivery.deployment_store import lock_binding, read_object, write_o
 from modules.delivery.deployment_tables import deployment_closeouts, environment_revisions
 from modules.delivery.environment_commands import check_resources
 from modules.delivery.environment_secrets import get_active_registry_credential, validate_binding_references
-from modules.delivery.remote_capacity import remaining_target_capacity
+from modules.delivery.remote_capacity import check_target_hard_limits, remaining_target_capacity
 from modules.compose.step_planning import (
     STEP_KINDS,
     SUPPORTED_STEPS,
@@ -272,6 +272,7 @@ def create_plan(context, binding_id, request):
     if not now < request.start_before <= now + timedelta(hours=24):
         raise TaskBoundaryError("deployment_start_deadline_invalid", status_code=422)
     check_resources(config.resources, target)
+    check_target_hard_limits(connection, config.resources, target)
     remaining = remaining_target_capacity(connection, target=target, exclude_binding_id=binding_id)
     if any(getattr(config.resources, key) > getattr(remaining, key) for key in ResourceVector.model_fields):
         raise TaskBoundaryError("deployment_target_capacity_exceeded")

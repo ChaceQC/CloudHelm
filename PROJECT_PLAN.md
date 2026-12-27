@@ -1,6 +1,6 @@
 # CloudHelm 项目执行计划
 
-> 修订日期：2026-12-27（Asia/Shanghai）
+> 修订日期：2026-12-28（Asia/Shanghai）
 > 设计依据：[云舵 CloudHelm 毕设设计书](云舵%20CloudHelm%20毕设设计书.md)（`v4.13`）与[详细设计索引](docs/design/README.md#2-版本规则)（`v4.13.0`）
 > 实际进展与验证记录见[项目进度](PROJECT_PROGRESS.md)，各能力实测覆盖范围见[支持矩阵](docs/acceptance/support-matrix.md)。
 
@@ -11,8 +11,8 @@
 | 日常开发分支 | `dev`（合入 `main` 须经 PR 且 CI `仓库验证 / check` 通过） | [GitHub 协作与合并流程](docs/GitHub协作与合并流程.md) |
 | 软件版本 | `0.35.0` | [pyproject.toml](pyproject.toml) |
 | 工作流应用版本 | `0.21.0`（DBOS Python `3.2.0`，单 Worker 10 队列） | [Hub Worker 说明](services/hub-worker/README.md) |
-| 对外接口协议 | Hub API `hub-api-r38`、Remote `0.16.0`、Runner `0.4.0`、`overview-r1`、`sync-r1`、`inbox-r1`、`agent-stream-r1` | [契约目录](packages/contracts/README.md) · [OpenAPI 快照](packages/contracts/openapi/) |
-| 数据库与迁移方式 | 线性 Alembic 增量迁移（基线 `0001_hub_baseline` → 当前 `0002_schema_migration_history`，业务表 `cloudhelm` 124 张 / 105 索引，与 `dbos` 分 Schema） | [Hub 数据库初始化与增量迁移](docs/development/hub.md#2-数据库初始化增量迁移与-10-个-dbos-队列) |
+| 对外接口协议 | Hub API `hub-api-r39`、Remote `0.16.0`、Runner `0.4.0`、`overview-r1`、`sync-r1`、`inbox-r1`、`agent-stream-r1` | [契约目录](packages/contracts/README.md) · [OpenAPI 快照](packages/contracts/openapi/) |
+| 数据库与迁移方式 | 线性 Alembic 增量迁移（基线 `0001_hub_baseline` → 当前 `0003_user_login_and_pairing`，业务表 `cloudhelm` 126 张 / 106 索引，与 `dbos` 分 Schema） | [Hub 数据库初始化与增量迁移](docs/development/hub.md#2-数据库初始化增量迁移与-10-个-dbos-队列) |
 
 各组件保持同版配对；平台数据库支持空库初始化与标准 Alembic 线性增量升级（`database.manage upgrade`），保留原有项目、任务和运行数据。业务应用数据库仍按 Release 绑定的线性迁移链升级，与平台迁移互不影响。
 

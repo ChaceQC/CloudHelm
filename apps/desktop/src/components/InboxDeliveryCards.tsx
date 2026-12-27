@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import type { AgentSummary } from "../agent-contract.generated";
+import type { AgentSummary } from "../hub-contract.generated";
 import { objectPath, taskPath } from "../api";
 import { shortenId } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
 import { useScopedQuery } from "../lib/useScopedQuery";
+import { useUxMode } from "../lib/uxMode";
 import type { EnvironmentView, InboxConfigNeeded, InboxPendingApproval } from "../types";
 import type { Hub } from "../useHub";
 import { ApproveDeploymentModal } from "./ApproveDeploymentModal";
@@ -21,12 +22,7 @@ const CHECK_LABELS: Record<string, string> = {
 };
 
 export function ApprovalDiffButton({
-  hub,
-  nav,
-  taskId,
-  title,
-  variant = "default",
-  className,
+  hub, nav, taskId, title, variant = "default", className,
 }: {
   hub: Hub;
   nav: AppNavigation;
@@ -43,19 +39,13 @@ export function ApprovalDiffButton({
     return () => { mountedRef.current = false; };
   }, []);
 
-  useEffect(() => {
-    setUnavailable(false);
-  }, [taskId]);
+  useEffect(() => { setUnavailable(false); }, [taskId]);
 
   if (!taskId) return null;
 
   const canRead = hub.availableActions.includes("operation.query")
     && hub.availableActions.includes("resource.read");
-  const reason = !canRead
-    ? "当前账号没有查看代码差异的权限"
-    : !hub.generation
-      ? "尚未连接到 Hub"
-      : undefined;
+  const reason = !canRead ? "当前账号没有查看代码差异的权限" : !hub.generation ? "尚未连接到 Hub" : undefined;
 
   const handleOpenDiff = async () => {
     if (reason || resolving) return;
@@ -63,10 +53,7 @@ export function ApprovalDiffButton({
     setResolving(true);
     let targetWorkItemId: string | undefined;
     try {
-      const summary = await hub.query<AgentSummary>(
-        `${taskPath(taskId)}/agent-summary`,
-        () => mountedRef.current,
-      );
+      const summary = await hub.query<AgentSummary>(`${taskPath(taskId)}/agent-summary`, () => mountedRef.current);
       const materialized = summary.work_items.filter(item => Boolean(item.materialization_operation_id));
       targetWorkItemId = materialized[0]?.work_item_id
         ?? summary.work_items.find(item => item.state === "accepted" || item.state === "submitted")?.work_item_id
@@ -79,12 +66,7 @@ export function ApprovalDiffButton({
 
     if (!mountedRef.current) return;
     if (targetWorkItemId) {
-      nav.openDrawer({
-        kind: "diff",
-        taskId,
-        workItemId: targetWorkItemId,
-        title: drawerTitle,
-      });
+      nav.openDrawer({ kind: "diff", taskId, workItemId: targetWorkItemId, title: drawerTitle });
     } else {
       setUnavailable(true);
     }
@@ -93,14 +75,7 @@ export function ApprovalDiffButton({
   const disabledReason = reason ?? (unavailable ? "该任务暂无可对比的工作区改动" : undefined);
 
   return (
-    <ActionButton
-      size="sm"
-      variant={variant}
-      className={className}
-      disabled={!!disabledReason || resolving}
-      disabledReason={disabledReason}
-      onClick={() => { void handleOpenDiff(); }}
-    >
+    <ActionButton size="sm" variant={variant} className={className} disabled={!!disabledReason || resolving} disabledReason={disabledReason} onClick={() => { void handleOpenDiff(); }}>
       <IconCode size={12} />
       <span>{resolving ? "读取差异…" : unavailable ? "暂无代码差异" : "查看代码差异"}</span>
     </ActionButton>
@@ -108,8 +83,7 @@ export function ApprovalDiffButton({
 }
 
 export function ApprovalChangeDetails({
-  item,
-  defaultOpen = false,
+  item, defaultOpen = false,
 }: {
   item: InboxPendingApproval;
   defaultOpen?: boolean;
@@ -125,9 +99,7 @@ export function ApprovalChangeDetails({
   const summaryParts: string[] = [];
   if (highlights.length > 0) summaryParts.push(`${highlights.length} 条改动要点`);
   if (paths.length > 0) summaryParts.push(`${paths.length} 个改动路径`);
-  const summaryTitle = summaryParts.length > 0
-    ? `改动明细（${summaryParts.join(" · ")}）`
-    : "任务说明与构建方式";
+  const summaryTitle = summaryParts.length > 0 ? `改动明细（${summaryParts.join(" · ")}）` : "任务说明与构建方式";
 
   return (
     <details className="ch-disclosure" open={defaultOpen}>
@@ -136,9 +108,7 @@ export function ApprovalChangeDetails({
         <IconChevronDown size={13} />
       </summary>
       <div className="ch-disclosure-body ch-form-stack" style={{ gap: 8 }}>
-        {nodeBuild && (
-          <div className="ch-change-goal">目标机已使用源码构建镜像，部署时会直接在本机加载。</div>
-        )}
+        {nodeBuild && <div className="ch-change-goal">目标机已使用源码构建镜像，部署时会直接在本机加载。</div>}
         {showGoal && (
           <div className="ch-change-goal">
             <span className="ch-change-label">任务目标：</span>
@@ -149,9 +119,7 @@ export function ApprovalChangeDetails({
           <div className="ch-change-block">
             <span className="ch-change-label">改动要点</span>
             <ul className="ch-change-highlights">
-              {highlights.map((text, idx) => (
-                <li key={`${idx}-${text.slice(0, 24)}`}>{text}</li>
-              ))}
+              {highlights.map((text, idx) => <li key={`${idx}-${text.slice(0, 24)}`}>{text}</li>)}
             </ul>
           </div>
         )}
@@ -159,9 +127,7 @@ export function ApprovalChangeDetails({
           <div className="ch-change-block">
             <span className="ch-change-label">涉及路径（{paths.length}）</span>
             <div className="ch-path-chips">
-              {paths.map(path => (
-                <span key={path} className="ch-code-inline ch-path-chip">{path}</span>
-              ))}
+              {paths.map(path => <span key={path} className="ch-code-inline ch-path-chip">{path}</span>)}
             </div>
           </div>
         )}
@@ -171,16 +137,14 @@ export function ApprovalChangeDetails({
 }
 
 export function ApprovalInboxCard({
-  hub,
-  projectId,
-  item,
-  nav,
+  hub, projectId, item, nav,
 }: {
   hub: Hub;
   projectId: string;
   item: InboxPendingApproval;
   nav: AppNavigation;
 }) {
+  const { isExpert } = useUxMode();
   const [approveOpen, setApproveOpen] = useState(false);
 
   const workerOffline = hub.stackHealth?.worker.online === false;
@@ -196,10 +160,7 @@ export function ApprovalInboxCard({
     <article className={`ch-inbox-card ${item.has_database_migration ? "accent-warn" : "accent-info"}`}>
       <div className="ch-inbox-card-head">
         <div className="ch-inbox-card-title-group">
-          <span className="ch-inbox-kind-pill info">
-            <IconRocket size={12} />
-            待批准上线
-          </span>
+          <span className="ch-inbox-kind-pill info"><IconRocket size={12} />待批准上线</span>
           <h3 className="ch-inbox-card-title">{displayTitle}</h3>
           <StatusBadge
             value={item.readiness_ready ? "passed" : item.readiness ? "failed" : "pending"}
@@ -209,23 +170,14 @@ export function ApprovalInboxCard({
         </div>
         <div className="ch-action-with-hint">
           {workerOffline && (
-            <span className="ch-worker-pill">
-              <span className="ch-worker-pill-dot" />
-              Worker 离线，提交将排队
-            </span>
+            <span className="ch-worker-pill"><span className="ch-worker-pill-dot" />Worker 离线，提交将排队</span>
           )}
           <div className="ch-btn-group">
             <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openPlan(item.plan_id)}>
               <span>查看计划</span>
               <IconArrowUpRight size={12} />
             </button>
-            <ActionButton
-              variant="primary"
-              size="sm"
-              disabled={!!disabledReason}
-              disabledReason={disabledReason}
-              onClick={() => setApproveOpen(true)}
-            >
+            <ActionButton variant="primary" size="sm" disabled={!!disabledReason} disabledReason={disabledReason} onClick={() => setApproveOpen(true)}>
               <IconCheckCircle size={13} />
               <span>{item.readiness_ready ? "批准部署" : "预检并批准"}</span>
             </ActionButton>
@@ -236,33 +188,26 @@ export function ApprovalInboxCard({
       <p className="ch-inbox-summary">{item.change_summary}</p>
 
       <div className="ch-inbox-meta-row">
-        <span>环境 <strong>{item.environment_id}</strong> ({item.target_id})</span>
-        {item.services && item.services.length > 0 && (
-          <span>服务：{item.services.join("、")}</span>
-        )}
+        <span>环境 <strong>{item.environment_id}</strong>{isExpert ? ` (${item.target_id})` : ""}</span>
+        {item.services && item.services.length > 0 && <span>服务：{item.services.join("、")}</span>}
         <span className={`ch-code-tag ${item.has_database_migration ? "ch-inbox-tag-danger" : ""}`}>
           {item.has_database_migration
             ? `含数据库迁移（${item.from_database_revision ?? "空"} → ${item.target_database_revision}）`
             : "无数据库迁移"}
         </span>
-        <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-          <span>提交</span>
-          <span className="ch-code-inline">{item.source_commit.slice(0, 8)}</span>
-          {item.task_id && (
-            <ApprovalDiffButton
-              hub={hub}
-              nav={nav}
-              taskId={item.task_id}
-              title={`${displayTitle} · 代码差异`}
-              variant="ghost"
-              className="ch-inbox-inline-diff"
-            />
-          )}
-        </span>
-        {item.delivery_id && (
-          <IdChip value={item.delivery_id} label="交付" onClick={() => nav.openDelivery(item.delivery_id!)} />
+        {item.task_id && (
+          <ApprovalDiffButton hub={hub} nav={nav} taskId={item.task_id} title={`${displayTitle} · 代码差异`} variant="ghost" className="ch-inbox-inline-diff" />
         )}
         <span>截止 <TimeText value={item.start_before} mode="countdown" /></span>
+        {isExpert && (
+          <span className="ch-inline-row" style={{ gap: 4 }}>
+            <span>提交</span>
+            <span className="ch-code-inline">{item.source_commit.slice(0, 8)}</span>
+          </span>
+        )}
+        {isExpert && item.delivery_id && (
+          <IdChip value={item.delivery_id} label="交付 ID" onClick={() => nav.openDelivery(item.delivery_id!)} />
+        )}
       </div>
 
       <ApprovalChangeDetails item={item} />
@@ -270,18 +215,13 @@ export function ApprovalInboxCard({
       {item.readiness && (
         <details className="ch-disclosure">
           <summary>
-            <span>
-              部署前预检明细（{item.readiness.checks.filter(c => c.passed).length}/{item.readiness.checks.length} 项通过）
-            </span>
+            <span>部署前预检明细（{item.readiness.checks.filter(c => c.passed).length}/{item.readiness.checks.length} 项通过）</span>
             <IconChevronDown size={13} />
           </summary>
           <div className="ch-disclosure-body ch-checklist">
             {item.readiness.checks.map((chk, idx) => (
               <div key={`${chk.kind}-${chk.role ?? idx}`} className="ch-check-row">
-                <span>
-                  <strong>{CHECK_LABELS[chk.kind] ?? chk.kind}</strong>
-                  {chk.role ? ` · ${chk.role}` : ""}：{chk.detail}
-                </span>
+                <span><strong>{CHECK_LABELS[chk.kind] ?? chk.kind}</strong>{chk.role ? ` · ${chk.role}` : ""}：{chk.detail}</span>
                 <StatusBadge value={chk.passed ? "passed" : "failed"} label={chk.passed ? "通过" : "未通过"} domain="deployment" />
               </div>
             ))}
@@ -304,16 +244,14 @@ export function ApprovalInboxCard({
 }
 
 export function ConfigNeededInboxCard({
-  hub,
-  projectId,
-  item,
-  nav,
+  hub, projectId, item, nav,
 }: {
   hub: Hub;
   projectId: string;
   item: InboxConfigNeeded;
   nav: AppNavigation;
 }) {
+  const { isExpert } = useUxMode();
   const [formOpen, setFormOpen] = useState(false);
   const environment = useScopedQuery<EnvironmentView>({
     hub,
@@ -343,35 +281,25 @@ export function ConfigNeededInboxCard({
   if (missingFiles.length > 0) missingCounts.push(`${missingFiles.length} 个配置文件`);
 
   const displayTitle = item.task_title
-    || (item.source_revision_id ? `源码 ${shortenId(item.source_revision_id, 10)}` : shortenId(item.release_id, 12, 6));
+    || (item.source_revision_id ? `源码 ${shortenId(item.source_revision_id, 10)}` : `待配置发布`);
 
   return (
     <article className="ch-inbox-card accent-warn">
       <div className="ch-inbox-card-head">
         <div className="ch-inbox-card-title-group">
-          <span className="ch-inbox-kind-pill warn">
-            <IconAlert size={12} />
-            需补充配置
-          </span>
+          <span className="ch-inbox-kind-pill warn"><IconAlert size={12} />需补充配置</span>
           <h3 className="ch-inbox-card-title">{item.environment_id} · {displayTitle}</h3>
         </div>
         <div className="ch-action-with-hint">
           {workerOffline && (
-            <span className="ch-worker-pill">
-              <span className="ch-worker-pill-dot" />
-              Worker 离线，提交将排队
-            </span>
+            <span className="ch-worker-pill"><span className="ch-worker-pill-dot" />Worker 离线，提交将排队</span>
           )}
           <div className="ch-btn-group">
-            <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openRelease(item.release_id)}>
-              <span>查看版本</span>
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openDeploy(item.binding_id, "environments")}>
+              <span>打开环境页</span>
               <IconArrowUpRight size={12} />
             </button>
-            <button
-              type="button"
-              className="ch-btn ch-btn-sm ch-btn-primary"
-              onClick={() => setFormOpen(prev => !prev)}
-            >
+            <button type="button" className="ch-btn ch-btn-sm ch-btn-primary" onClick={() => setFormOpen(prev => !prev)}>
               <span>{formOpen ? "收起表单" : "补充配置"}</span>
             </button>
           </div>
@@ -381,38 +309,21 @@ export function ConfigNeededInboxCard({
       <p className="ch-inbox-summary">{item.summary}</p>
 
       <div className="ch-inbox-meta-row">
-        <span>环境 <strong>{item.environment_id}</strong> ({item.target_id})</span>
-        <IdChip value={item.release_id} label="版本" onClick={() => nav.openRelease(item.release_id)} />
-        {item.delivery_id && (
-          <IdChip value={item.delivery_id} label="交付" onClick={() => nav.openDelivery(item.delivery_id!)} />
-        )}
-        {affectedServices.length > 0 && (
-          <span>服务：{affectedServices.join("、")}</span>
-        )}
-        {missingCounts.length > 0 && (
-          <span className="ch-code-tag ch-tag-warn">缺少 {missingCounts.join(" · ")}</span>
-        )}
-        <button
-          type="button"
-          className="ch-btn ch-btn-sm ch-btn-ghost ch-inbox-inline-diff"
-          onClick={() => nav.openDeploy(item.binding_id, "environments")}
-        >
-          <span>打开环境页</span>
-          <IconArrowUpRight size={11} />
-        </button>
+        <span>环境 <strong>{item.environment_id}</strong>{isExpert ? ` (${item.target_id})` : ""}</span>
+        {affectedServices.length > 0 && <span>服务：{affectedServices.join("、")}</span>}
+        {missingCounts.length > 0 && <span className="ch-code-tag ch-tag-warn">缺少 {missingCounts.join(" · ")}</span>}
+        {isExpert && <IdChip value={item.release_id} label="版本 ID" onClick={() => nav.openRelease(item.release_id)} />}
+        {isExpert && item.delivery_id && <IdChip value={item.delivery_id} label="交付 ID" onClick={() => nav.openDelivery(item.delivery_id!)} />}
       </div>
 
       <details
         className="ch-disclosure"
         open={formOpen}
-        onToggle={e => {
-          const next = e.currentTarget.open;
-          setFormOpen(prev => (prev === next ? prev : next));
-        }}
+        onToggle={e => { const next = e.currentTarget.open; setFormOpen(prev => (prev === next ? prev : next)); }}
       >
         <summary>
           <span>
-            {item.delivery_id ? "补充缺失配置并自动续跑原交付" : "填写缺失配置并生成部署计划"}
+            {item.delivery_id ? "补充缺失配置并继续原交付" : "填写缺失配置并生成部署计划"}
             {missingCounts.length > 0 ? `（${missingCounts.join("、")}）` : ""}
           </span>
           <IconChevronDown size={13} />

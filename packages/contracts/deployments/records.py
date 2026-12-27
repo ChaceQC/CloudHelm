@@ -103,6 +103,7 @@ class TargetRegistration(Contract):
     docker_identity_kind: Literal["oci_config", "oci_manifest"]
     supported_steps: tuple[str, ...] = Field(min_length=1, max_length=16)
     capacity: ResourceVector
+    hard_limits: ResourceVector | None = Field(default=None, exclude_if=lambda value: value is None)
     emergency_enabled: StrictBool = False
 
 

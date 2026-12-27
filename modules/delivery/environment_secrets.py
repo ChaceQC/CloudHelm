@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from sqlalchemy import func, insert, select, update
 
+from database.request_trace import record_affected
 from database.uow import UnitOfWork
 from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_store import lock_binding
@@ -206,6 +207,7 @@ def create_environment_secret(
         row = uow.connection.execute(select(environment_secrets).where(
             environment_secrets.c.secret_version_id == secret_version_id,
         )).mappings().one()
+        record_affected(("deployments", "environments"), (binding_id,))
         return _secret_view(row)
 
 
@@ -273,6 +275,7 @@ def revoke_environment_secret(
             row = uow.connection.execute(select(environment_secrets).where(
                 environment_secrets.c.secret_version_id == secret_version_id,
             )).mappings().one()
+        record_affected(("deployments", "environments"), (binding_id,))
         return _secret_view(row)
 
 
@@ -309,6 +312,7 @@ def create_environment_config_file(
         row = uow.connection.execute(select(environment_config_files).where(
             environment_config_files.c.file_version_id == file_version_id,
         )).mappings().one()
+        record_affected(("deployments", "environments"), (binding_id,))
         return _config_file_view(row)
 
 
@@ -405,6 +409,7 @@ def create_registry_credential(
     row = connection.execute(select(registry_credentials).where(
         registry_credentials.c.credential_id == credential_id,
     )).mappings().one()
+    record_affected(("project", "deployments", "environments"), ())
     return _registry_credential_view(row)
 
 
@@ -447,6 +452,7 @@ def revoke_registry_credential(
         row = connection.execute(select(registry_credentials).where(
             registry_credentials.c.credential_id == credential_id,
         )).mappings().one()
+    record_affected(("project", "deployments", "environments"), ())
     return _registry_credential_view(row)
 
 

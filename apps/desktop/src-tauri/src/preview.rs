@@ -145,26 +145,55 @@ impl Target {
     }
 }
 
-pub(crate) fn is_oauth_url(url: &Url) -> bool {
+/// 严格校验跨站 OAuth/OIDC 授权导航：必须携带非空 `client_id` 与合法授权参数，
+/// 且若存在 `redirect_uri`，其回调源必须属于当前预览环境实例之一。
+pub(crate) fn is_oauth_url(target: &Target, url: &Url) -> bool {
     if !is_allowed_http_scheme(url) {
         return false;
     }
-    let path = url.path().to_ascii_lowercase();
-    let oauth_path = ["/oauth", "/authorize", "/login/oauth", "/auth/", "/oidc", "/saml", "/sso", "/realms/", "/consent"]
-        .iter()
-        .any(|segment| path.contains(segment));
-    if oauth_path {
-        return true;
-    }
-    let (mut has_client_id, mut has_oauth_param) = (false, false);
-    for (key, _) in url.query_pairs() {
+    let mut has_client_id = false;
+    let mut has_response_type = false;
+    let mut has_valid_redirect_uri = false;
+    for (key, value) in url.query_pairs() {
+        let trimmed = value.trim();
         match key.to_ascii_lowercase().as_str() {
-            "client_id" => has_client_id = true,
-            "redirect_uri" | "response_type" => has_oauth_param = true,
+            "client_id" => {
+                if trimmed.is_empty() {
+                    return false;
+                }
+                has_client_id = true;
+            }
+            "response_type" => {
+                if trimmed.is_empty() {
+                    return false;
+                }
+                has_response_type = true;
+            }
+            "redirect_uri" => {
+                let Ok(redirect_url) = Url::parse(trimmed) else {
+                    return false;
+                };
+                if has_forbidden_url_secret(&redirect_url) || !target.matches_instance_http(&redirect_url) {
+                    return false;
+                }
+                has_valid_redirect_uri = true;
+            }
             _ => {}
         }
     }
-    has_client_id && has_oauth_param
+    if !has_client_id {
+        return false;
+    }
+    if has_valid_redirect_uri {
+        return true;
+    }
+    if !has_response_type {
+        return false;
+    }
+    let path = url.path().to_ascii_lowercase();
+    ["/oauth", "/authorize", "/login/oauth", "/oidc", "/realms/"]
+        .iter()
+        .any(|segment| path.contains(segment))
 }
 
 pub(crate) fn allow_navigation(target: &Target, state: &mut NavState, raw_url: &str) -> bool {
@@ -190,7 +219,7 @@ pub(crate) fn allow_navigation(target: &Target, state: &mut NavState, raw_url: &
         state.oauth_origin = None;
         return true;
     }
-    if is_oauth_url(&url) || state.oauth_origin.as_ref() == Some(&key) {
+    if state.oauth_origin.as_ref() == Some(&key) || is_oauth_url(target, &url) {
         state.oauth_origin = Some(key);
         return true;
     }
@@ -214,7 +243,7 @@ pub(crate) fn allow_resource(target: &Target, state: &mut NavState, raw_url: &st
             && url.fragment().is_none()
             && method == "POST"
         {
-            // Even a failed or lost exchange requires closing and authenticating in a new container.
+            // 即使票据兑换失败或中途中断，也必须关闭并在新隔离容器中重新进入。
             state.entered = true;
             return true;
         }
@@ -238,14 +267,8 @@ pub(crate) fn allow_resource(target: &Target, state: &mut NavState, raw_url: &st
     if matches!(url.scheme(), "ws" | "wss") {
         return false;
     }
-    if state.oauth_origin.as_ref() == Some(&key) {
-        return true;
-    }
-    if method == "GET" && is_oauth_url(&url) {
-        state.oauth_origin = Some(key);
-        return true;
-    }
-    false
+    // 仅放行主框架已通过 allow_navigation 合法进入的 OAuth 源资源请求，绝不允许子资源请求自授外域权限。
+    state.oauth_origin.as_ref() == Some(&key)
 }
 
 fn target(environment: Environment, environment_id: &str) -> Result<Target, String> {
@@ -292,7 +315,7 @@ fn target(environment: Environment, environment_id: &str) -> Result<Target, Stri
     Ok(Target { management, allowed_instances })
 }
 
-// Only public, current Hub metadata crosses this boundary. The WebView authenticates itself.
+// 仅传递公开且最新的 Hub 元数据；隔离 WebView 自行完成凭据兑换。
 #[tauri::command]
 pub async fn preview_open(window: WebviewWindow, app: AppHandle, state: State<'_, bridge::HubState>,
                           generation: String, environment_id: String) -> Result<String, String> {
@@ -351,6 +374,11 @@ pub fn preview_close_all(window: WebviewWindow, app: AppHandle) -> Result<(), St
     Ok(())
 }
 
+pub fn close_all(app: &AppHandle) {
+    #[cfg(windows)]
+    platform::close_all(app);
+}
+
 pub fn shutdown(app: &AppHandle) {
     #[cfg(windows)]
     platform::shutdown(app);
@@ -388,29 +416,29 @@ mod tests {
         assert!(allow_resource(&tgt, &mut state, "https://hub.example.test:8443/api/preview-environments/env1/access", "POST"));
         assert!(!allow_resource(&tgt, &mut state, "wss://env1.preview.example.test:8443/ws", "GET"));
 
-        // Exchange via POST /__cloudhelm/redeem transitions to entered state
+        // 通过 POST /__cloudhelm/redeem 兑换后进入已进入预览状态
         assert!(allow_resource(&tgt, &mut state, "https://env1.preview.example.test:8443/__cloudhelm/redeem", "POST"));
         assert!(state.entered);
 
-        // Management origin must be blocked after entering preview
+        // 进入预览后，必须拦截管理源访问
         assert!(!allow_navigation(&tgt, &mut state, "https://hub.example.test:8443/preview/start/env1"));
         assert!(!allow_resource(&tgt, &mut state, "https://hub.example.test:8443/api/preview-environments/env1/access", "POST"));
 
-        // Same-environment multi-entry switching and wss:// on custom port are allowed
+        // 同环境多入口与自定义端口 wss:// 正常放行
         assert!(allow_navigation(&tgt, &mut state, "https://api-env1.preview.example.test:8443/docs"));
         assert!(allow_resource(&tgt, &mut state, "https://api-env1.preview.example.test:8443/openapi.json", "GET"));
         assert!(allow_resource(&tgt, &mut state, "wss://env1.preview.example.test:8443/ws", "GET"));
         assert!(allow_resource(&tgt, &mut state, "wss://api-env1.preview.example.test:8443/stream", "GET"));
 
-        // Plain ws:// or http:// on non-localhost domain must be denied
+        // 非本机域名的明文 ws:// 或 http:// 必须拒绝
         assert!(!allow_resource(&tgt, &mut state, "ws://env1.preview.example.test:8443/ws", "GET"));
         assert!(!allow_resource(&tgt, &mut state, "http://env1.preview.example.test:8443/", "GET"));
 
-        // Unrelated cross-origin requests are blocked
+        // 无关外域请求必须拦截
         assert!(!allow_navigation(&tgt, &mut state, "https://evil.example.test/phish"));
         assert!(!allow_resource(&tgt, &mut state, "https://evil.example.test/steal", "POST"));
 
-        // Legitimate cross-origin OAuth flow is allowed and cleared upon returning to preview
+        // 合法跨站 OAuth 授权（含指向当前预览源的 redirect_uri）放行，返回预览后立即清空 oauth_origin
         assert!(allow_navigation(
             &tgt, &mut state,
             "https://github.com/login/oauth/authorize?client_id=abc&redirect_uri=https%3A%2F%2Fenv1.preview.example.test%3A8443%2Fcb",
@@ -418,6 +446,43 @@ mod tests {
         assert!(allow_resource(&tgt, &mut state, "https://github.com/assets/login.css", "GET"));
         assert!(allow_navigation(&tgt, &mut state, "https://env1.preview.example.test:8443/cb?code=123&state=ok"));
         assert!(!allow_resource(&tgt, &mut state, "https://github.com/assets/login.css", "GET"));
+    }
+
+    #[test]
+    fn blocks_cross_origin_exfiltration_via_fake_oauth_paths_and_subresources() {
+        let env = make_https_env(":8443", vec![]);
+        let tgt = target(env, "env1").unwrap();
+        let mut state = NavState { entered: true, oauth_origin: None };
+
+        // 裸 /auth/、/sso、/consent、/oauth 路径在缺少合法授权参数时，导航与资源请求均必须拒绝
+        for sneaky in [
+            "https://evil.example.test/auth/collect?secret=1",
+            "https://evil.example.test/sso?data=leak",
+            "https://evil.example.test/consent?token=abc",
+            "https://evil.example.test/oauth/authorize?data=leak",
+            "https://evil.example.test/login/oauth/authorize?client_id=abc&redirect_uri=https%3A%2F%2Fevil.example.test%2Fcb",
+            "https://evil.example.test/login/oauth/authorize?client_id=abc&redirect_uri=https%3A%2F%2Fhub.example.test%3A8443%2Fcb",
+            "https://evil.example.test/collect?client_id=abc&response_type=code",
+        ] {
+            assert!(!allow_navigation(&tgt, &mut state, sneaky), "应拒绝伪 OAuth 导航: {sneaky}");
+            assert!(state.oauth_origin.is_none());
+            assert!(!allow_resource(&tgt, &mut state, sneaky, "GET"), "应拒绝伪 OAuth 资源请求: {sneaky}");
+            assert!(state.oauth_origin.is_none());
+        }
+
+        // 即使是构造合法 OAuth 查询参数的子资源请求，也绝不能在未经过主框架导航前自授外域通信权
+        let legitimate_oauth = "https://github.com/login/oauth/authorize?client_id=abc&redirect_uri=https%3A%2F%2Fenv1.preview.example.test%3A8443%2Fcb";
+        assert!(!allow_resource(&tgt, &mut state, legitimate_oauth, "GET"));
+        assert!(state.oauth_origin.is_none());
+        assert!(!allow_resource(&tgt, &mut state, "https://github.com/api/leak", "POST"));
+
+        // 只有经过主框架合法导航进入后，才放行该 OAuth 源资源；回跳预览页后立即收回
+        assert!(allow_navigation(&tgt, &mut state, legitimate_oauth));
+        assert!(allow_resource(&tgt, &mut state, "https://github.com/session", "POST"));
+        assert!(!allow_resource(&tgt, &mut state, "https://evil.example.test/auth/collect?secret=1", "GET"));
+        assert!(allow_navigation(&tgt, &mut state, "https://env1.preview.example.test:8443/cb?code=ok"));
+        assert!(state.oauth_origin.is_none());
+        assert!(!allow_resource(&tgt, &mut state, "https://github.com/session", "GET"));
     }
 
     #[test]
@@ -439,7 +504,7 @@ mod tests {
         assert!(allow_resource(&tgt, &mut state, "ws://api-env1.localhost:8000/ws", "GET"));
         assert!(!allow_resource(&tgt, &mut state, "http://127.0.0.1:19080/api/auth/me", "GET"));
 
-        // Non-local http must always be rejected
+        // 非本机明文 http 必须拒绝
         let remote_http = Environment {
             environment_id: "env1".into(),
             state: "ready".into(),

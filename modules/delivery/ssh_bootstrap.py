@@ -16,6 +16,7 @@ from pydantic import SecretStr
 from sqlalchemy import select
 
 from database.readiness import assert_schema_ready
+from database.request_trace import record_affected
 from database.uow import UnitOfWork
 from modules.common.errors import TaskBoundaryError
 from modules.delivery.deployment_application import delivery_context
@@ -547,6 +548,7 @@ class RemoteBootstrapApplication:
             docker_identity_kind=observed["docker_identity_kind"],
             supported_steps=SUPPORTED_STEPS,
             capacity=request.resources,
+            hard_limits=request.resources,
         )
         proof = collect_target_registration(_PhysicalSshTargetProducer(registration))
         expires_at = datetime.now(timezone.utc) + timedelta(days=request.credential_lifetime_days)
@@ -580,6 +582,7 @@ class RemoteBootstrapApplication:
                 token=token_secret, expires_at=expires_at,
                 allow_api_bootstrap=True, revoke_previous=True,
             )
+            record_affected(("deployments", "environments"), ())
 
         steps = tuple(RemoteBootstrapStepStatus.model_validate(item) for item in observed.get("steps", ()))
         if tunnel_probe:
@@ -642,6 +645,7 @@ class RemoteBootstrapApplication:
             result = complete_target_executor_reconciliation(
                 uow.connection, project_id, target_id, intent, observed, post_commit_wakes=post_commit_wakes,
             )
+            record_affected(("deployments", "environments"), ())
         if post_commit_wakes and self.client is not None:
             from modules.workflow.waking import run_post_commit_wakes
 

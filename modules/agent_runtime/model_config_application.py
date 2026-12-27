@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database.commands import CommandConflict
 from database.readiness import assert_runtime_ready
+from database.request_trace import record_command_id
 from database.uow import UnitOfWork
 from modules.common.errors import TaskBoundaryError
 from modules.tasks.tables import task_wait_conditions
@@ -117,6 +118,7 @@ def _lock_idempotent_command(
         return None
     if previous["request_digest"] != digest:
         raise CommandConflict("idempotency_digest_conflict")
+    record_command_id(str(previous["command_id"]))
     return int(previous["status_code"]), ModelConfigCommandResult.model_validate(previous["result_json"])
 
 
@@ -134,6 +136,7 @@ def _save_command_result(
         status_code=status_code,
         result_json=result.model_dump(mode="json"),
     ))
+    record_command_id(command_id)
 
 
 class ModelConfigApplication:

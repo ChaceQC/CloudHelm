@@ -1,0 +1,14 @@
+/* 任务详情页局部排版与语义色辅助类 */
+
+.ch-task-blocker-heading {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.ch-task-blocker-title {
+  color: var(--warn-fg);
+}
+
+.ch-task-dialog-text {
+  margin: 0;
+}

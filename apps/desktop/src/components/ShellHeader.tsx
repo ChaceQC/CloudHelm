@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Hub } from "../useHub";
 import { shortenId } from "../lib/format";
+import { useUxMode } from "../lib/uxMode";
+import type { Hub } from "../useHub";
 import {
   IconCheck, IconChevronDown, IconFolder, IconMoon, IconPlus, IconRefresh, IconSearch, IconSun,
 } from "./Icons";
@@ -20,6 +21,7 @@ export function ShellHeader({
   onOpenConnection: () => void;
   onCreateProject: () => void;
 }) {
+  const { isExpert, setMode } = useUxMode();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [projectQuery, setProjectQuery] = useState("");
   const pickerRef = useRef<HTMLDivElement>(null);
@@ -33,9 +35,7 @@ export function ShellHeader({
     }
     const timer = setTimeout(() => searchInputRef.current?.focus(), 10);
     const onPointer = (e: MouseEvent) => {
-      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
-        setPickerOpen(false);
-      }
+      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) setPickerOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setPickerOpen(false);
@@ -88,7 +88,7 @@ export function ShellHeader({
   const health = hub.stackHealth;
   let connTone: "live" | "warn" | "danger" = "live";
   let connLabel = "在线";
-  let pillTitle = "查看连接与服务状态";
+  let pillTitle = "查看连接与账号状态";
 
   if (hub.connection === "disconnected") {
     connTone = "warn";
@@ -141,12 +141,7 @@ export function ShellHeader({
 
           {pickerOpen && hub.identity && (
             <div className="ch-project-popover" role="dialog" aria-label="选择项目">
-              <form
-                onSubmit={e => {
-                  e.preventDefault();
-                  openByQuery();
-                }}
-              >
+              <form onSubmit={e => { e.preventDefault(); openByQuery(); }}>
                 <div className="ch-search-box">
                   <IconSearch size={13} />
                   <input
@@ -156,14 +151,14 @@ export function ShellHeader({
                     value={projectQuery}
                     maxLength={160}
                     onChange={e => setProjectQuery(e.target.value)}
-                    placeholder="搜项目名，或贴项目 ID 回车打开…"
+                    placeholder={isExpert ? "搜项目名，或贴项目 ID 回车打开…" : "搜索项目名称…"}
                   />
                 </div>
               </form>
 
               <div className="ch-project-list">
                 {filteredProjects.length === 0 ? (
-                  <div style={{ padding: "8px 6px", display: "flex", flexDirection: "column", gap: 6 }}>
+                  <div style={{ padding: "8px 6px" }}>
                     <span className="ch-muted" style={{ fontSize: 12 }}>
                       {trimmedQuery ? "列表中没有匹配项目。" : "当前账户下还没有项目。"}
                     </span>
@@ -174,18 +169,17 @@ export function ShellHeader({
                       key={project.project_id}
                       type="button"
                       className={`ch-project-option ${project.project_id === currentProjectId ? "active" : ""}`}
-                      onClick={() => {
-                        hub.selectProject(project.project_id);
-                        setPickerOpen(false);
-                      }}
+                      onClick={() => { hub.selectProject(project.project_id); setPickerOpen(false); }}
                     >
                       <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                         {project.name}
                       </span>
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                        <span className="ch-mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                          {shortenId(project.project_id, 8, 4)}
-                        </span>
+                      <span className="ch-row" style={{ gap: 4, flexShrink: 0 }}>
+                        {isExpert && (
+                          <span className="ch-mono" style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                            {shortenId(project.project_id, 8, 4)}
+                          </span>
+                        )}
                         {project.project_id === currentProjectId && <IconCheck size={13} />}
                       </span>
                     </button>
@@ -197,10 +191,7 @@ export function ShellHeader({
                     type="button"
                     className="ch-project-option"
                     style={{ borderTop: "1px solid var(--border-subtle)", marginTop: 4, paddingTop: 7 }}
-                    onClick={() => {
-                      hub.selectProject(trimmedQuery);
-                      setPickerOpen(false);
-                    }}
+                    onClick={() => { hub.selectProject(trimmedQuery); setPickerOpen(false); }}
                   >
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       按 ID 打开：<strong className="ch-mono">{trimmedQuery}</strong>
@@ -228,10 +219,7 @@ export function ShellHeader({
                   className="ch-btn ch-btn-sm ch-btn-primary"
                   style={{ width: "100%" }}
                   disabled={!hub.connectedLive}
-                  onClick={() => {
-                    setPickerOpen(false);
-                    onCreateProject();
-                  }}
+                  onClick={() => { setPickerOpen(false); onCreateProject(); }}
                 >
                   <IconPlus size={12} />
                   <span>新建项目</span>
@@ -248,12 +236,38 @@ export function ShellHeader({
           title="快速跳转或查询操作 (Ctrl+K)"
         >
           <IconSearch size={13} />
-          <span>搜索页面、任务、版本或操作 ID…</span>
+          <span>{isExpert ? "搜索页面、任务、版本或操作 ID…" : "快速搜索任务、环境或页面…"}</span>
           <span className="ch-kbd">Ctrl K</span>
         </button>
       </div>
 
       <div className="ch-topbar-right">
+        <div
+          className="ch-mode-switch"
+          role="group"
+          aria-label="界面视图模式"
+          title="日常视图聚焦需求与交付主干，专家运维展开全量底层运维与证据"
+        >
+          <button
+            type="button"
+            className={`ch-mode-switch-btn ${!isExpert ? "active" : ""}`}
+            aria-pressed={!isExpert}
+            title="日常视图：聚焦需求与交付主干，自动收起底层编号与运维证据"
+            onClick={() => setMode("standard")}
+          >
+            日常视图
+          </button>
+          <button
+            type="button"
+            className={`ch-mode-switch-btn ${isExpert ? "active" : ""}`}
+            aria-pressed={isExpert}
+            title="专家运维：展开对象 ID、底层操作记录、技术修订号与全量运维证据"
+            onClick={() => setMode("expert")}
+          >
+            专家运维
+          </button>
+        </div>
+
         <button
           type="button"
           className={`ch-conn-pill ch-conn-pill-${connTone}`}

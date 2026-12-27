@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { objectPath, taskPath } from "../api";
-import { shortenId } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
 import { statusInfo, TASK_ATTENTION_LABELS } from "../lib/status";
 import { useCommandAction } from "../lib/useCommandAction";
 import { useScopedQuery } from "../lib/useScopedQuery";
+import { useUxMode } from "../lib/uxMode";
 import type { EnvironmentView, InboxHumanTest, InboxIncidentAction, InboxTaskAttention } from "../types";
 import type { Hub } from "../useHub";
 import { IconAlert, IconArrowUpRight, IconChevronDown, IconPlay, IconShieldAlert } from "./Icons";
@@ -23,17 +23,34 @@ const SUGGESTED_LABELS: Record<InboxIncidentAction["suggested_action"], string> 
   inspect: "建议排查详情",
 };
 
+/**
+ * 修正后端沿用任务详情页布局语境的提示语（如“查看下方报错代码或「验收与测试 / 合入与资源」明细”），
+ * 确保在工作台待办卡片中不指向不存在的页面区域。
+ */
+function adaptInboxNextAction(rawText: string | null | undefined, kind: string): string {
+  const text = (rawText ?? "").trim();
+  if (!text) {
+    if (kind === "human_test") return "点击「进入人工测试」检查本次合入版本并提交结论。";
+    return "点击右侧按钮前往任务查看详情并继续处理。";
+  }
+  if (text.includes("查看下方报错代码") || text.includes("验收与测试 / 合入与资源")) {
+    return "点击「打开验收明细」查看失败原因，或前往任务等待返工 / 手动接管修复。";
+  }
+  if (text.includes("在「验收与测试」")) {
+    return "点击「进入人工测试」打开预览检查本次合入版本并提交结论。";
+  }
+  return text.replace(/查看下方/g, "打开详情查看");
+}
+
 export function IncidentInboxCard({
-  hub,
-  projectId,
-  item,
-  nav,
+  hub, projectId, item, nav,
 }: {
   hub: Hub;
   projectId: string;
   item: InboxIncidentAction;
   nav: AppNavigation;
 }) {
+  const { isExpert } = useUxMode();
   const availableServices = item.services?.length ? item.services : (item.affected_services ?? []);
   const [restartOpen, setRestartOpen] = useState(false);
   const [selectedServices, setSelectedServices] = useState<string[]>([]);
@@ -109,8 +126,7 @@ export function IncidentInboxCard({
       incident_id: item.incident_id,
     };
     const outcome = await restartAction.run(`${envRoute}/restarts/quick-approve`, body, "POST", {
-      actionKey: "restart",
-      lockKey: restartLock,
+      actionKey: "restart", lockKey: restartLock,
     });
     if (outcome.ok) {
       setRestartOpen(false);
@@ -123,8 +139,7 @@ export function IncidentInboxCard({
     const body: Record<string, unknown> = {};
     if (criteria.trim()) body.acceptance_criteria = criteria.trim();
     const outcome = await repairAction.run(`${baseRoute}/repair/quick-start`, body, "POST", {
-      actionKey: "repair",
-      lockKey: repairLock,
+      actionKey: "repair", lockKey: repairLock,
     });
     if (outcome.ok) {
       setRepairOpen(false);
@@ -183,10 +198,7 @@ export function IncidentInboxCard({
         </div>
         <div className="ch-action-with-hint">
           {workerOffline && primaryActionKind !== null && (
-            <span className="ch-worker-pill">
-              <span className="ch-worker-pill-dot" />
-              Worker 离线，提交将排队
-            </span>
+            <span className="ch-worker-pill"><span className="ch-worker-pill-dot" />Worker 离线，提交将排队</span>
           )}
           <div className="ch-btn-group">
             <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openIncident(item.incident_id)}>
@@ -194,40 +206,18 @@ export function IncidentInboxCard({
               <IconArrowUpRight size={12} />
             </button>
             {primaryActionKind === "restart" && (
-              <ActionButton
-                size="sm"
-                variant="danger"
-                disabled={!!restartDisabledReason || restarting}
-                disabledReason={restartDisabledReason}
-                onClick={() => {
-                  restartAction.clearError();
-                  setRestartOpen(true);
-                }}
-              >
+              <ActionButton size="sm" variant="danger" disabled={!!restartDisabledReason || restarting} disabledReason={restartDisabledReason} onClick={() => { restartAction.clearError(); setRestartOpen(true); }}>
                 {restarting ? "处理中…" : "批准重启服务"}
               </ActionButton>
             )}
             {primaryActionKind === "rollback" && (
-              <ActionButton
-                size="sm"
-                variant="primary"
-                onClick={() => nav.openDeploy(item.binding_id, "environments")}
-              >
+              <ActionButton size="sm" variant="primary" onClick={() => nav.openDeploy(item.binding_id, "environments")}>
                 前往环境回滚
               </ActionButton>
             )}
             {primaryActionKind === "repair" && (
-              <ActionButton
-                size="sm"
-                variant="primary"
-                disabled={!!repairDisabledReason || repairing}
-                disabledReason={repairDisabledReason}
-                onClick={() => {
-                  repairAction.clearError();
-                  setRepairOpen(true);
-                }}
-              >
-                {repairing ? "启动中…" : "发起自动修复"}
+              <ActionButton size="sm" variant="primary" disabled={!!repairDisabledReason || repairing} disabledReason={repairDisabledReason} onClick={() => { repairAction.clearError(); setRepairOpen(true); }}>
+                {repairing ? "启动中…" : "一键发起修复"}
               </ActionButton>
             )}
           </div>
@@ -242,18 +232,14 @@ export function IncidentInboxCard({
           <span>受影响服务 <strong className="ch-mono">{item.affected_services.join("、")}</strong></span>
         )}
         <span>发现于 <TimeText value={item.opened_at} /></span>
-        {item.release_id && (
-          <IdChip value={item.release_id} label="线上版本" onClick={() => nav.openRelease(item.release_id!)} />
-        )}
-        {item.delivery_id && (
-          <IdChip value={item.delivery_id} label="交付" onClick={() => nav.openDelivery(item.delivery_id!)} />
-        )}
         {item.investigation_state && (
-          <StatusBadge
-            value={item.investigation_state}
-            domain="run"
-            label={`运维 Agent 调查 · ${statusInfo(item.investigation_state, "run").label}`}
-          />
+          <StatusBadge value={item.investigation_state} domain="run" label={`运维 Agent 调查 · ${statusInfo(item.investigation_state, "run").label}`} />
+        )}
+        {isExpert && item.release_id && (
+          <IdChip value={item.release_id} label="版本 ID" onClick={() => nav.openRelease(item.release_id!)} />
+        )}
+        {isExpert && item.delivery_id && (
+          <IdChip value={item.delivery_id} label="交付 ID" onClick={() => nav.openDelivery(item.delivery_id!)} />
         )}
       </div>
 
@@ -268,27 +254,11 @@ export function IncidentInboxCard({
             {secondaryActionKind && (
               <div className="ch-action-with-hint" style={{ justifyContent: "flex-end" }}>
                 {secondaryActionKind === "restart" ? (
-                  <ActionButton
-                    size="sm"
-                    disabled={!!restartDisabledReason || restarting}
-                    disabledReason={restartDisabledReason}
-                    onClick={() => {
-                      restartAction.clearError();
-                      setRestartOpen(true);
-                    }}
-                  >
+                  <ActionButton size="sm" disabled={!!restartDisabledReason || restarting} disabledReason={restartDisabledReason} onClick={() => { restartAction.clearError(); setRestartOpen(true); }}>
                     {restarting ? "处理中…" : "改为批准重启服务"}
                   </ActionButton>
                 ) : (
-                  <ActionButton
-                    size="sm"
-                    disabled={!!repairDisabledReason || repairing}
-                    disabledReason={repairDisabledReason}
-                    onClick={() => {
-                      repairAction.clearError();
-                      setRepairOpen(true);
-                    }}
-                  >
+                  <ActionButton size="sm" disabled={!!repairDisabledReason || repairing} disabledReason={repairDisabledReason} onClick={() => { repairAction.clearError(); setRepairOpen(true); }}>
                     {repairing ? "启动中…" : "改为发起自动修复"}
                   </ActionButton>
                 )}
@@ -298,78 +268,42 @@ export function IncidentInboxCard({
         </details>
       )}
 
-      {!restartOpen && restartAction.error && (
-        <ErrorNotice code={restartAction.error} prefix="重启服务失败" action={renderPendingRetry(restartAction)} />
-      )}
-      {!repairOpen && repairAction.error && (
-        <ErrorNotice code={repairAction.error} prefix="发起自动修复失败" action={renderPendingRetry(repairAction)} />
-      )}
+      {!restartOpen && restartAction.error && <ErrorNotice code={restartAction.error} prefix="重启服务失败" action={renderPendingRetry(restartAction)} />}
+      {!repairOpen && repairAction.error && <ErrorNotice code={repairAction.error} prefix="发起自动修复失败" action={renderPendingRetry(repairAction)} />}
 
       <ModalShell
         open={restartOpen}
         size="sm"
         busy={restarting}
         dirty={restartDirty}
-        onClose={() => {
-          if (!restarting) {
-            restartAction.clearError();
-            setRestartOpen(false);
-          }
-        }}
+        onClose={() => { if (!restarting) { restartAction.clearError(); setRestartOpen(false); } }}
         bodyClassName="ch-form-stack"
-        title={
-          <>
-            <span style={{ color: "var(--danger-fg)", display: "inline-flex" }}><IconAlert size={16} /></span>
-            <span>确认批准重启「{item.environment_id}」服务？</span>
-          </>
-        }
+        title={<><span style={{ color: "var(--danger-fg)", display: "inline-flex" }}><IconAlert size={16} /></span><span>确认批准重启「{item.environment_id}」服务？</span></>}
         footer={requestClose => (
           <>
-            {workerOffline && (
-              <span className="ch-field-hint" style={{ marginRight: "auto" }}>
-                Worker 离线，提交将排队。
-              </span>
-            )}
-            <button type="button" className="ch-btn" disabled={restarting} onClick={requestClose}>
-              取消
-            </button>
-            <button
-              type="button"
-              className="ch-btn ch-btn-danger"
-              disabled={restarting || (availableServices.length > 0 && selectedServices.length === 0)}
-              onClick={() => { void runQuickRestart(); }}
-            >
+            {workerOffline && <span className="ch-field-hint" style={{ marginRight: "auto" }}>Worker 离线，提交将排队。</span>}
+            <button type="button" className="ch-btn" disabled={restarting} onClick={requestClose}>取消</button>
+            <button type="button" className="ch-btn ch-btn-danger" disabled={restarting || (availableServices.length > 0 && selectedServices.length === 0)} onClick={() => { void runQuickRestart(); }}>
               {restarting ? "提交中…" : "确认批准重启"}
             </button>
           </>
         )}
       >
         <p style={{ margin: 0 }}>将按原镜像重启所选服务，期间对应服务会短暂中断。</p>
-        <Callout tone="info">
-          重启成功不会自动关闭故障，系统会继续等待健康探测连续通过恢复窗口后再确认恢复。
-        </Callout>
+        <Callout tone="info">重启成功不会自动关闭故障，系统会继续等待健康探测连续通过恢复窗口后再确认恢复。</Callout>
         {availableServices.length > 0 && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <div className="ch-stack-xs" style={{ gap: 6 }}>
             {availableServices.map(name => (
               <label key={name} className="ch-check" style={{ fontSize: 13 }}>
-                <input
-                  type="checkbox"
-                  checked={selectedServices.includes(name)}
-                  disabled={restarting}
-                  onChange={() => toggleService(name)}
-                />
+                <input type="checkbox" checked={selectedServices.includes(name)} disabled={restarting} onChange={() => toggleService(name)} />
                 <span className="ch-mono">{name}</span>
                 {item.affected_services?.includes(name) && <span className="ch-code-tag">受影响</span>}
               </label>
             ))}
-            {selectedServices.length === 0 && (
-              <span className="ch-muted" style={{ fontSize: 12 }}>请至少选择一个要重启的服务。</span>
-            )}
+            {selectedServices.length === 0 && <span className="ch-muted" style={{ fontSize: 12 }}>请至少选择一个要重启的服务。</span>}
           </div>
         )}
-        {restartAction.error && (
-          <ErrorNotice code={restartAction.error} prefix="重启服务失败" action={renderPendingRetry(restartAction)} />
-        )}
+        {restartAction.error && <ErrorNotice code={restartAction.error} prefix="重启服务失败" action={renderPendingRetry(restartAction)} />}
       </ModalShell>
 
       <ModalShell
@@ -377,31 +311,14 @@ export function IncidentInboxCard({
         size="md"
         busy={repairing}
         dirty={repairDirty}
-        onClose={() => {
-          if (!repairing) {
-            repairAction.clearError();
-            setRepairOpen(false);
-            setCriteria("");
-          }
-        }}
+        onClose={() => { if (!repairing) { repairAction.clearError(); setRepairOpen(false); setCriteria(""); } }}
         bodyClassName="ch-form-stack"
         title={`基于线上版本为「${item.environment_id}」发起自动修复？`}
         footer={requestClose => (
           <>
-            {workerOffline && (
-              <span className="ch-field-hint" style={{ marginRight: "auto" }}>
-                Worker 离线，提交将排队。
-              </span>
-            )}
-            <button type="button" className="ch-btn" disabled={repairing} onClick={requestClose}>
-              取消
-            </button>
-            <button
-              type="button"
-              className="ch-btn ch-btn-primary"
-              disabled={repairing}
-              onClick={() => { void runQuickRepair(); }}
-            >
+            {workerOffline && <span className="ch-field-hint" style={{ marginRight: "auto" }}>Worker 离线，提交将排队。</span>}
+            <button type="button" className="ch-btn" disabled={repairing} onClick={requestClose}>取消</button>
+            <button type="button" className="ch-btn ch-btn-primary" disabled={repairing} onClick={() => { void runQuickRepair(); }}>
               {repairing ? "提交中…" : "确认发起自动修复"}
             </button>
           </>
@@ -410,33 +327,22 @@ export function IncidentInboxCard({
         <p style={{ margin: 0 }}>将基于当前线上版本创建修复任务并开始处理。</p>
         <label className="ch-field">
           <span className="ch-field-label">补充验收要求（可选）</span>
-          <textarea
-            className="ch-textarea"
-            rows={3}
-            maxLength={2048}
-            disabled={repairing}
-            placeholder="留空则按故障现场与诊断结论自动生成验收说明"
-            value={criteria}
-            onChange={e => setCriteria(e.target.value)}
-          />
+          <textarea className="ch-textarea" rows={3} maxLength={2048} disabled={repairing} placeholder="留空则按故障现场与诊断结论自动生成验收说明" value={criteria} onChange={e => setCriteria(e.target.value)} />
         </label>
-        {repairAction.error && (
-          <ErrorNotice code={repairAction.error} prefix="发起自动修复失败" action={renderPendingRetry(repairAction)} />
-        )}
+        {repairAction.error && <ErrorNotice code={repairAction.error} prefix="发起自动修复失败" action={renderPendingRetry(repairAction)} />}
       </ModalShell>
     </article>
   );
 }
 
 export function AttentionInboxCard({
-  hub,
-  item,
-  nav,
+  hub, item, nav,
 }: {
   hub: Hub;
   item: InboxTaskAttention;
   nav: AppNavigation;
 }) {
+  const { isExpert } = useUxMode();
   const resumeAction = useCommandAction(hub);
   const { attention } = item;
   const workerOffline = hub.stackHealth?.worker.online === false;
@@ -455,37 +361,32 @@ export function AttentionInboxCard({
       expected_version: item.version,
       expected_control_revision: item.control_revision,
       expected_input_validity_revision: item.input_validity_revision,
-    }, "POST", {
-      actionKey: "resume",
-      lockKey: resumeLock,
-    });
+    }, "POST", { actionKey: "resume", lockKey: resumeLock });
     if (outcome.ok) void hub.refreshInbox();
   };
 
+  const isVerificationRelated = attention.kind === "blocked" || attention.kind === "failed" || attention.kind === "rework_limit";
+
   const openAction = () => {
-    if (attention.kind === "human_decision" || attention.kind === "human_handoff") {
-      nav.openTask(item.task_id, "agent");
-    } else if (attention.kind === "human_test") {
-      nav.openTask(item.task_id, "human_test");
-    } else if (attention.kind === "merge_conflict") {
-      nav.openMergeQueue(undefined, item.task_id);
-    } else {
-      nav.openTask(item.task_id);
-    }
+    if (attention.kind === "human_decision" || attention.kind === "human_handoff") nav.openTask(item.task_id, "agent");
+    else if (attention.kind === "human_test") nav.openTask(item.task_id, "human_test");
+    else if (attention.kind === "merge_conflict") nav.openMergeQueue(undefined, item.task_id);
+    else nav.openTask(item.task_id);
   };
 
   const actionLabel =
     attention.kind === "human_decision" ? "查看选项并回复"
-      : attention.kind === "human_handoff" ? "查看工作区交接"
+      : attention.kind === "human_handoff" ? "前往工作区交接"
         : attention.kind === "operation_unknown" ? "核对操作结果"
           : attention.kind === "merge_conflict" ? "处理合并冲突"
-            : "查看任务";
+            : "前往处理";
 
   const resumeDisabledReason = hub.whyCannot("task.command", resumeLock)
     ?? (item.state === "paused" && item.input_status && item.input_status !== "valid"
       ? "请先在工作区确认人工交还的改动，再恢复任务" : undefined);
 
   const canResume = attention.kind === "paused" && hasRevisions;
+  const adaptedNextAction = adaptInboxNextAction(attention.next_action, attention.kind);
 
   return (
     <article className={`ch-inbox-card ${attention.kind === "failed" ? "accent-danger" : "accent-warn"}`}>
@@ -500,12 +401,19 @@ export function AttentionInboxCard({
         </div>
         <div className="ch-action-with-hint">
           {workerOffline && canResume && (
-            <span className="ch-worker-pill">
-              <span className="ch-worker-pill-dot" />
-              Worker 离线，提交将排队
-            </span>
+            <span className="ch-worker-pill"><span className="ch-worker-pill-dot" />Worker 离线，提交将排队</span>
           )}
           <div className="ch-btn-group">
+            {isVerificationRelated && (
+              <button
+                type="button"
+                className="ch-btn ch-btn-sm"
+                onClick={() => nav.openTask(item.task_id, "verification")}
+              >
+                <span>打开验收明细</span>
+                <IconArrowUpRight size={12} />
+              </button>
+            )}
             <button
               type="button"
               className={`ch-btn ch-btn-sm ${canResume ? "" : "ch-btn-primary"}`}
@@ -515,13 +423,7 @@ export function AttentionInboxCard({
               <IconArrowUpRight size={12} />
             </button>
             {canResume && (
-              <ActionButton
-                size="sm"
-                variant="primary"
-                disabled={!!resumeDisabledReason || resuming}
-                disabledReason={resumeDisabledReason}
-                onClick={() => { void resumeTask(); }}
-              >
+              <ActionButton size="sm" variant="primary" disabled={!!resumeDisabledReason || resuming} disabledReason={resumeDisabledReason} onClick={() => { void resumeTask(); }}>
                 <IconPlay size={11} />
                 <span>{resuming ? "恢复中…" : "恢复任务"}</span>
               </ActionButton>
@@ -532,11 +434,13 @@ export function AttentionInboxCard({
 
       <p className="ch-inbox-summary">{attention.summary}</p>
       <div className="ch-inbox-meta-row">
-        <span>建议下一步：{attention.next_action}</span>
-        {item.delivery_id && (
-          <IdChip value={item.delivery_id} label="交付" onClick={() => nav.openDelivery(item.delivery_id!)} />
+        <span>建议下一步：{adaptedNextAction}</span>
+        {isExpert && (
+          <IdChip value={item.task_id} label="任务 ID" onClick={() => nav.openTask(item.task_id)} />
         )}
-        <span className="ch-mono">{shortenId(item.task_id, 10, 4)}</span>
+        {isExpert && item.delivery_id && (
+          <IdChip value={item.delivery_id} label="交付 ID" onClick={() => nav.openDelivery(item.delivery_id!)} />
+        )}
       </div>
       {resumeAction.error && (
         <ErrorNotice
@@ -563,13 +467,9 @@ export function AttentionInboxCard({
   );
 }
 
-export function HumanTestInboxCard({
-  item,
-  nav,
-}: {
-  item: InboxHumanTest;
-  nav: AppNavigation;
-}) {
+export function HumanTestInboxCard({ item, nav }: { item: InboxHumanTest; nav: AppNavigation }) {
+  const { isExpert } = useUxMode();
+  const adaptedNextAction = adaptInboxNextAction(item.next_action, "human_test");
   return (
     <article className="ch-inbox-card accent-info">
       <div className="ch-inbox-card-head">
@@ -578,22 +478,17 @@ export function HumanTestInboxCard({
           <h3 className="ch-inbox-card-title">{item.title}</h3>
           {item.session_state && <StatusBadge value={item.session_state} />}
         </div>
-        <button
-          type="button"
-          className="ch-btn ch-btn-sm ch-btn-primary"
-          onClick={() => nav.openTask(item.task_id, "human_test")}
-        >
+        <button type="button" className="ch-btn ch-btn-sm ch-btn-primary" onClick={() => nav.openTask(item.task_id, "human_test")}>
           <span>进入人工测试</span>
           <IconArrowUpRight size={12} />
         </button>
       </div>
       <p className="ch-inbox-summary">{item.summary}</p>
       <div className="ch-inbox-meta-row">
-        <span>下一步：{item.next_action}</span>
-        {item.delivery_id && (
-          <IdChip value={item.delivery_id} label="交付" onClick={() => nav.openDelivery(item.delivery_id!)} />
-        )}
+        <span>下一步：{adaptedNextAction}</span>
         {!item.can_conclude && <span className="ch-muted">当前账号无提交测试结论的权限</span>}
+        {isExpert && <IdChip value={item.task_id} label="任务 ID" onClick={() => nav.openTask(item.task_id, "human_test")} />}
+        {isExpert && item.delivery_id && <IdChip value={item.delivery_id} label="交付 ID" onClick={() => nav.openDelivery(item.delivery_id!)} />}
       </div>
     </article>
   );

@@ -23,7 +23,12 @@ from modules.delivery.deployment_store import read_object
 from modules.delivery.deployment_tables import delivery_config_todos, environment_bindings
 from modules.delivery.environment_secrets import active_binding_secrets, binding_config_files
 from modules.delivery.environment_state import resolve_environment_runtime
-from modules.delivery.remote_capacity import target_capacity
+from modules.delivery.remote_capacity import (
+    recommended_target_resources,
+    resources_meet_hard_limits,
+    target_capacity,
+    target_hard_limits,
+)
 from modules.delivery.target_facts import read_target
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
@@ -470,12 +475,20 @@ def preview_environment_config(
     )
     resources = deployment_resources(connection, project_id, adopted_cfg or live_cfg)
     available_cap = None
+    recommended_res = None
+    minimum_res = None
     try:
         target = read_target(connection, project_id, binding.target_id, binding.installation_id)
-        _, available_cap = target_capacity(connection, target, exclude_binding_id=binding_id)
+        try:
+            _, available_cap = target_capacity(connection, target, exclude_binding_id=binding_id)
+        except TaskBoundaryError:
+            available_cap = None
+        minimum_res = target_hard_limits(connection, target)
+        recommended_res = recommended_target_resources(connection, target, available=available_cap)
     except TaskBoundaryError:
         available_cap = None
 
+    resources_ready = resources_meet_hard_limits(resources, minimum_res)
     return EnvironmentConfigPreview(
         project_id=project_id,
         binding_id=binding_id,
@@ -486,8 +499,8 @@ def preview_environment_config(
         live_config_revision_id=runtime.effective_config_revision_id,
         adopted_config_revision_id=adopted_cfg.configuration.config_revision_id if adopted_cfg is not None else None,
         expected_config_revision=int(row["config_revision"]),
-        compatible=bool(analysis.compatible and resources is not None),
-        missing_resources=resources is None,
+        compatible=bool(analysis.compatible and resources_ready),
+        missing_resources=not resources_ready,
         items=_preview_items(
             manifest, analysis, live_cfg, live_manifest, service_live_sources=service_live_sources,
         ),
@@ -496,5 +509,7 @@ def preview_environment_config(
         missing_config_files=analysis.missing_config_files,
         resources=resources,
         available_capacity=available_cap,
+        recommended_resources=recommended_res,
+        minimum_resources=minimum_res,
         todo_id=_latest_open_config_todo_id(connection, project_id, binding_id, release_id, delivery_id),
     )

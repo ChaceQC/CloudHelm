@@ -1,6 +1,21 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+const APP_CORE_PATHS = [
+  "/src/api.ts",
+  "/src/useHub.ts",
+  "/src/hub/",
+  "/src/lib/",
+  "/src/components/Icons.tsx",
+  "/src/components/Primitives.tsx",
+  "/src/components/ModalShell.tsx",
+  "/src/components/ConfirmDialog.tsx",
+  "/src/components/MarkdownView.tsx",
+  "/src/components/DiffViewer.tsx",
+  "/src/components/ResizablePane.tsx",
+  "/src/components/ErrorBoundary.tsx",
+];
+
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
@@ -8,25 +23,16 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes("node_modules")) {
-            if (id.includes("react-dom") || id.includes("react")) return "vendor-react";
-            if (id.includes("@tauri-apps")) return "vendor-tauri";
+          const normalized = id.replace(/\\/g, "/");
+          if (normalized.includes("node_modules")) {
+            if (normalized.includes("react-dom") || normalized.includes("react")) return "vendor-react";
+            if (normalized.includes("@tauri-apps")) return "vendor-tauri";
             return "vendor";
           }
-          if (id.includes("/src/Agent") || id.includes("\\src\\Agent")
-              || id.includes("/components/Agent") || id.includes("\\components\\Agent")
-              || id.includes("WorkspaceControlDrawer") || id.includes("HumanWorkspaceEditor")
-              || id.includes("WorkPlanPanel") || id.includes("CompositionPanel")) {
-            return "feature-agent";
-          }
-          if (id.includes("Incident") || id.includes("EnvironmentProbes") || id.includes("NotificationPolicy")) {
-            return "feature-operations";
-          }
-          if (id.includes("Plan") || id.includes("Delivery") || id.includes("Remote") || id.includes("DeployHub")) {
-            return "feature-delivery";
-          }
-          if (id.includes("ModelConfig") || id.includes("ModelItemEditor")) {
-            return "feature-models";
+          // 仅将纯底层无业务依赖的公共模块抽入 app-core，其余业务页面沿 React.lazy 边界自然分包，
+          // 既避免单 chunk 超过 500 kB，又杜绝跨业务复用的循环分包告警。
+          if (APP_CORE_PATHS.some(segment => normalized.includes(segment))) {
+            return "app-core";
           }
           return undefined;
         },

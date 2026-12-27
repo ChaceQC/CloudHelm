@@ -8,9 +8,14 @@ import { shortenId } from "./lib/format";
 import type { AppNavigation, DeployJumpTarget, DeployViewTab } from "./lib/navigation";
 import { usePaginatedQuery } from "./lib/usePaginatedQuery";
 import { useScopedQuery } from "./lib/useScopedQuery";
+import { useUxMode } from "./lib/uxMode";
 import "./styles/deploy.css";
 import type {
-  EnvironmentListView, ReleasePage, ReleaseSummaryItem, TargetListItemView, TargetListView,
+  EnvironmentListView,
+  ReleasePage,
+  ReleaseSummaryItem,
+  TargetListItemView,
+  TargetListView,
 } from "./types";
 import type { Hub } from "./useHub";
 
@@ -36,6 +41,10 @@ function isReleaseDeployable(rel: ReleaseSummaryItem): boolean {
   return rel.valid !== false && !rel.revoked_at;
 }
 
+function isSummaryCollapsible(summary: string): boolean {
+  return summary.length > 72 || summary.includes("\n");
+}
+
 export function DeployHubPanel({
   hub,
   nav,
@@ -58,6 +67,7 @@ export function DeployHubPanel({
   onCreateRelease?: () => void;
 }) {
   const overview = hub.overview;
+  const { isExpert } = useUxMode();
   const [localTab, setLocalTab] = useState<DeployViewTab>(tab);
   const activeTab = onTabChange ? tab : localTab;
   const setActiveTab = onTabChange ?? setLocalTab;
@@ -66,6 +76,7 @@ export function DeployHubPanel({
   const [onlyPending, setOnlyPending] = useState(false);
   const [search, setSearch] = useState("");
   const [releaseSearch, setReleaseSearch] = useState("");
+  const [expandedSummaries, setExpandedSummaries] = useState<Record<string, boolean>>({});
   const envRowRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   const projectId = overview?.project.project_id ?? "";
@@ -148,6 +159,15 @@ export function DeployHubPanel({
       ? (runtime.version_status === "mixed" ? null : (runtime.confirmed_release_id ?? runtime.effective_release_id ?? null))
       : (detail?.observation?.state?.release_id ?? envRef.live_release_id ?? null);
     const liveRelease = liveReleaseId ? releaseMap.get(liveReleaseId) : undefined;
+    const envRevision = detail?.environment_revision ?? envRef.revision ?? 0;
+    const configRevision = detail?.config_revision ?? runtime?.adopted_config_revision ?? 0;
+    const hasDeployed = Boolean(
+      liveReleaseId
+      || versionStatus === "confirmed"
+      || versionStatus === "mixed"
+      || envRevision > 0,
+    );
+
     const liveReleaseSummary = versionStatus === "mixed"
       ? `混合版本${runtime ? `（${Object.keys(runtime.services ?? {}).length} 个服务）` : ""}`
       : versionStatus === "unknown"
@@ -156,7 +176,13 @@ export function DeployHubPanel({
           ? resolveReleaseTitle(liveRelease)
           : liveReleaseId
             ? shortenId(liveReleaseId, 12, 4)
-            : "尚未部署";
+            : configRevision > 0
+              ? `已保存配置 配置 v${configRevision}`
+              : "等待首次部署";
+
+    const revisionTag = hasDeployed
+      ? `环境状态修订 r${envRevision}`
+      : "尚未部署";
 
     return {
       envRef,
@@ -170,6 +196,7 @@ export function DeployHubPanel({
       online,
       needsAction,
       liveReleaseSummary,
+      revisionTag,
     };
   }), [environments, envDetailMap, targets, pendingApprovals, configNeeded, releaseMap]);
 
@@ -253,8 +280,8 @@ export function DeployHubPanel({
 
   return (
     <div className="ch-deploy-shell">
-      <div className="ch-subpage-bar" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 4 }} role="tablist" aria-label="发布与环境分区">
+      <div className="ch-subpage-bar ch-row-between ch-row-wrap">
+        <div className="ch-row ch-gap-xs" role="tablist" aria-label="发布与环境分区">
           <button
             type="button"
             role="tab"
@@ -323,42 +350,38 @@ export function DeployHubPanel({
         </div>
       </div>
 
-      {targetsQuery.error && (
-        <div style={{ padding: "10px 18px 0" }}>
-          <ErrorNotice
-            code={targetsQuery.error}
-            prefix="读取远端节点状态失败"
-            action={<button type="button" className="ch-btn ch-btn-sm" onClick={targetsQuery.reload}>重试</button>}
-          />
-        </div>
-      )}
-      {targetsQuery.refreshError && (
-        <div style={{ padding: "10px 18px 0" }}>
-          <ErrorNotice
-            tone="warn"
-            code={targetsQuery.refreshError}
-            prefix="后台刷新远端节点状态失败（仍显示上次结果）"
-            action={<button type="button" className="ch-btn ch-btn-sm" onClick={targetsQuery.reload}>重试</button>}
-          />
-        </div>
-      )}
-      {envDetailsQuery.refreshError && (
-        <div style={{ padding: "10px 18px 0" }}>
-          <ErrorNotice
-            tone="warn"
-            code={envDetailsQuery.refreshError}
-            prefix="后台刷新环境详情失败（仍显示上次结果）"
-            action={<button type="button" className="ch-btn ch-btn-sm" onClick={envDetailsQuery.reload}>重试</button>}
-          />
-        </div>
-      )}
-      {releasesQuery.error && (
-        <div style={{ padding: "10px 18px 0" }}>
-          <ErrorNotice
-            code={releasesQuery.error}
-            prefix="读取已打包版本失败"
-            action={<button type="button" className="ch-btn ch-btn-sm" onClick={releasesQuery.refresh}>重试</button>}
-          />
+      {(targetsQuery.error || targetsQuery.refreshError || envDetailsQuery.refreshError || releasesQuery.error) && (
+        <div className="ch-stack-sm ch-mt-sm">
+          {targetsQuery.error && (
+            <ErrorNotice
+              code={targetsQuery.error}
+              prefix="读取远端节点状态失败"
+              action={<button type="button" className="ch-btn ch-btn-sm" onClick={targetsQuery.reload}>重试</button>}
+            />
+          )}
+          {targetsQuery.refreshError && (
+            <ErrorNotice
+              tone="warn"
+              code={targetsQuery.refreshError}
+              prefix="后台刷新远端节点状态失败（仍显示上次结果）"
+              action={<button type="button" className="ch-btn ch-btn-sm" onClick={targetsQuery.reload}>重试</button>}
+            />
+          )}
+          {envDetailsQuery.refreshError && (
+            <ErrorNotice
+              tone="warn"
+              code={envDetailsQuery.refreshError}
+              prefix="后台刷新环境详情失败（仍显示上次结果）"
+              action={<button type="button" className="ch-btn ch-btn-sm" onClick={envDetailsQuery.reload}>重试</button>}
+            />
+          )}
+          {releasesQuery.error && (
+            <ErrorNotice
+              code={releasesQuery.error}
+              prefix="读取已打包版本失败"
+              action={<button type="button" className="ch-btn ch-btn-sm" onClick={releasesQuery.refresh}>重试</button>}
+            />
+          )}
         </div>
       )}
 
@@ -372,15 +395,15 @@ export function DeployHubPanel({
         </Suspense>
       ) : activeTab === "releases" ? (
         <div className="ch-single-pane">
-          <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
+          <div className="ch-section-head ch-row-wrap">
             <div>
-              <h1 className="ch-list-title" style={{ fontSize: 16 }}>版本库</h1>
-              <p className="ch-muted" style={{ margin: "2px 0 0" }}>
+              <h1 className="ch-list-title">版本库</h1>
+              <p className="ch-muted">
                 已加载 {releaseItems.length} / 共 {totalReleases} 个已打包版本
               </p>
             </div>
-            <div className="ch-btn-group" style={{ flexWrap: "wrap" }}>
-              <div className="ch-search-box" style={{ width: 260 }}>
+            <div className="ch-btn-group">
+              <div className="ch-search-box">
                 <IconSearch size={13} />
                 <input
                   className="ch-search-input"
@@ -403,6 +426,7 @@ export function DeployHubPanel({
               )}
             </div>
           </div>
+
           {releasesQuery.loading && releaseItems.length === 0 ? (
             <EmptyState icon={<IconPackage size={20} />} title="正在加载版本列表…" />
           ) : filteredReleases.length === 0 ? (
@@ -425,119 +449,148 @@ export function DeployHubPanel({
             />
           ) : (
             <div className="ch-form-stack">
-              <div className="ch-card" style={{ padding: 0, overflow: "hidden" }}>
-                <div className="ch-table-wrap">
-                  <table className="ch-table">
-                    <thead>
-                      <tr>
-                        <th>版本</th>
-                        <th>来源与提交</th>
-                        <th>状态</th>
-                        <th>打包时间</th>
-                        <th style={{ textAlign: "right" }}>操作</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredReleases.map(rel => {
-                        const heading = resolveReleaseTitle(rel);
-                        const shortCommit = rel.commit_sha ? rel.commit_sha.slice(0, 8) : "";
-                        const sourceKind = rel.source_kind ?? (rel.task_id ? "task_merge" : "source_revision");
-                        const deliveryId = rel.latest_delivery_id || rel.delivery_id || null;
-                        const revoked = Boolean(rel.revoked_at);
-                        const invalid = rel.valid === false;
-                        const invalidReasons = rel.invalid_reasons ?? [];
-                        const deployBlockedReason = !canManage
-                          ? manageDisabledReason
-                          : revoked
-                            ? `该版本已撤销${rel.revoked_reason ? `（${rel.revoked_reason}）` : ""}，无法部署`
-                            : invalid
-                              ? `该版本已失效${invalidReasons.length ? `（${invalidReasons.join("、")}）` : ""}，无法部署`
-                              : undefined;
-                        return (
-                          <tr key={rel.object_id}>
-                            <td>
-                              <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                                  <button
-                                    type="button"
-                                    className="ch-release-btn"
-                                    onClick={() => nav.openRelease(rel.object_id)}
-                                  >
-                                    <span className="ch-release-main">{heading}</span>
-                                  </button>
-                                  <span className="ch-code-tag">
-                                    {sourceKind === "source_revision" ? "源码提交" : "开发任务"}
+              <div className="ch-table-wrap">
+                <table className="ch-table">
+                  <thead>
+                    <tr>
+                      <th>版本与交付说明</th>
+                      <th>来源与提交</th>
+                      <th>状态</th>
+                      <th>打包时间</th>
+                      <th className="num">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredReleases.map(rel => {
+                      const heading = resolveReleaseTitle(rel);
+                      const shortCommit = rel.commit_sha ? rel.commit_sha.slice(0, 8) : "";
+                      const sourceKind = rel.source_kind ?? (rel.task_id ? "task_merge" : "source_revision");
+                      const deliveryId = rel.latest_delivery_id || rel.delivery_id || null;
+                      const revoked = Boolean(rel.revoked_at);
+                      const invalid = rel.valid === false;
+                      const invalidReasons = rel.invalid_reasons ?? [];
+                      const summaryExpanded = Boolean(expandedSummaries[rel.object_id]);
+                      const canToggleSummary = Boolean(rel.change_summary && isSummaryCollapsible(rel.change_summary));
+                      const deployBlockedReason = !canManage
+                        ? manageDisabledReason
+                        : revoked
+                          ? `该版本已撤销${rel.revoked_reason ? `（${rel.revoked_reason}）` : ""}，无法部署`
+                          : invalid
+                            ? `该版本已失效${invalidReasons.length ? `（${invalidReasons.join("、")}）` : ""}，无法部署`
+                            : undefined;
+
+                      return (
+                        <tr key={rel.object_id}>
+                          <td>
+                            <div className="ch-stack-xs">
+                              <div className="ch-row ch-row-wrap">
+                                <button
+                                  type="button"
+                                  className="ch-release-btn"
+                                  onClick={() => nav.openRelease(rel.object_id)}
+                                >
+                                  <span className="ch-release-main">{heading}</span>
+                                </button>
+                                <span className="ch-code-tag">
+                                  {sourceKind === "source_revision" ? "源码提交" : "开发任务"}
+                                </span>
+                                {rel.created_at && (
+                                  <span className="ch-muted">
+                                    · <TimeText value={rel.created_at} relativeOnly />
                                   </span>
-                                  {rel.created_at && (
-                                    <span className="ch-muted" style={{ fontSize: 12 }}>
-                                      · <TimeText value={rel.created_at} relativeOnly />
-                                    </span>
+                                )}
+                              </div>
+                              {rel.change_summary && (
+                                <div className="ch-stack-xs">
+                                  <div
+                                    className={`ch-muted ch-summary-clamp${summaryExpanded ? " expanded" : ""}`}
+                                    data-expanded={summaryExpanded ? "true" : "false"}
+                                  >
+                                    {rel.change_summary}
+                                  </div>
+                                  {canToggleSummary && (
+                                    <div>
+                                      <button
+                                        type="button"
+                                        className="ch-btn ch-btn-xs ch-btn-ghost"
+                                        onClick={() => setExpandedSummaries(prev => ({
+                                          ...prev,
+                                          [rel.object_id]: !prev[rel.object_id],
+                                        }))}
+                                      >
+                                        {summaryExpanded ? "收起说明" : "展开完整说明"}
+                                      </button>
+                                    </div>
                                   )}
                                 </div>
-                                {rel.change_summary && (
-                                  <span className="ch-muted" style={{ fontSize: 12 }}>{rel.change_summary}</span>
-                                )}
-                              </div>
-                            </td>
-                            <td>
-                              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                                {shortCommit && <span className="ch-code-inline">{shortCommit}</span>}
-                                {rel.source_revision_id && <IdChip value={rel.source_revision_id} label="源码" />}
+                              )}
+                            </div>
+                          </td>
+                          <td>
+                            <div className="ch-row ch-row-wrap">
+                              {shortCommit && <span className="ch-code-inline">{shortCommit}</span>}
+                              {!isExpert && rel.service_names.length > 0 && (
+                                <span className="ch-muted">{rel.service_names.join("、")}</span>
+                              )}
+                              {isExpert && rel.source_revision_id && (
+                                <IdChip value={rel.source_revision_id} label="源码" />
+                              )}
+                              {isExpert && (
                                 <IdChip value={rel.object_id} onClick={() => nav.openRelease(rel.object_id)} />
-                                {deliveryId && (
-                                  <IdChip value={deliveryId} label="交付" onClick={() => nav.openDelivery(deliveryId)} />
-                                )}
-                              </div>
-                            </td>
-                            <td>
-                              <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                                {revoked ? (
-                                  <StatusBadge value="revoked" label="已撤销" />
-                                ) : invalid ? (
-                                  <StatusBadge value="invalid" label="已失效" />
-                                ) : (
-                                  <StatusBadge value="valid" label="有效" />
-                                )}
-                                {(rel.revoked_reason || invalidReasons.length > 0) && (
-                                  <span className="ch-muted" style={{ fontSize: 11 }}>
-                                    {rel.revoked_reason || invalidReasons.join("、")}
-                                  </span>
-                                )}
-                              </div>
-                            </td>
-                            <td><TimeText value={rel.created_at} fallback="—" /></td>
-                            <td style={{ textAlign: "right" }}>
-                              <div className="ch-btn-group" style={{ justifyContent: "flex-end" }}>
-                                {deliveryId && (
-                                  <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openDelivery(deliveryId)}>
-                                    交付进度
-                                  </button>
-                                )}
-                                <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openRelease(rel.object_id)}>
-                                  查看详情
+                              )}
+                              {isExpert && deliveryId && (
+                                <IdChip value={deliveryId} label="交付" onClick={() => nav.openDelivery(deliveryId)} />
+                              )}
+                            </div>
+                          </td>
+                          <td>
+                            <div className="ch-stack-xs">
+                              {revoked ? (
+                                <StatusBadge value="revoked" label="已撤销" />
+                              ) : invalid ? (
+                                <StatusBadge value="invalid" label="已失效" />
+                              ) : (
+                                <StatusBadge value="valid" label="有效" />
+                              )}
+                              {(rel.revoked_reason || invalidReasons.length > 0) && (
+                                <span className="ch-field-hint">
+                                  {rel.revoked_reason || invalidReasons.join("、")}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td><TimeText value={rel.created_at} fallback="—" /></td>
+                          <td className="num">
+                            <div className="ch-row-end ch-row-wrap">
+                              {deliveryId && (
+                                <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openDelivery(deliveryId)}>
+                                  交付进度
                                 </button>
-                                {environments.length > 0 && (
-                                  <ActionButton
-                                    size="sm"
-                                    variant="primary"
-                                    disabled={Boolean(deployBlockedReason)}
-                                    disabledReason={deployBlockedReason}
-                                    onClick={() => onDeployOther(selectedRow?.envRef.binding_id, rel.object_id)}
-                                  >
-                                    部署
-                                  </ActionButton>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                              )}
+                              <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openRelease(rel.object_id)}>
+                                查看详情
+                              </button>
+                              {environments.length > 0 && (
+                                <ActionButton
+                                  size="sm"
+                                  variant="primary"
+                                  disabled={Boolean(deployBlockedReason)}
+                                  disabledReason={deployBlockedReason}
+                                  onClick={() => onDeployOther(selectedRow?.envRef.binding_id, rel.object_id)}
+                                >
+                                  部署
+                                </ActionButton>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
               {releasesQuery.nextCursor && (
-                <div style={{ display: "flex", justifyContent: "center" }}>
+                <div className="ch-row-end">
                   <button
                     type="button"
                     className="ch-btn ch-btn-sm"
@@ -657,21 +710,17 @@ export function DeployHubPanel({
                     onKeyDown={e => handleEnvRowKeyDown(e, idx)}
                   >
                     <div className="ch-row-top">
-                      <span
-                        className="ch-row-heading"
-                        title={`${row.name} · ${row.targetName}`}
-                      >
+                      <span className="ch-row-heading" title={`${row.name} · ${row.targetName}`}>
                         <span
                           className={`ch-env-dot ${row.online ? "online" : ""}`}
                           title={row.online ? "节点在线" : "节点离线或等待上报"}
-                          style={{ alignSelf: "center" }}
                         />
                         <span className="ch-row-title">{row.name}</span>
                         <span className="ch-row-target">· {row.targetName}</span>
                       </span>
                       {primaryTodo && (
                         <span className="ch-badge-cluster" title={`全部待办状态：${todoTooltip}`}>
-                          <span className={`ch-status ${primaryTodo.tone}`} style={{ height: 19, padding: "0 6px" }}>
+                          <span className={`ch-status ${primaryTodo.tone}`}>
                             {primaryTodo.label}
                           </span>
                           {extraCount > 0 && (
@@ -684,7 +733,7 @@ export function DeployHubPanel({
                     </div>
                     <div className="ch-row-meta">
                       <span className="ch-row-sub" title={row.liveReleaseSummary}>{row.liveReleaseSummary}</span>
-                      <span className="ch-mono">r{row.detail?.environment_revision ?? row.envRef.revision ?? 0}</span>
+                      <span className="ch-mono">{row.revisionTag}</span>
                     </div>
                   </button>
                 );

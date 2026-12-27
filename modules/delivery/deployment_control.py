@@ -30,7 +30,7 @@ from modules.delivery.environment_secrets import validate_binding_references
 from modules.delivery.preauthorization import covers_plan, current_authorization
 from modules.compose.validation_recipe import delivery_digest
 from modules.workflow.hooks import require_hook
-from modules.delivery.remote_capacity import remaining_target_capacity
+from modules.delivery.remote_capacity import check_target_hard_limits, remaining_target_capacity
 from modules.delivery.target_facts import fresh_target, target_reconciliation_pending
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
@@ -199,6 +199,7 @@ def check_plan_references(connection, project_id, binding_id, runtime, config_re
 
 def check_plan_resources(resources, target, *, connection=None, exclude_binding_id: str | None = None):
     check_resources(resources, target)
+    check_target_hard_limits(connection, resources, target)
     if connection is not None:
         remaining = remaining_target_capacity(
             connection,

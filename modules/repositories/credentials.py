@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from sqlalchemy import func, insert, select, update
 
+from database.request_trace import record_affected
 from database.uow import UnitOfWork, require_transaction
 from modules.common.errors import TaskBoundaryError
 from modules.identity.actors import AuthenticatedActor, AuthoritativeResource, validate_actor
@@ -149,6 +150,7 @@ def create_git_credential(
         row = uow.connection.execute(select(git_credentials).where(
             git_credentials.c.credential_id == credential_id,
         )).mappings().one()
+        record_affected(("project",), ())
         return _credential_view(row)
 
 
@@ -186,6 +188,7 @@ def revoke_git_credential(engine, actor, project_id: str, credential_id: str) ->
             row = uow.connection.execute(select(git_credentials).where(
                 git_credentials.c.credential_id == credential_id,
             )).mappings().one()
+        record_affected(("project",), ())
         return _credential_view(row)
 
 

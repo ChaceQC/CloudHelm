@@ -533,6 +533,23 @@ def _verify_runtime_roles_after_upgrade(fixture: DatabaseFixture, expected_snaps
                 "UPDATE cloudhelm.runtime_baseline SET mode = mode WHERE false",
             ):
                 _expect_denied(pools.normal, stmt)
+            if role == "api":
+                for stmt in (
+                    "INSERT INTO cloudhelm.user_credentials (user_id, username, password_hash) "
+                    "VALUES ('denied', 'denied', 'scrypt$16384$8$1$aa$bb')",
+                    "UPDATE cloudhelm.user_credentials SET username = username WHERE false",
+                    "DELETE FROM cloudhelm.user_credentials WHERE false",
+                    "DELETE FROM cloudhelm.login_pairing_codes WHERE false",
+                ):
+                    _expect_denied(pools.normal, stmt)
+            else:
+                for stmt in (
+                    "UPDATE cloudhelm.user_credentials SET failed_attempts = 0 WHERE false",
+                    "DELETE FROM cloudhelm.user_credentials WHERE false",
+                    "UPDATE cloudhelm.login_pairing_codes SET consumed_at = now() WHERE false",
+                    "DELETE FROM cloudhelm.login_pairing_codes WHERE false",
+                ):
+                    _expect_denied(pools.normal, stmt)
         finally:
             pools.dispose()
 
@@ -680,6 +697,77 @@ def _run_upgrade_scenario(fixture: DatabaseFixture) -> dict[str, object]:
         engine.dispose()
 
 
+def _verify_0002_to_0003_upgrade(fixture: DatabaseFixture) -> dict[str, object]:
+    """验证从 0002_schema_migration_history 增量升级到 0003_user_login_and_pairing。"""
+    settings = fixture.settings("migrator")
+    engine = create_engine_from_settings(settings, purpose="maintenance")
+    try:
+        config = _alembic_config()
+        now = datetime.now(timezone.utc)
+        with engine.begin() as connection:
+            actual_pg = int(connection.scalar(text("SHOW server_version_num")))
+            connection.exec_driver_sql("CREATE SCHEMA cloudhelm AUTHORIZATION cloudhelm_migrator")
+            config.attributes["connection"] = connection
+            command.upgrade(config, "0002_schema_migration_history")
+            connection.execute(
+                text(
+                    "INSERT INTO cloudhelm.runtime_baseline ("
+                    "installation_id, singleton_key, mode, initialization_operation_id, "
+                    "business_revision, application_name, application_version, "
+                    "dbos_sdk_version, dbos_schema, dbos_schema_version, dbos_initialized, "
+                    "postgresql_version_num, initialized_at"
+                    ") VALUES ("
+                    ":installation_id, 1, 'ready', :init_op_id, '0002_schema_migration_history', :app_name, :app_version, "
+                    ":sdk_version, :dbos_schema, NULL, TRUE, :pg_version, :initialized_at"
+                    ")"
+                ),
+                {
+                    "installation_id": "install-legacy-0002",
+                    "init_op_id": "init-legacy-0002",
+                    "app_name": APPLICATION_NAME,
+                    "app_version": "0.21.0",
+                    "sdk_version": DBOS_SDK_VERSION,
+                    "dbos_schema": DBOS_SCHEMA,
+                    "pg_version": actual_pg,
+                    "initialized_at": now,
+                },
+            )
+            connection.execute(insert(users).values(
+                user_id="user-from-0002",
+                display_name="0002 升级保留用户",
+                status="active",
+                revision=1,
+            ))
+        _initialize_dbos(settings)
+        with engine.begin() as connection:
+            apply_runtime_permissions(connection)
+            inspector = inspect(connection)
+            if inspector.has_table("user_credentials", schema=BUSINESS_SCHEMA):
+                raise MigrationCheckFailure("0002 数据库不应预先存在 user_credentials 表")
+            if inspector.has_table("login_pairing_codes", schema=BUSINESS_SCHEMA):
+                raise MigrationCheckFailure("0002 数据库不应预先存在 login_pairing_codes 表")
+
+        upgraded = upgrade_database(settings, operation_id="upgrade-0002-to-0003")
+        if upgraded.business_revision != BUSINESS_REVISION:
+            raise MigrationCheckFailure(f"0002 升级后版本不匹配：{upgraded.business_revision}")
+        with engine.connect() as connection:
+            counts = _verify_schema_matches_metadata(connection)
+            kept = connection.scalar(select(users.c.display_name).where(users.c.user_id == "user-from-0002"))
+            if kept != "0002 升级保留用户":
+                raise MigrationCheckFailure("0002 -> 0003 升级后已有用户数据丢失")
+        history = migration_history(settings)
+        if (
+            len(history) != 1
+            or history[0]["from_revision"] != "0002_schema_migration_history"
+            or history[0]["to_revision"] != BUSINESS_REVISION
+            or history[0]["status"] != "succeeded"
+        ):
+            raise MigrationCheckFailure(f"0002 -> 0003 迁移历史不符合预期：{history}")
+        return {"from_revision": "0002_schema_migration_history", "to_revision": BUSINESS_REVISION, "schema": counts}
+    finally:
+        engine.dispose()
+
+
 def main() -> int:
     started_at = datetime.now(timezone.utc).isoformat()
     load_business_metadata()
@@ -687,6 +775,8 @@ def main() -> int:
     try:
         with database_fixture(port=55434, initialize=False) as fixture:
             report = _run_upgrade_scenario(fixture)
+        with database_fixture(port=55435, initialize=False) as fixture_0002:
+            step_0002 = _verify_0002_to_0003_upgrade(fixture_0002)
         print(json.dumps({
             "status": "passed",
             "method": "database-incremental-migration",
@@ -694,6 +784,7 @@ def main() -> int:
             "finished_at": datetime.now(timezone.utc).isoformat(),
             "cleanup": "complete",
             **report,
+            "upgrade_0002_to_0003": step_0002,
         }, ensure_ascii=False, sort_keys=True))
         return 0
     except Exception as failure:

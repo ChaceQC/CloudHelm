@@ -152,30 +152,30 @@ export function ArtifactReviewCard({
       </div>
 
       <div className="ch-checklist">
-        <div className="ch-check-row">
-          <span className="ch-muted">候选版本</span>
+        <div className="ch-check-row ch-row-wrap">
+          <span className="ch-muted ch-flex-none">候选版本</span>
           <IdChip value={session.candidate_id} />
         </div>
-        <div className="ch-check-row">
-          <span className="ch-muted">Git 提交</span>
+        <div className="ch-check-row ch-row-wrap">
+          <span className="ch-muted ch-flex-none">Git 提交</span>
           <div className="ch-btn-group">
             {attempt && <><IdChip label="合入前" value={attempt.base_commit} /> → </>}
             <IdChip label="合入后" value={attempt?.snapshot?.candidate_commit ?? view?.report.source_ref.revision ?? session.candidate_ref.revision} />
           </div>
         </div>
         {reportId ? (
-          <div className="ch-check-row">
-            <span className="ch-muted">自动验证报告</span>
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end", alignItems: "center" }}>
+          <div className="ch-check-row ch-row-wrap">
+            <span className="ch-muted ch-flex-none">自动验收报告</span>
+            <div className="ch-row ch-row-wrap ch-row-end ch-gap-xs">
               <IdChip value={reportId} />
               {view && <StatusBadge value={view.report.evidence.result} />}
               {view && <StatusBadge value={view.applicability} />}
             </div>
           </div>
         ) : buildOpId ? (
-          <div className="ch-check-row">
-            <span className="ch-muted">构建记录（无自动验收）</span>
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end", alignItems: "center" }}>
+          <div className="ch-check-row ch-row-wrap">
+            <span className="ch-muted ch-flex-none">构建记录（无自动验收）</span>
+            <div className="ch-row ch-row-wrap ch-row-end ch-gap-xs">
               <IdChip
                 value={buildOpId}
                 onClick={() => nav.openOperation({
@@ -190,14 +190,14 @@ export function ArtifactReviewCard({
           </div>
         ) : null}
         {view && (
-          <div className="ch-check-row">
-            <span className="ch-muted">验证时间</span>
+          <div className="ch-check-row ch-row-wrap">
+            <span className="ch-muted ch-flex-none">验收时间</span>
             <TimeText value={view.report.evidence.observed_at} />
           </div>
         )}
       </div>
 
-      {reportError && <ErrorNotice code={reportError} prefix="读取完整验证报告失败" />}
+      {reportError && <ErrorNotice code={reportError} prefix="读取完整验收报告失败" />}
       {mergeError && <ErrorNotice code={mergeError} prefix="读取代码变更失败" />}
 
       {!mergeError && (
@@ -254,13 +254,12 @@ export function ArtifactReviewCard({
       )}
 
       {checks.length > 0 && (
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-          <span className="ch-muted" style={{ fontSize: 12 }}>本轮自动检查通过 {checks.length} 项</span>
+        <div className="ch-row ch-row-wrap ch-gap-xs">
+          <span className="ch-muted">本轮自动检查通过 {checks.length} 项</span>
           {checks.map(id => (
             <span
               key={id}
-              className="ch-status success"
-              style={{ fontFamily: "var(--font-mono)" }}
+              className="ch-status success ch-mono"
             >
               <IconCheck size={11} />
               <span>{id}</span>
@@ -278,9 +277,11 @@ export function ArtifactReviewCard({
         ) : (
           <div className="ch-checklist">
             {artifacts.map(ref => (
-              <div key={`${ref.object_id}:${ref.revision}`} className="ch-check-row">
-                <span className="ch-mono" style={{ fontSize: 12, overflowWrap: "anywhere" }}>{ref.object_id}</span>
-                <div className="ch-btn-group">
+              <div key={`${ref.object_id}:${ref.revision}`} className="ch-check-row ch-row-wrap">
+                <div className="ch-min-w-0 ch-flex-1">
+                  <IdChip value={ref.object_id} label="产物" />
+                </div>
+                <div className="ch-btn-group ch-flex-none">
                   <IdChip value={ref.revision} label="版本" />
                   {ref.digest && <IdChip value={ref.digest} label="摘要" />}
                 </div>

@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import Connection
 
 from database.metadata import BUSINESS_SCHEMA, metadata
+from database.request_trace import record_command_id
 from database.uow import DatabaseFailure, require_transaction
 from packages.contracts.common.primitives import Contract
 from packages.contracts.identity.auth import AuthorizationEnvelope, CommandEnvelope
@@ -141,6 +142,7 @@ def lock_and_get(
         record = _stored(row)
         if record.envelope.request_digest != envelope.request_digest:
             raise CommandConflict("idempotency_digest_conflict")
+        record_command_id(record.envelope.command_id)
         return record
     if get_by_id(connection, envelope.command_id) is not None:
         raise CommandConflict("idempotency_scope_mismatch")
@@ -183,3 +185,4 @@ def save_result(
         audit_session_id=record.audit_session_id,
         authorization_decision_id=record.authorization_decision_id,
     ))
+    record_command_id(envelope.command_id)

@@ -1,6 +1,6 @@
 # Hub 基础开发与维护
 
-Hub API 与单个 Worker 共用同一个 PostgreSQL 16 数据库：业务表位于 `cloudhelm` schema，DBOS 系统表位于 `dbos` schema。当前软件版本 `0.35.0`，工作流应用 `cloudhelm-hub/0.21.0`，DBOS SDK `3.2.0`，对外接口协议 `hub-api-r38`（209 条路径、255 个操作、520 个 Schema）。客户端说明见[Desktop 客户端说明](desktop.md)，工程与构建说明见[Git、工作区与通用构建](engineering.md)，运行形态与验证覆盖见[支持矩阵](../acceptance/support-matrix.md)。
+Hub API 与单个 Worker 共用同一个 PostgreSQL 16 数据库：业务表位于 `cloudhelm` schema，DBOS 系统表位于 `dbos` schema。当前软件版本 `0.35.0`，工作流应用 `cloudhelm-hub/0.21.0`，DBOS SDK `3.2.0`，对外接口协议 `hub-api-r39`（214 条路径、260 个操作、528 个 Schema）。客户端说明见[Desktop 客户端说明](desktop.md)，工程与构建说明见[Git、工作区与通用构建](engineering.md)，运行形态与验证覆盖见[支持矩阵](../acceptance/support-matrix.md)。
 
 从旧备份还原控制库时，先按[备份与恢复](backup.md)准备新库，再按[Worker 说明](../../services/hub-worker/README.md)核对并恢复派发。排查任务资源占用时，可调用 `GET /api/tasks/{task_id}/resource-reservations`（需 `resource.read`，最多返回 128 条，未释放记录优先），核对资源池、执行器、来源操作、计入额度和磁盘回收状态；执行器失联时按[Runner 资源账本手册](runner-ledger.md)核查。
 
@@ -67,7 +67,7 @@ API 与 Worker 均无建库、建角色或 DDL 权限；Runner 与 Remote Agent 
 
 ## 2. 数据库初始化、增量迁移与 10 个 DBOS 队列
 
-平台数据库采用标准 Alembic 线性迁移链（位于 [`database/migrations/versions/`](../../database/migrations/versions/)），以 `0001_hub_baseline`（对应冻结的 `database/migrations/hub_baseline.sql`）为初装基线，当前最新版本为 `0002_schema_migration_history`，共包含 **124 张业务表、105 个索引**（新增 `schema_migration_history` 迁移历史表与 `runtime_baseline.upgraded_at` 列，后续任何表结构变更统一通过顺序 Alembic 迁移脚本平滑升级，不再清空重装）：
+平台数据库采用标准 Alembic 线性迁移链（位于 [`database/migrations/versions/`](../../database/migrations/versions/)），以 `0001_hub_baseline`（对应冻结的 `database/migrations/hub_baseline.sql`）为初装基线，当前最新版本为 `0003_user_login_and_pairing`，共包含 **126 张业务表、106 个索引**（在 `0002_schema_migration_history` 基础上新增 `user_credentials` 与 `login_pairing_codes` 表用于账号密码和一次性配对码登录，后续结构变更均通过顺序迁移脚本平滑升级）：
 
 ```bash
 uv sync --locked
@@ -129,6 +129,10 @@ Worker 启动后注册以下 6 项 DBOS 定时调度：
 ```bash
 uv run --locked python -m modules.identity.cli create-user \
   --user-id owner --display-name '项目所有者'
+uv run --locked python -m modules.identity.cli set-password \
+  --user-id owner --username owner --password-stdin
+uv run --locked python -m modules.identity.cli issue-pairing-code \
+  --user-id owner --lifetime-seconds 28800 --code-ttl-seconds 600
 uv run --locked python -m modules.identity.cli create-project \
   --project-id example --owner-user-id owner --name '示例项目'
 uv run --locked python -m modules.identity.cli issue-session \
@@ -137,7 +141,8 @@ uv run --locked python -m modules.identity.cli issue-session \
   --lifetime-seconds 28800
 ```
 
-- 会话有效期 60～2,592,000 秒（默认 28,800 秒），数据库只存令牌哈希。凭据文件必须位于当前用户的 Linux 原生目录（父目录 `0700`、新文件 `0600`），拒绝覆盖已有文件、符号链接与 Windows 挂载路径。
+- **登录方式**：支持桌面端直接使用账号密码（`POST /api/auth/login`，scrypt 派生存储，连续输错 5 次锁定 5 分钟）或一次性短配对码（`POST /api/auth/pairing/exchange`，如 `CH-XXXX-XXXX`，默认 10 分钟有效、用后立即作废）签发会话令牌；已登录用户可通过 `POST /api/auth/pairing-codes` 生成配对码、`POST /api/auth/password` 改密、`POST /api/auth/logout` 吊销当前会话。
+- **文件凭据与会话有效期**：会话有效期 60～2,592,000 秒（默认 28,800 秒），数据库只存令牌哈希。保留 `issue-session` 用于自动化脚本，凭据文件必须位于当前用户的 Linux 原生目录（父目录 `0700`、新文件 `0600`），拒绝覆盖已有文件、符号链接与 Windows 挂载路径。
 - 提交结果不明时 CLI 保留凭据文件并返回 `session_issue_unconfirmed` 与核对 ID，请先核对再使用。
 - 吊销会话或禁用用户使用 `revoke-session --session-id <ID>` 与 `disable-user --user-id <ID>`；撤销会话拦截后续请求但不自动取消已受理任务。
 
@@ -157,12 +162,12 @@ API 启动校验 socket 父目录 `0700`、文件 `0600` 且位于 Linux 原生�
 
 HTTP 接口调用规则：
 
-- **认证与协议头**：`Authorization: Bearer <token>`；JSON 写请求带 `Content-Type: application/json`、`Idempotency-Key` 与 `X-CloudHelm-Api-Schema: hub-api-r38`。旧协议版本报 `api_schema_not_supported`，重复 JSON 键、未知字段与超长正文均拒收。
+- **认证、协议头与统一错误体**：登录后携带 `Authorization: Bearer <token>`；JSON 写请求带 `Content-Type: application/json`、`Idempotency-Key` 与 `X-CloudHelm-Api-Schema: hub-api-r39`。旧协议版本报 `api_schema_not_supported`，重复 JSON 键、未知字段与超长正文均拒收。写命令响应统一返回 `X-CloudHelm-Command-Id` 头（有事件时同时返回 `X-CloudHelm-Affected-Domains` 与 `X-CloudHelm-Affected-Bindings`）；所有错误响应通过 `ApiErrorResponse` 返回 `{ code, message, hint, blocking_object_ids }`，直接提供简体中文说明与排障提示；`sync-r1` 事件流同步下发 `affected_domains` 与 `affected_binding_ids`。
 - **完整接口定义**：见 [hub.json](../../packages/contracts/openapi/hub.json) 与[契约目录总览](contracts-overview.md)。所有核心写接口校验预期版本号与 `control_revision`；HTTP `202` 仅表示请求已受理，业务完成状态以对应查询接口或完成报告为准。
 
 | 功能域 | 常用接口入口 |
 | --- | --- |
-| 会话与项目 | `GET /api/auth/me`、`GET/POST /api/projects`、`PATCH /api/projects/{project_id}`、`GET/POST .../automation-settings`、`.../role-bindings` |
+| 认证、会话与项目 | `POST /api/auth/{login,pairing/exchange,pairing-codes,password,logout}`、`GET /api/auth/me`、`GET/POST /api/projects`、`PATCH /api/projects/{project_id}`、`GET/POST .../automation-settings`、`.../role-bindings` |
 | 查询与增量同步 | `GET /api/projects/{project_id}/{overview,inbox,events,tasks,releases,deployment-plans,incidents,operations,deliveries}`、`GET .../deliveries/{delivery_id}` |
 | 源码、构建与分析 | `GET/POST .../repositories`、`POST .../repositories/{repository_id}/{fetches,pushes}`、`GET .../source-revisions`、`POST .../source-revisions/{source_revision_id}/deployment-requirements`、`.../deployment-analyses`、`GET/POST .../builds`（见[工程手册](engineering.md)） |
 | 任务与 Agent | `POST /api/projects/{project_id}/tasks`、`POST /api/tasks/{task_id}/{start,pause,resume,complete,cancel,reconcile,delete}`、`.../agent-runs`、`GET/POST .../interface-proposals`（见[Agent 运行时](agent-runtime.md)） |

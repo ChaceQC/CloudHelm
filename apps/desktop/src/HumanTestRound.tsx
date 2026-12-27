@@ -13,6 +13,7 @@ import {
 } from "./lib/preview";
 import { useCommandAction } from "./lib/useCommandAction";
 import { useScopedQuery } from "./lib/useScopedQuery";
+import { useUxMode } from "./lib/uxMode";
 import type { HumanTestEnvironment, HumanTestSession, PendingCommand, PreviewAccessParameters, Task } from "./types";
 import type { Hub } from "./useHub";
 
@@ -69,6 +70,7 @@ export function HumanTestRound({
   fresh?: boolean;
   onRefresh?: () => void;
 }) {
+  const { isExpert } = useUxMode();
   const isArtifactReview = session.verification_mode === "artifact_review";
   const environmentId = session.environment_id;
   const canReadEnv = hub.availableActions.includes("resource.read");
@@ -163,7 +165,7 @@ export function HumanTestRound({
     onRefresh?.();
   };
 
-  // Phase 2 保留：活跃态每 3.5 秒静默自动轮询，切回桌面端窗口时立即静默刷新解锁；到达终态自动停止。
+  // 活跃状态下每 3.5 秒静默刷新，切回窗口时立即刷新；到达终态后停止轮询。
   useEffect(() => {
     if (!shouldAutoPoll) return;
     const intervalId = window.setInterval(() => {
@@ -392,17 +394,17 @@ export function HumanTestRound({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+    <div className="ch-stack-lg">
       {/* 本轮状态与核心控制条：仅保留清晰的「停止预览」与「取消本轮人测」 */}
       <div className="ch-card">
-        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <div className="ch-row-start ch-row-between ch-row-wrap">
+          <div className="ch-stack-xs">
+            <div className="ch-row ch-row-wrap">
               <StatusBadge value={session.state} />
               {!latest && <span className="ch-code-tag">历史轮次 · 只读</span>}
               <span className="ch-code-tag">{isArtifactReview ? "产物与报告核验" : "在线预览测试"}</span>
               {session.policy.is_completion_gate && <span className="ch-code-tag">完成必过</span>}
-              <span style={{ fontSize: 12, color: "var(--text-secondary)" }} title={session.tester.subject_id}>
+              <span className="ch-secondary" style={{ fontSize: 12 }} title={session.tester.subject_id}>
                 测试人：
                 {testerDisplay ? (
                   <strong style={{ color: "var(--text-primary)" }}>{testerDisplay}</strong>
@@ -411,7 +413,7 @@ export function HumanTestRound({
                 )}
               </span>
             </div>
-            <span className="ch-muted" style={{ fontSize: 12 }}>
+            <span className="ch-muted">
               {(isArtifactReview ? artifactReviewDescriptions : stateDescriptions)[session.state]}
             </span>
           </div>
@@ -649,7 +651,7 @@ export function HumanTestRound({
               />
 
               {/* 预览运行状态、撤销明细、资源占用等技术细节折叠收纳 */}
-              <details className="ch-disclosure">
+              <details className="ch-disclosure" open={isExpert || undefined}>
                 <summary>
                   <span>预览运行与访问明细</span>
                   <IconChevronDown size={13} />
@@ -769,7 +771,7 @@ export function HumanTestRound({
       )}
 
       {/* 底部折叠区：轮次技术信息与输入绑定清单 */}
-      <details className="ch-disclosure">
+      <details className="ch-disclosure" open={isExpert || undefined}>
         <summary>
           <span>轮次技术信息与输入绑定</span>
           <IconChevronDown size={13} />
@@ -777,7 +779,9 @@ export function HumanTestRound({
         <div className="ch-disclosure-body">
           <KeyValueGrid
             items={[
-              { label: "测试轮次 ID", value: <IdChip value={session.round_id} /> },
+              ...(session.round_id && session.round_id !== session.session_id
+                ? [{ label: "测试轮次 ID", value: <IdChip value={session.round_id} /> }]
+                : []),
               { label: "测试会话 ID", value: <IdChip value={session.session_id} /> },
               { label: "候选版本", value: <IdChip value={session.candidate_id} /> },
               { label: "初始期限（+4h）", value: <TimeText value={deadlineAfter(session.ready_at, 4)} /> },

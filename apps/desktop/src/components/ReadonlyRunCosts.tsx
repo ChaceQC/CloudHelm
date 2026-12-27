@@ -1,4 +1,4 @@
-import type { ReadonlyAgentRunDetail } from "../agent-contract.generated";
+import type { ReadonlyAgentRunDetail } from "../hub-contract.generated";
 import { serviceTierLabel } from "../lib/modelOptions";
 import { IconChevronDown } from "./Icons";
 import { IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";

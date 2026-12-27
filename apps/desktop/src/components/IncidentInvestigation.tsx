@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { objectPath } from "../api";
+import type { ReadonlyAgentRunDetail } from "../hub-contract.generated";
 import { amountPattern, type IncidentQueryResult, useIncidentQuery } from "../lib/incidents";
 import type { AppNavigation } from "../lib/navigation";
 import {
@@ -20,13 +21,148 @@ import type {
   RestartListView,
 } from "../types";
 import type { Hub } from "../useHub";
+import { resolveRestartStatus, RESTART_STATUS_LABELS } from "./incident-detail/restartStatus";
 import { MarkdownView } from "./MarkdownView";
-import { ActionButton, Callout, ErrorNotice, IdChip, StatusBadge, TimeText } from "./Primitives";
+import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 import { ReadonlyRunCosts } from "./ReadonlyRunCosts";
 
 export type Investigation = InvestigationView;
 
 const INVESTIGATION_BUDGET_PRESETS = ["0.5", "1", "2", "5"] as const;
+const DECIMAL_SCALE = 8;
+const DECIMAL_FACTOR = 10n ** BigInt(DECIMAL_SCALE);
+
+function parseScaledDecimal(raw: string): bigint | null {
+  const trimmed = raw.trim();
+  if (!/^-?\d+(?:\.\d+)?$/.test(trimmed)) return null;
+  const neg = trimmed.startsWith("-");
+  const unsigned = neg ? trimmed.slice(1) : trimmed;
+  const [intPart, fracPart = ""] = unsigned.split(".");
+  const paddedFrac = (fracPart + "0".repeat(DECIMAL_SCALE)).slice(0, DECIMAL_SCALE);
+  const value = BigInt(intPart) * DECIMAL_FACTOR + BigInt(paddedFrac);
+  return neg ? -value : value;
+}
+
+function formatScaledDecimal(value: bigint): string {
+  const neg = value < 0n;
+  const abs = neg ? -value : value;
+  const intPart = abs / DECIMAL_FACTOR;
+  const fracRaw = String(abs % DECIMAL_FACTOR).padStart(DECIMAL_SCALE, "0").replace(/0+$/, "");
+  const formatted = fracRaw ? `${intPart}.${fracRaw}` : String(intPart);
+  return neg ? `-${formatted}` : formatted;
+}
+
+function summarizeRunUsage(run: ReadonlyAgentRunDetail) {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cachedInputTokens = 0;
+  let knownInputCount = 0;
+  let knownOutputCount = 0;
+  let knownCachedCount = 0;
+  let missingTokenCount = 0;
+  let costSum = 0n;
+  let knownCostCount = 0;
+  let missingCostCount = 0;
+
+  for (const req of run.requests) {
+    if (typeof req.input_tokens === "number") {
+      inputTokens += req.input_tokens;
+      knownInputCount += 1;
+    }
+    if (typeof req.output_tokens === "number") {
+      outputTokens += req.output_tokens;
+      knownOutputCount += 1;
+    }
+    if (typeof req.cached_input_tokens === "number") {
+      cachedInputTokens += req.cached_input_tokens;
+      knownCachedCount += 1;
+    }
+    if (req.input_tokens == null || req.output_tokens == null) {
+      missingTokenCount += 1;
+    }
+    if (req.calculated_cost !== null) {
+      const scaled = parseScaledDecimal(req.calculated_cost);
+      if (scaled !== null) {
+        costSum += scaled;
+        knownCostCount += 1;
+      } else {
+        missingCostCount += 1;
+      }
+    } else {
+      missingCostCount += 1;
+    }
+  }
+
+  const running = run.state === "queued" || run.state === "running";
+  const currency = run.budget.currency;
+  const inputLabel = knownInputCount > 0
+    ? inputTokens.toLocaleString("zh-CN")
+    : running ? "执行中，待回报" : "未知（待核对）";
+  const outputLabel = knownOutputCount > 0
+    ? outputTokens.toLocaleString("zh-CN")
+    : running ? "执行中，待回报" : "未知（待核对）";
+
+  let costLabel: string;
+  if (knownCostCount > 0) {
+    const base = `${formatScaledDecimal(costSum)} ${currency}`;
+    costLabel = missingCostCount > 0 ? `${base}（另有 ${missingCostCount} 笔待核对）` : base;
+  } else if (run.budget.known_calculated_cost !== null && run.requests.length === 0) {
+    costLabel = `${run.budget.known_calculated_cost} ${currency}`;
+  } else {
+    costLabel = running ? "执行中，结束后按实际用量结算" : "待核对";
+  }
+
+  return {
+    inputLabel,
+    outputLabel,
+    cachedInputTokens,
+    showCached: knownCachedCount > 0 && cachedInputTokens > 0,
+    missingTokenCount,
+    costLabel,
+    currency,
+    remainingBudget: run.budget.remaining_budget,
+    budgetLimit: run.budget.budget_limit,
+  };
+}
+
+function InvestigationUsageSummary({ run }: { run: ReadonlyAgentRunDetail }) {
+  const usage = summarizeRunUsage(run);
+
+  return (
+    <div className="ch-card-subtle ch-stack-xs">
+      <KeyValueGrid items={[
+        {
+          label: "本轮 Token 用量",
+          value: (
+            <span className="ch-mono">
+              输入 {usage.inputLabel} / 输出 {usage.outputLabel}
+              {usage.showCached && <> · 缓存命中 {usage.cachedInputTokens.toLocaleString("zh-CN")}</>}
+              {usage.missingTokenCount > 0 && run.requests.length > 0 && (
+                <span className="ch-field-hint">（{usage.missingTokenCount} 笔待核对）</span>
+              )}
+            </span>
+          ),
+        },
+        {
+          label: "本轮实际计算费用",
+          value: <span className="ch-mono">{usage.costLabel}</span>,
+        },
+        {
+          label: "调查预算剩余",
+          value: (
+            <span className="ch-mono">
+              {usage.remainingBudget} {usage.currency}
+              {usage.budgetLimit ? ` / 上限 ${usage.budgetLimit} ${usage.currency}` : ""}
+            </span>
+          ),
+        },
+      ]} />
+      <p className="ch-field-hint">
+        发起调查前会按单次上限预扣预算，调查结束后按实际用量结算并退还差额。
+      </p>
+    </div>
+  );
+}
 
 interface BaseIncidentScope {
   hub: Hub;
@@ -40,9 +176,7 @@ interface InvestigationProps extends BaseIncidentScope {
   canRequest: boolean;
   progress: IncidentRepairProgressView | undefined;
   onReview: (target: "restarts" | "rollback" | "repair" | "evidence" | "probes") => void;
-  /** 父组件已拉取时直接透传，避免重复请求 /investigation；未传时自动回退拉取。 */
   investigation?: IncidentQueryResult<Investigation>;
-  /** 父组件已拉取时直接透传，避免重复请求 /restarts。 */
   restarts?: IncidentQueryResult<RestartListView>;
   onInvestigationStarted?: () => void;
 }
@@ -58,11 +192,7 @@ export function IncidentInvestigation(props: InvestigationProps) {
       <ErrorNotice
         code={error}
         prefix="查询诊断报告失败"
-        action={(
-          <button type="button" className="ch-btn ch-btn-sm" onClick={reloadInvestigation}>
-            重试
-          </button>
-        )}
+        action={<button type="button" className="ch-btn ch-btn-sm" onClick={reloadInvestigation}>重试</button>}
       />
     );
   }
@@ -128,11 +258,7 @@ export function IncidentInvestigation(props: InvestigationProps) {
           tone="warn"
           code={refreshError}
           prefix="刷新诊断报告失败"
-          action={(
-            <button type="button" className="ch-btn ch-btn-sm" onClick={reloadInvestigation}>
-              重试
-            </button>
-          )}
+          action={<button type="button" className="ch-btn ch-btn-sm" onClick={reloadInvestigation}>重试</button>}
         />
       )}
 
@@ -159,7 +285,7 @@ export function IncidentInvestigation(props: InvestigationProps) {
                   ))}
                 </ul>
               ) : (
-                <span className="ch-muted" style={{ fontSize: 12 }}>暂无</span>
+                <span className="ch-field-hint">暂无</span>
               )}
             </div>
           ))}
@@ -167,13 +293,8 @@ export function IncidentInvestigation(props: InvestigationProps) {
 
         <div className="ch-preset-cards" aria-label="快捷排查与处置入口">
           {presetJumpCards.map(card => (
-            <button
-              key={card.key}
-              type="button"
-              className="ch-preset-card"
-              onClick={() => onReview(card.key)}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 6, width: "100%", justifyContent: "space-between" }}>
+            <button key={card.key} type="button" className="ch-preset-card" onClick={() => onReview(card.key)}>
+              <div className="ch-row-between ch-w-full">
                 <strong>{card.title}</strong>
                 {card.recommended && <StatusBadge value="info" label="推荐" />}
               </div>
@@ -195,7 +316,7 @@ export function IncidentInvestigation(props: InvestigationProps) {
           {run && <StatusBadge value={run.state} domain="run" />}
           {data.latest_response_id && <IdChip label="最新轮次" value={data.latest_response_id} />}
         </div>
-        <p className="ch-muted" style={{ margin: 0 }}>
+        <p className="ch-muted">
           运维 Agent 只读取故障资料并提出建议，可随时发起新一轮调查。同一故障的手动与自动调查共用首次设置的总预算。
         </p>
 
@@ -213,6 +334,7 @@ export function IncidentInvestigation(props: InvestigationProps) {
           </div>
         ) : (
           <>
+            {run && <InvestigationUsageSummary run={run} />}
             {run && <ReadonlyRunCosts run={run} />}
             {agent_summary && (
               <Callout title="调查结论">
@@ -225,10 +347,10 @@ export function IncidentInvestigation(props: InvestigationProps) {
 
         {agent_requested_action && <ActionReview {...props} action={agent_requested_action} fromAgent />}
         {agent_summary && !agent_requested_action && (
-          <p className="ch-muted" style={{ margin: 0 }}>最新一轮调查未提出重启、回滚或修复建议。</p>
+          <p className="ch-muted">最新一轮调查未提出重启、回滚或修复建议。</p>
         )}
         {!report.release_id && (
-          <p className="ch-muted" style={{ margin: 0 }}>故障发生时未关联上线版本，可通过日志与指标排查。</p>
+          <p className="ch-muted">故障发生时未关联上线版本，可通过日志与指标排查。</p>
         )}
         {data.can_start && (
           <InvestigationForm
@@ -259,7 +381,7 @@ function InvestigationRoundCard({
 }) {
   const state = item.run_state ?? item.run?.state ?? null;
   const body = (
-    <div className="ch-form-stack" style={{ marginTop: 8 }}>
+    <div className="ch-form-stack ch-mt-sm">
       <div className="ch-incident-meta">
         <IdChip label="处置" value={item.response_id} />
         <IdChip label="Run" value={item.run_id} />
@@ -269,6 +391,7 @@ function InvestigationRoundCard({
         <span>预算上限 {item.budget.amount} {item.budget.currency}</span>
         {item.created_by && <span>发起人 {item.created_by}</span>}
       </div>
+      {item.run && <InvestigationUsageSummary run={item.run} />}
       {item.run && <ReadonlyRunCosts run={item.run} />}
       {item.agent_summary && (
         <Callout title="本轮调查结论">
@@ -282,7 +405,7 @@ function InvestigationRoundCard({
   );
 
   const header = (
-    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", width: "100%" }}>
+    <div className="ch-row ch-row-wrap ch-w-full">
       <strong>第 {roundNumber} 轮调查</strong>
       <span className="ch-code-tag">{INCIDENT_RESPONSE_ORIGIN_LABELS[item.origin] ?? item.origin}</span>
       {state && <StatusBadge value={state} domain="run" />}
@@ -292,7 +415,7 @@ function InvestigationRoundCard({
           label={INVESTIGATION_ACTION_LABELS[item.agent_requested_action] ?? item.agent_requested_action}
         />
       )}
-      <span className="ch-muted" style={{ marginLeft: "auto", fontSize: 12 }}>
+      <span className="ch-field-hint ch-ml-auto">
         <TimeText value={item.created_at} />
       </span>
     </div>
@@ -369,11 +492,6 @@ function ActionReview(props: InvestigationProps & { action: InvestigationRequest
   );
 }
 
-const restartSummary = {
-  pending: "待审批", approved: "待执行", issued: "待节点上报", unknown: "结果待核对",
-  succeeded: "重启成功", not_started: "未开始重启", expired: "已过期", invalidated: "计划已失效",
-};
-
 function RestartReview({ hub, incident, reload, title, reason, restarts, onReview }:
   InvestigationProps & { title: string; reason?: string }) {
   const envRestartsRoute = `${objectPath(incident.project_id, "environments", incident.binding_id)}/restarts?incident_id=${encodeURIComponent(incident.incident_id)}`;
@@ -382,6 +500,7 @@ function RestartReview({ hub, incident, reload, title, reason, restarts, onRevie
   const { data, error, refreshError, reload: reloadRestarts } = query;
   if (!data && !error) return <Callout title={title}>正在查询重启申请…</Callout>;
   const latest = data?.items[0];
+  const latestStatus = latest ? resolveRestartStatus(latest) : null;
   const view = !data || !!latest;
   return (
     <Callout
@@ -399,7 +518,7 @@ function RestartReview({ hub, incident, reload, title, reason, restarts, onRevie
           action={<button type="button" className="ch-btn ch-btn-sm" onClick={reloadRestarts}>重试</button>}
         />
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        <div className="ch-stack-xs">
           {refreshError && (
             <ErrorNotice
               tone="warn"
@@ -409,8 +528,15 @@ function RestartReview({ hub, incident, reload, title, reason, restarts, onRevie
             />
           )}
           <div>
-            {latest ? (
-              <>本次故障最近的重启申请 <StatusBadge value={latest.status} label={restartSummary[latest.status]} domain="incident" /></>
+            {latest && latestStatus ? (
+              <>
+                本次故障最近的重启申请{" "}
+                <StatusBadge
+                  value={latestStatus}
+                  label={RESTART_STATUS_LABELS[latestStatus]}
+                  domain="operation"
+                />
+              </>
             ) : (
               reason ?? "尚未提交重启申请，可直接在下方选择服务并申请重启。"
             )}
@@ -584,17 +710,15 @@ function InvestigationForm({
           </div>
         )}
       </div>
+      <p className="ch-field-hint">
+        发起调查前会按单次上限预扣预算，调查结束后按实际用量结算并退还差额。
+      </p>
       {startAction.error && (
         <ErrorNotice
           code={startAction.error}
           prefix="启动调查失败"
           action={activePending ? (
-            <ActionButton
-              type="button"
-              size="sm"
-              disabled={retryingPending}
-              onClick={() => { void handleRetryPending(); }}
-            >
+            <ActionButton type="button" size="sm" disabled={retryingPending} onClick={() => { void handleRetryPending(); }}>
               {retryingPending ? "核对中…" : "核对结果"}
             </ActionButton>
           ) : undefined}

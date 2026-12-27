@@ -23,6 +23,7 @@ import type {
   MergeQueueJumpTarget, SettingsTab, TaskDiffIntent, TaskTab, TasksViewTab, VerificationJumpTarget,
 } from "./lib/navigation";
 import { usePaginatedQuery } from "./lib/usePaginatedQuery";
+import { UxModeProvider } from "./lib/uxMode";
 import { syncWindowTheme } from "./lib/windowTheme";
 import type { TaskPage, TaskSummaryItem } from "./types";
 import { useHub } from "./useHub";
@@ -71,6 +72,14 @@ const LOADING_FALLBACK = (
 );
 
 export default function App() {
+  return (
+    <UxModeProvider>
+      <AppShell />
+    </UxModeProvider>
+  );
+}
+
+function AppShell() {
   const hub = useHub();
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(initialCollapsed);
@@ -180,9 +189,7 @@ export default function App() {
     const mq = window.matchMedia?.(NARROW_SIDEBAR_QUERY);
     if (!mq) return;
     const onChange = (event: MediaQueryListEvent) => {
-      if (event.matches) {
-        setSidebarCollapsed(true);
-      }
+      if (event.matches) setSidebarCollapsed(true);
     };
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
@@ -331,18 +338,9 @@ export default function App() {
         setDeployJump({ bindingId: id, tab: "environments", nonce: ++jumpNonce.current });
         return;
       }
-      if (id.startsWith("plan-")) {
-        openDrawer({ kind: "plan", planId: id });
-        return;
-      }
-      if (id.startsWith("del-") || id.startsWith("delivery-")) {
-        openDrawer({ kind: "delivery", deliveryId: id });
-        return;
-      }
-      if (id.startsWith("rel-") || id.startsWith("release-")) {
-        openDrawer({ kind: "release", releaseId: id });
-        return;
-      }
+      if (id.startsWith("plan-")) { openDrawer({ kind: "plan", planId: id }); return; }
+      if (id.startsWith("del-") || id.startsWith("delivery-")) { openDrawer({ kind: "delivery", deliveryId: id }); return; }
+      if (id.startsWith("rel-") || id.startsWith("release-")) { openDrawer({ kind: "release", releaseId: id }); return; }
       openDrawer({ kind: "object", objectId: id });
     },
     openOperation: target => {
@@ -455,7 +453,7 @@ export default function App() {
                       模型配置
                     </button>
                     <button type="button" className="ch-btn" onClick={openConnection}>
-                      连接与诊断
+                      连接与账号
                     </button>
                   </div>
                 }
@@ -637,13 +635,12 @@ export default function App() {
           hub={hub}
           initialBindingId={planModal.bindingId}
           initialReleaseId={planModal.releaseId}
-          onPlanned={newPlanId => {
-            nav.openPlan(newPlanId);
-          }}
+          onPlanned={newPlanId => { nav.openPlan(newPlanId); }}
           close={() => setPlanModal(null)}
         />
       )}
       <ReceiptToast
+        key={hub.lastFeedback?.seq ?? 0}
         feedback={hub.lastFeedback}
         open={toastOpen && !receiptOpen}
         onDismiss={() => setToastOpen(false)}
@@ -655,6 +652,7 @@ export default function App() {
         history={hub.receiptHistory}
         open={receiptOpen}
         onOpenChange={handleReceiptOpenChange}
+        onRefreshOperations={hub.refreshReceiptOperations}
         nav={nav}
       />
       <DrawerHost

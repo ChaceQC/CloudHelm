@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 
 from packages.contracts.common.primitives import Contract, Identifier, Revision
 from packages.contracts.identity.auth import Action
@@ -14,6 +14,9 @@ IdentityErrorCode = Literal[
     "authentication_required", "authentication_failed", "identity_not_current",
     "permission_denied", "role_action_denied", "delegation_not_current",
     "authorization_binding_mismatch", "policy_not_current", "recorded_actor_not_found",
+    "invalid_credentials", "account_temporarily_locked", "password_not_configured",
+    "password_too_short", "password_invalid",
+    "pairing_code_invalid", "pairing_code_expired", "pairing_code_consumed",
 ]
 
 
@@ -111,11 +114,12 @@ class RevokeSessionRequest(Contract):
 MaintenanceAction = Literal[
     "maintenance.user.create", "maintenance.project.create", "maintenance.session.issue",
     "maintenance.user.disable", "maintenance.session.revoke",
+    "maintenance.user.set_password", "maintenance.pairing.issue",
 ]
 
 
 class MaintenanceResource(Contract):
-    resource_kind: Literal["user", "project", "device_session"]
+    resource_kind: Literal["user", "project", "device_session", "user_credential", "login_pairing_code"]
     resource_id: Identifier
     user_id: Identifier
     project_id: Identifier | None = None
@@ -130,9 +134,87 @@ ManagementRejectionCode = Literal[
 
 class MaintenanceResult(Contract):
     operation_id: Identifier
-    outcome: Literal["created", "issued", "disabled", "revoked", "unchanged"]
+    outcome: Literal["created", "updated", "issued", "disabled", "revoked", "unchanged"]
     user_id: Identifier
     project_id: Identifier | None = None
     session_id: Identifier | None = None
     credential_file: str | None = Field(default=None, max_length=4096)
+    pairing_id: Identifier | None = None
+    pairing_code: str | None = Field(default=None, max_length=32)
+    lifetime_seconds: int | None = None
     expires_at: datetime | None = None
+
+
+class SetPasswordRequest(Contract):
+    user_id: Identifier
+    username: str = Field(min_length=1, max_length=160)
+
+
+class MaintenanceIssuePairingCodeRequest(Contract):
+    user_id: Identifier
+    lifetime_seconds: int = Field(default=28800, strict=True, ge=60, le=2592000)
+    code_ttl_seconds: int = Field(default=600, strict=True, ge=60, le=3600)
+
+
+class PasswordLoginRequest(Contract):
+    username: str = Field(min_length=1, max_length=160)
+    password: SecretStr = Field(min_length=1, max_length=128)
+    lifetime_seconds: int = Field(default=28800, strict=True, ge=60, le=2592000)
+
+
+class PairingExchangeRequest(Contract):
+    pairing_code: str = Field(min_length=1, max_length=64)
+
+
+class LoginResult(Contract):
+    token: str = Field(min_length=1, max_length=128)
+    identity: CurrentIdentity
+
+
+class IssuePairingCodeRequest(Contract):
+    lifetime_seconds: int = Field(default=28800, strict=True, ge=60, le=2592000)
+    code_ttl_seconds: int = Field(default=600, strict=True, ge=60, le=3600)
+
+
+class PairingCodeResult(Contract):
+    pairing_id: Identifier
+    pairing_code: str = Field(min_length=1, max_length=32)
+    user_id: Identifier
+    lifetime_seconds: int
+    expires_at: datetime
+
+    @field_validator("expires_at")
+    @classmethod
+    def aware_expiry(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("timezone_required")
+        return value
+
+
+class ChangePasswordRequest(Contract):
+    current_password: SecretStr = Field(min_length=1, max_length=128)
+    new_password: SecretStr = Field(min_length=1, max_length=128)
+
+
+class ChangePasswordResult(Contract):
+    user_id: Identifier
+    password_updated_at: datetime
+
+    @field_validator("password_updated_at")
+    @classmethod
+    def aware_updated_at(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("timezone_required")
+        return value
+
+
+class LogoutResult(Contract):
+    session_id: Identifier
+    revoked_at: datetime
+
+    @field_validator("revoked_at")
+    @classmethod
+    def aware_revoked_at(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("timezone_required")
+        return value

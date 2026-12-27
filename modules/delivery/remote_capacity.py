@@ -12,6 +12,78 @@ from packages.contracts.deployments.records import TargetRegistration
 from packages.contracts.execution.protocol import PoolRegistration
 from packages.contracts.execution.resources import ResourceVector, vector_max, vector_sum, verified_host_capacity
 
+_PHYSICAL_RESOURCE_KEYS = ("memory_mib", "cpu_millicores", "disk_bytes", "pids")
+
+
+def _physical_vector(vector: ResourceVector) -> ResourceVector:
+    return ResourceVector(
+        memory_mib=vector.memory_mib,
+        cpu_millicores=vector.cpu_millicores,
+        disk_bytes=vector.disk_bytes,
+        pids=vector.pids,
+    )
+
+
+def target_hard_limits(connection, target: TargetRegistration) -> ResourceVector | None:
+    """返回单安装专用节点的固定硬上限；共享容量节点返回 None。"""
+    if target.hard_limits is not None:
+        return _physical_vector(target.hard_limits)
+    if connection is None:
+        return None
+    registration = connection.scalar(
+        select(resource_pools.c.registration_json).where(
+            resource_pools.c.physical_host_id == target.physical_host_id,
+        )
+    )
+    if registration is None:
+        return None
+    pool = PoolRegistration.model_validate(registration).pool
+    if pool.group_limits_evidence_ref == f"ssh-limits-{target.installation_id}":
+        return _physical_vector(target.capacity)
+    return None
+
+
+def recommended_target_resources(
+    connection,
+    target: TargetRegistration,
+    *,
+    available: ResourceVector | None = None,
+) -> ResourceVector:
+    """计算目标节点的推荐默认资源配额；单安装专用节点优先对齐节点硬上限。"""
+    limits = target_hard_limits(connection, target)
+    if limits is not None:
+        return limits
+    source = available if available is not None else target.capacity
+    return ResourceVector(
+        memory_mib=source.memory_mib if source.memory_mib > 0 else target.capacity.memory_mib,
+        cpu_millicores=source.cpu_millicores if source.cpu_millicores > 0 else target.capacity.cpu_millicores,
+        disk_bytes=source.disk_bytes if source.disk_bytes > 0 else target.capacity.disk_bytes,
+        pids=source.pids if source.pids > 0 else target.capacity.pids,
+    )
+
+
+def check_target_hard_limits(connection, resources: ResourceVector, target: TargetRegistration) -> None:
+    """单安装专用节点要求部署申请配额不能低于节点的固定磁盘和内核硬上限。"""
+    limits = target_hard_limits(connection, target)
+    if limits is None:
+        return
+    if resources.disk_bytes < limits.disk_bytes:
+        raise TaskBoundaryError("remote_disk_hard_limit_exceeds_reservation", status_code=422)
+    if (
+        resources.cpu_millicores < limits.cpu_millicores
+        or resources.memory_mib < limits.memory_mib
+        or resources.pids < limits.pids
+    ):
+        raise TaskBoundaryError("remote_kernel_limit_exceeds_reservation", status_code=422)
+
+
+def resources_meet_hard_limits(resources: ResourceVector | None, limits: ResourceVector | None) -> bool:
+    if resources is None:
+        return False
+    if limits is None:
+        return True
+    return all(getattr(resources, key) >= getattr(limits, key) for key in _PHYSICAL_RESOURCE_KEYS)
+
 
 def _binding_occupied_resources(connection, row) -> ResourceVector:
     previous = ResourceVector()
