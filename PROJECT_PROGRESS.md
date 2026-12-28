@@ -2,6 +2,15 @@
 
 本文件记录实际开发、验证与交付状态（按 `Asia/Shanghai` 日期记录，运行时间戳采用带时区的 UTC）。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；当前任务拆解与入口见[项目计划](PROJECT_PLAN.md)，已验证能力范围见[支持矩阵](docs/acceptance/support-matrix.md)。
 
+## 2026-12-28 制定 Agent Harness 与对话式工作台改造计划
+
+- **已完成**：新建改造计划文档 [agent-harness-conversational-ui-plan.md](docs/implementation/agent-harness-conversational-ui-plan.md)，并在 [PROJECT_PLAN.md](PROJECT_PLAN.md) 添加入口链接。方案涵盖五层 Agent Harness 架构、去掉单/多 Agent 静态模式并改为主会话动态派生并行子 Agent（写代码隔离工作区合并、只读共享视角）、运行中 `steer`/`queue` 插话、全对话 GFM Markdown 与语法高亮、工具脱敏完整入参/出参展示、上下文长度/上下文占比/TPS 实时指标、系统提示词重写以及三栏对话式桌面工作台重构的 6 步执行清单。
+- **进行中**：无（待按计划从步骤一开始实施）。
+- **阻塞与风险**：无。
+- **涉及文件**：[docs/implementation/agent-harness-conversational-ui-plan.md](docs/implementation/agent-harness-conversational-ui-plan.md)、[PROJECT_PLAN.md](PROJECT_PLAN.md)、[PROJECT_PROGRESS.md](PROJECT_PROGRESS.md)。
+- **验证**：已执行 `git diff --check`、UTF-8/LF 编码检查与 WSL `tests.contracts.docs_consistency` 校验（详见当次提交验证结果）；未执行代码与端到端运行测试（本次仅提交改造计划文档，尚未修改源码）。
+- **下一步**：按计划步骤一同步更新总体设计、D01～D06、编写数据库迁移 `0004_agent_harness_threads.py` 并清理旧静态协作契约。
+
 ## 2026-12-28 正式真实 LLM 对照实验、双机半小时容量压测、4 项现场缺陷修复与最终收口
 
 - **真实 LLM 单/多 Agent、版本化证据与 Prompt 缓存对照实验**　在本地 WSL 隔离环境按冻结实验包 `exp-r2`（[experiment_package.json](docs/acceptance/datasets/llm-evaluation/experiment_package.json)）使用真实模型 `deepseek-flash` 完成三组正式对照实验，报告见 [llm-experiment-report.md](docs/acceptance/llm-experiment-report.md)，脱敏原始数据集与 3 份独立验收脚本归档于 `docs/acceptance/datasets/llm-evaluation/`：① **单/多 Agent 实跑对照（3 类真实任务 × 2 模式）**：单 Agent 完成率 **3/3（100.0%）**、首轮全部通过独立验收（均值 169.49s，供应商原始用量费用 `$0.344057`）；多 Agent 完成率 **2/3（66.7%）**（轻量单页 `T1` 慢 2.85 倍、贵 3.12 倍；Node 双服务 `T3` 双路并行首轮过检、费用增幅收敛至 32.7%；全栈 `T2-multi` 拆出 3 路并行、只读并发峰值 4 且已有 2 路提交候选，但因下方 `sse_parser.py` 账面虚增缺陷在真实花费 `$0.341968` 时按账面 `$0.746735` 触发 `$0.80` 预算中止）；② **版本化输入与证据规则对照（20 去重判定点 + 2 组局部定向复核）**：错误允许率由仅看完成状态基线的 `100.0%`（15/15）降至 **`0.0%`（0/15）**、错误阻塞率 **`0.0%`（0/5）**，局部改动必要复核覆盖率 **`100.0%`（5/5）**、额外复核比例 **`0.0%`（0/5）**（全量重跑基线为 `37.5%`）；③ **Prompt 缓存辅助对照（10 轮含第 7 轮历史压缩）**：稳定前缀 + 增量追加按供应商原始用量全段缓存命中率 **`87.93%`**（稳定追加段 `97.39%`、压缩切换 `92.84%`、压缩后恢复 `98.19%`），净节约模型费用 **`64.09%`**。

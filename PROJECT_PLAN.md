@@ -70,3 +70,4 @@
 - **架构与规范**：[系统架构图](docs/architecture/CloudHelm-architecture.png) · [仓库开发规范](AGENTS.md) · [支持矩阵](docs/acceptance/support-matrix.md)
 - **关键设计决定**：[项目交付与权限边界](docs/decisions/project-delivery-boundaries.md) · [身份与权限](docs/decisions/identity-and-permissions.md) · [任务控制](docs/decisions/task-control.md) · [共享宿主资源](docs/decisions/shared-host-resources.md) · [许可时间协议](docs/decisions/permit-time-protocol.md) · [迁移协议](docs/decisions/migration-contract.md) · [预览访问隔离](docs/decisions/preview-access.md) · [Agent 复用](docs/decisions/agent-reuse.md)
 - **日常开发与验证**：[Hub 开发](docs/development/hub.md) · [Desktop 客户端](docs/development/desktop.md) · [Agent 运行时](docs/development/agent-runtime.md) · [持续运维](docs/development/operations.md) · [日常检查脚本](docs/development/checks.md)
+- **后续演进计划**：[Agent Harness 与对话式工作台改造计划](docs/implementation/agent-harness-conversational-ui-plan.md)
