@@ -27,7 +27,7 @@ def has_open_agent_wait(connection, task_id: str, work_item_id: str | None = Non
 
 
 def resume_ready_waits_in_uow(uow, client, session_id, *,
-                              engineering_registration=None, preview_installation=None):
+                              engineering_registration=None, preview_installation=None, subagent_bridge=None):
     from modules.agent_runtime.operations import operation_payload_digest, read_wait_result_in_uow
     from modules.agent_runtime.registration import enqueue_wait_continuation_in_uow
 
@@ -45,7 +45,9 @@ def resume_ready_waits_in_uow(uow, client, session_id, *,
                     agent_runs.c.run_id == pending["from_run_id"],
                 )).mappings().one()
                 request = RuntimeStartRequest.model_validate(run["start_json"])
-                result = read_wait_result_in_uow(uow, run, request, pending["operation_id"])
+                result = read_wait_result_in_uow(
+                    uow, run, request, pending["operation_id"], subagent_bridge=subagent_bridge,
+                )
                 if result is None:
                     continue
                 continuation = enqueue_wait_continuation_in_uow(

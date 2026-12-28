@@ -177,8 +177,8 @@ def start_work_item_run(
                 return AutopilotOutcome("completed", "initial_agent_already_started")
             item = uow.connection.execute(select(work_items.c.work_item_id, work_items.c.state).where(
                 work_items.c.task_id == ctx.subject_id, work_items.c.declaration_id == task["declaration_id"],
-                work_items.c.run_requirements_json["assignment"].astext.is_(None),
-            )).one_or_none()
+                work_items.c.required.is_(True),
+            ).order_by(work_items.c.work_item_id).limit(1)).one_or_none()
             if item is None or item.state not in {"pending", "ready"}:
                 return AutopilotOutcome("failed", "initial_work_item_not_ready")
             work_item_id, pending = item.work_item_id, item.state == "pending"

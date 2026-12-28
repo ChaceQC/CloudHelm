@@ -50,7 +50,7 @@ def current_run(uow, run_id, *, receiving_reply=False):
                 expected_control_revision=incoming.expected_task_control_revision,
                 expected_input_validity_revision=owner["input_validity_revision"])
             request = request_for_current_input(uow.connection, owner, request)
-            if request.policy.role == "developer":
+            if request.policy.role in {"developer", "subagent_write"}:
                 from modules.workspaces.handoff_gates import require_agent_workspace
 
                 require_agent_workspace(uow.connection, incoming.task_id, request.context.work_item_id)
@@ -141,7 +141,7 @@ def _request_budget(connection, task, budget, policy, item_id, assignment, *, co
         return Decimal(0), None
     incident_id = require_hook("operations.read_task_repair_incident_id")(connection, task["task_id"])
     reserved = Decimal(0)
-    if incident_id or assignment is not None or policy.role == "coordinator":
+    if incident_id or assignment is not None:
         reserved = minimum_reservation(resolved.model, body_bytes, policy.max_output_tokens,
             service_tier=effective_request_options(resolved, policy).service_tier)
         if reserved is None:
@@ -154,10 +154,9 @@ def _request_budget(connection, task, budget, policy, item_id, assignment, *, co
     if run_id is not None:
         same_run = agent_model_requests.c.run_id == run_id
         remaining.append(context_limit - func.coalesce(func.sum(cost).filter(same_run), 0))
-    if assignment is not None and assignment.budget_limit is not None and policy.role != "coordinator":
+    if assignment is not None and assignment.budget_limit is not None:
         start = agent_runs.c.start_json
-        same_item = ((start["context"]["work_item_id"].astext == item_id)
-                     & (start["policy"]["role"].astext != "coordinator"))
+        same_item = start["context"]["work_item_id"].astext == item_id
         remaining.append(Decimal(assignment.budget_limit) - func.coalesce(func.sum(cost).filter(same_item), 0))
     available = connection.scalar(select(func.least(*remaining))
         .select_from(agent_model_requests.join(agent_runs).join(agent_sessions))

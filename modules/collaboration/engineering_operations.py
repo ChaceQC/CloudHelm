@@ -41,8 +41,8 @@ def enqueue_cancellation_if_ready(uow, client, task):
     ))).where(
         binding.business_kind == "task", binding.business_id == task["task_id"],
         binding.workflow_name == CONTROL_WORKFLOW,
-    ).order_by(binding.advance_revision.desc()).limit(1)).one()
-    if latest.outcome != "blocked":
+    ).order_by(binding.advance_revision.desc()).limit(1)).one_or_none()
+    if latest is None or latest.outcome != "blocked":
         return
     facts = project_cancellation_facts(uow.connection, task, read_control_head(uow.connection, task))
     if cancellation_readiness(facts).outcome != "cancellation_eligible":

@@ -261,15 +261,56 @@ def _compact_argv_preview(value: object) -> list[str] | str | None:
     return None
 
 
+_GOAL_PREFIX_RE = re.compile(r"^(?:任务目标|子任务目标|工作项目标|目标|标题)\s*[:：]\s*(.+)$")
+
+
+def _extract_goal_from_text(content: str) -> str | None:
+    """从自然文本首轮提示词的目标段或标题行提取简洁目标。"""
+    lines = [line.strip() for line in content.splitlines()]
+    in_goal_section = False
+    segments: list[str] = []
+    for line in lines:
+        if not line:
+            if in_goal_section and segments:
+                break
+            continue
+        if line.startswith("# "):
+            heading = line[2:].strip()
+            in_goal_section = True
+            if heading and heading not in {"任务目标", "子任务目标", "正式验收任务", "代码审查任务"}:
+                segments.append(heading)
+            continue
+        if line.startswith("## "):
+            if in_goal_section:
+                break
+            continue
+        if in_goal_section:
+            match = _GOAL_PREFIX_RE.match(line)
+            piece = match.group(1).strip() if match else line
+            if piece and piece not in segments:
+                segments.append(piece)
+            if len(segments) >= 3:
+                break
+            continue
+        if match := _GOAL_PREFIX_RE.match(line):
+            piece = match.group(1).strip()
+            if piece and piece not in segments:
+                segments.append(piece)
+    if segments:
+        return _clean_text(" | ".join(segments), _MAX_GOAL_CHARS)
+    first_block = next((line for line in lines if line and not line.startswith("#")), content)
+    return _clean_text(first_block, _MAX_GOAL_CHARS)
+
+
 def _extract_goal_from_prompt(content: object) -> str | None:
     if not isinstance(content, str) or not content.strip():
         return None
     try:
         parsed = json.loads(content)
     except ValueError:
-        return _clean_text(content, _MAX_GOAL_CHARS)
+        return _extract_goal_from_text(content)
     if not isinstance(parsed, dict):
-        return _clean_text(content, _MAX_GOAL_CHARS)
+        return _extract_goal_from_text(content)
     if parsed.get("marker") == COMPACTION_MARKER:
         return _clean_text(parsed.get("task_goal"), _MAX_GOAL_CHARS)
 
@@ -297,9 +338,6 @@ def _extract_goal_from_prompt(content: object) -> str | None:
             _push(section.get("deliverable"))
             _push(section.get("title"))
             _push(section.get("goal"))
-    work_plan = parsed.get("work_plan")
-    if isinstance(work_plan, dict):
-        _push(work_plan.get("goal"))
     prev_summary = parsed.get("compaction_summary")
     if not segments and isinstance(prev_summary, dict):
         _push(prev_summary.get("task_goal"))

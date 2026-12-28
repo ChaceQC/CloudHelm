@@ -27,6 +27,18 @@ class WorkItemPrerequisite(Contract):
         return self
 
 
+class SubagentWorkItemMetadata(Contract):
+    """写代码子 Agent 工作项绑定的派生与隔离分支信息。"""
+
+    parent_session_id: Identifier
+    access_mode: Literal["write_isolated"] = "write_isolated"
+    branch: str = Field(min_length=1, max_length=200)
+    base_from: Literal["task_base", "parent_current"] = "parent_current"
+    base_commit: GitObjectId
+    integrated_commit: GitObjectId | None = None
+    title: str | None = Field(default=None, max_length=160)
+
+
 class WorkItemRequirements(Contract):
     """Internal declaration; references alone do not attest that dependencies are met."""
 
@@ -37,6 +49,8 @@ class WorkItemRequirements(Contract):
     continued_from: Revision | None = None
     continued_through: Revision | None = None
     dependency_candidates: dict[str, Identifier] = Field(default_factory=dict)
+    writable_globs: tuple[WritableGlob, ...] = Field(default=(), max_length=128)
+    subagent: SubagentWorkItemMetadata | None = None
 
 
 class WorkItemRunHandoff(Contract):

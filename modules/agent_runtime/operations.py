@@ -81,8 +81,15 @@ def _receipt(result):
         query_ref=reference, wait_ref=reference).model_dump(mode="json")
 
 
-def _result_in_uow(uow, source_command_id, request, operation_id):
+def _result_in_uow(uow, source_command_id, request, operation_id, *, run=None, subagent_bridge=None):
     """Only the original principal's supported operation for this work item is exposed."""
+    if operation_id.startswith("subagent-wait-"):
+        from .subagent_ops import read_subagent_wait_result_in_uow
+
+        effective_run = run if run is not None else {"source_command_id": source_command_id}
+        return read_subagent_wait_result_in_uow(
+            uow, effective_run, request, operation_id, subagent_bridge=subagent_bridge,
+        )
     actor = actor_for_command(uow, source_command_id)
     if operation_id.startswith("build-operation-"):
         _, record = read_build_intent(uow.connection, operation_id)
@@ -202,12 +209,14 @@ class OperationGateway:
         return result
 
 
-def read_wait_result_in_uow(uow, run, request, operation_id, *, process=False):
+def read_wait_result_in_uow(uow, run, request, operation_id, *, process=False, subagent_bridge=None):
     del process
-    return _result_in_uow(uow, run["source_command_id"], request, operation_id)
+    return _result_in_uow(
+        uow, run["source_command_id"], request, operation_id, run=run, subagent_bridge=subagent_bridge,
+    )
 
 
-def register_wait_in_uow(uow, run_id, tool_call_id, operation_id):
+def register_wait_in_uow(uow, run_id, tool_call_id, operation_id, *, subagent_bridge=None):
     """在保存旧 Run 历史并释放活跃状态后，于同一事务内登记等待条件。"""
     require_transaction(uow.connection)
     wait_id = "agent-wait-" + _identity(run_id, tool_call_id)
@@ -225,7 +234,7 @@ def register_wait_in_uow(uow, run_id, tool_call_id, operation_id):
     if (run["state"] in {"queued", "running"} or session["version"] != request.runtime_input.expected_session_version + 1
             or session["task_id"] != task["task_id"]):
         raise TaskBoundaryError("agent_wait_run_not_committed")
-    read_wait_result_in_uow(uow, run, request, operation_id)
+    read_wait_result_in_uow(uow, run, request, operation_id, subagent_bridge=subagent_bridge)
     previous = uow.connection.execute(select(agent_operation_waits).where(
         agent_operation_waits.c.wait_condition_id == wait_id)).mappings().one_or_none()
     if previous is None:
@@ -240,7 +249,7 @@ def register_wait_in_uow(uow, run_id, tool_call_id, operation_id):
     return EngineeringRef(kind="wait_condition", object_id=wait_id, revision="1")
 
 
-def load_deferred_results_in_uow(uow, run, request):
+def load_deferred_results_in_uow(uow, run, request, *, subagent_bridge=None):
     require_transaction(uow.connection)
     reference = request.runtime_input.deferred_results
     if reference is None:
@@ -250,7 +259,7 @@ def load_deferred_results_in_uow(uow, run, request):
         agent_operation_waits.c.continuation_run_id == run["run_id"])).mappings().one_or_none()
     if wait is None or wait["session_id"] != request.runtime_input.session_id:
         raise TaskBoundaryError("agent_deferred_results_not_found")
-    values = _verified_wait_results(uow, run, request, wait, reference.digest)
+    values = _verified_wait_results(uow, run, request, wait, reference.digest, subagent_bridge=subagent_bridge)
     if reference.authority == "agent-workspace":
         # There was no SDK tool call. A verified preparation starts the first prompt.
         if not values[wait["tool_call_id"]]["registration"]["applicable"]:
@@ -259,8 +268,10 @@ def load_deferred_results_in_uow(uow, run, request):
     return values
 
 
-def _verified_wait_results(uow, run, request, wait, digest):
-    result = read_wait_result_in_uow(uow, run, request, wait["operation_id"])
+def _verified_wait_results(uow, run, request, wait, digest, *, subagent_bridge=None):
+    result = read_wait_result_in_uow(
+        uow, run, request, wait["operation_id"], subagent_bridge=subagent_bridge,
+    )
     if result is None:
         raise TaskBoundaryError("agent_operation_unsettled")
     values = {wait["tool_call_id"]: result}
@@ -282,6 +293,7 @@ _INTERRUPTED_READ_OR_CHECK_ACTIONS = frozenset({
     "sandbox.exec", "compose.validate", "workspace.dependency_plan",
     "candidate.list_directory", "candidate.read_file", "candidate.diff",
     "review.evidence", "verification.result", "web.search", "web.fetch",
+    "subagent.status",
 })
 
 
@@ -361,7 +373,7 @@ def load_interrupted_tool_results_in_uow(uow, task, run, request, calls, returne
             resolved[call.tool_call_id] = ToolFailed(
                 f"tool_execution_interrupted: previous {action} did not finish; retry if still needed"
             )
-        elif action == "await_operation":
+        elif action in {"await_operation", "subagent.wait"}:
             # 上次续跑可能在读取工具结果前被暂停。沿用登记的操作和摘要，不能要求模型重做写入。
             wait = agent_operation_waits.c
             saved = uow.connection.execute(select(
@@ -376,9 +388,12 @@ def load_interrupted_tool_results_in_uow(uow, task, run, request, calls, returne
             if saved is not None and saved["digest"] is not None:
                 resolved.update(_verified_wait_results(uow, run, request, saved, saved["digest"]))
             else:
-                resolved[call.tool_call_id] = ToolFailed(
-                    "tool_execution_interrupted: await did not register; query_operation before awaiting again"
+                hint = (
+                    "tool_execution_interrupted: agent_wait did not register; check agent_status before waiting again"
+                    if action == "subagent.wait"
+                    else "tool_execution_interrupted: await did not register; query_operation before awaiting again"
                 )
+                resolved[call.tool_call_id] = ToolFailed(hint)
         else:
             return None
     return resolved if len(resolved) == len(pending) else None

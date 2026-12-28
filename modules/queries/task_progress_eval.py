@@ -28,10 +28,10 @@ PERMISSION_STOP_REASON_CODES = frozenset({
 HUMAN_DECISION_REASON_CODES = frozenset({"agent_human_decision_required"})
 MANUAL_RUN_REASON_CODES = frozenset({
     "agent_no_progress", "agent_wait_cycle", "agent_result_requires_review",
-    "work_plan_too_large", "agent_history_limit",
+    "agent_history_limit",
 })
 CONTINUE_RUN_CODES = frozenset({
-    "agent_candidate_ready", "agent_plan_ready", "agent_proposal_decided", "agent_proposal_waiting",
+    "agent_candidate_ready",
     "agent_continue_required", "turn_limit_reached", "agent_run_deadline_exceeded",
     "agent_workspace_preparing", "agent_reply_waiting", "agent_operation_waiting",
     "agent_diagnosis_ready", "agent_verification_report_ready", "agent_review_feedback_ready",
@@ -47,7 +47,8 @@ _HUMAN_TEST_BLOCKER_CODES = frozenset({
     "human_test_required", "human_conclusion_missing", "human_test_gate_unresolved",
     "human_test_not_current", "human_skip_not_authorized_by_policy", "human_conclusion_not_authorized",
 })
-_COORDINATOR_ATTENTION_REASONS = frozenset({"agent_rework_suggested", "agent_human_decision_required"})
+_DEVELOPMENT_ACTIVE_ROLES = frozenset({"developer", "subagent_write", "subagent_readonly"})
+_SUBAGENT_ROLES = frozenset({"subagent_write", "subagent_readonly"})
 
 _JOB_REASON_ATTENTION: dict[str, tuple[str, str, str]] = {
     "auto_continue_limit_reached": (
@@ -130,7 +131,6 @@ class TaskStageInputs:
     has_release: bool = False
     has_pending_delivery_release_job: bool = False
     latest_release_job: Mapping[str, Any] | None = None
-    escalated_proposal: Mapping[str, Any] | None = None
 
 
 def _trim_text(value: str | None, limit: int = 240) -> str | None:
@@ -194,13 +194,14 @@ def initial_permission_attention_from_reason(reason: str | None) -> TaskAttentio
 
 
 def _work_item_attention(work_items: Sequence[Any]) -> TaskAttention | None:
-    if any(item.state == "blocked" and item.blocked_reason == "rework_needs_decision" for item in work_items):
+    required_items = [item for item in work_items if item.required]
+    if any(item.state == "blocked" and item.blocked_reason == "rework_needs_decision" for item in required_items):
         return TaskAttention(
             kind="rework_limit", code="rework_needs_decision",
             summary="自动返工已达到次数上限，需要你决定后续方案。",
             next_action="查看返工问题明细，决定补充指导、接管修改或调整方案。",
         )
-    for item in work_items:
+    for item in required_items:
         if item.state == "blocked":
             if item.blocked_reason in _PIPELINE_WAIT_BLOCK_REASONS:
                 continue
@@ -220,7 +221,6 @@ def _work_item_attention(work_items: Sequence[Any]) -> TaskAttention | None:
 
 def _attention_from_run(latest_runs: Sequence[Mapping[str, Any]], work_items: Sequence[Any]) -> TaskAttention | None:
     by_item = {item.work_item_id: item for item in work_items}
-    has_work_plan = any(getattr(item, "assignment", None) is not None for item in work_items)
     for row in latest_runs:
         if row["state"] in {"queued", "running"}:
             continue
@@ -228,16 +228,21 @@ def _attention_from_run(latest_runs: Sequence[Mapping[str, Any]], work_items: Se
         if item is not None and item.state in {"submitted", "accepted"} and row["role"] == "developer":
             continue
         reason, handoff = extract_run_reason(row["result_json"])
-        if row["role"] == "coordinator" and has_work_plan and reason not in _COORDINATOR_ATTENTION_REASONS:
-            continue
         category, code = classify_agent_run_outcome(row["state"], row["result_json"], reason=reason)
         if category == "continue":
+            continue
+        if row["role"] in _SUBAGENT_ROLES:
+            # 子 Agent 停在 waiting_input 或局部失败由主会话接管处理，只上报任务级预算或未知操作问题。
+            if category == "budget_exhausted":
+                return _attention("budget_exhausted", code or "agent_budget_exceeded", "任务预算或模型请求次数已达到上限，后台已停止继续调用模型。", "核对当前费用与产出后，按需调整预算或接管继续处理。")
+            if category == "operation_unknown":
+                return _attention("operation_unknown", code or "operation_unknown", "有外部执行操作的结果尚未确认，后台已暂停自动推进。", "请到操作核对中查询原操作结果，确认后再继续。")
             continue
         if category == "human_decision":
             return _attention(
                 "human_decision", code or "agent_human_decision_required",
                 _trim_text(handoff.get("summary"), limit=512) or "需求存在歧义或待确认事项，需要你决定后再继续。",
-                _trim_text(handoff.get("next_action"), limit=512) or "查看协调说明并回复确认方案。",
+                _trim_text(handoff.get("next_action"), limit=512) or "查看会话说明并回复确认方案。",
             )
         if category == "budget_exhausted":
             return _attention("budget_exhausted", code or "agent_budget_exceeded", "任务预算或模型请求次数已达到上限，后台已停止继续调用模型。", "核对当前费用与产出后，按需调整预算或接管继续处理。")
@@ -279,8 +284,6 @@ def _evaluate_job_attention(job: Mapping[str, Any] | None, latest_progress_at: d
         return _attention("budget_exhausted", reason, "任务预算不足或当前模型计费配置不匹配，后台已停止继续调用模型。", "核对费用与模型定价后，调整预算或模型配置再继续。")
     if reason in MODEL_CONFIG_REASON_CODES:
         return _attention("blocked", reason, "项目未配置可用的默认模型，或模型密钥不可用，无法自动启动会话。", "在模型配置中启用默认模型并核对密钥后，再继续任务。")
-    if reason.startswith("work_plan_"):
-        return _attention("blocked", reason, "协调 Agent 给出的分工方案未通过校验，未能自动保存。", "查看协调建议并手动调整分工，或补充说明后重新协调。")
     if reason in PERMISSION_STOP_REASON_CODES:
         return _attention("blocked", reason, "原发起人的权限已变更或不足，后台已停止自动推进。", "确认项目成员权限后，由有权限的成员继续操作。")
     if job["state"] == "failed":
@@ -361,8 +364,8 @@ def _evaluate_merged_progress(
     run_attention: TaskAttention | None, pending_rework_job: bool,
     pending_completion_job: bool, job_attention: TaskAttention | None,
 ) -> tuple[TaskStage, TaskAttention | None]:
-    if active_roles & {"developer", "coordinator"}:
-        return ("planning" if "coordinator" in active_roles else "developing"), None
+    if active_roles & _DEVELOPMENT_ACTIVE_ROLES:
+        return "developing", None
     item_attention = _work_item_attention(work_items)
     if item_attention is not None and item_attention.kind == "rework_limit":
         return "needs_attention", item_attention
@@ -483,7 +486,7 @@ def _evaluate_precondition_progress(inputs: TaskStageInputs) -> tuple[TaskStage,
     return ("starting", None) if state == "draft" else None
 
 
-def _evaluate_wait_or_proposal_block(inputs: TaskStageInputs) -> tuple[TaskStage, TaskAttention | None] | None:
+def _evaluate_wait_block(inputs: TaskStageInputs) -> tuple[TaskStage, TaskAttention | None] | None:
     if inputs.wait_blocked_reason:
         reason = inputs.wait_blocked_reason
         action = "请在「开发与会话」查看原因，处理后暂停再恢复任务。"
@@ -497,15 +500,6 @@ def _evaluate_wait_or_proposal_block(inputs: TaskStageInputs) -> tuple[TaskStage
             kind="budget_exhausted" if reason in BUDGET_REASON_CODES else "blocked",
             code=reason, summary="已收到操作结果，原会话暂时无法继续。", next_action=action,
         )
-    if inputs.escalated_proposal is not None:
-        proposal_payload = inputs.escalated_proposal.get("proposal_json") or {}
-        decision_payload = inputs.escalated_proposal.get("decision_json") or {}
-        title = _trim_text(proposal_payload.get("title"), limit=120) or inputs.escalated_proposal["proposal_id"]
-        summary = _trim_text(decision_payload.get("summary"), limit=512) or f"接口变更提案「{title}」需要你拍板决定。"
-        next_action = _trim_text(decision_payload.get("next_action"), limit=512) or "查看接口变更提案详情并决定批准或驳回。"
-        return "needs_attention", TaskAttention(
-            kind="human_decision", code="interface_proposal_escalated", summary=summary, next_action=next_action,
-        )
     return None
 
 
@@ -517,7 +511,7 @@ def _evaluate_composition_progress(
         return "composing", None
     if composition.state == "blocked":
         if active_roles:
-            return ("planning" if "coordinator" in active_roles else "developing"), None
+            return "developing", None
         if pending_actions & {"task.after_composition", "task.after_agent_run"}:
             return "composing", None
         if job_attention is not None and job_attention.kind == "rework_limit":
@@ -537,7 +531,7 @@ def evaluate_task_progress(inputs: TaskStageInputs) -> tuple[TaskStage, TaskAtte
     """根据预加载的只读数据在内存中判定任务进度与待处理提示。"""
     if (precondition := _evaluate_precondition_progress(inputs)) is not None:
         return precondition
-    if (blocked := _evaluate_wait_or_proposal_block(inputs)) is not None:
+    if (blocked := _evaluate_wait_block(inputs)) is not None:
         return blocked
 
     task, work_items, active_roles = inputs.task, inputs.work_items, inputs.active_roles
@@ -571,24 +565,15 @@ def evaluate_task_progress(inputs: TaskStageInputs) -> tuple[TaskStage, TaskAtte
     if (item_attention := _work_item_attention(work_items)) is not None:
         return "needs_attention", item_attention
     if active_roles:
-        return ("planning" if "coordinator" in active_roles else "developing"), None
+        return "developing", None
     if run_attention is not None:
         return "needs_attention", run_attention
     if job_attention is not None:
         return "needs_attention", job_attention
 
-    if not work_items or all(item.state == "pending" for item in work_items):
+    required_items = [item for item in work_items if item.required]
+    if not required_items or all(item.state == "pending" for item in required_items):
         attention = initial_permission_attention_from_reason(inputs.initial_permission_denied_reason)
         return ("needs_attention", attention) if attention is not None else ("starting", None)
 
-    assigned = [item for item in work_items if getattr(item, "assignment", None) is not None]
-    integration_item = next((item for item in assigned if getattr(item, "assignment", None).key == "integration"), None)
-    if integration_item is not None and integration_item.state not in {"submitted", "accepted"}:
-        dev_items = [
-            item for item in assigned
-            if getattr(item, "assignment", None).key != "integration"
-            and not getattr(item, "assignment", None).transferred_to
-        ]
-        if dev_items and all(item.state in {"submitted", "accepted"} for item in dev_items):
-            return "composing", None
     return "developing", None

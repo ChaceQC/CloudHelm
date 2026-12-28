@@ -229,6 +229,12 @@ def _tool_return_summary(tool, value):
         if value["usable"] and value.get("result") == "passed":
             return "verification_passed", None
         return ("verification_failed" if value.get("result") == "failed" else "verification_unusable"), None
+    if tool.startswith("subagent."):
+        if tool == "subagent.integrate" and isinstance(value.get("merged"), bool):
+            return ("subagent_merged" if value["merged"] else "subagent_merge_conflict"), None
+        status_text = value.get("status")
+        if isinstance(status_text, str) and status_text:
+            return f"subagent_{status_text}", None
     summary = _RESULT_SUMMARIES.get(status, "tool_result_recorded") if isinstance(status, str) else "tool_result_recorded"
     code = value.get("code")
     if status == "rejected" and isinstance(code, str) and (
@@ -311,7 +317,7 @@ def _read_tool_timeline(connection, run, waits, continuation_wait):
                 duration_ms = _bounded_ms(chunk.get("duration_ms"))
                 if output_summary is None and isinstance(chunk.get("output_summary"), str) and chunk["output_summary"]:
                     output_summary = chunk["output_summary"][:1024]
-        if operation_id is not None and operation_id.startswith(("msg-", "prop-")):
+        if operation_id is not None and operation_id.startswith(("msg-", "prop-", "subagent-wait-")):
             operation_id = None
         if operation_id is not None:
             operation_ids.append(operation_id)
@@ -385,7 +391,7 @@ def query_agent_run_in_uow(uow, task, run_id, *, analysis_id=None, incident_id=N
     operations = tuple(dict.fromkeys(operation_id for operation_id in (
         *(wait["operation_id"] for wait in waits[:_WAIT_LIMIT]),
         candidate.get("freeze_operation_id"), review.get("build_operation_id"), *tool_operations,
-    ) if operation_id is not None and not operation_id.startswith(("msg-", "prop-"))))
+    ) if operation_id is not None and not operation_id.startswith(("msg-", "prop-", "subagent-wait-"))))
     return TaskAgentRunDetail(
         **detail, task_id=task_id, work_item_id=context["work_item_id"],
         workspace_id=workspace["workspace_id"] if workspace else None,

@@ -80,10 +80,7 @@ def read_task_budgets(
     requests = select(
         agent_model_requests.c.request_record_id,
         agent_model_requests.c.reserved_cost,
-        case((
-            start["policy"]["role"].astext != "coordinator",
-            start["context"]["work_item_id"].astext,
-        )).label("work_item_id"),
+        start["context"]["work_item_id"].astext.label("work_item_id"),
     ).select_from(agent_model_requests.join(agent_runs).join(agent_sessions)).where(
         agent_sessions.c.task_id == task_id,
         agent_model_requests.c.emergency_budget_id.is_(None),

@@ -19,6 +19,7 @@ Route = Callable[[Any, str], Awaitable[Any]]
 ToolAdmission = Callable[[str], Awaitable[None]]
 
 MAX_READ_ONLY_BATCH = 8
+BATCH_SEQUENTIAL_TOOL_NAMES = frozenset({"agent_spawn"})
 
 
 class GatewayFailure(Exception):
@@ -69,16 +70,27 @@ class ToolGateway:
     def tools(self) -> list[Tool[Any]]:
         available = [tool for tool in NAMED_TOOL_PROTOCOLS[self._protocol_revision] if tool.action in self._routes]
         read_only_names = {tool.model_name for tool in available if tool.read_only}
+        batch_sequential_names = {
+            tool.model_name for tool in available if tool.model_name in BATCH_SEQUENTIAL_TOOL_NAMES
+        }
 
         def register(declaration: NamedToolDeclaration) -> Tool[Any]:
-            # 检查本轮完整工具批次，防止未知工具或参数校验失败的写调用与只读工具混跑。
+            # 检查本轮完整工具批次：仅允许纯只读工具并发，或同批多个 agent_spawn 按序执行。
             async def invoke_named(ctx: RunContext[Any], arguments: declaration.parameters) -> Any:
                 response = next(message for message in reversed(ctx.messages) if isinstance(message, ModelResponse))
                 calls = response.tool_calls
                 if len(calls) > MAX_READ_ONLY_BATCH:
-                    raise ModelRetry(f"单轮最多并发调用 {MAX_READ_ONLY_BATCH} 个只读工具，请分批查询。")
-                if len(calls) > 1 and any(call.tool_name not in read_only_names for call in calls):
-                    raise ModelRetry("写操作、提交和等待工具不能与其他工具合并调用，请单独发起；仅只读工具可批量并发。")
+                    raise ModelRetry(f"单轮最多批量调用 {MAX_READ_ONLY_BATCH} 个工具，请分批执行。")
+                if len(calls) > 1:
+                    all_read_only = all(call.tool_name in read_only_names for call in calls)
+                    all_batch_spawn = bool(batch_sequential_names) and all(
+                        call.tool_name in batch_sequential_names for call in calls
+                    )
+                    if not (all_read_only or all_batch_spawn):
+                        raise ModelRetry(
+                            "写操作、沙箱和等待工具不能与其他工具合并调用，请单独发起；"
+                            "仅只读工具或同批多个 agent_spawn 可合并调用。"
+                        )
                 return await self._invoke(declaration.action, arguments, ctx.tool_call_id)
 
             return Tool(

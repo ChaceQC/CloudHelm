@@ -22,6 +22,8 @@ from modules.tasks.tables import task_wait_conditions
 from modules.tasks.work_item_mutations import start_developer_work
 from modules.tool_gateway.web_tools import filter_protocol_tools_in_uow
 from modules.workspaces.handoff_gates import has_active_handoff
+from modules.workspaces.tables import current_workspaces
+from packages.contracts.workspaces.git import WorkspaceBinding
 from packages.contracts.agent.runtime import ReadonlyRuntimeInput, RunPolicy, RuntimeStartRequest
 from packages.contracts.agent.sessions import (
     AGENT_RUN_EVENT_SCHEMA,
@@ -186,7 +188,21 @@ def _resolve_continuation_workspace(
         return workspace, item["revision"]
     if policy.role == "subagent_write":
         authorize_current(uow, actor, task_resource(task), "workspace.write")
-        return (old.context.work_item_spec.workspace if old.context.work_item_spec else None), item["revision"]
+        workspace = read_agent_workspace(uow.connection, task["task_id"], item["work_item_id"])
+        if workspace is None:
+            raise TaskBoundaryError("agent_workspace_not_found", status_code=404)
+        if item["owner_session_id"] not in {None, session["session_id"]}:
+            raise TaskBoundaryError("agent_session_work_item_mismatch")
+        return workspace, item["revision"]
+    if policy.role == "subagent_readonly":
+        if old.context.work_item_spec is not None and old.context.work_item_spec.workspace is not None:
+            raw_ws = uow.connection.scalar(select(current_workspaces.c.binding_json).where(
+                current_workspaces.c.task_id == task["task_id"],
+                current_workspaces.c.work_item_id == item["work_item_id"],
+            ))
+            if raw_ws is not None:
+                return WorkspaceBinding.model_validate(raw_ws), item["revision"]
+        return None, item["revision"]
     return None, item["revision"]
 
 
@@ -201,6 +217,10 @@ def _assemble_continuation_request(
         kind="history", object_id=session["session_id"], revision=str(session["version"]),
         digest=session["history_key"], digest_algorithm="sha256",
     )
+    work_item_spec = build_work_item_run_spec(connection, item, inputs, workspace)
+    if policy.role == "subagent_readonly":
+        subagent_goal = old.context.work_item_spec.goal if old.context.work_item_spec is not None else item["goal"]
+        work_item_spec = work_item_spec.model_copy(update={"goal": subagent_goal, "writable_globs": ()})
     context_pkg = old.context.model_copy(update={
         "context_id": "context-" + new_run_id.removeprefix("agent-msg-"), "context_revision": "1",
         "run_id": new_run_id, "input_set_ref": inputs.input_set_ref,
@@ -208,7 +228,7 @@ def _assemble_continuation_request(
         "source_ref": declaration.source_ref, "baseline_commit": declaration.source_ref.revision,
         "starting_history_ref": history, "work_item_revision": work_item_revision, "tool_names": tools,
         "permission_revision": authorization.envelope.permission_revision,
-        "work_item_spec": build_work_item_run_spec(connection, item, inputs, workspace),
+        "work_item_spec": work_item_spec,
         "human_message": _human_message_excerpt(content),
     })
     context_ref = EngineeringRef(
@@ -241,7 +261,9 @@ def build_continuation_request_in_uow(
         uow.connection, task["task_id"], old.context.work_item_id,
         starting=True, role=old.policy.role, decision_session_id=decision_sid,
     )
-    if active_work_item_run(uow.connection, task["task_id"], item["work_item_id"], session["session_id"]) is not None:
+    if active_work_item_run(
+        uow.connection, task["task_id"], item["work_item_id"], session["session_id"], role=old.policy.role,
+    ) is not None:
         raise TaskBoundaryError("agent_work_item_has_active_run")
     authorize_current(uow, actor, task_resource(task), "operation.query")
     inputs = read_work_item_run_inputs(uow.connection, task, item, role=old.policy.role)

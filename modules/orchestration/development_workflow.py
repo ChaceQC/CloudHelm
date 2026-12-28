@@ -154,6 +154,7 @@ def _load_resume_snapshot(ctx: AutopilotContext, starter, key: str) -> tuple[Aut
         rows = list(uow.connection.execute(
             select(work_items).where(
                 work_items.c.task_id == ctx.subject_id, work_items.c.declaration_id == task["declaration_id"],
+                work_items.c.required.is_(True),
                 work_items.c.state != "cancelled",
             ).order_by(work_items.c.work_item_id)
         ).mappings().all())

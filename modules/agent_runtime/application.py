@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
-from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, UserPromptPart
+from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
 from pydantic_ai.tools import DeferredToolResults
 from sqlalchemy import select
 
@@ -54,8 +53,7 @@ from .compaction import (
 from .compose_tools import WorkspaceInspectGateway
 from .context import (
     assemble_context,
-    build_continuation_prompt,
-    merge_continuation_into_history,
+    build_turn_prompt,
     read_context_spec_in_uow,
 )
 from .harness_loop import HarnessCallbacks, ProgressTracker
@@ -78,6 +76,7 @@ from .session_inputs import (
 )
 from .session_store import append_session_turn_in_uow, update_session_metrics_in_uow
 from .stream_store import AgentRunStreamWriter
+from .subagents import SubagentGateway
 from .tables import agent_histories, agent_runs, agent_session_turns
 from .tool_errors import rejected_response
 from .turn_finish import finish_agent_run
@@ -138,26 +137,6 @@ def _build_continuous_handoff(output: TurnOutput) -> dict[str, Any] | None:
     }
 
 
-def _merge_plain_user_prompt(
-    history: list[ModelMessage], text: str,
-) -> tuple[list[ModelMessage], str | None]:
-    """空闲续聊或切模型续跑时，将纯文本直接作为下一条用户消息或并入末尾未回复请求。"""
-    if not history:
-        return history, text
-    last = history[-1]
-    if not isinstance(last, ModelRequest) or not last.parts:
-        return history, text
-    parts = list(last.parts)
-    for idx in range(len(parts) - 1, -1, -1):
-        part = parts[idx]
-        if isinstance(part, UserPromptPart) and isinstance(part.content, str):
-            combined = f"{part.content}\n\n{text}" if part.content.strip() else text
-            parts[idx] = replace(part, content=combined)
-            return [*history[:-1], replace(last, parts=parts)], None
-    parts.append(UserPromptPart(content=text))
-    return [*history[:-1], replace(last, parts=parts)], None
-
-
 def _pack_final_history(
     history: list[ModelMessage], output: TurnOutput, fallback_epoch: str,
 ) -> tuple[bytes, str] | None:
@@ -186,7 +165,7 @@ class AgentRuntimeApplication:
                  build_definition_loader=None, build_result_reader=None,
                  workspace_sandbox_runner=None, sync_workspace_environment=None, candidate_reader=None,
                  deployment_loader=None, engineering_registration=None, preview_installation=None,
-                 web_tool_gateway=None, notification_hub=None):
+                 web_tool_gateway=None, notification_hub=None, subagent_bridge=None):
         self.engine, self.client = engine, client
         self.control_engine = control_engine or engine
         self.source_loader = source_loader
@@ -204,6 +183,7 @@ class AgentRuntimeApplication:
         self.engineering_registration, self.preview_installation = engineering_registration, preview_installation
         self.web_tool_gateway = web_tool_gateway
         self.notification_hub = notification_hub
+        self.subagent_bridge = subagent_bridge
 
     def start(self, source_command_id, request: RuntimeStartRequest):
         if isinstance(request.runtime_input, ReadonlyRuntimeInput):
@@ -323,16 +303,29 @@ class AgentRuntimeApplication:
         def _task_read_sync():
             with UnitOfWork(self.engine) as uow:
                 task = read_task(uow.connection, request.runtime_input.task_id)
-                workspace_id = None if (request.context.verification or request.context.review) else uow.connection.scalar(
-                    select(workspaces.c.workspace_id).where(
-                        workspaces.c.task_id == task["task_id"],
-                        workspaces.c.work_item_id == request.context.work_item_id,
+                if request.context.verification or request.context.review:
+                    workspace_id = None
+                elif spec.workspace is not None:
+                    workspace_id = spec.workspace.workspace_id
+                else:
+                    workspace_id = uow.connection.scalar(
+                        select(workspaces.c.workspace_id).where(
+                            workspaces.c.task_id == task["task_id"],
+                            workspaces.c.work_item_id == request.context.work_item_id,
+                        )
                     )
-                )
                 return {"task_id": task["task_id"], "state": task["state"], "goal": context["task_goal"],
                         **work_item, "workspace_id": workspace_id, "human_changes": context["human_changes"]}
 
         web_tools = self.web_tool_gateway if self.web_tool_gateway is not None else WebToolGateway(self.engine)
+        subagents = SubagentGateway(
+            self.engine, self.client,
+            subagent_bridge=self.subagent_bridge,
+            stage_workspace_content=self.stage_workspace_content,
+            apply_workspace_edit=self.apply_workspace_edit,
+            engineering_registration=self.engineering_registration,
+            preview_installation=self.preview_installation,
+        )
         routes: dict[str, Any] = {
             "task.read": lambda _a, _c: asyncio.to_thread(_task_read_sync),
             "submit_operation": lambda a, c: asyncio.to_thread(operations.submit_operation, run_id, c, a.workspace_id),
@@ -340,6 +333,12 @@ class AgentRuntimeApplication:
             "await_operation": lambda a, c: asyncio.to_thread(operations.await_operation, run_id, c, a.operation_id),
             "web.search": lambda a, _c: asyncio.to_thread(web_tools.search, run_id, a),
             "web.fetch": lambda a, _c: asyncio.to_thread(web_tools.fetch, run_id, a),
+            "subagent.spawn": lambda a, c: asyncio.to_thread(subagents.spawn, run_id, c, a),
+            "subagent.send": lambda a, c: asyncio.to_thread(subagents.send, run_id, c, a),
+            "subagent.status": lambda a, _c: asyncio.to_thread(subagents.status, run_id, a),
+            "subagent.wait": lambda a, c: asyncio.to_thread(subagents.wait, run_id, c, a),
+            "subagent.integrate": lambda a, c: asyncio.to_thread(subagents.integrate, run_id, c, a),
+            "subagent.cancel": lambda a, c: asyncio.to_thread(subagents.cancel, run_id, c, a),
         }
         if self.code_reader is not None:
             for name in CODE_TOOL_SCHEMAS:
@@ -413,10 +412,12 @@ class AgentRuntimeApplication:
             task, _, run, request, _ = current_run(uow, run_id)
             binding = load_binding_for_policy(uow.connection, request.policy, project_id=task["project_id"])
             self._validate_binding(binding, request.policy)
-            deferred_results = load_deferred_results_in_uow(uow, run, request)
+            deferred_results = load_deferred_results_in_uow(
+                uow, run, request, subagent_bridge=self.subagent_bridge,
+            )
             spec = read_context_spec_in_uow(uow, task, run, request)
             resume_sdk_call = deferred_results is not None
-            if request.policy.role == "developer":
+            if request.policy.role in {"developer", "subagent_write"}:
                 if spec.workspace is None:
                     raise TaskBoundaryError("agent_workspace_not_found")
                 prepared = uow.connection.scalar(select(workspaces.c.materialization_operation_id).where(
@@ -440,18 +441,12 @@ class AgentRuntimeApplication:
             spec, self.source_loader, self.handoff_loader, self.candidate_reader, code_reader=self.code_reader,
         )
         work_item = {key: context.get(key) for key in (
-            "work_item", "work_item_goal", "assignment", "writable_globs", "dependency_candidates",
+            "work_item", "work_item_goal", "writable_globs", "dependency_candidates",
         )}
-        if (consumed_input_text is not None and history and not resume_sdk_call
-                and not context.get("human_changes") and not context.get("rework")):
-            history, prompt = _merge_plain_user_prompt(history, consumed_input_text)
-        else:
-            prompt = build_continuation_prompt(
-                request, context, initial_prompt, history, resume_sdk_call=resume_sdk_call, work_item=work_item,
-            )
-            history, prompt = merge_continuation_into_history(
-                history, prompt, initial_prompt=initial_prompt, resume_sdk_call=resume_sdk_call,
-            )
+        history, prompt = build_turn_prompt(
+            request, context, initial_prompt, history,
+            resume_sdk_call=resume_sdk_call, consumed_input_text=consumed_input_text,
+        )
         if consumed_input_text is None and request.policy.role in CONTINUOUS_CHAT_ROLES:
             initial_user_text = request.context.human_message or (spec.task_goal if not history else None)
             if initial_user_text:
@@ -698,4 +693,5 @@ class AgentRuntimeApplication:
             epoch_id=epoch_id, preparation_uow=preparation_uow, checked=checked,
             engineering_registration=self.engineering_registration,
             preview_installation=self.preview_installation,
+            subagent_bridge=self.subagent_bridge,
         )

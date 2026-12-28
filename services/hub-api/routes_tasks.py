@@ -1,6 +1,6 @@
 """Task HTTP adapter; the domain application owns every command and control rule."""
 
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Query, Request
 from starlette.responses import JSONResponse
@@ -8,11 +8,9 @@ from starlette.responses import JSONResponse
 from modules.identity.actors import AuthenticatedActor
 from modules.queries.application import QueryApplication
 from packages.contracts.common.primitives import Identifier
-from packages.contracts.integration.composition import ComposeCandidatesRequest
 from packages.contracts.queries.pages import TaskPage
 from packages.contracts.queries.sync import CursorToken
 from packages.contracts.tasks.control import TaskCompletionReport
-from packages.contracts.tasks.proposals import InterfaceProposalListView, ResolveInterfaceProposalRequest
 from packages.contracts.tasks.requests import (
     AcceptWorkItemResultRequest,
     CancelTaskRequest,
@@ -25,13 +23,6 @@ from packages.contracts.tasks.requests import (
     StartTaskRequest,
 )
 from packages.contracts.tasks.results import TaskCommandResult, TaskCreateRejection, TaskView
-from packages.contracts.tasks.work_plan import (
-    ConsolidatePlanRequest,
-    ExpandPlanRequest,
-    ReviseWorkPlanRequest,
-    SetWorkPlanRequest,
-    TransferPathRequest,
-)
 from .auth import control_actor, get_runtime, normal_actor
 from .contracts import ApiErrorResponse
 from .requests import strict_body
@@ -116,75 +107,6 @@ def task_pause(request: Request, task_id: Identifier, actor: ControlActor, idemp
 def task_resume(request: Request, task_id: Identifier, actor: ControlActor, idempotency_key: IdempotencyKey,
                 body: ResumeTaskRequest = Depends(strict_body(ResumeTaskRequest))):
     return _result(get_runtime(request).tasks.resume(actor, task_id, body, idempotency_key=idempotency_key))
-
-
-@router.post("/api/tasks/{task_id}/work-plan", response_model=TaskCommandResult,
-             responses=_COMMAND_RESPONSES, name="tasks.set_work_plan")
-def task_set_work_plan(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
-                       body: SetWorkPlanRequest = Depends(strict_body(SetWorkPlanRequest))):
-    return _result(get_runtime(request).tasks.set_work_plan(actor, task_id, body, idempotency_key=idempotency_key))
-
-
-@router.post("/api/tasks/{task_id}/work-plan/revise", response_model=TaskCommandResult,
-             responses=_COMMAND_RESPONSES, name="tasks.revise_work_plan")
-def revise_work_plan(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
-                     body: ReviseWorkPlanRequest = Depends(strict_body(ReviseWorkPlanRequest))):
-    return _result(get_runtime(request).tasks.revise_work_plan(actor, task_id, body, idempotency_key=idempotency_key))
-
-
-@router.post("/api/tasks/{task_id}/work-plan/expand", response_model=TaskCommandResult,
-             responses=_COMMAND_RESPONSES, name="tasks.expand_plan")
-def expand_plan(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
-                body: ExpandPlanRequest = Depends(strict_body(ExpandPlanRequest))):
-    return _result(get_runtime(request).tasks.expand_plan(actor, task_id, body, idempotency_key=idempotency_key))
-
-
-@router.post("/api/tasks/{task_id}/work-plan/consolidate", response_model=TaskCommandResult,
-             responses=_COMMAND_RESPONSES, name="tasks.consolidate_plan")
-def consolidate_plan(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
-                     body: ConsolidatePlanRequest = Depends(strict_body(ConsolidatePlanRequest))):
-    return _result(get_runtime(request).tasks.consolidate_plan(actor, task_id, body, idempotency_key=idempotency_key))
-
-
-@router.post("/api/tasks/{task_id}/work-plan/compose", response_model=TaskCommandResult, status_code=202,
-             responses=_COMMAND_RESPONSES, name="tasks.compose_candidates")
-def compose_candidates(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
-                       body: ComposeCandidatesRequest = Depends(strict_body(ComposeCandidatesRequest))):
-    return _result(get_runtime(request).tasks.compose_candidates(actor, task_id, body, idempotency_key=idempotency_key))
-
-
-@router.post("/api/tasks/{task_id}/work-plan/transfer", response_model=TaskCommandResult,
-             responses=_COMMAND_RESPONSES, name="tasks.transfer_path")
-def task_transfer_path(request: Request, task_id: Identifier, actor: NormalActor, idempotency_key: IdempotencyKey,
-                       body: TransferPathRequest = Depends(strict_body(TransferPathRequest))):
-    return _result(get_runtime(request).tasks.transfer_path(actor, task_id, body, idempotency_key=idempotency_key))
-
-
-@router.get("/api/tasks/{task_id}/interface-proposals", response_model=InterfaceProposalListView,
-            name="tasks.list_interface_proposals")
-def task_list_interface_proposals(
-    request: Request,
-    task_id: Identifier,
-    actor: ControlActor,
-    state: Annotated[Literal["all", "open", "decided"], Query()] = "all",
-    limit: Annotated[int, Query(ge=1, le=64)] = 32,
-):
-    return get_runtime(request).tasks.list_interface_proposals(actor, task_id, state=state, limit=limit)
-
-
-@router.post("/api/tasks/{task_id}/interface-proposals/{proposal_id}/resolve", response_model=TaskCommandResult,
-             responses=_COMMAND_RESPONSES, name="tasks.resolve_interface_proposal")
-def task_resolve_interface_proposal(
-    request: Request,
-    task_id: Identifier,
-    proposal_id: Identifier,
-    actor: NormalActor,
-    idempotency_key: IdempotencyKey,
-    body: ResolveInterfaceProposalRequest = Depends(strict_body(ResolveInterfaceProposalRequest)),
-):
-    return _result(get_runtime(request).tasks.resolve_interface_proposal(
-        actor, task_id, proposal_id, body, idempotency_key=idempotency_key,
-    ))
 
 
 @router.post("/api/tasks/{task_id}/complete", response_model=TaskCommandResult,

@@ -141,6 +141,7 @@ class TaskApplication:
             raise TaskBoundaryError("task_request_schema_invalid", status_code=422)
         validate_actor(actor)
         try:
+            post_commit_cancel_workflows: tuple[str, ...] = ()
             with UnitOfWork(engine) as uow:
                 context, existing = prepare_task_command(uow, actor, task_id, request, key)
                 if existing is not None:
@@ -157,6 +158,7 @@ class TaskApplication:
                     )
                     result, status = rejected_result(context, error)
                 http_result = persist_result(context, result, status)
+                post_commit_cancel_workflows = tuple(getattr(context, "post_commit_cancel_workflows", ()) or ())
                 if (isinstance(request, CompleteTaskRequest) and status == 200
                         and result.outcome == "completed" and self.dbos_client is not None):
                     from modules.workflow.hooks import call_hook
@@ -172,7 +174,11 @@ class TaskApplication:
                         context.task["task_id"], context.envelope.command_id,
                         f"auto-resume-{context.task['task_id']}-{context.envelope.command_id}",
                     )
-                return http_result
+            if post_commit_cancel_workflows and self.dbos_client is not None:
+                from modules.agent_runtime.subagent_ops import best_effort_cancel_workflows
+
+                best_effort_cancel_workflows(self.dbos_client, post_commit_cancel_workflows)
+            return http_result
         except CommandConflict as error:
             raise TaskBoundaryError(str(error)) from None
 

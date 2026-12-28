@@ -58,8 +58,18 @@ def lock_run_work_item(connection, task_id, work_item_id, *, starting=False, rol
     return item
 
 
-def active_work_item_run(connection, task_id, work_item_id, session_id=None):
-    same_item = agent_sessions.c.work_item_id == work_item_id
+def active_work_item_run(connection, task_id, work_item_id, session_id=None, *, role=None):
+    if role == "subagent_readonly":
+        if session_id is None:
+            return None
+        return connection.scalar(select(agent_runs.c.session_id).join(agent_sessions).where(
+            agent_sessions.c.task_id == task_id,
+            agent_runs.c.session_id == session_id,
+            agent_runs.c.state.in_(("queued", "running")),
+        ).limit(1))
+    same_item = (agent_sessions.c.work_item_id == work_item_id) & (
+        agent_sessions.c.session_kind != "subagent_readonly"
+    )
     scope = same_item if session_id is None else or_(same_item, agent_runs.c.session_id == session_id)
     return connection.scalar(select(agent_runs.c.session_id).join(agent_sessions).where(
         agent_sessions.c.task_id == task_id, scope,
@@ -110,7 +120,7 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
     inputs = read_work_item_run_inputs(uow.connection, task, item, role=policy.role)
     _check_context(uow, task, authorization, request, item, inputs, actor=actor)
     workspace = None
-    if policy.role == "developer":
+    if policy.role in {"developer", "subagent_write"}:
         authorize_current(uow, actor, task_resource(task), "workspace.write")
         workspace = read_agent_workspace(uow.connection, incoming.task_id, item["work_item_id"])
         if workspace is None:
@@ -154,7 +164,9 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
                 raise TaskBoundaryError("agent_epoch_policy_change_requires_new_session")
             if old.context.review != request.context.review:
                 raise TaskBoundaryError("agent_epoch_policy_change_requires_new_session")
-    active = active_work_item_run(uow.connection, incoming.task_id, item["work_item_id"], incoming.session_id)
+    active = active_work_item_run(
+        uow.connection, incoming.task_id, item["work_item_id"], incoming.session_id, role=policy.role,
+    )
     if active is not None:
         raise TaskBoundaryError("agent_session_has_active_run" if active == incoming.session_id
                                 else "agent_work_item_has_active_run")
@@ -231,11 +243,11 @@ def enqueue_wait_continuation_in_uow(uow, client, wait, previous, old, result_di
     session = uow.connection.execute(select(agent_sessions).where(
         agent_sessions.c.session_id == wait["session_id"]).with_for_update()).mappings().one()
     if session.get("deleted_at") is not None or session["state"] not in {"idle", "waiting_external"} or active_work_item_run(
-        uow.connection, task["task_id"], work_item_id, session["session_id"]
+        uow.connection, task["task_id"], work_item_id, session["session_id"], role=old.policy.role,
     ) is not None:
         return None
     if (previous["session_id"] != session["session_id"] or session["task_id"] != task["task_id"]
-            or old.policy.role == "developer" and item["owner_session_id"] != session["session_id"]):
+            or old.policy.role in {"developer", "subagent_write"} and item["owner_session_id"] != session["session_id"]):
         raise TaskBoundaryError("agent_session_work_item_mismatch")
     if uow.connection.scalar(select(agent_operation_waits.c.continuation_run_id).where(
             agent_operation_waits.c.wait_condition_id == wait["wait_condition_id"])) is not None:
@@ -254,7 +266,7 @@ def enqueue_wait_continuation_in_uow(uow, client, wait, previous, old, result_di
     check_new_run_budget(uow.connection, task, declaration.budget, old.policy,
                          item=item, assignment=None, context_limit=old.context.budget_limit)
     workspace = None
-    if old.policy.role == "developer":
+    if old.policy.role in {"developer", "subagent_write"}:
         authorize_current(uow, actor, task_resource(task), "workspace.write")
         workspace = read_agent_workspace(uow.connection, task["task_id"], work_item_id)
         if workspace is None:

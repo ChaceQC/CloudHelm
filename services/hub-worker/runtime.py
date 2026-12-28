@@ -311,7 +311,8 @@ def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10) -> None:
                                                candidate_reader=engineering.read_candidate_code,
                                                engineering_registration=engineering.registry.registration,
                                                preview_installation=engineering.preview_installation,
-                                               notification_hub=notifier)
+                                               notification_hub=notifier,
+                                               subagent_bridge=engineering.subagent_bridge())
         dbos_attempted = True
         _start_dbos(application, system_engine, baseline.installation_id, engineering, agent_runtime)
         if not stop.is_set():

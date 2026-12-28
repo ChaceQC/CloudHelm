@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import os
 import re
+from collections.abc import Callable
 from contextlib import contextmanager
 from uuid import uuid4
 
@@ -25,13 +26,24 @@ from modules.workspaces.file_operations import WorkspaceFileService
 from modules.common.git_objects import GitObjectStore
 from modules.workspaces.handoffs import WorkspaceHandoffApplication
 from modules.workspaces.operations import resolve_workspace_operation_in_uow
+from modules.workspaces.subagent_git import (
+    SubagentWorkspacePrepared,
+    ThreeWayMergePlan,
+    compute_three_way_merge,
+    create_subagent_branch_ref,
+    diff_workspace_against_commit,
+    seed_subagent_workspace_from_parent,
+    snapshot_workspace_to_branch,
+)
+from modules.workspaces.workspace_views import observe
 from modules.common.safe_paths import PrivateRoot, exists_at
 from modules.common.errors import WorkspaceFileError
 from modules.workspaces.workfiles import WorkfileStore, _storage_id
 from packages.contracts.agent.runtime import ContextSourceRead
+from packages.contracts.agent.subagents import SubagentBaseSource
 from packages.contracts.tasks.work_items import WorkItemRunHandoff
 from packages.contracts.workspaces.candidates import WorkspaceWriterScope, workspace_runtime_scope_id
-from packages.contracts.workspaces.git import MAX_SOURCE_BYTES, RegisteredGitSource
+from packages.contracts.workspaces.git import MAX_SOURCE_BYTES, RegisteredGitSource, WorkspaceReadSpec
 from packages.contracts.workspaces.records import workspace_metadata_digest
 
 from .engineering_development import EngineeringDevelopmentRuntime
@@ -675,6 +687,102 @@ class EngineeringRuntime:
         from modules.integration.merge_execution import execute_merge
 
         return execute_merge(self, operation_id)
+
+    def subagent_bridge(self) -> SubagentWorkspaceBridge:
+        return SubagentWorkspaceBridge(self)
+
+
+class SubagentWorkspaceBridge:
+    """为写代码子 Agent 封装隔离工作区初始化、差异统计与三方合并规划。"""
+
+    def __init__(self, runtime: EngineeringRuntime) -> None:
+        self._runtime = runtime
+
+    @contextmanager
+    def _open_source(self, spec: WorkspaceReadSpec, *, requested_bytes: int):
+        binding = spec.binding
+        with self._runtime.registry.admit(requested_bytes) as storage:
+            with self._runtime._git(
+                storage, binding.project_id, binding.task_id, source_id=binding.source_id,
+            ) as git:
+                source = git.resolve_source(binding.project_id, binding.source_id, binding.source_revision)
+                yield storage, git, source
+
+    @staticmethod
+    def _observe_manifest_digest(workspace_root, spec: WorkspaceReadSpec) -> str:
+        service = WorkspaceFileService(workspace_root, None, lambda _: spec)
+        try:
+            with service.open_read(spec.materialization_operation_id) as (files, _):
+                return observe(files).digest
+        finally:
+            service.close()
+
+    def prepare_subagent_workspace(
+        self,
+        *,
+        materialize_operation_id: str,
+        parent_spec: WorkspaceReadSpec | None,
+        child_spec_loader: Callable[[], WorkspaceReadSpec],
+        branch_name: str,
+        base_from: SubagentBaseSource,
+    ) -> SubagentWorkspacePrepared:
+        res = self._runtime.workspace_operation(materialize_operation_id)
+        if res.get("state") != "registered":
+            raise WorkspaceFileError(res.get("code") or "workspace_materialization_unconfirmed")
+        child_spec = child_spec_loader()
+        with self._open_source(child_spec, requested_bytes=MAX_SOURCE_BYTES) as (storage, git, source):
+            if base_from == "parent_current" and parent_spec is not None:
+                seed_subagent_workspace_from_parent(storage.workspace_root, parent_spec, child_spec)
+                base_commit, manifest_digest = snapshot_workspace_to_branch(
+                    storage.workspace_root,
+                    git,
+                    source,
+                    child_spec,
+                    branch_name=branch_name,
+                    parent_commit=child_spec.binding.base_commit,
+                    label="seed-from-parent",
+                )
+            else:
+                base_commit = create_subagent_branch_ref(
+                    git,
+                    source,
+                    branch_name=branch_name,
+                    target_commit=child_spec.binding.base_commit,
+                )
+                manifest_digest = self._observe_manifest_digest(storage.workspace_root, child_spec)
+        return SubagentWorkspacePrepared(
+            branch_name=branch_name,
+            base_commit=base_commit,
+            manifest_digest=manifest_digest,
+        )
+
+    def list_changed_files(
+        self,
+        *,
+        child_spec: WorkspaceReadSpec,
+        base_commit: str,
+    ) -> tuple[str, ...]:
+        with self._open_source(child_spec, requested_bytes=0) as (storage, git, source):
+            return diff_workspace_against_commit(storage.workspace_root, git, source, child_spec, base_commit)
+
+    def plan_three_way_merge(
+        self,
+        *,
+        base_commit: str,
+        parent_spec: WorkspaceReadSpec,
+        child_spec: WorkspaceReadSpec,
+        child_branch: str,
+    ) -> ThreeWayMergePlan:
+        with self._open_source(child_spec, requested_bytes=MAX_SOURCE_BYTES) as (storage, git, source):
+            return compute_three_way_merge(
+                storage.workspace_root,
+                git,
+                source,
+                base_commit=base_commit,
+                parent_spec=parent_spec,
+                child_spec=child_spec,
+                child_branch=child_branch,
+            )
 
 
 def create_engineering_runtime(pools, registration=None, *, development_controller_factory=None, client=None):

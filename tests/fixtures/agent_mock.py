@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 
 import httpx
@@ -106,39 +107,115 @@ def _tool_returns(messages: list[dict]) -> list[tuple[str, dict]]:
     return out
 
 
+_JSON_CONTINUATION_KEYS = (
+    "work_item",
+    "work_item_goal",
+    "assignment",
+    "writable_globs",
+    "dependency_candidates",
+    "collaboration",
+    "interface_change_notices",
+    "human_guidance",
+    "human_changes",
+    "rework",
+    "context",
+    "requirement",
+)
+_TASK_ID_RE = re.compile(r"(?m)^(?:-\s*)?任务\s*ID\s*[:：]\s*(\S+)")
+_WORK_ITEM_ID_RE = re.compile(r"(?m)^(?:-\s*)?工作项\s*ID\s*[:：]\s*(\S+)")
+_WORKSPACE_ID_RE = re.compile(r"(?m)^(?:-\s*)?工作区\s*ID\s*[:：]\s*(\S+)")
+_WRITABLE_GLOBS_RE = re.compile(r"(?m)^(?:-\s*)?可写范围\s*[:：]\s*(.+)$")
+_HUMAN_SECTION_RE = re.compile(r"(?ms)^##\s*用户说明\s*\n(.+?)(?:\n##\s|\Z)")
+
+
+def _user_message_text(msg: dict) -> str | None:
+    content = msg.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = [item.get("text", "") for item in content if isinstance(item, dict) and item.get("text")]
+        return "\n".join(parts) if parts else None
+    return None
+
+
+def _parse_text_initial_prompt(text: str) -> tuple[dict, str | None] | None:
+    task_match = _TASK_ID_RE.search(text)
+    if task_match is None:
+        return None
+    parsed: dict = {"task_id": task_match.group(1).strip()}
+    if wi_match := _WORK_ITEM_ID_RE.search(text):
+        parsed["work_item"] = {"id": wi_match.group(1).strip()}
+    if ws_match := _WORKSPACE_ID_RE.search(text):
+        parsed["workspace"] = {"workspace_id": ws_match.group(1).strip()}
+    if glob_match := _WRITABLE_GLOBS_RE.search(text):
+        raw_globs = glob_match.group(1).strip()
+        if raw_globs == "无" or raw_globs.startswith("只读"):
+            parsed["writable_globs"] = []
+        else:
+            parsed["writable_globs"] = [
+                item.strip().strip("`")
+                for item in re.split(r"[,，、]+", raw_globs)
+                if item.strip().strip("`")
+            ]
+    human_match = _HUMAN_SECTION_RE.search(text)
+    initial_guidance = human_match.group(1).strip() if human_match else None
+    return parsed, initial_guidance
+
+
 def _extract_round_state(messages: list[dict]) -> tuple[dict, list[tuple[str, dict]]]:
     round_start = -1
     round_ctx: dict = {}
+    guidance_texts: list[str] = []
+
     for idx, msg in enumerate(messages):
-        if msg.get("role") == "user" and isinstance(msg.get("content"), str):
-            text = msg["content"]
-            start = text.find("{")
-            if start >= 0:
-                try:
-                    parsed = json.loads(text[start:])
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(parsed, dict) and "task_id" in parsed:
+        if msg.get("role") != "user":
+            continue
+        text = _user_message_text(msg)
+        if not text or not text.strip():
+            continue
+        stripped = text.lstrip()
+        if stripped.startswith("{"):
+            try:
+                parsed = json.loads(stripped)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, dict):
+                if "task_id" in parsed:
                     round_start = idx
                     round_ctx = dict(parsed)
-                elif isinstance(parsed, dict) and round_start >= 0:
-                    # 保留同一轮工具返回，同时合并续跑增量上下文（如最新契约、可写路径与接口变更通知）
-                    for key in (
-                        "work_item",
-                        "work_item_goal",
-                        "assignment",
-                        "writable_globs",
-                        "dependency_candidates",
-                        "collaboration",
-                        "interface_change_notices",
-                        "human_guidance",
-                        "human_changes",
-                        "rework",
-                        "context",
-                        "requirement",
-                    ):
+                    guidance_texts.clear()
+                    if isinstance(parsed.get("human_guidance"), dict) and parsed["human_guidance"].get("message"):
+                        guidance_texts.append(str(parsed["human_guidance"]["message"]))
+                    continue
+                if parsed.get("marker") == "cloudhelm_history_compaction_v1":
+                    continue
+                if round_start >= 0 and any(key in parsed for key in _JSON_CONTINUATION_KEYS):
+                    for key in _JSON_CONTINUATION_KEYS:
                         if key in parsed:
                             round_ctx[key] = parsed[key]
+                    if isinstance(parsed.get("human_guidance"), dict) and parsed["human_guidance"].get("message"):
+                        guidance_texts.append(str(parsed["human_guidance"]["message"]))
+                    continue
+
+        if initial := _parse_text_initial_prompt(text):
+            parsed_ctx, initial_guidance = initial
+            round_start = idx
+            round_ctx = parsed_ctx
+            guidance_texts.clear()
+            if initial_guidance:
+                guidance_texts.append(initial_guidance)
+                round_ctx["human_guidance"] = {"message": "\n\n".join(guidance_texts)}
+            continue
+
+        # 续跑自然文本用户消息（非首轮、非工具返回）：汇集到 human_guidance。
+        cleaned = text.strip()
+        if cleaned:
+            guidance_texts.append(cleaned)
+            round_ctx["human_guidance"] = {"message": "\n\n".join(guidance_texts)}
+            # 上一条若是模型文本回复，说明进入新一轮对话（如返工或空闲续聊），推进本轮工具返回起点。
+            if idx > 0 and messages[idx - 1].get("role") == "assistant":
+                round_start = idx
+
     tail = messages[round_start + 1:] if round_start >= 0 else messages
     by_id: dict[str, str] = {}
     out: list[tuple[str, dict]] = []

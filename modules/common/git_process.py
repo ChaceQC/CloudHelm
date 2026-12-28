@@ -34,12 +34,17 @@ _FORBIDDEN = {
 }
 _MERGE_REF = r"refs/cloudhelm/merge-(?:intents|results|started|applied)/[0-9a-f]{64}"
 _REPAIR_REF = r"refs/heads/cloudhelm/repair-[0-9a-f]{64}"
+_SUBAGENT_REF = r"refs/heads/cloudhelm/subagent/[A-Za-z0-9._-]{1,64}"
 _REVISION_REF = r"refs/cloudhelm/revisions/[A-Za-z0-9][A-Za-z0-9._-]{0,159}"
 _OID = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
 
 
 def _is_revision_ref(value: str) -> bool:
     return bool(re.fullmatch(_REVISION_REF, value)) and ".." not in value
+
+
+def _is_subagent_ref(value: str) -> bool:
+    return bool(re.fullmatch(_SUBAGENT_REF, value)) and ".." not in value
 
 
 def validate_bare_metadata(directory: int, object_format: str) -> None:
@@ -112,6 +117,9 @@ def _allowed_arguments(arguments: tuple[str, ...]) -> bool:
         return bool(oid(arguments[2]) and oid(arguments[3]))
     if len(arguments) == 5 and arguments[:3] == ("merge-tree", "--write-tree", "-z"):
         return bool(oid(arguments[3]) and oid(arguments[4]) and len(arguments[3]) == len(arguments[4]))
+    if (len(arguments) == 4 and arguments[:2] == ("update-ref", "--no-deref")
+            and _is_subagent_ref(arguments[2])):
+        return bool(oid(arguments[3]))
     if (len(arguments) == 5 and arguments[:2] == ("update-ref", "--no-deref")
             and (re.fullmatch(_MERGE_REF, arguments[2])
                  or re.fullmatch(_REPAIR_REF, arguments[2])

@@ -6,6 +6,7 @@ from uuid import uuid4
 from sqlalchemy import case, func, insert, select, update
 
 from modules.agent_runtime.session_store import reset_task_sessions_continue_rounds_in_uow
+from modules.agent_runtime.subagents import cancel_task_sessions_in_uow
 from modules.tasks.command_support import (
     command_result,
     normalized_request,
@@ -180,6 +181,11 @@ def cancel_task(context, request, client):
         cancel_requested_by=context.actor.principal.model_dump(mode="json"), cancel_reason=request.cancel_reason,
     )
     fence_dependents(context)
+    queued_workflows = cancel_task_sessions_in_uow(
+        context.uow, task=context.task, reason=request.cancel_reason or "任务已取消。",
+    )
+    if queued_workflows:
+        context.post_commit_cancel_workflows = queued_workflows
     workflow_id = _dispatch_control(context, client)
     result = command_result(context, "cancellation_requested", "cancellation_requested",
                             workflow_id=workflow_id, control_purpose="cancellation")

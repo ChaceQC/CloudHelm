@@ -281,9 +281,10 @@ def _load_active_inputs(
     has_active_ht = merge_entry is not None and merge_entry.state == "merged" and _has_active_human_test(connection, task["task_id"])
     has_unknown_dev = merge_entry is not None and merge_entry.state == "awaiting_evidence" and _has_unknown_dev_operation(connection, task["task_id"])
     has_unknown_merge = merge_entry is not None and _has_unknown_merge_operation(connection, merge_entry)
+    required_items = [item for item in work_items if item.required]
     init_perm_reason = (
         _initial_permission_reason(connection, task)
-        if merge_entry is None and (not work_items or all(item.state == "pending" for item in work_items))
+        if merge_entry is None and (not required_items or all(item.state == "pending" for item in required_items))
         else None
     )
     return TaskStageInputs(
@@ -294,7 +295,7 @@ def _load_active_inputs(
         latest_final_check=final_check, latest_release_validation=release_check,
         latest_check_at=latest_check_at, has_active_human_test=has_active_ht,
         has_unknown_dev_op=has_unknown_dev, has_unknown_merge_op=has_unknown_merge,
-        initial_permission_denied_reason=init_perm_reason, escalated_proposal=None,
+        initial_permission_denied_reason=init_perm_reason,
     )
 
 

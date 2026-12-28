@@ -269,6 +269,9 @@ def require_assigned_path(
         assigned_globs = assignment.get("writable_globs") or ()
         if not is_path_allowed(path, assigned_globs, effective_protected):
             raise WorkspaceError("workspace_path_not_assigned")
+    elif requirements.get("writable_globs"):
+        if not is_path_allowed(path, tuple(requirements["writable_globs"]), effective_protected):
+            raise WorkspaceError("workspace_path_not_assigned")
 
 
 def resolve_workspace_operation_in_uow(uow, operation_id, *, reconciliation=False):

@@ -32,6 +32,7 @@ from .review import resolve_review_handoff_in_uow
 from .run_results import archive_history, finish_readonly
 from .sdk_protocol import CONTINUOUS_CHAT_ROLES
 from .session_inputs import cancel_pending_inputs_in_uow, enqueue_pending_input_continuation_in_uow
+from .subagent_ops import notify_parent_subagent_waits_in_uow, release_cancelled_subagent_work_item_in_uow
 from .tables import agent_runs, agent_sessions
 from .verification import resolve_verification_handoff_in_uow
 
@@ -75,7 +76,7 @@ def _resolve_interruption(
         interruption = "agent_run_cancelled"
     elif not current:
         interruption = "agent_result_requires_review"
-    elif request.policy.role == "developer":
+    elif request.policy.role in {"developer", "subagent_write"}:
         workspace_id = uow.connection.scalar(select(workspaces.c.workspace_id).where(
             workspaces.c.task_id == task["task_id"],
             workspaces.c.work_item_id == request.context.work_item_id,
@@ -167,11 +168,14 @@ def _resolve_session_state(
 
 
 def _register_pending_waits_in_uow(
-    uow, run_id: str, session_id: str, pending: tuple[tuple[str, str], ...], *, preparation_uow,
+    uow, run_id: str, session_id: str, pending: tuple[tuple[str, str], ...], *, preparation_uow, subagent_bridge=None,
 ) -> tuple[tuple[EngineeringRef, ...], bool]:
     try:
         with uow.connection.begin_nested():
-            waits = tuple(register_wait_in_uow(uow, run_id, call_id, op_id) for call_id, op_id in pending)
+            waits = tuple(
+                register_wait_in_uow(uow, run_id, call_id, op_id, subagent_bridge=subagent_bridge)
+                for call_id, op_id in pending
+            )
         return waits, True
     except (IdentityError, TaskBoundaryError):
         if preparation_uow is not None:
@@ -183,8 +187,8 @@ def _register_pending_waits_in_uow(
 
 def _continue_after_finish_in_uow(
     uow, client, *, task, session, run, request, current: bool, state: str,
-    waits: tuple[EngineeringRef, ...], reason_code: str,
-    engineering_registration, preview_installation,
+    waits: tuple[EngineeringRef, ...], reason_code: str, handoff: dict[str, Any] | None,
+    engineering_registration, preview_installation, subagent_bridge=None,
 ) -> None:
     resumed_run_id = None
     if current:
@@ -192,6 +196,7 @@ def _continue_after_finish_in_uow(
             uow, client, session["session_id"],
             engineering_registration=engineering_registration,
             preview_installation=preview_installation,
+            subagent_bridge=subagent_bridge,
         )
     continued_run_id = None
     if (
@@ -209,9 +214,20 @@ def _continue_after_finish_in_uow(
                 )
         except (TaskBoundaryError, IdentityError):
             continued_run_id = None
+    if session.get("parent_session_id") and not waits and resumed_run_id is None and continued_run_id is None:
+        child_summary = handoff.get("summary") if isinstance(handoff, dict) and isinstance(handoff.get("summary"), str) else None
+        notify_parent_subagent_waits_in_uow(
+            uow, client, child_session=session, task=task,
+            child_state=session["state"], child_summary=child_summary,
+            engineering_registration=engineering_registration,
+            preview_installation=preview_installation,
+            subagent_bridge=subagent_bridge,
+        )
     if not waits and resumed_run_id is None and continued_run_id is None and client is not None:
         from modules.workflow.hooks import call_hook
 
+        if task["cancel_requested_at"] is not None:
+            call_hook("collaboration.enqueue_cancellation_if_ready", uow, client, task)
         call_hook(
             "orchestration.enqueue_after_agent_run_in_uow",
             uow, client, task, run, request.policy.role, state, reason_code,
@@ -222,7 +238,7 @@ def finish_agent_run(
     engine, client, run_id: str, history: bytes | None, failure: str | None,
     pending: tuple[tuple[str, str], ...] = (), handoff: dict[str, Any] | None = None, *,
     epoch_id: str | None = None, preparation_uow=None, checked=None,
-    engineering_registration=None, preview_installation=None,
+    engineering_registration=None, preview_installation=None, subagent_bridge=None,
 ) -> dict[str, Any]:
     """在单一短事务内提交 Run 历史、结果、等待或新输入续跑。"""
     with (nullcontext(preparation_uow) if preparation_uow is not None else UnitOfWork(engine)) as uow:
@@ -283,6 +299,8 @@ def finish_agent_run(
         )
         if run_cancelled or task["cancel_requested_at"] is not None:
             cancel_pending_inputs_in_uow(uow.connection, session_id=session["session_id"])
+            if request.policy.role == "subagent_write":
+                release_cancelled_subagent_work_item_in_uow(uow, task=task, session=session)
 
         next_version = session["version"] + 1
         next_epoch = epoch_id or request.policy.epoch_id
@@ -294,7 +312,8 @@ def finish_agent_run(
         waits: tuple[EngineeringRef, ...] = ()
         if current and pending:
             waits, ok = _register_pending_waits_in_uow(
-                uow, run_id, session["session_id"], pending, preparation_uow=preparation_uow,
+                uow, run_id, session["session_id"], pending,
+                preparation_uow=preparation_uow, subagent_bridge=subagent_bridge,
             )
             if not ok:
                 current, state = False, "interrupted"
@@ -342,7 +361,8 @@ def finish_agent_run(
                            "history_key": reference.digest, "epoch_id": next_epoch}
         _continue_after_finish_in_uow(
             uow, client, task=task, session=updated_session, run=run, request=request,
-            current=current, state=state, waits=waits, reason_code=reason_code,
+            current=current, state=state, waits=waits, reason_code=reason_code, handoff=handoff,
             engineering_registration=engineering_registration, preview_installation=preview_installation,
+            subagent_bridge=subagent_bridge,
         )
         return result
