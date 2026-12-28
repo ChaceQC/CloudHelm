@@ -41,7 +41,10 @@ def _operations(connection):
     human_owned = {row["handoff_id"] for row in handoffs if row["state"] == "human_owned"}
     pending = []
     for task in connection.execute(select(
-        tasks.c.task_id, tasks.c.project_id, tasks.c.control_revision,
+        tasks.c.task_id,
+        tasks.c.project_id,
+        tasks.c.control_revision,
+        tasks.c.cancel_requested_at,
     ).order_by(tasks.c.task_id)).mappings():
         # 复用原操作及执行结果的核对逻辑，保留已交给用户的工作区。
         facts = read_operation_facts(connection, task, None, for_cancellation=True)

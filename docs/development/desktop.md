@@ -1,6 +1,6 @@
 # Desktop 客户端与项目同步
 
-Desktop 客户端源码位于 [apps/desktop](../../apps/desktop/README.md)，基于 Tauri 2 + React 19 + TypeScript 开发，当前版本 `0.35.0`，对接 `hub-api-r39` 版本的 Hub API（连接时自动核对协议版本）。全部 TypeScript 接口类型与 Rust 原生路由白名单由 `apps/desktop/scripts/generate-hub-contract.mjs` 从 [hub.json](../../packages/contracts/openapi/hub.json) 统一生成。首页轻量概览协议为 `overview-r1`，增量事件流协议为 `sync-r1`（由后端下发 `affected_domains` 与 `affected_binding_ids`），待办聚合协议为 `inbox-r1`，Agent Run 实时流协议为 `agent-stream-r1`。
+Desktop 客户端源码位于 [apps/desktop](../../apps/desktop/README.md)，基于 Tauri 2 + React 19 + TypeScript 开发，与 Hub API 保持同版配对（现行版本与协议基线见[支持矩阵 §1](../acceptance/support-matrix.md#1-当前组件与协议基线)，连接时自动核对协议版本）。全部 TypeScript 接口类型与 Rust 原生路由白名单由 `apps/desktop/scripts/generate-hub-contract.mjs` 从 [hub.json](../../packages/contracts/openapi/hub.json) 统一生成。首页轻量概览协议为 `overview-r1`，增量事件流协议为 `sync-r1`（由后端下发 `affected_domains` 与 `affected_binding_ids`），待办聚合协议为 `inbox-r1`，Agent Run 实时流协议为 `agent-stream-r1`。
 
 ## 启动、构建、打包与连接 Hub
 
@@ -106,7 +106,7 @@ Desktop 每次收到项目概览或待办聚合时，根据 Hub 返回的 `captu
 | `GET /api/tasks/{task_id}/agent-runs/{run_id}/stream?after=...` | `agent-stream-r1` SSE；走 `normal` 连接池，由 PostgreSQL 通知唤醒并在空闲期释放连接按退避复核，每次发新批次前重新检查读取权限，撤权后立刻停发并断开 |
 | `GET /api/projects/{project_id}/environments/{binding_id}/services/{service}/logs?follow=true` | 容器实时日志 SSE；单连接最长 300 秒，按服务持续推送脱敏日志行与心跳 |
 
-- 客户端收到 `sync-r1` 事件批次或写命令回执后，直接根据后端下发的 `affected_domains` 与 `affected_binding_ids` 精准刷新受影响查询域，并结合 `queryCache` 短窗去重避免重复拉取；整批处理完成后推进本地游标。
+- 客户端收到 `sync-r1` 事件批次或写命令响应后，直接根据后端下发的 `affected_domains` 与 `affected_binding_ids` 精准刷新受影响查询域，并结合 `queryCache` 短窗去重避免重复拉取；整批处理完成后推进本地游标。
 - 所有 SSE 流（项目同步、Agent 实时输出、容器服务日志）在 Rust 原生层统一复用同一套带单测的帧解析器；主窗口关闭时自动清理所有隔离预览窗口与临时目录。
 - API 重启、流 ID 变更或游标过期时收到 `snapshot_required` / `reset`，自动重新拉取 `/overview` 和新游标；项目权限变更或收到 `403` / `access_revoked` 时先通过 `hub_unsubscribe` 断开旧订阅、清空本项目本地数据再重建可见范围（仅 `401` 会话失效时退出登录）。
 

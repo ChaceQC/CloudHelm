@@ -1,4 +1,4 @@
-"""P0 Task decision projections; no persistence, execution or human attestation."""
+"""Task decision projections; no persistence, execution or human attestation."""
 
 from typing import Literal
 

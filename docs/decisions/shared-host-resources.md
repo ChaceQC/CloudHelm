@@ -1,14 +1,14 @@
 # 共享宿主资源管理方案
 
-> 日期：2026-10-14（Asia/Shanghai）；按阶段 2（RUN-02/04/05）现行实现修准于 2026-12-26
-> 协议版本：`decisions-r1`（Hub API `hub-api-r36`）
+> 日期：2026-10-14（Asia/Shanghai）；最近核对：2026-12-28
+> 协议版本：`decisions-r1`（完整组件与接口基线见[支持矩阵](../acceptance/support-matrix.md#1-当前组件与协议基线)）
 > 设计依据：[D03 §4.2～4.4](../design/03-workspace-build-resources.md#42-共享宿主资源池与计量)
 
 本文明确同一物理宿主机上的资源池归属、按 `operation_id` 统一预留、Runner 与目标安装同机共享配额、节点与归档库绑定、调整保守计算以及分维释放与磁盘保留规则。Task 的完成条件、唯一报告、人工测试结论与取消传播见 [Task 完成与取消控制方案](task-control.md)。Task 取消、完成、Run 结束或 DBOS 队列槽释放，都不能当作物理资源已释放的依据。
 
 ## 1. 适用范围与现行架构原则
 
-依据 [D03 §4.2～4.4](../design/03-workspace-build-resources.md#42-共享宿主资源池与计量) 和阶段 2 [工程操作、Agent 与宿主资源](../implementation/backend-refactor/02-execution.md) 的改造结果，资源管理遵循四项核心约束：
+依据 [D03 §4.2～4.4](../design/03-workspace-build-resources.md#42-共享宿主资源池与计量) 与[项目交付与权限边界决定](project-delivery-boundaries.md)，资源管理遵循四项核心约束：
 
 1. **按 `operation_id` 统一预留**：资源预留直接挂到已登记的 `operation_id`，不再要求必填 `task_id`。构建、发布验证、沙箱预览、环境部署与维护均按各自的操作申请资源，来源任务仅在需要追溯时关联，发布验证与人工预览不再借用内部草稿 Task。
 2. **按 `physical_host_id` 共享同机配额**：一台物理机对应唯一的 `host_resource_pool_id`（绑定核实后的 `physical_host_id`）。同一宿主机上的多个开发 Runner 与多个 Remote Agent 目标安装共用同一套物理预算，在 Hub 短事务内使用同一把宿主资源池锁一起核算构建预留与线上部署占用（`deployed`）。
@@ -104,4 +104,4 @@ Hub 与执行器各自在共享池账本事务内原子建立 `K` 并同步扣�
 uv run --frozen python -B -m tests.contracts.rules
 ```
 
-实际验证记录见 [阶段 2 验证记录](../acceptance/backend-refactor/phase-2.md)、[支持矩阵](../acceptance/support-matrix.md) 与 [项目进度](../../PROJECT_PROGRESS.md)。
+实际验证记录见[支持矩阵](../acceptance/support-matrix.md)与[项目进度](../../PROJECT_PROGRESS.md)。

@@ -109,9 +109,19 @@ def reconcile(arguments, config_path, directory):
     if (registration["target_id"], registration["installation_id"]) != (target_id, installation):
         raise SwitchBlocked("remote_installation_lineage_mismatch")
     generation = registration["generation"]
+    stale_or_conflicting_intent = (
+        previous_intent is not None
+        and not retry
+        and (
+            previous_intent.get("target_id") != target_id
+            or (previous_intent.get("selection") or {}).get("installation_id") != installation
+            or type(previous_intent.get("next_generation")) is not int
+            or previous_intent["next_generation"] > previous
+        )
+    )
     if (type(generation) is not int or generation not in (previous, next_generation)
             or (generation == next_generation and not retry)
-            or (previous_intent is not None and not retry and previous_intent["next_generation"] != previous)):
+            or stale_or_conflicting_intent):
         raise SwitchBlocked("remote_executor_reconcile_generation_mismatch")
 
     unit = f"cloudhelm-remote-agent-{slug}.service"

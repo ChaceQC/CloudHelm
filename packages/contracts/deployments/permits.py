@@ -1,4 +1,4 @@
-"""P0 permit decisions and arithmetic; callers supply authenticated online time samples."""
+"""Permit decisions and arithmetic; callers supply authenticated online time samples."""
 
 from types import MappingProxyType
 from typing import Annotated, Literal

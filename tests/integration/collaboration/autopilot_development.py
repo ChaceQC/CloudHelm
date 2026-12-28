@@ -1,4 +1,4 @@
-"""AUTO-02。临时 PostgreSQL、DBOS 和 Git 跑两轮开发，模拟模型和镜像构建。
+"""自动开发协作验证。临时 PostgreSQL、DBOS 和 Git 跑两轮开发，模拟模型和镜像构建。
 
 从合并提交读取页面，用本机 HTTP 服务代替容器。加 --human-test 验证必需的人工核验。
 """
@@ -293,6 +293,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--human-test", action="store_true")
     args = parser.parse_args()
-    with TemporaryDirectory(prefix="ch-auto02-") as root, patch.dict(os.environ, CLOUDHELM_STATE_ROOT=root):
+    with TemporaryDirectory(prefix="ch-autopilot-dev-") as root, patch.dict(os.environ, CLOUDHELM_STATE_ROOT=root):
         with isolated_hub() as source, services(*source) as hub:
             check(source[0], hub, args.human_test)

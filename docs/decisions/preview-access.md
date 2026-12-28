@@ -1,7 +1,7 @@
 # 预览入口、票据兑换与撤销方案
 
-> 日期：2026-10-30（Asia/Shanghai）；按现行基线修准于 2026-12-26
-> 协议版本：`decisions-r1`（Hub API `hub-api-r36`，项目描述符 `project-descriptor-r2`）
+> 日期：2026-10-30（Asia/Shanghai）；最近核对：2026-12-28
+> 协议版本：`decisions-r1`（项目描述符 `project-descriptor-r2`，完整接口基线见[支持矩阵](../acceptance/support-matrix.md#1-当前组件与协议基线)）
 > 设计依据：[D05 §4](../design/05-security-sync-operations.md#4-预览域名与浏览器隔离)、[D05 §7.1](../design/05-security-sync-operations.md#71-人工测试交付与访问)
 
 本方案落实 [D05 §4](../design/05-security-sync-operations.md#4-预览域名与浏览器隔离) 的预览安全规则，明确预览模式（`web_http`、`api_http`、`none`）、客户端路线、票据兑换、WebSocket 与端口边界以及基于 `CLOCK_BOOTTIME` 的撤销计时标准。普通部署步骤许可的计时规则见 [许可时间协议与 PlanStep 方案](permit-time-protocol.md)。
@@ -34,7 +34,7 @@
 
 两种原生 WebView 容器内始终禁用全部原生能力。兑换前只允许访问平台管理认证页和本次指定的兑换地址；兑换后锁定到该实例 origin，拦截跳回管理端、访问带原生能力页面、其他协议 scheme 和弹窗。如需重新认证，直接关闭容器并由主界面重新创建，禁止项目脚本触发票据交付。销毁实例或撤销权限时清理对应分区数据，但浏览器清理不代替服务端撤销。
 
-正式预览 Cookie 统一采用 `__Host-cloudhelm-preview`，属性为 host-only、`Secure`、`HttpOnly`、`Path=/`、`SameSite=Strict`，不设置 `Domain`，不滚动续期。
+正式 HTTPS 预览 Cookie 统一采用 `__Host-ch-preview`，属性为 host-only、`Path=/`、`Secure`、`HttpOnly`、`SameSite=Lax`，不设置 `Domain`，不滚动续期（本机回环 HTTP 调试时签发 `ch_preview_session`，属性为 `Path=/`、`HttpOnly`、`SameSite=Lax`）。使用 `SameSite=Lax` 可兼容跨站 OAuth 回调的顶层 GET 导航，同时阻止跨站 POST 等非安全请求携带该 Cookie。
 
 ## 3. 无 URL 票据的交付路线
 
@@ -42,7 +42,7 @@
 2. 已认证的管理页面向 Hub 提交受 CSRF 保护的预览申请。Hub 在短事务内校验实际主体、项目与实例归属、权限、策略修订、候选版本、InputSet、测试轮次及有效期；相同申请重投直接返回原记录，不新建授权或延长期限。一次性票据有效期最长 60 秒，且不超过授权和环境有效期，仅在可信管理页内存中短暂保存，不写入 Web Storage、日志、诊断或页面文本。
 3. 管理页通过顶层 HTML 表单 `POST https://实例主机/__cloudhelm/redeem` 在请求体中提交票据。兑换接口仅接受 `/__cloudhelm/redeem` 路径、POST 方法与指定表单内容类型，拒绝其他方法、多余路径段、query、fragment，以及缺失、`null` 或非登记管理端 origin 的请求。服务端同时核对一次性申请、CSRF 绑定、目标 origin 与服务端票据绑定，不接受客户端指定的上游地址。HTTP 入口、重定向和错误响应不得回显或编码票据。
 4. 可信管理交付文档设置 `Referrer-Policy: strict-origin`，使跨站顶层 POST 携带公开的管理端 origin（不带路径），避免管理页设为 `no-referrer` 导致 `Origin` 头变为 `null` 而被来源校验拒绝。平台兑换完成页和项目预览响应保持 `no-referrer`。
-5. `/__cloudhelm/` 为平台保留命名空间，由入口代理在所有项目路由前截获，请求与响应绝不转发给项目应用。兑换成功后返回不含密钥、不可缓存的平台完成页并下发专用 Cookie，用户点击该页中的同源“进入预览”链接访问应用。采用二次同源跳转而非跨站 POST 自动重定向，避免不同浏览器对 `SameSite=Strict` Cookie 处理不一致。
+5. `/__cloudhelm/` 为平台保留命名空间，由入口代理在所有项目路由前截获，请求与响应绝不转发给项目应用。兑换成功后返回不含密钥、不可缓存的平台完成页并下发专用 Cookie，用户点击该页中的同源“进入预览”链接访问应用。采用二次同源跳转而非跨站 POST 自动重定向，确保跨站 POST 响应写入 `SameSite=Lax` Cookie 后，浏览器能以稳定的同源顶层 GET 请求进入预览。
 6. 完成页不加载项目脚本或第三方资源；认证与兑换响应统一设置 `Cache-Control: no-store`、严格 CSP 与禁止 iframe 嵌入。管理页不得将票据交给项目页面的 `fetch`、消息监听或脚本。兑换完成后立即丢弃票据，重复提交 POST 会触发已消费拒绝。
 7. 预览入口禁止 Service Worker。实例主机首次使用前不得存在残留注册；代理拦截 Service Worker 脚本请求、禁止对应 worker 来源并过滤 `Service-Worker-Allowed` 头，项目响应不得放宽平台 CSP。
 

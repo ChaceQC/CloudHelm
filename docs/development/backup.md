@@ -5,7 +5,7 @@ CloudHelm 提供两层互补的备份能力：
 1. **平台与离线备份工具**（`python -B -m scripts.ops.backup`、`scripts.ops.recovery`、`scripts.ops.target_inventory`）：用于备份和隔离还原 Hub 控制库与托管 Git、节点 OCI 镜像归档、单个业务项目库与文件、以及 Remote Agent / Runner SQLite 账本。
 2. **环境在线加密备份与还原**（Hub API `/backups` 与 `/restores`）：用于在线对已部署环境的数据库和持久化命名卷执行加密备份与 SHA-256 校验还原。
 
-每次离线还原都必须指向新目录与新数据库，工具不会自动启动 API、Worker 或 Remote Agent，也不会自动切流。数据库初始化见[Hub 开发与维护](hub.md#2-数据库初始化与-10-个-dbos-队列)，备份策略规则见[D05 §9](../design/05-security-sync-operations.md#9-备份与旧控制面恢复)。
+每次离线还原都必须指向新目录与新数据库，工具不会自动启动 API、Worker 或 Remote Agent，也不会自动切流。数据库初始化见[Hub 开发与维护](hub.md#2-数据库初始化增量迁移与-10-个-dbos-队列)，备份策略规则见[D05 §9](../design/05-security-sync-operations.md#9-备份与旧控制面恢复)。
 
 ## 1. 环境在线加密备份与还原
 

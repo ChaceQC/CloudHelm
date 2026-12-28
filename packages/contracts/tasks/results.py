@@ -1,4 +1,4 @@
-"""Bounded Task query and durable command results for the P1 API."""
+"""Task query and durable command results for the Hub API."""
 
 from typing import Literal
 

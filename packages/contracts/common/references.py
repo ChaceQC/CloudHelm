@@ -1,4 +1,4 @@
-"""Versioned references and evidence shapes for P0 decisions, without storage."""
+"""Versioned references and evidence shapes for decision contracts, without storage."""
 
 import hashlib
 from datetime import timedelta

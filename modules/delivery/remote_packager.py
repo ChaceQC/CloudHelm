@@ -6,9 +6,11 @@ from dataclasses import dataclass
 import hashlib
 from importlib.metadata import PackageNotFoundError, version as pkg_version
 import io
+import json
 import os
 from pathlib import Path
 import tarfile
+import tomllib
 
 from modules.platform_paths import state_path
 
@@ -32,6 +34,8 @@ _BUNDLE_PATTERNS: tuple[str, ...] = (
     "modules/compose/step_probes.py",
     "modules/platform_paths.py",
     "modules/secret_box.py",
+    "scripts/ops/backup.py",
+    "scripts/ops/target_inventory.py",
 )
 
 # `release_validation.py` is a dev-runner/Hub local release verification module that
@@ -70,6 +74,12 @@ def _pinned_requirements() -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def _bundle_version_metadata(repo_root: Path) -> bytes:
+    pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    version = str(pyproject["project"]["version"])
+    return (json.dumps({"version": version}, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+
+
 def _collect_files(repo_root: Path) -> list[tuple[str, bytes]]:
     seen: dict[str, bytes] = {}
     for pattern in _BUNDLE_PATTERNS:
@@ -86,6 +96,7 @@ def _collect_files(repo_root: Path) -> list[tuple[str, bytes]]:
             init_rel = "/".join(parts[:idx]) + "/__init__.py"
             if init_rel not in seen:
                 seen[init_rel] = b""
+    seen["remote-version.json"] = _bundle_version_metadata(repo_root)
     seen["requirements-remote.txt"] = _pinned_requirements()
     return sorted(seen.items(), key=lambda item: item[0])
 

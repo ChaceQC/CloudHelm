@@ -1,4 +1,4 @@
-"""用两台临时 PostgreSQL 和一份本地账本复核 P4 备份。不会连接当前实例。"""
+"""用两台临时 PostgreSQL 和一份本地账本复核离线备份还原。不会连接当前实例。"""
 
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
@@ -21,6 +21,8 @@ from database.connection import create_engine_from_settings
 from database.maintenance import initialize_database
 from database.settings import DatabaseSettings
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, DBOS_SCHEMA
+from packages.contracts.common.primitives import delivery_digest
+from packages.contracts.maintenance.recovery import TargetInventory, TargetRequest
 
 IMAGE = "postgres:16.13@sha256:5d143123fdf80462d1778cd4f24b9f7ca13c87174bca19141fb194c5a1ebca59"
 DOCKER = ["docker", "--host", "unix:///var/run/docker.sock"]
@@ -91,6 +93,216 @@ def _seed_hub():
         })
     client.destroy()
     engine.dispose()
+
+
+def _run_recovery(*args, database_url):
+    env = {
+        **os.environ,
+        "CLOUDHELM_MIGRATOR_DATABASE_URL": database_url,
+    }
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "scripts.ops.recovery", *args],
+        capture_output=True,
+        encoding="utf-8",
+        env=env,
+    )
+    if result.returncode:
+        raise AssertionError(
+            f"scripts.ops.recovery {' '.join(map(str, args))} 失败（rc={result.returncode}）："
+            f"stderr={result.stderr.strip()} stdout={result.stdout.strip()}"
+        )
+    if "NoSuchColumnError" in result.stderr or "database_operation_failed" in result.stderr:
+        raise AssertionError(f"scripts.ops.recovery 返回列缺失或数据库错误：{result.stderr.strip()}")
+    return json.loads(result.stdout)
+
+
+def _seed_hub_with_tasks(root: Path, code_ref: str) -> dict:
+    """在独立演练库写入真实项目、活跃任务、已请求取消任务与远端目标，导出停写任务清单并备份。"""
+    db_name = "hub_tasks"
+    os.environ["PGUSER"] = "postgres"
+    with psycopg.connect(dbname="postgres", autocommit=True) as admin:
+        admin.execute(f"CREATE DATABASE {db_name} OWNER cloudhelm_migrator")
+    os.environ["PGUSER"] = "cloudhelm_migrator"
+    db_url = f"postgresql+psycopg://cloudhelm_migrator@/{db_name}"
+    settings = DatabaseSettings("migrator", SecretStr(db_url))
+    initialize_database(settings)
+    engine = create_engine_from_settings(settings, purpose="maintenance")
+    digest_zero = "sha256:" + ("0" * 64)
+    registration = {
+        "target_id": "target-drill-1",
+        "installation_id": "inst-drill-1",
+        "physical_host_id": "host-drill-1",
+        "executor_instance": "remote-drill-1",
+        "generation": 1,
+    }
+    target_digest = delivery_digest(registration)
+    with engine.begin() as db:
+        db.exec_driver_sql("INSERT INTO cloudhelm.users(user_id, display_name) VALUES ('drill-owner', '演练负责人')")
+        db.exec_driver_sql(
+            "INSERT INTO cloudhelm.projects(project_id, name, owner_user_id) "
+            "VALUES ('proj-drill', '演练项目', 'drill-owner')"
+        )
+        db.exec_driver_sql(
+            """
+            INSERT INTO cloudhelm.audit_records(
+                decision_id, audit_session_id, authentication_source, caller_kind,
+                subject_id, project_id, scope_json, target_json, action,
+                permission_revision, policy_revision, outcome, reason_code
+            ) VALUES (
+                'dec-drill-1', 'sess-drill-1', 'maintenance', 'human',
+                'drill-owner', 'proj-drill', '{}'::jsonb, '{}'::jsonb, 'task.command',
+                1, 1, 'allowed', 'ok'
+            )
+            """
+        )
+        db.exec_driver_sql(
+            """
+            INSERT INTO cloudhelm.commands(
+                command_id, caller_kind, subject_id, project_id, resource_kind, resource_id,
+                idempotency_key, request_schema_revision, request_digest, envelope_json,
+                status_code, result_json, audit_session_id, authorization_decision_id
+            ) VALUES
+                (
+                    'cmd-decl-1', 'human', 'drill-owner', 'proj-drill', 'task', 'task-active-1',
+                    'idem-decl-1', 'test-r1', %(digest)s, '{}'::jsonb,
+                    200, '{}'::jsonb, 'sess-drill-1', 'dec-drill-1'
+                ),
+                (
+                    'cmd-cancel-2', 'human', 'drill-owner', 'proj-drill', 'task', 'task-cancelling-2',
+                    'idem-cancel-2', 'test-r1', %(digest)s, '{}'::jsonb,
+                    200, '{}'::jsonb, 'sess-drill-1', 'dec-drill-1'
+                )
+            """,
+            {"digest": digest_zero},
+        )
+        db.exec_driver_sql(
+            """
+            INSERT INTO cloudhelm.task_declarations(
+                declaration_id, project_id, declaration_json, declaration_digest, created_by_command_id
+            ) VALUES (
+                'decl-drill-1', 'proj-drill', '{}'::jsonb, %(digest)s, 'cmd-decl-1'
+            )
+            """,
+            {"digest": digest_zero},
+        )
+        db.exec_driver_sql(
+            """
+            INSERT INTO cloudhelm.tasks(
+                task_id, project_id, declaration_id, state, control_revision
+            ) VALUES (
+                'task-active-1', 'proj-drill', 'decl-drill-1', 'active', 1
+            )
+            """
+        )
+        db.exec_driver_sql(
+            """
+            INSERT INTO cloudhelm.tasks(
+                task_id, project_id, declaration_id, state, control_revision,
+                ordinary_progress_closed, cancel_command_id, cancel_requested_at,
+                cancel_requested_by, cancel_reason, cancel_control_revision
+            ) VALUES (
+                'task-cancelling-2', 'proj-drill', 'decl-drill-1', 'active', 2,
+                true, 'cmd-cancel-2', NOW(),
+                '{"kind":"human","subject_id":"drill-owner"}'::jsonb, 'operator_stop', 2
+            )
+            """
+        )
+        db.exec_driver_sql(
+            """
+            INSERT INTO cloudhelm.delivery_targets(
+                project_id, target_id, installation_id, physical_host_id, registration_json, digest
+            ) VALUES (
+                'proj-drill', 'target-drill-1', 'inst-drill-1', 'host-drill-1',
+                %(reg)s::jsonb, %(digest)s
+            )
+            """,
+            {"reg": json.dumps(registration), "digest": target_digest},
+        )
+    engine.dispose()
+
+    git_dir = root / "git-tasks"
+    git_dir.mkdir()
+    subprocess.run(["git", "init", "--quiet", "--bare", "--template=", git_dir / "project.git"], check=True)
+    flags = ["--freeze-id", "drill-tasks-01", "--escrow-id", "drill-offline", "--code-ref", code_ref]
+    backup_out = _run("hub", root / "hub-tasks", "--database", db_name, "--git", git_dir, *flags)
+    inv_path = root / "frozen-task-inventory.json"
+    exported = _run_recovery(
+        "export-inventory",
+        "--to",
+        inv_path,
+        "--freeze-id",
+        "drill-tasks-01",
+        "--manifest-sha256",
+        backup_out["manifest_sha256"],
+        database_url=db_url,
+    )
+    if exported["tasks"] != 2:
+        raise AssertionError(f"停写任务清单数量异常：{exported}")
+    shutil.rmtree(git_dir)
+    return {
+        "backup": backup_out,
+        "inventory_path": inv_path,
+        "inventory_sha256": exported["inventory_sha256"],
+    }
+
+
+def _verify_recovery_inspect_with_tasks(root: Path, task_drill: dict) -> dict:
+    """在目标 PostgreSQL 隔离还原含任务库，并执行 scripts.ops.recovery inspect（含任务清单与目标清单）。"""
+    db_name = "hub_tasks"
+    os.environ["PGUSER"] = "postgres"
+    restored = _run(
+        "restore",
+        root / "hub-tasks",
+        "--digest",
+        task_drill["backup"]["manifest_sha256"],
+        "--to",
+        root / "isolated-hub-tasks",
+        "--database",
+        db_name,
+    )
+    if restored["status"] != "recovery_required":
+        raise AssertionError(f"含任务库隔离还原状态异常：{restored}")
+
+    target_req = TargetRequest(
+        hub_incarnation=restored["recovery_id"],
+        installation_id="inst-drill-1",
+        bindings=(),
+    )
+    target_inv = TargetInventory(
+        request_digest=delivery_digest(target_req),
+        installation_id="inst-drill-1",
+        target_id="target-drill-1",
+        generation=1,
+        maintenance=False,
+        pending_maintenance={},
+        pending_operations=(),
+        unexpected_bindings=(),
+        states={},
+    )
+    target_inv_path = root / "target-inventory-inst-drill-1.json"
+    target_inv_path.write_text(target_inv.model_dump_json(), encoding="utf-8")
+
+    os.environ["PGUSER"] = "cloudhelm_migrator"
+    db_url = f"postgresql+psycopg://cloudhelm_migrator@/{db_name}"
+    inspected = _run_recovery(
+        "inspect",
+        "--task-inventory",
+        task_drill["inventory_path"],
+        task_drill["inventory_sha256"],
+        "--target-inventory",
+        target_inv_path,
+        database_url=db_url,
+    )
+    if inspected["status"] != "reviewed" or inspected["blockers"]:
+        raise AssertionError(f"含真实任务库的 recovery inspect 未通过：{inspected}")
+    if inspected["task_count"] != 2 or len(inspected["remote_targets"]) != 1:
+        raise AssertionError(f"recovery inspect 返回的任务或目标数量异常：{inspected}")
+    return {
+        "status": inspected["status"],
+        "task_count": inspected["task_count"],
+        "remote_targets": len(inspected["remote_targets"]),
+        "review_digest": inspected["review_digest"],
+    }
 
 
 def _backups(root):
@@ -198,11 +410,15 @@ def main():
     started = time.monotonic()
     with TemporaryDirectory(prefix="backup-drill-", dir="/tmp") as directory:
         root = Path(directory)
+        code_ref = subprocess.check_output(["git", "rev-parse", "HEAD"], encoding="utf-8").strip()
         with _postgres(root / "source"):
             backups = _backups(root)
+            task_drill = _seed_hub_with_tasks(root, code_ref)
         with _postgres(root / "target"):
             report = _recover(root, backups)
+            recovery_inspect = _verify_recovery_inspect_with_tasks(root, task_drill)
     print(json.dumps({"finished_at": datetime.now(UTC).isoformat(), "report": report,
+                      "recovery_inspect": recovery_inspect,
                       "elapsed_seconds": round(time.monotonic() - started, 3)}, ensure_ascii=False))
     if not all(row["within_target"] for row in report.values()):
         raise SystemExit("演练超过预设的 RPO 或 RTO，请查看各项计时。")

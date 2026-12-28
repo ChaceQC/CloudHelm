@@ -1,4 +1,4 @@
-"""Shared primitives for P0 decision contracts, not a released product protocol."""
+"""Shared primitives for decision contracts."""
 
 import hashlib
 from typing import Annotated, Literal

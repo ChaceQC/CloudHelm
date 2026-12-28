@@ -1,4 +1,4 @@
-"""Bounded public P0 preview facts; no credentials, network or atomic store."""
+"""Public preview policy facts; no credentials, network or atomic store."""
 
 from datetime import timedelta
 from typing import Annotated, Literal

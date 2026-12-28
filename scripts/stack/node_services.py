@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 
+from modules.execution.development_storage_pin import allow_cold_remount_recovery
 from scripts.stack.node_tools import (
     validate_runner_name,
     validate_safe_linux_path,
@@ -142,10 +143,11 @@ def prepare_storage() -> None:
     reference = config.registrations[0].runner.storage
     maintenance = runner("development_storage_maintenance")
     # 重启服务时工作盘可能仍在使用。只有主机重启后挂载丢失，才需要重新挂载原盘。
-    mounted = (maintenance.storage.ROOT / reference.storage_id / "data").is_mount()
+    mounted = (maintenance.storage.storage_root() / reference.storage_id / "data").is_mount()
     registration = runner("resource_storage").observe_backing(reference, mounted=mounted)
     if not mounted:
-        maintenance.change_fixture(reference.storage_id, "remount", expected=registration)
+        with allow_cold_remount_recovery(reference.storage_id):
+            maintenance.change_fixture(reference.storage_id, "remount", expected=registration)
 
 
 def wait_host() -> None:

@@ -22,9 +22,9 @@ npm.cmd run desktop:package
 
 ## 协议与连接机制
 
-- 当前客户端对接 `hub-api-r39` 版本的 Hub API，由 `scripts/generate-hub-contract.mjs` 从 `packages/contracts/openapi/hub.json` 全量生成 TypeScript 接口类型与 Rust 路由白名单。
+- 客户端与 Hub API 保持同版配对（现行协议版本见[支持矩阵 §1](../../docs/acceptance/support-matrix.md#1-当前组件与协议基线)），由 `scripts/generate-hub-contract.mjs` 从 `packages/contracts/openapi/hub.json` 全量生成 TypeScript 接口类型与 Rust 路由白名单。
 - 支持账号密码登录与一次性配对码（`CH-XXXX-XXXX`）登录，也保留折叠的高级选项导入旧版会话凭据文件；会话令牌由 Rust 原生层加密存入 Windows 凭据管理器。
-- 首页使用轻量概览协议 `overview-r1`、待办聚合协议 `inbox-r1` 与游标分页列表；增量事件流 `sync-r1` 与写命令回执头直接返回 `affected_domains` 与 `affected_binding_ids`，客户端按域精准刷新并做短窗去重。
+- 首页使用轻量概览协议 `overview-r1`、待办聚合协议 `inbox-r1` 与游标分页列表；增量事件流 `sync-r1` 与写命令响应头直接返回 `affected_domains` 与 `affected_binding_ids`，客户端按域精准刷新并做短窗去重。
 - 写请求的命令 ID 直接读取后端 `X-CloudHelm-Command-Id` 响应头，经持久 SQLite 连接（运行在阻塞线程池）落盘核对后再交给界面；网络断线后可[按原操作 ID 查询结果或重发](../../docs/development/desktop.md#未确认写命令与本地命令日志)。
 
 ## 主要功能概览

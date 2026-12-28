@@ -1,6 +1,6 @@
-"""Phase 2 端到端通用性验收脚本（WSL Ubuntu + 真实 PG/DBOS/Git/Docker/Buildx/Uvicorn PreviewProxy）。
+"""通用预览代理与合并队列端到端验收脚本（WSL Ubuntu + 真实 PG/DBOS/Git/Docker/Buildx/Uvicorn PreviewProxy）。
 
-覆盖 docs/implementation/universal-development-refactor-plan.md 中 Phase 2 的全部核心验收要求：
+覆盖通用预览代理、多分支合并队列与验收流转的全部核心验收要求：
 
 Part 1 — 真实多服务交互型通用应用 `chatboard`（零旧便签/内置演示依赖）：
   - `web`（nginx:1.29-alpine SPA + 反代 /api 与 /ws）+ `api`（python:3.12.13-slim-bookworm，非 root USER 10001:10001，
@@ -262,11 +262,6 @@ CHATBOARD_DESCRIPTOR_OBJ = {
             "build": {"context": "api", "dockerfile": "Dockerfile"},
             "ports": [8000],
             "healthcheck": {"kind": "http", "path": "/health", "port": 8000},
-            "environment": {
-                "APP_GREETING": "${APP_GREETING}",
-                "API_SIGNING_SECRET": "${API_SIGNING_SECRET}",
-            },
-            "secrets": ["API_SIGNING_SECRET", "tls_key"],
         },
         "web": {
             "build": {"context": "web", "dockerfile": "Dockerfile"},
@@ -1054,7 +1049,14 @@ class _PreviewRegistry(_ENG_REGISTRY_MOD.EngineeringRegistry):
 class _PreviewBoundGroup:
     """为 WSL 非 root 真实容器栈提供符合 ENVELOPE / PREVIEW_ENVELOPE 契约的绑定组。"""
 
-    def __init__(self, storage_ref: DevelopmentStorageRef, *, label: str, preview: bool = False) -> None:
+    def __init__(
+        self,
+        storage_ref: DevelopmentStorageRef,
+        *,
+        label: str,
+        preview: bool = False,
+        operation_id: str | None = None,
+    ) -> None:
         token = token_hex(20)
         self.binding = f"resource-{token}"
         self.unit = f"cloudhelmpreview{label}{token[:8]}.slice"
@@ -1065,7 +1067,10 @@ class _PreviewBoundGroup:
         envelope = _RES_DEV_MOD.PREVIEW_ENVELOPE if preview else _RES_DEV_MOD.ENVELOPE
         self.request = SimpleNamespace(
             resources=SimpleNamespace(
-                identity=SimpleNamespace(reservation_id="res-" + token[:16]),
+                identity=SimpleNamespace(
+                    reservation_id="res-" + token[:16],
+                    operation_id=operation_id,
+                ),
                 request_vector=envelope,
                 accounted_vector=envelope,
                 hard_limits=envelope,
@@ -1316,7 +1321,7 @@ def _real_build_integration_snapshot(
     with UnitOfWork(hub.api.control) as uow:
         _, build_record = read_build_intent(uow.connection, build_op_id)
 
-    build_group = _PreviewBoundGroup(registry.storage_ref, label="bld")
+    build_group = _PreviewBoundGroup(registry.storage_ref, label="bld", operation_id=build_op_id)
     with (
         registry.pin() as storage,
         build_group.context(),
@@ -1424,7 +1429,7 @@ def _run_real_candidate_verification(
     spec = verification_spec(definition)
     project_id = record.project_id
 
-    setup = MethodMetadata(description=f"Phase 2 通用容器栈正式验收 ({run_id})")
+    setup = MethodMetadata(description=f"通用预览容器栈正式验收 ({run_id})")
     method_ref = candidate_reference("method", f"{run_id}-setup", "1", "execution", setup)
     execution = TaskFactSource(
         project_id=project_id,
@@ -1438,7 +1443,7 @@ def _run_real_candidate_verification(
     )
     environment = EnvironmentMetadata(
         support_scope=verification_scope(spec),
-        description=f"Phase 2 隔离候选容器栈 {build_op_id}",
+        description=f"通用预览隔离候选容器栈 {build_op_id}",
     )
     env_ref = candidate_reference("environment", f"{run_id}-environment", "1", "execution", environment)
 
@@ -1464,7 +1469,7 @@ def _run_real_candidate_verification(
 
     op_id = _CAND_VERIFY_MOD.CandidateVerification.operation_prefix + token_hex(16)
     cleaner.operation_ids.add(op_id)
-    verify_group = _PreviewBoundGroup(registry.storage_ref, label="ver", preview=False)
+    verify_group = _PreviewBoundGroup(registry.storage_ref, label="ver", preview=False, operation_id=op_id)
 
     verifier = VerificationApplication(hub.api.normal, hub.api.control, ROOT)
     binding = dict(candidate_id=candidate.candidate_id, round_id=run_id, source_id=source.source_id)
@@ -1667,7 +1672,7 @@ def _run_live_preview_verification(
     assert resolved["runtime_env"]["api"]["API_SIGNING_SECRET"] == env_secret_plain
     assert resolved["secret_files"]["api"][0]["content"] == file_secret_plain
 
-    preview_group = _PreviewBoundGroup(registry.storage_ref, label="prv", preview=True)
+    preview_group = _PreviewBoundGroup(registry.storage_ref, label="prv", preview=True, operation_id=env_id)
     runner_inst = None
     try:
         with (
@@ -2101,8 +2106,8 @@ def _run_part1(hub, worker, registry: _PreviewRegistry, cleaner: _PreviewDockerC
 
     delivery_app = DeliveryApplication(hub.api.normal, hub.api.control, enqueue_deployment=lambda *a, **kw: None)
     reg_target = TargetRegistration(
-        target_id="target-p2", installation_id="inst-p2", executor_instance="exec-p2",
-        physical_host_id="host-p2",
+        target_id="target-prev", installation_id="inst-prev", executor_instance="exec-prev",
+        physical_host_id="host-prev",
         generation=1, docker_identity_kind="oci_config", supported_steps=SUPPORTED_STEPS,
         capacity=ResourceVector(memory_mib=1024, cpu_millicores=2000, disk_bytes=4 * 1024**3, pids=256),
     )
@@ -2114,7 +2119,7 @@ def _run_part1(hub, worker, registry: _PreviewRegistry, cleaner: _PreviewDockerC
         )
     env_binding_id = delivery_app.command(
         hub.actor, project_id,
-        CreateEnvironmentRequest(environment_id="preview-staging", target_id="target-p2", installation_id="inst-p2"),
+        CreateEnvironmentRequest(environment_id="preview-staging", target_id="target-prev", installation_id="inst-prev"),
         idempotency_key="pv-env-binding",
     ).body.object_id
 
@@ -3194,25 +3199,25 @@ def main() -> None:
             )
             hub.eng = worker
             try:
-                print("[Phase 2 / Part 1] 真实多服务交互应用（构建 + 验收失败/归因/需求变更/通过 + 现代 Web 预览代理 + 合入）...", flush=True)
-                p1 = _run_part1(hub, worker, registry, cleaner, fixture.runtime_dir)
-                report["part_1_universal_e2e"] = p1
-                print("  -> PASS", json.dumps(p1, ensure_ascii=False), flush=True)
+                print("[预览与合并验收 / Part 1] 真实多服务交互应用（构建 + 验收失败/归因/需求变更/通过 + 现代 Web 预览代理 + 合入）...", flush=True)
+                part_preview = _run_part1(hub, worker, registry, cleaner, fixture.runtime_dir)
+                report["part_1_universal_e2e"] = part_preview
+                print("  -> PASS", json.dumps(part_preview, ensure_ascii=False), flush=True)
 
-                print("[Phase 2 / Part 2.1] Step 2.2: acceptance.mode == 'none' 零伪造验收报告全闭环...", flush=True)
-                p2_none = _part2_acceptance_none_lifecycle(hub, worker, registry, fixture.runtime_dir)
-                report["part_2_acceptance_none"] = p2_none
-                print("  -> PASS", json.dumps(p2_none, ensure_ascii=False), flush=True)
+                print("[预览与合并验收 / Part 2.1] acceptance.mode == 'none' 零伪造验收报告全闭环...", flush=True)
+                part_none_mode = _part2_acceptance_none_lifecycle(hub, worker, registry, fixture.runtime_dir)
+                report["part_2_acceptance_none"] = part_none_mode
+                print("  -> PASS", json.dumps(part_none_mode, ensure_ascii=False), flush=True)
 
-                print("[Phase 2 / Part 2.2] Step 2.2: 双分支并发排队 + 多提交/双父合并 + Monorepo source_prefix...", flush=True)
-                p2_git = _part2_dual_branch_multi_commit_monorepo(hub, worker, registry, fixture.runtime_dir)
-                report["part_2_git_and_branches"] = p2_git
-                print("  -> PASS", json.dumps(p2_git, ensure_ascii=False), flush=True)
+                print("[预览与合并验收 / Part 2.2] 双分支并发排队 + 多提交/双父合并 + Monorepo source_prefix...", flush=True)
+                part_multi_branch = _part2_dual_branch_multi_commit_monorepo(hub, worker, registry, fixture.runtime_dir)
+                report["part_2_git_and_branches"] = part_multi_branch
+                print("  -> PASS", json.dumps(part_multi_branch, ensure_ascii=False), flush=True)
 
-                print("[Phase 2 / Part 2.3] Step 2.2: >130 条合并队列游标分页与 >130 条依赖分批失效...", flush=True)
-                p2_scale = _part2_pagination_and_batched_invalidation(hub, registry, fixture.runtime_dir)
-                report["part_2_scale"] = p2_scale
-                print("  -> PASS", json.dumps(p2_scale, ensure_ascii=False), flush=True)
+                print("[预览与合并验收 / Part 2.3] >130 条合并队列游标分页与 >130 条依赖分批失效...", flush=True)
+                part_queue_scale = _part2_pagination_and_batched_invalidation(hub, registry, fixture.runtime_dir)
+                report["part_2_scale"] = part_queue_scale
+                print("  -> PASS", json.dumps(part_queue_scale, ensure_ascii=False), flush=True)
             finally:
                 worker.close()
                 registry.close()
@@ -3229,7 +3234,7 @@ def main() -> None:
         report["total_elapsed_s"] = round(time.perf_counter() - total_t0, 2)
         print("[Cleanup]", json.dumps(cleanup_summary, ensure_ascii=False), flush=True)
 
-    print("\n=== Phase 2 端到端通用性验收全部通过 ===")
+    print("\n=== 通用预览代理与合并队列端到端验收全部通过 ===")
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 

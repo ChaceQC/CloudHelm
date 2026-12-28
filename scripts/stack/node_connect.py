@@ -16,11 +16,11 @@ import tarfile
 from uuid import uuid4
 
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from database.commands import lock_and_get, save_result
 from database.connection import create_engine_from_settings
-from database.readiness import assert_schema_ready
+from database.readiness import assert_schema_ready, require_maintenance_role
 from database.settings import load_database_settings
 from database.uow import UnitOfWork
 from modules.delivery.deployment_application import delivery_context
@@ -32,12 +32,22 @@ from modules.delivery.target_build import register_build_binding
 from modules.delivery.target_facts import read_target, stopped_binding_operations
 from modules.execution.commands import reserve_in_uow
 from modules.execution.operation_index import read_operation, register_operation
-from modules.execution.registry import register_pool_in_uow, register_runner_in_uow
+from modules.execution.registry import (
+    register_pool_in_uow,
+    register_runner_in_uow,
+    update_pool_registration_in_uow,
+)
 from modules.runner_gateway.runner_auth import enroll_runner
-from modules.execution.tables import resource_pools
+from modules.execution.tables import (
+    resource_pools,
+    resource_reservations,
+    resource_runner_credentials,
+    resource_runners,
+)
 from modules.identity.authentication import authenticate_current
 from modules.sync.events import append_event
-from packages.contracts.execution.protocol import engineering_reservation_id
+from packages.contracts.execution.protocol import PoolRegistration, engineering_reservation_id
+from packages.contracts.execution.resources import ResourceVector, verified_host_capacity
 from packages.contracts.execution.storage import MAX_STORAGE_BYTES
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
 from packages.contracts.nodes.remote_bootstrap import RemoteReconcileExecutorRequest
@@ -58,6 +68,42 @@ MIN_STORAGE_GIB = 4
 MAX_STORAGE_GIB = MAX_STORAGE_BYTES // (1024**3)
 AUTO_UID_START = 58500
 MAX_SOCKET_PATH_BYTES = 107
+
+_PACKAGE_ROOTS: tuple[str, ...] = (
+    "database",
+    "modules",
+    "packages/contracts",
+    "services/dev-runner",
+    "services/remote-agent",
+    "scripts",
+    "infra/reference-build",
+    "infra/runtime/buildkit.apparmor",
+    "examples/standalone-project",
+    "docs/acceptance/reference",
+    "pyproject.toml",
+)
+_PACKAGE_EXACT_ASSETS = frozenset({"pyproject.toml", "infra/runtime/buildkit.apparmor"})
+_PACKAGE_ASSET_PREFIXES = (
+    "examples/standalone-project/",
+    "infra/reference-build/",
+    "docs/acceptance/reference/",
+    "packages/contracts/data/model_prices/",
+)
+_FORBIDDEN_DIR_SEGMENTS = frozenset({
+    "__pycache__", ".git", ".venv", "venv", "node_modules",
+    ".pytest_cache", ".mypy_cache", ".ruff_cache", ".thesis-work",
+    "dist", "build", "target", ".idea", ".vscode",
+})
+_FORBIDDEN_FILENAMES = frozenset({
+    ".env", "credential", "credentials", "ca.crt",
+    "id_rsa", "id_ed25519", "id_ecdsa", "known_hosts",
+})
+_ALLOWED_ENV_EXAMPLES = frozenset({".env.example", ".env.sample"})
+_FORBIDDEN_SUFFIXES = frozenset({
+    ".pyc", ".pyo", ".pyd", ".so",
+    ".key", ".pem", ".crt", ".cer", ".der", ".p12", ".pfx", ".jks", ".kdbx", ".age",
+    ".token", ".secret", ".secrets", ".sqlite", ".sqlite3", ".db", ".bak", ".swp", ".tmp", ".log",
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,30 +193,169 @@ def required_node_tools(with_browser: bool = False) -> tuple[str, ...]:
     return ("microsoft-edge", *base) if with_browser else base
 
 
-def package(ca, token) -> bytes:
-    files = subprocess.check_output([
-        "git", "ls-files", "-z", "--cached", "--",
-        "database", "modules", "packages/contracts", "services/dev-runner", "services/remote-agent",
-        "scripts", "infra/reference-build", "infra/runtime/buildkit.apparmor", "examples/standalone-project",
-        "docs/acceptance/reference", "pyproject.toml",
-    ], cwd=ROOT, encoding="utf-8")
-    deleted = set(subprocess.check_output(
-        ["git", "ls-files", "-z", "--deleted"], cwd=ROOT, encoding="utf-8",
-    ).split("\0"))
+def _is_allowed_package_path(rel_path: str) -> bool:
+    """只允许仓库内有效源码与构建资产进入同步归档，排除缓存、密钥与敏感文件。"""
+    if (not rel_path or rel_path.startswith("/") or "\\" in rel_path
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in rel_path)):
+        return False
+    parts = rel_path.split("/")
+    if any(part in {"", ".", ".."} or part in _FORBIDDEN_DIR_SEGMENTS for part in parts):
+        return False
+    lowered = parts[-1].lower()
+    if lowered in _FORBIDDEN_FILENAMES:
+        return False
+    if lowered.startswith(".env.") and lowered not in _ALLOWED_ENV_EXAMPLES:
+        return False
+    if Path(lowered).suffix in _FORBIDDEN_SUFFIXES:
+        return False
+    return (
+        rel_path in _PACKAGE_EXACT_ASSETS
+        or rel_path.endswith(".py")
+        or rel_path.startswith(_PACKAGE_ASSET_PREFIXES)
+    )
+
+
+def collect_package_files(repo_root: Path = ROOT) -> list[str]:
+    """收集仓库已跟踪与未忽略的新增源码文件，过滤删除项、符号链接与敏感路径。"""
+    files = subprocess.check_output(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *_PACKAGE_ROOTS],
+        cwd=repo_root,
+        encoding="utf-8",
+    )
+    deleted = set(
+        subprocess.check_output(["git", "ls-files", "-z", "--deleted"], cwd=repo_root, encoding="utf-8").split("\0")
+    )
+    selected: list[str] = []
+    seen: set[str] = set()
+    for name in files.split("\0"):
+        if not name or name in deleted or name in seen or not _is_allowed_package_path(name):
+            continue
+        candidate = repo_root / name
+        if candidate.is_symlink() or not candidate.is_file():
+            continue
+        seen.add(name)
+        selected.append(name)
+    return sorted(selected)
+
+
+def package(ca, token, *, repo_root: Path = ROOT) -> bytes:
     output = BytesIO()
     with tarfile.open(fileobj=output, mode="w:gz", compresslevel=1) as archive:
-        for name in files.split("\0"):
-            if not name or name in deleted:
-                continue
-            if (name.endswith(".py") or name == "pyproject.toml"
-                    or name.startswith(("examples/", "infra/", "docs/", "packages/contracts/data/model_prices/"))):
-                archive.add(ROOT / name, arcname=name, recursive=False)
+        for name in collect_package_files(repo_root):
+            archive.add(repo_root / name, arcname=name, recursive=False)
         archive.add(ca, arcname="ca.crt")
         data = token.get_secret_value().encode("ascii")
         member = tarfile.TarInfo("credential")
         member.size, member.mode = len(data), 0o600
         archive.addfile(member, BytesIO(data))
     return output.getvalue()
+
+
+def is_reusable_deployment_pool(
+    connection,
+    existing_row,
+    *,
+    physical_host_id: str,
+    incarnation: str,
+) -> PoolRegistration | None:
+    """判断物理机上已有资源池是否属于同机 Remote Agent 引导登记、尚无 Runner 占用的默认部署池。"""
+    if existing_row["physical_host_id"] != physical_host_id:
+        return None
+    existing = PoolRegistration.model_validate(existing_row["registration_json"])
+    pool = existing.pool
+    expected_pool_id = f"pool-{physical_host_id}"
+    if (
+        existing_row["host_resource_pool_id"] != expected_pool_id
+        or existing.hub_incarnation != incarnation
+        or pool.physical_host_id != physical_host_id
+        or pool.host_resource_pool_id != expected_pool_id
+        or not (pool.host_identity_evidence_ref or "").startswith("ssh-host-")
+        or pool.configured_budget.heavy_slots != 0
+    ):
+        return None
+    has_runner = connection.scalar(
+        select(resource_runners.c.executor_instance_id)
+        .where(resource_runners.c.host_resource_pool_id == expected_pool_id)
+        .limit(1)
+    )
+    has_reservation = connection.scalar(
+        select(resource_reservations.c.reservation_id)
+        .where(resource_reservations.c.host_resource_pool_id == expected_pool_id)
+        .limit(1)
+    )
+    has_credential = connection.scalar(
+        select(resource_runner_credentials.c.credential_id)
+        .where(resource_runner_credentials.c.host_resource_pool_id == expected_pool_id)
+        .limit(1)
+    )
+    if has_runner is not None or has_reservation is not None or has_credential is not None:
+        return None
+    return existing
+
+
+def register_or_upgrade_pool_in_uow(
+    uow,
+    registration: PoolRegistration,
+    *,
+    expected_existing_pool: PoolRegistration | None = None,
+) -> str:
+    """新物理机直接登记资源池；同机已有默认部署池时在锁内升级补齐构建槽位与容量。"""
+    if expected_existing_pool is None:
+        register_pool_in_uow(uow, registration)
+        return "registered"
+    require_maintenance_role(uow.connection)
+    uow.connection.execute(text("SELECT pg_advisory_xact_lock(73913001)"))
+    pool = registration.pool
+    rows = uow.connection.execute(
+        select(resource_pools)
+        .where(
+            (resource_pools.c.host_resource_pool_id == pool.host_resource_pool_id)
+            | (resource_pools.c.physical_host_id == pool.physical_host_id)
+        )
+        .with_for_update()
+    ).mappings().all()
+    if len(rows) != 1:
+        raise ValueError("physical_host_pool_already_registered")
+    row = rows[0]
+    if row["physical_host_id"] != pool.physical_host_id or row["host_resource_pool_id"] != pool.host_resource_pool_id:
+        raise ValueError("physical_host_pool_already_registered")
+    payload = registration.model_dump(mode="json")
+    if row["registration_json"] == payload:
+        return "already_upgraded"
+    reusable = is_reusable_deployment_pool(
+        uow.connection,
+        row,
+        physical_host_id=pool.physical_host_id,
+        incarnation=registration.hub_incarnation,
+    )
+    if reusable is None or reusable != expected_existing_pool:
+        raise ValueError("physical_host_pool_already_registered")
+    if (
+        registration.hub_incarnation != reusable.hub_incarnation
+        or registration.resource_generation != reusable.resource_generation
+        or pool.capacity_revision != reusable.pool.capacity_revision + 1
+        or pool.measured_allocatable_capacity is None
+        or pool.unknown_occupancy_upper_bound is None
+        or not all((pool.host_identity_evidence_ref, pool.capacity_evidence_ref, pool.group_limits_evidence_ref))
+        or pool.configured_budget.heavy_slots < 1
+    ):
+        raise ValueError("resource_pool_upgrade_rejected")
+    old_effective = verified_host_capacity(reusable.pool)
+    new_effective = verified_host_capacity(pool)
+    old_unknown = reusable.pool.unknown_occupancy_upper_bound or ResourceVector()
+    for field in ResourceVector.model_fields:
+        if (
+            getattr(pool.configured_budget, field) < getattr(reusable.pool.configured_budget, field)
+            or getattr(new_effective, field) < getattr(old_effective, field)
+            or getattr(pool.unknown_occupancy_upper_bound, field) < getattr(old_unknown, field)
+        ):
+            raise ValueError("resource_pool_upgrade_rejected")
+    update_pool_registration_in_uow(
+        uow.connection,
+        host_resource_pool_id=pool.host_resource_pool_id,
+        registration_json=payload,
+    )
+    return "upgraded"
 
 
 def register_warmup(uow, actor, project, builder, operation_id):
@@ -282,7 +467,19 @@ def _remote_env(options: ConnectOptions, root: str, uid: int, gid: int, hub_url:
     return f"cd {quote(root)}\nexport {exports}\n"
 
 
-def _install(session, cfg, actor, api, maintenance, incarnation, options: ConnectOptions, hub_url: str, target):
+def _install(
+    session,
+    cfg,
+    actor,
+    api,
+    maintenance,
+    incarnation,
+    options: ConnectOptions,
+    hub_url: str,
+    target,
+    *,
+    existing_pool: PoolRegistration | None = None,
+):
     uid, gid = resolve_runtime_ids(session, options.runtime_uid, options.runtime_gid)
     root = f"{options.tools_dir}/{options.runner_name}"
     state = options.state_root
@@ -293,6 +490,7 @@ def _install(session, cfg, actor, api, maintenance, incarnation, options: Connec
     token = SecretStr("chru1_" + token_urlsafe(32))
     bundle = package(cfg.tls_dir / "hub-ca.pem", token)
     tools_check = " ".join(quote(item) for item in required_node_tools(options.with_browser))
+    init_extra = f" {quote(existing_pool.model_dump_json())}" if existing_pool is not None else ""
     raw = _run(session, "初始化构建盘", f"""cd {quote(options.tools_dir)}
 test ! -e {quote(root)} && test ! -e {quote(state)} || exit 10
 test "$(df --output=avail -B1 . | tail -1)" -gt {required_free}
@@ -304,14 +502,21 @@ base64 -d <<'BUNDLE' | tar --no-same-owner --no-same-permissions -xzf -
 {b64encode(bundle).decode("ascii")}
 BUNDLE
 test -f scripts/stack/node_services.py
-{python} scripts.stack.node_builder init {quote(incarnation)} {quote(options.runner_name)} {quote(target.physical_host_id)} {quote(target.capacity.model_dump_json())} {storage_bytes}
+{python} scripts.stack.node_builder init {quote(incarnation)} {quote(options.runner_name)} {quote(target.physical_host_id)} {quote(target.capacity.model_dump_json())} {storage_bytes}{init_extra}
 """)
     host = runner("resource_host").HostConfiguration.model_validate_json(raw)
+    pool_registration = host.registrations[0].pool
     builder = host.registrations[1].runner
-    if builder.physical_host_id != target.physical_host_id or builder.platform != target.platform:
-        raise RuntimeError("Runner 上报的物理宿主或平台与这次安装不一致。")
+    if (
+        builder.physical_host_id != target.physical_host_id
+        or builder.platform != target.platform
+        or pool_registration.pool.physical_host_id != target.physical_host_id
+        or pool_registration.hub_incarnation != incarnation
+        or (existing_pool is not None and pool_registration.pool.host_resource_pool_id != existing_pool.pool.host_resource_pool_id)
+    ):
+        raise RuntimeError("Runner 上报的物理宿主、资源池或平台与这次安装不一致。")
     with UnitOfWork(maintenance) as uow:
-        register_pool_in_uow(uow, host.registrations[0].pool)
+        register_or_upgrade_pool_in_uow(uow, pool_registration, expected_existing_pool=existing_pool)
         for entry in host.registrations:
             register_runner_in_uow(uow, entry.runner)
         enroll_runner(
@@ -393,9 +598,19 @@ def _connect(cfg, options: ConnectOptions, api, maintenance):
             delivery_targets.c.project_id == project, delivery_targets.c.target_id == target_id))
         target = read_target(uow.connection, project, target_id, installation)
         stopped_binding_operations(uow.connection, installation)
-        if uow.connection.scalar(select(resource_pools.c.host_resource_pool_id).where(
-                resource_pools.c.physical_host_id == target.physical_host_id)):
-            raise RuntimeError("这台宿主机已登记资源池，请先核对原操作和归档库，再绑定已有 Runner。")
+        existing_pool_row = uow.connection.execute(
+            select(resource_pools).where(resource_pools.c.physical_host_id == target.physical_host_id)
+        ).mappings().first()
+        existing_pool = None
+        if existing_pool_row is not None:
+            existing_pool = is_reusable_deployment_pool(
+                uow.connection,
+                existing_pool_row,
+                physical_host_id=target.physical_host_id,
+                incarnation=incarnation,
+            )
+            if existing_pool is None:
+                raise RuntimeError("这台宿主机已登记资源池，请先核对原操作和归档库，再绑定已有 Runner。")
     directory = _directory(project, target_id, installation)
     if options.hub_url is None and inspect_tunnel(project, target_id, installation).status != "connected":
         raise RuntimeError("请先在桌面端连接这次安装的 SSH 反向隧道，或通过 --hub-url 指定可达的 HTTPS 地址。")
@@ -414,6 +629,7 @@ def _connect(cfg, options: ConnectOptions, api, maintenance):
     with SshSession(**access, known_hosts_line=hosts.read_text(encoding="utf-8").strip()) as session:
         builder, artifacts, size, uid, gid = _install(
             session, cfg, actor, api, maintenance, incarnation, options, hub_url, target,
+            existing_pool=existing_pool,
         )
         _attach(session, target, options.runner_name, artifacts, builder.archive_store_id)
     result = RemoteBootstrapApplication(api, api).reconcile_executor(

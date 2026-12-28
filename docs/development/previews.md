@@ -1,6 +1,6 @@
 # 预览环境与人工测试
 
-本手册说明隔离应用预览（含 HTTP、SSE 与 WebSocket 转发）及人工测试流程。开发环境初始化见[Hub 开发与维护](hub.md#2-数据库初始化与-10-个-dbos-队列)，隔离与撤销设计见[预览访问决定](../decisions/preview-access.md)，当前平台覆盖范围见[支持矩阵](../acceptance/support-matrix.md)。
+本手册说明隔离应用预览（含 HTTP、SSE 与 WebSocket 转发）及人工测试流程。开发环境初始化见[Hub 开发与维护](hub.md#2-数据库初始化增量迁移与-10-个-dbos-队列)，隔离与撤销设计见[预览访问决定](../decisions/preview-access.md)，当前平台覆盖范围见[支持矩阵](../acceptance/support-matrix.md)。
 
 ## 1. 人工测试流程
 
@@ -43,7 +43,7 @@
 预览代理实现在 [preview_proxy.py](../../services/hub-api/preview_proxy.py) 与 [preview_transport.py](../../services/hub-api/preview_transport.py)，须经 `PreviewServer` 启动：
 
 - **安装与分流**：正式环境在 `CLOUDHELM_PREVIEW_DESCRIPTOR` 配置 `management_origin`、`preview_domain` 与校验通过的 `client_route`；本机联调支持非 443 端口的回环 HTTP 模式。每个实例使用独立不复用的主机名，管理接口与预览子域按 Host 分流。
-- **一次性票据与 Cookie**：管理页签发有效期 ≤ 60 秒的一次性票据，仅允许经顶层表单 `POST /__cloudhelm/redeem` 兑换（严禁出现在 URL 路径、查询参数或片段中，发现即拒绝）。数据库仅存摘要并在行锁内原子消费，兑换后种 `host-only`、`Secure`、`HttpOnly`、`SameSite=Strict` 的 `__Host-cloudhelm-preview` Cookie。
+- **一次性票据与 Cookie**：管理页签发有效期 ≤ 60 秒的一次性票据，仅允许经顶层表单 `POST /__cloudhelm/redeem` 兑换（严禁出现在 URL 路径、查询参数或片段中，发现即拒绝）。数据库仅存摘要并在行锁内原子消费，兑换后在 HTTPS 下签发 `host-only`、`Path=/`、`Secure`、`HttpOnly`、`SameSite=Lax` 的 `__Host-ch-preview` Cookie（本机回环 HTTP 调试时签发 `Path=/`、`HttpOnly`、`SameSite=Lax` 的 `ch_preview_session` Cookie），不滚动续期；使用 `SameSite=Lax` 以兼容跨站 OAuth 回调的顶层 GET 导航。
 - **HTTP / SSE / WebSocket 代理能力**：
   - 支持标准 HTTP、大文件流式上传（默认正文上限 32 MiB，可通过 `CLOUDHELM_PREVIEW_MAX_BODY_BYTES` 调整，超限返回 413）、SSE 事件流以及 **RFC 6455 WebSocket**（双向文本帧、二进制帧与子协议透传）。
   - 保留业务侧 `Authorization`（Bearer）、`X-Forwarded-*`、跨源 OAuth 302 跳转和自定义 `CSP`/`Cache-Control` 响应头，同时剥离平台 Cookie 与内部头，阻止平台路径透传上游。

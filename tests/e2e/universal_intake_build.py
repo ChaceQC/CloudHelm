@@ -1,8 +1,8 @@
-"""Phase 1 端到端通用性验收脚本（WSL Ubuntu + 真实 PG/DBOS/Git/Docker 29/Buildx）。
+"""通用源码导入、开发容器与多服务构建端到端验收脚本（WSL Ubuntu + 真实 PG/DBOS/Git/Docker 29/Buildx）。
 
 使用全新多服务第三方开源风格项目 `pulseboard`（Go API + Node/Vite 风格 Web 前端 + Redis + PostgreSQL 18，
 自定义目录 `server/` 与 `web/`，含多阶段 Dockerfile、.dockerignore、ARG 与受保护验收目录），
-按 docs/implementation/universal-development-refactor-plan.md 的 Phase 1 验收标准实测以下 6 个阶段：
+按以下 6 个核心环节实测通用开发与构建能力：
 
 1. 导入无配置仓库 -> 自动探测 suggested_descriptor -> 真实 AI 部署分析注入草稿并产出
    project-descriptor-r2 -> 提交到源仓库并多轮 git_fetch -> 验证部署要求与源码记录正常；
@@ -614,11 +614,6 @@ def _build_full_descriptor(suggested: dict) -> dict:
                 "image": GO_DEV_IMAGE,
                 "ports": [8080],
                 "depends_on": ["cache", "db"],
-                "environment": {
-                    "APP_NAME": "pulseboard",
-                    "REDIS_ADDR": "cache:6379",
-                    "DATABASE_HOST": "db",
-                },
             },
             "web": {
                 "build": {
@@ -628,9 +623,6 @@ def _build_full_descriptor(suggested: dict) -> dict:
                 "image": NODE_DEV_IMAGE,
                 "ports": [8080],
                 "depends_on": ["server"],
-                "environment": {
-                    "API_UPSTREAM": "http://server:8080",
-                },
             },
             "cache": {
                 "image": REDIS_IMAGE,
@@ -643,12 +635,6 @@ def _build_full_descriptor(suggested: dict) -> dict:
             "db": {
                 "image": POSTGRES_IMAGE,
                 "ports": [5432],
-                "environment": {
-                    "POSTGRES_DB": "pulseboard",
-                    "POSTGRES_USER": "pulse",
-                    "PGDATA": "/var/lib/postgresql/data",
-                    "POSTGRES_HOST_AUTH_METHOD": "trust",
-                },
                 "healthcheck": {
                     "kind": "exec",
                     "command": ["pg_isready", "-U", "pulse", "-d", "pulseboard"],
@@ -804,7 +790,7 @@ def _project_revision(engine, project_id: str) -> int:
         return db.scalar(select(projects.c.revision).where(projects.c.project_id == project_id))
 
 
-def _stage1_import_detect_analyze_fetch(hub, worker, registry: _IntakeRegistry, repo: Path) -> dict:
+def _step_import_detect_analyze_fetch(hub, worker, registry: _IntakeRegistry, repo: Path) -> dict:
     t0 = time.perf_counter()
     initial_commit = _create_initial_pulseboard_repo(repo)
 
@@ -848,7 +834,7 @@ def _stage1_import_detect_analyze_fetch(hub, worker, registry: _IntakeRegistry, 
     assert manifest_ecos.get("go") == "server/go.mod", manifest_ecos
     assert manifest_ecos.get("node") == "web/package.json", manifest_ecos
 
-    # 1c. 登记离线模型配置（OpenAI Chat 用于部署分析，Anthropic Messages 用于 Stage 4 开发 Run）
+    # 1c. 登记离线模型配置（OpenAI Chat 用于部署分析，Anthropic Messages 用于开发 Run）
     model_apps = ModelConfigApplication(hub.api.normal, hub.api.control)
     analysis_cfg = UpsertModelConfigRequest(
         config_id="intake-analysis",
@@ -955,7 +941,7 @@ def _stage1_import_detect_analyze_fetch(hub, worker, registry: _IntakeRegistry, 
     assert plan_res["state"] == "succeeded", plan_res
     assert prompt_saw_suggested, "未能验证 suggested_descriptor 注入分析 Prompt"
     detail = analysis_detail(hub.api.control, hub.actor, PROJECT_ID, started.analysis_id)
-    assert detail.task_state == "completed" and detail.handoff is not None
+    assert detail.state == "succeeded" and detail.handoff is not None
     assert [c.path for c in detail.handoff.proposed_changes] == ["cloudhelm.project.json"]
     ai_descriptor_content = detail.handoff.proposed_changes[0].content
     parsed_ai_descriptor = ProjectDescriptor.model_validate_json(ai_descriptor_content)
@@ -981,7 +967,7 @@ def _stage1_import_detect_analyze_fetch(hub, worker, registry: _IntakeRegistry, 
 
     # 第二轮源仓库提交与 git_fetch，验证多轮 fetch 不崩溃
     (repo / "README.md").write_text(
-        "# PulseBoard\n\nGo API + Node Web + Redis + PostgreSQL.\n\nReady for Phase 1.\n",
+        "# PulseBoard\n\nGo API + Node Web + Redis + PostgreSQL.\n\nReady for intake build check.\n",
         encoding="utf-8", newline="\n",
     )
     _git(repo, "add", "README.md")
@@ -1031,9 +1017,9 @@ def _stage1_import_detect_analyze_fetch(hub, worker, registry: _IntakeRegistry, 
     }
 
 
-def _stage2_create_task_and_check_globs(hub, registry: _IntakeRegistry, source_ref) -> dict:
+def _step_create_task_and_check_globs(hub, registry: _IntakeRegistry, source_ref) -> dict:
     t0 = time.perf_counter()
-    # 先切换项目默认模型为 Anthropic Messages 免密配置（供 Stage 4 开发 Run 使用）
+    # 先切换项目默认模型为 Anthropic Messages 免密配置（供开发 Run 使用）
     model_apps = ModelConfigApplication(hub.api.normal, hub.api.control)
     anthropic_cfg = UpsertModelConfigRequest(
         config_id="intake-anthropic",
@@ -1087,7 +1073,7 @@ def _stage2_create_task_and_check_globs(hub, registry: _IntakeRegistry, source_r
     }
 
 
-def _stage3_real_dev_containers_and_sandbox(
+def _step_real_dev_containers_and_sandbox(
     hub,
     worker,
     registry: _IntakeRegistry,
@@ -1096,7 +1082,7 @@ def _stage3_real_dev_containers_and_sandbox(
     input_set_ref,
 ) -> dict:
     t0 = time.perf_counter()
-    # 启动任务首个开发 Run 并触发工作区物化（随后在 Stage 4 继续用同一工作区完成 Agent 开发与提交候选）
+    # 启动任务首个开发 Run 并触发工作区物化（随后继续用同一工作区完成 Agent 开发与提交候选）
     task_view = hub.tasks.query(hub.actor, task_id)
     work_item = task_view.work_items[0]
     code, started_run = hub.agents.start(
@@ -1328,7 +1314,7 @@ def _stage3_real_dev_containers_and_sandbox(
             listed_envs = dev_app.list_for_task(hub.actor, PROJECT_ID, task_id)
             assert any(item.environment_id == env_id and item.state == "ready" for item in listed_envs.items), listed_envs
 
-            # 3e. 销毁开发环境，确保容器/网络彻底释放以便 Stage 4 冻结候选
+            # 3e. 销毁开发环境，确保容器/网络彻底释放以便后续冻结候选
             env_view = dev_app.query(hub.actor, env_id)
             t_view = hub.tasks.query(hub.actor, task_id)
             disp_req = DisposeWorkspaceDevelopmentRequest(
@@ -1372,7 +1358,7 @@ def _stage3_real_dev_containers_and_sandbox(
     }
 
 
-def _stage4_agent_anthropic_develop_and_freeze(
+def _step_agent_anthropic_develop_and_freeze(
     hub,
     worker,
     registry: _IntakeRegistry,
@@ -1598,7 +1584,7 @@ def _stage4_agent_anthropic_develop_and_freeze(
     }
 
 
-def _stage5_universal_4service_oci_build(
+def _step_universal_4service_oci_build(
     hub,
     worker,
     registry: _IntakeRegistry,
@@ -1727,7 +1713,7 @@ def _stage5_universal_4service_oci_build(
     }
 
 
-def _stage6_parallel_multi_project_builds(
+def _step_parallel_multi_project_builds(
     base_dir: Path,
     cleaner: _IntakeDockerCleaner,
     candidate_bytes: dict[str, bytes],
@@ -1857,42 +1843,42 @@ def main() -> None:
                 hub.worker.normal, hub.worker.control, registry, client=hub.client,
             )
             try:
-                print("[Phase 1 / Stage 1] 导入无配置多服务仓库 + 自动探测 + AI 分析 + 多轮 git_fetch ...", flush=True)
-                s1 = _stage1_import_detect_analyze_fetch(hub, worker, registry, repo)
-                report["stage_1"] = {k: v for k, v in s1.items() if k not in {"latest_source_ref", "descriptor"}}
-                print("  -> PASS", json.dumps(report["stage_1"], ensure_ascii=False), flush=True)
+                print("[通用构建验收 / 1] 导入无配置多服务仓库 + 自动探测 + AI 分析 + 多轮 git_fetch ...", flush=True)
+                s1 = _step_import_detect_analyze_fetch(hub, worker, registry, repo)
+                report["step_1"] = {k: v for k, v in s1.items() if k not in {"latest_source_ref", "descriptor"}}
+                print("  -> PASS", json.dumps(report["step_1"], ensure_ascii=False), flush=True)
 
-                print("[Phase 1 / Stage 2] 创建开发任务并核对 writable_globs 与 acceptance.protected_paths ...", flush=True)
-                s2 = _stage2_create_task_and_check_globs(hub, registry, s1["latest_source_ref"])
-                report["stage_2"] = {k: v for k, v in s2.items() if k not in {"input_set_ref", "acceptance_assets_ref"}}
-                print("  -> PASS", json.dumps(report["stage_2"], ensure_ascii=False), flush=True)
+                print("[通用构建验收 / 2] 创建开发任务并核对 writable_globs 与 acceptance.protected_paths ...", flush=True)
+                s2 = _step_create_task_and_check_globs(hub, registry, s1["latest_source_ref"])
+                report["step_2"] = {k: v for k, v in s2.items() if k not in {"input_set_ref", "acceptance_assets_ref"}}
+                print("  -> PASS", json.dumps(report["step_2"], ensure_ascii=False), flush=True)
 
-                print("[Phase 1 / Stage 3] 启动真实四服务开发容器 + 多容器单测/Lint/自定义沙箱命令 ...", flush=True)
-                s3 = _stage3_real_dev_containers_and_sandbox(
+                print("[通用构建验收 / 3] 启动真实四服务开发容器 + 多容器单测/Lint/自定义沙箱命令 ...", flush=True)
+                s3 = _step_real_dev_containers_and_sandbox(
                     hub, worker, registry, cleaner, s2["task_id"], s2["input_set_ref"],
                 )
-                report["stage_3"] = s3
-                print("  -> PASS", json.dumps(report["stage_3"], ensure_ascii=False), flush=True)
+                report["step_3"] = s3
+                print("  -> PASS", json.dumps(report["step_3"], ensure_ascii=False), flush=True)
 
-                print("[Phase 1 / Stage 4] AnthropicMessagesModel 免密开发 Run + repo_map + 权限拦截 + 候选冻结 ...", flush=True)
-                s4 = _stage4_agent_anthropic_develop_and_freeze(
+                print("[通用构建验收 / 4] AnthropicMessagesModel 免密开发 Run + repo_map + 权限拦截 + 候选冻结 ...", flush=True)
+                s4 = _step_agent_anthropic_develop_and_freeze(
                     hub, worker, registry, s2["task_id"], s3["session_id"], s3["run_id"], s3["workspace_id"], s1["latest_source_ref"],
                 )
-                report["stage_4"] = {k: v for k, v in s4.items() if k != "snapshot"}
-                print("  -> PASS", json.dumps(report["stage_4"], ensure_ascii=False), flush=True)
+                report["step_4"] = {k: v for k, v in s4.items() if k != "snapshot"}
+                print("  -> PASS", json.dumps(report["step_4"], ensure_ascii=False), flush=True)
 
-                print("[Phase 1 / Stage 5] 通用构建引擎构建 4 服务 OCI 归档 + Docker 加载核验 + 服务日志读取 ...", flush=True)
-                s5 = _stage5_universal_4service_oci_build(
+                print("[通用构建验收 / 5] 通用构建引擎构建 4 服务 OCI 归档 + Docker 加载核验 + 服务日志读取 ...", flush=True)
+                s5 = _step_universal_4service_oci_build(
                     hub, worker, registry, cleaner,
                     s2["task_id"], s2["input_set_ref"], s2["acceptance_assets_ref"], s4["snapshot"],
                 )
-                report["stage_5"] = {k: v for k, v in s5.items() if k not in {"candidate_bytes", "prepared"}}
-                print("  -> PASS", json.dumps(report["stage_5"], ensure_ascii=False), flush=True)
+                report["step_5"] = {k: v for k, v in s5.items() if k not in {"candidate_bytes", "prepared"}}
+                print("  -> PASS", json.dumps(report["step_5"], ensure_ascii=False), flush=True)
 
-                print("[Phase 1 / Stage 6] 多项目并行 Buildx 构建验证（无全局锁互斥） ...", flush=True)
-                s6 = _stage6_parallel_multi_project_builds(fixture.runtime_dir, cleaner, s5["candidate_bytes"])
-                report["stage_6"] = s6
-                print("  -> PASS", json.dumps(report["stage_6"], ensure_ascii=False), flush=True)
+                print("[通用构建验收 / 6] 多项目并行 Buildx 构建验证（无全局锁互斥） ...", flush=True)
+                s6 = _step_parallel_multi_project_builds(fixture.runtime_dir, cleaner, s5["candidate_bytes"])
+                report["step_6"] = s6
+                print("  -> PASS", json.dumps(report["step_6"], ensure_ascii=False), flush=True)
             finally:
                 worker.close()
                 registry.close()
@@ -1910,7 +1896,7 @@ def main() -> None:
         report["total_elapsed_s"] = round(time.perf_counter() - total_t0, 2)
         print("[Cleanup]", json.dumps(cleanup_summary, ensure_ascii=False), flush=True)
 
-    print("\n=== Phase 1 端到端通用性验收全部通过 ===")
+    print("\n=== 通用导入与多服务构建端到端验收全部通过 ===")
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 

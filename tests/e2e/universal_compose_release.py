@@ -1,6 +1,6 @@
-"""Phase 3 端到端通用性自动验证脚本（WSL Ubuntu-24.04 + 真实 PostgreSQL + 真实 Docker）。
+"""通用 Compose 发布端到端自动验证脚本（WSL Ubuntu-24.04 + 真实 PostgreSQL + 真实 Docker）。
 
-完整覆盖 Phase 3 的 7 项验收目标：
+完整覆盖通用 Compose 发布与运行的 7 项验收目标：
 1. Compose r3 全特性编译与校验（5 服务、多网络、deploy.resources.limits、tmpfs mode=1777、
    shm_size、dns_opt、stop_grace_period、extra_hosts、labels、expose、init、列表/标量/空串 env、
    ${VAR:-default}、复合插值、字符串 command、非敏感名豁免、多服务共享槽位、file 密钥与 config_files）。
@@ -132,6 +132,17 @@ PROJECT = "cr-universal"
 API_SCHEMA = import_module("services.hub-api.contracts").API_SCHEMA_REVISION
 CUSTOM_MIGRATION_VERSION = "20261224-go-001"
 CUSTOM_CSP = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'"
+
+
+def _non_root_uid_gid() -> tuple[int, int]:
+    """root 宿主机使用 10001:10001；非 root 宿主机匹配当前运行账号以保持 0400/0440 严格权限校验。"""
+    uid, gid = os.getuid(), os.getgid()
+    return (10001, 10001) if uid == 0 else (uid, gid)
+
+
+NON_ROOT_UID, NON_ROOT_GID = _non_root_uid_gid()
+NON_ROOT_USER = f"{NON_ROOT_UID}:{NON_ROOT_GID}"
+assert NON_ROOT_UID != 0 and NON_ROOT_GID != 0
 
 # 含前导/尾随空白与多行换行的公钥 PEM，用于验证环境变量未经 .strip() 完整透传
 MULTILINE_JWT_PEM = (
@@ -717,12 +728,12 @@ CMD ["python3", "/app/cache_server.py"]
             {"api_server.py": api_src, "migrate.py": MIGRATE_PY},
             f"""FROM {python_base}
 WORKDIR /app
-RUN (groupadd -g 10001 p3app && useradd -u 10001 -g 10001 -M -s /sbin/nologin p3app) \\
-    || (addgroup -g 10001 p3app && adduser -D -H -u 10001 -G p3app p3app)
+RUN (getent group {NON_ROOT_GID} >/dev/null || groupadd -g {NON_ROOT_GID} crapp || addgroup -g {NON_ROOT_GID} crapp) \\
+    && (getent passwd {NON_ROOT_UID} >/dev/null || useradd -u {NON_ROOT_UID} -g {NON_ROOT_GID} -M -s /sbin/nologin crapp || adduser -D -H -u {NON_ROOT_UID} -G $(getent group {NON_ROOT_GID} | cut -d: -f1) crapp)
 COPY api_server.py /app/api_server.py
 COPY migrate.py /app/migrate.py
-RUN chown -R 10001:10001 /app && chmod 0555 /app/api_server.py /app/migrate.py
-USER 10001:10001
+RUN chown -R {NON_ROOT_UID}:{NON_ROOT_GID} /app && chmod 0555 /app/api_server.py /app/migrate.py
+USER {NON_ROOT_USER}
 EXPOSE 8000
 CMD ["python3", "/app/api_server.py"]
 """,
@@ -863,7 +874,7 @@ services:
     build:
       context: ./api
       dockerfile: Dockerfile
-    user: "10001:10001"
+    user: "{NON_ROOT_USER}"
     ports:
       - "127.0.0.1:{api_port}:8000"
     expose:
@@ -1384,7 +1395,7 @@ def _check_1_and_2a_compose_and_release_validation(
     assert spec.networks["egress_net"].egress == "allowed" and spec.networks["egress_net"].internal is False
 
     api_svc = spec.services["api"]
-    assert api_svc.user == "10001:10001"
+    assert api_svc.user == NON_ROOT_USER
     assert api_svc.networks == ("internal_net", "egress_net")
     assert api_svc.mem_limit_bytes == 192 * 1024 * 1024
     assert api_svc.cpus_millicores == 500
@@ -2205,7 +2216,7 @@ def _run_full_e2e_checks(
         assert api_inspect["HostConfig"]["Memory"] == 192 * 1024 * 1024
         assert api_inspect["HostConfig"]["NanoCpus"] == 500_000_000
         assert api_inspect["HostConfig"]["PidsLimit"] == 64
-        assert api_inspect["Config"]["User"] == "10001:10001"
+        assert api_inspect["Config"]["User"] == NON_ROOT_USER
         assert set(api_inspect["NetworkSettings"]["Networks"]) == {f"{ns_a}-internal_net", f"{ns_a}-egress_net"}
 
         net_internal_info = docker_main.api("GET", f"/networks/{ns_a}-internal_net")
@@ -2222,16 +2233,32 @@ def _run_full_e2e_checks(
             assert matched, f"container_matches_spec drift detected on role={role}"
             drift_zero_roles.append(role)
 
-        # 通过容器内实测非 root UID 10001 读取只读机密/配置、写入拒绝及多行 PEM 原始字节完整保留
+        # 通过容器内实测非 root 账号读取只读机密/配置（0400/0440 严格生效）、写入拒绝及多行 PEM 原始字节完整保留
         api_info_direct = httpx.get(f"http://127.0.0.1:{port_a_api}/api/info?tag=direct", timeout=10.0)
         assert api_info_direct.status_code == 200, api_info_direct.text
         info_a = api_info_direct.json()
-        assert info_a["uid"] == 10001 and info_a["gid"] == 10001
+        assert info_a["uid"] == NON_ROOT_UID and info_a["gid"] == NON_ROOT_GID and info_a["uid"] != 0
         assert info_a["tls_cert"]["readable"] is True and info_a["tls_cert"]["sha256"] == _sha(tls_cert_plain)
-        assert info_a["tls_cert"]["ro_blocked"] is True
+        assert info_a["tls_cert"]["mode"] == "0o400" and info_a["tls_cert"]["ro_blocked"] is True
         assert info_a["ca_bundle"]["readable"] is True and info_a["ca_bundle"]["sha256"] == _sha(ca_bundle_plain)
+        assert info_a["ca_bundle"]["mode"] == "0o440" and info_a["ca_bundle"]["ro_blocked"] is True
         assert info_a["app_config"]["readable"] is True and info_a["app_config"]["sha256"] == _sha(app_config_plain.encode("utf-8"))
         assert info_a["app_config"]["ro_blocked"] is True
+
+        # 显式验证改属主失败时必须拒绝落盘且绝不降级为 0444
+        chown_probe = node_root / "chown-deny-probe.pem"
+        with patch("os.fchown", side_effect=PermissionError("chown denied")):
+            try:
+                remote_containers._atomic_write_readonly(
+                    chown_probe, b"secret-probe", 0o400,
+                    uid=NON_ROOT_UID + 999, gid=NON_ROOT_GID + 999,
+                    is_secret=True, role="api", target="/etc/p3/secrets/tls_cert.pem",
+                )
+            except remote_ledger.RemoteError as err:
+                assert str(err) == "remote_secret_file_permissions_invalid", err
+            else:
+                raise AssertionError("fchown 失败时必须拒绝机密文件落盘")
+        assert not chown_probe.exists()
         assert info_a["jwt_pem_sha256"] == _sha(MULTILINE_JWT_PEM.encode("utf-8"))
         assert info_a["jwt_pem_newlines"] == MULTILINE_JWT_PEM.count("\n")
         assert info_a["jwt_pem_leading_ws"] is True and info_a["jwt_pem_trailing_ws"] is True
@@ -2414,7 +2441,7 @@ def _run_full_e2e_checks(
         assert r_info.status_code == 200, r_info.text
         r_info_json = r_info.json()
         assert r_info_json["raw_query"] == "tag=p3" and r_info_json["query"] == {"tag": "p3"}
-        assert r_info_json["uid"] == 10001
+        assert r_info_json["uid"] == NON_ROOT_UID
 
         # 6c. GET /assets/pixel.png -> 二进制 PNG SHA-256 精确一致
         r_png = http.get(f"{proxy_base}/assets/pixel.png", headers=hdr)

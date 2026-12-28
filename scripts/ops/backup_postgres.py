@@ -1,4 +1,4 @@
-"""P4 离线 PostgreSQL 快照、文件核对和只允许维护账号连接的还原。"""
+"""离线 PostgreSQL 快照、文件核对和只允许维护账号连接的还原。"""
 
 from contextlib import closing
 from dataclasses import asdict

@@ -1,6 +1,6 @@
-"""AUTO-01。在临时 PostgreSQL 和 DBOS 中验证双环境部署、空目标和撤销。
+"""双环境预授权自动部署验证。在临时 PostgreSQL 和 DBOS 中验证双环境部署、空目标和撤销。
 
-沿用 Phase 3 的发布夹具，替代上游构建验收、外部 HTTPS 和归档检查。
+沿用通用 Compose 发布夹具，替代上游构建验收、外部 HTTPS 和归档检查。
 节点通过 Hub 的真实领取、许可和上报入口交互，模拟制品准备结果，不启动 Docker。
 """
 
@@ -342,14 +342,14 @@ def check_first_quota(hub, app, delivery_id, staging, production):
 
 
 def main():
-    with TemporaryDirectory(prefix="ch-auto01-") as root, patch.dict(os.environ, CLOUDHELM_STATE_ROOT=root):
+    with TemporaryDirectory(prefix="ch-deploy-auth-") as root, patch.dict(os.environ, CLOUDHELM_STATE_ROOT=root):
         with isolated_hub() as source, services(*source) as hub:
             app, remote, empty, delivery_id, scope, staging, production = _project(hub, default_resources=None)
             server = import_module("services.hub-api.app").create_app()
             server.state.runtime = SimpleNamespace(
                 pools=hub.api,
-                sync_epoch="auto01",
-                queries=QueryApplication(hub.api.normal, "auto01"),
+                sync_epoch="deploy-auth",
+                queries=QueryApplication(hub.api.normal, "deploy-auth"),
                 delivery=app,
                 preview_environments=SimpleNamespace(
                     installation=SimpleNamespace(management_origin="http://testserver", preview_domain="preview.invalid"),

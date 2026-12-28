@@ -4,6 +4,7 @@ import argparse
 from contextlib import closing
 from datetime import UTC, datetime
 import hashlib
+from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -16,18 +17,98 @@ import sys
 import time
 import tomllib
 
-import psycopg
-from sqlalchemy.exc import SQLAlchemyError
-
-from database.readiness import DatabaseNotReady
-from modules.common.errors import ArtifactContentError
-from scripts.ops import oci_backup
-from scripts.ops.backup_postgres import BackupError, dump_database, restore_database
-
 MANIFEST = "manifest.json"
 LEDGER = "ledger.review.sqlite3"
-PROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
+ROOT = Path(__file__).resolve().parents[2]
+PROJECT = ROOT / "pyproject.toml"
+REMOTE_VERSION = ROOT / "remote-version.json"
 KINDS = ("hub", "project", "ledger", "oci")
+
+
+class BackupError(RuntimeError):
+    """只对外报告操作类别，驱动异常和命令输出可能带有连接信息。"""
+
+
+class _OperationalFailure(RuntimeError):
+    def __init__(self, error_type: str):
+        super().__init__(error_type)
+        self.error_type = error_type
+
+
+def _cloudhelm_version() -> str:
+    if PROJECT.is_file():
+        return str(tomllib.loads(PROJECT.read_text("utf-8"))["project"]["version"])
+    if REMOTE_VERSION.is_file():
+        data = json.loads(REMOTE_VERSION.read_text("utf-8"))
+        version = data.get("version")
+        if isinstance(version, str) and version:
+            return version
+    raise BackupError("缺少版本清单，无法确定当前 CloudHelm 版本。")
+
+
+def _load_oci_ops():
+    try:
+        oci_mod = import_module("scripts.ops.oci_backup")
+        artifact_err = import_module("modules.common.errors").ArtifactContentError
+    except ModuleNotFoundError:
+        raise BackupError("当前独立运行包仅支持 ledger 备份与核验，OCI 备份请在完整环境执行。") from None
+    return oci_mod, artifact_err
+
+
+def _load_postgres_ops():
+    try:
+        pg_mod = import_module("scripts.ops.backup_postgres")
+        psycopg_mod = import_module("psycopg")
+        sa_err = import_module("sqlalchemy.exc").SQLAlchemyError
+        readiness_err = import_module("database.readiness").DatabaseNotReady
+        artifact_err = import_module("modules.common.errors").ArtifactContentError
+    except ModuleNotFoundError:
+        raise BackupError("当前独立运行包仅支持 ledger 备份与核验，数据库备份还原请在 Hub 环境执行。") from None
+    return pg_mod, psycopg_mod, sa_err, readiness_err, artifact_err
+
+
+def _oci_pack(artifacts: Path, root: Path, storage_ids):
+    oci_mod, artifact_err = _load_oci_ops()
+    try:
+        oci_mod.pack(artifacts, root, storage_ids)
+    except artifact_err as error:
+        raise BackupError(f"请检查 OCI 制品和制品库权限（{error.code}）。") from None
+
+
+def _oci_unpack(backup: Path, destination: Path):
+    oci_mod, artifact_err = _load_oci_ops()
+    try:
+        oci_mod.unpack(backup, destination)
+    except artifact_err as error:
+        raise BackupError(f"请检查 OCI 制品和制品库权限（{error.code}）。") from None
+
+
+def _dump_database(database: str, hub: bool, destination: Path) -> dict:
+    pg_mod, psycopg_mod, sa_err, readiness_err, artifact_err = _load_postgres_ops()
+    try:
+        return pg_mod.dump_database(database, hub, destination)
+    except pg_mod.BackupError as error:
+        raise BackupError(str(error)) from None
+    except artifact_err as error:
+        raise BackupError(f"请检查 OCI 制品和制品库权限（{error.code}）。") from None
+    except psycopg_mod.errors.DuplicateDatabase:
+        raise FileExistsError() from None
+    except (readiness_err, psycopg_mod.Error, sa_err) as error:
+        raise _OperationalFailure(type(error).__name__) from None
+
+
+def _restore_database(database: str, manifest: dict, backup: Path, files: Path, digest: str) -> str | None:
+    pg_mod, psycopg_mod, sa_err, readiness_err, artifact_err = _load_postgres_ops()
+    try:
+        return pg_mod.restore_database(database, manifest, backup, files, digest)
+    except pg_mod.BackupError as error:
+        raise BackupError(str(error)) from None
+    except artifact_err as error:
+        raise BackupError(f"请检查 OCI 制品和制品库权限（{error.code}）。") from None
+    except psycopg_mod.errors.DuplicateDatabase:
+        raise FileExistsError() from None
+    except (readiness_err, psycopg_mod.Error, sa_err) as error:
+        raise _OperationalFailure(type(error).__name__) from None
 
 
 def _sha256(path):
@@ -95,13 +176,13 @@ def create_backup(args):
     _new_directory(root, sources.values())
     metadata = {
         "format": 1, "kind": args.command, "freeze_id": args.freeze_id, "escrow_id": args.escrow_id,
-        "code_ref": args.code_ref, "cloudhelm_version": tomllib.loads(PROJECT.read_text("utf-8"))["project"]["version"],
+        "code_ref": args.code_ref, "cloudhelm_version": _cloudhelm_version(),
         "started_at": datetime.now(UTC).isoformat(),
     }
     if args.command == "oci":
         metadata["captured_at"] = datetime.now(UTC).isoformat()
         metadata["object_id"] = args.executor_id
-        oci_backup.pack(args.artifacts, root, args.storage_ids)
+        _oci_pack(args.artifacts, root, args.storage_ids)
     else:
         for name, source in sources.items():
             _check_source(source.parent, [source.name])
@@ -116,7 +197,7 @@ def create_backup(args):
         metadata["sqlite_version"] = sqlite3.sqlite_version
         metadata["object_id"] = args.executor_id
     elif args.command in ("hub", "project"):
-        pg = dump_database(args.database, args.command == "hub", root)
+        pg = _dump_database(args.database, args.command == "hub", root)
         metadata["postgresql"] = pg
         metadata["captured_at"] = pg["captured_at"]
         metadata["object_id"] = pg["hub"]["installation_id"] if args.command == "hub" else args.project_id
@@ -156,11 +237,11 @@ def restore_backup(args, manifest):
     kind = manifest["kind"]
     if bool(args.database) != (kind in ("hub", "project")):
         raise BackupError("Hub 和项目还原需指定新库名，账本和 OCI 还原不使用数据库参数。")
-    if kind == "hub" and tomllib.loads(PROJECT.read_text("utf-8"))["project"]["version"] != manifest["cloudhelm_version"]:
+    if kind == "hub" and _cloudhelm_version() != manifest["cloudhelm_version"]:
         raise BackupError("请使用与备份匹配的 CloudHelm 版本。")
     _new_directory(args.to, [args.backup])
     if kind == "oci":
-        oci_backup.unpack(args.backup, args.to)
+        _oci_unpack(args.backup, args.to)
         return {"status": "isolated"}
     for path in args.backup.iterdir():
         if path.is_dir():
@@ -172,7 +253,7 @@ def restore_backup(args, manifest):
         raise BackupError("还原文件与清单不符，请继续隔离。")
     if kind == "ledger":
         return {"status": "review_only"}
-    recovery_id = restore_database(args.database, manifest, args.backup, args.to, args.digest)
+    recovery_id = _restore_database(args.database, manifest, args.backup, args.to, args.digest)
     if kind == "hub":
         return {"status": "recovery_required", "recovery_id": recovery_id}
     return {"status": "isolated"}
@@ -240,12 +321,11 @@ def main():
         return 0
     except BackupError as error:
         reason = str(error)
-    except ArtifactContentError as error:
-        reason = f"请检查 OCI 制品和制品库权限（{error.code}）。"
-    except (FileExistsError, psycopg.errors.DuplicateDatabase):
+    except FileExistsError:
         reason = "目录或数据库已存在，拒绝覆盖。"
-    except (OSError, ValueError, KeyError, TypeError, DatabaseNotReady, psycopg.Error, SQLAlchemyError,
-            sqlite3.Error, subprocess.CalledProcessError) as error:
+    except _OperationalFailure as error:
+        reason = f"备份或还原失败，请核对权限、版本、输入和隔离库。错误类型 {error.error_type}"
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, subprocess.CalledProcessError) as error:
         reason = f"备份或还原失败，请核对权限、版本、输入和隔离库。错误类型 {type(error).__name__}"
     print(reason, file=sys.stderr)
     return 1

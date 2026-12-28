@@ -1,4 +1,4 @@
-"""阶段 7 测试共用工具：SQL/连接池/审计统计探针、实时 Uvicorn/SSE、隔离项目与部署辅助函数。"""
+"""查询与无人值守测试共用工具：SQL/连接池/审计统计探针、实时 Uvicorn/SSE、隔离项目与部署辅助函数。"""
 
 from __future__ import annotations
 
@@ -322,7 +322,7 @@ def register_synthetic_source(engine, actor, project_id: str, *, repo_id: str = 
         digest="sha256:" + hashlib.sha256(source_bytes).hexdigest(),
         digest_algorithm="sha256",
     )
-    method_meta = MethodMetadata(description="阶段7测试源码登记")
+    method_meta = MethodMetadata(description="查询测试源码登记")
     method_ref = EngineeringRef(
         kind="method",
         object_id=f"{repo_id}-method",
@@ -458,7 +458,7 @@ def create_target_and_env(
     return binding_id, target, token
 
 
-def build_queries_app(hub, *, delivery_app, releases_app=None, sync_epoch: str = "phase7-epoch", notifier=None, port: int | None = None):
+def build_queries_app(hub, *, delivery_app, releases_app=None, sync_epoch: str = "queries-epoch", notifier=None, port: int | None = None):
     app = importlib.import_module("services.hub-api.app").create_app()
     origin = f"http://127.0.0.1:{port}" if port is not None else "http://testserver"
     app.state.runtime = SimpleNamespace(

@@ -19,8 +19,13 @@ from modules.builds import toolchain as toolchain_mod
 from modules.execution import engineering_registry as eng_reg_mod
 from modules.execution.docker_endpoint import use_socket
 from modules.platform_paths import observed_host_id
-from packages.contracts.execution.protocol import LIFECYCLE_PROTOCOL, ReserveResourcesRequest, STORAGE_BACKEND
-from packages.contracts.execution.resources import ResourceVector
+from packages.contracts.execution.protocol import (
+    LIFECYCLE_PROTOCOL,
+    PoolRegistration,
+    ReserveResourcesRequest,
+    STORAGE_BACKEND,
+)
+from packages.contracts.execution.resources import ResourceVector, vector_max, verified_host_capacity
 from packages.contracts.execution.storage import DevelopmentStorageRef, MAX_STORAGE_BYTES, MIN_STORAGE_BYTES
 from packages.contracts.nodes.runner_channel import RunnerBinding
 from packages.contracts.releases.build_requests import BuildPlatform
@@ -158,30 +163,52 @@ def registration(
     capacity_before: int | None = None,
     archive_store_id: str | None = None,
     target_capacity=None,
+    existing_pool: PoolRegistration | None = None,
 ):
-    from packages.contracts.execution.protocol import DEVELOPMENT_BACKEND, PoolRegistration, RunnerRegistration
+    from packages.contracts.execution.protocol import DEVELOPMENT_BACKEND, RunnerRegistration
     from packages.contracts.execution.resources import HostResourcePool, vector_sum
 
     dev = runner("resource_development")
-    budget = vector_sum((ResourceVector(disk_bytes=backing), dev.ENVELOPE))
+    build_budget = vector_sum((ResourceVector(disk_bytes=backing), dev.ENVELOPE))
     measured = _measure_host_capacity(_measure_available_disk() if capacity_before is None else capacity_before)
-    assert all(getattr(measured, key) >= getattr(budget, key) for key in ResourceVector.model_fields)
+    if any(getattr(measured, key) < getattr(build_budget, key) for key in ResourceVector.model_fields):
+        raise ValueError("resource_host_capacity_insufficient")
+    budget = build_budget
     if target_capacity is not None:
         # 目标安装与构建共享宿主。配置额度包含两者，实际申请仍受实测容量和各自上限约束。
         budget = vector_sum((budget, target_capacity.model_copy(update={"heavy_slots": 0, "preview_slots": 0})))
-    identity = dict(host_resource_pool_id=prefix + "-pool", physical_host_id=runner("resource_ledger").observed_host_id())
-    binding = dict(hub_incarnation=install, resource_generation=1)
+    physical_host_id = runner("resource_ledger").observed_host_id()
+    if existing_pool is not None:
+        if existing_pool.hub_incarnation != install or existing_pool.pool.physical_host_id != physical_host_id:
+            raise ValueError("existing_pool_host_or_incarnation_mismatch")
+        existing_effective = verified_host_capacity(existing_pool.pool)
+        budget = vector_max(existing_pool.pool.configured_budget, budget)
+        unknown_bound = existing_pool.pool.unknown_occupancy_upper_bound or ResourceVector()
+        pool_id = existing_pool.pool.host_resource_pool_id
+        capacity_revision = existing_pool.pool.capacity_revision + 1
+        resource_generation = existing_pool.resource_generation
+    else:
+        existing_effective = None
+        unknown_bound = ResourceVector()
+        pool_id = prefix + "-pool"
+        capacity_revision = 1
+        resource_generation = 1
+    identity = dict(host_resource_pool_id=pool_id, physical_host_id=physical_host_id)
+    binding = dict(hub_incarnation=install, resource_generation=resource_generation)
     evidence = prefix + "-measurement"
     store_id, runner_id, owner = prefix + "-storage", prefix + "-builder", prefix + "-volume"
-    pool = PoolRegistration(
-        **binding,
-        pool=HostResourcePool(
-            **identity, capacity_revision=1, executor_instance_ids=[store_id, runner_id],
-            configured_budget=budget, measured_allocatable_capacity=measured,
-            unknown_occupancy_upper_bound=ResourceVector(),
-            host_identity_evidence_ref=evidence, capacity_evidence_ref=evidence, group_limits_evidence_ref=evidence,
-        ),
+    host_pool = HostResourcePool(
+        **identity, capacity_revision=capacity_revision, executor_instance_ids=[store_id, runner_id],
+        configured_budget=budget, measured_allocatable_capacity=measured,
+        unknown_occupancy_upper_bound=unknown_bound,
+        host_identity_evidence_ref=evidence, capacity_evidence_ref=evidence, group_limits_evidence_ref=evidence,
     )
+    if existing_effective is not None:
+        upgraded_effective = verified_host_capacity(host_pool)
+        if any(getattr(upgraded_effective, key) < getattr(existing_effective, key)
+               for key in ResourceVector.model_fields):
+            raise ValueError("resource_pool_capacity_downgrade_rejected")
+    pool = PoolRegistration(**binding, pool=host_pool)
     common = dict(
         **identity, **binding, protocol_revision=LIFECYCLE_PROTOCOL, cpu_period_us=100000,
         platform=detect_build_platform(), capability_evidence_ref=evidence, storage=ref,
@@ -203,12 +230,17 @@ def registration(
     return host, engineering
 
 
-def initialize(installation, prefix, expected_host, target_capacity, storage_bytes=None):
+def initialize(installation, prefix, expected_host, target_capacity, storage_bytes=None, existing_pool_json=None):
     if observed_host_id() != expected_host:
         raise ValueError("target_build_host_mismatch")
     runner_prefix = validate_runner_name(prefix, label="Runner 名称前缀")
     size = parse_storage_bytes(storage_bytes)
     capacity = ResourceVector.model_validate_json(target_capacity)
+    existing_pool = None
+    if existing_pool_json:
+        existing_pool = PoolRegistration.model_validate_json(existing_pool_json)
+        if existing_pool.pool.physical_host_id != expected_host or existing_pool.hub_incarnation != installation:
+            raise ValueError("existing_pool_host_or_incarnation_mismatch")
     state = resolve_state_root()
     uid, gid = resolve_runtime_owner()
     _ensure_parent_dirs(state)
@@ -224,7 +256,7 @@ def initialize(installation, prefix, expected_host, target_capacity, storage_byt
         host, _ = registration(
             installation, reference, size, prefix=runner_prefix,
             capacity_before=capacity_before, archive_store_id="archive-" + uuid4().hex,
-            target_capacity=capacity,
+            target_capacity=capacity, existing_pool=existing_pool,
         )
         _host_module().initialize(host)
         body = host.model_dump_json()
@@ -339,8 +371,11 @@ def main():
         raise ValueError("请指定要执行的操作：init、warm、clean 或 seeds。")
     action = sys.argv[1]
     if action == "init":
-        if len(sys.argv) not in {6, 7}:
-            raise ValueError("init 需要 4 或 5 个参数：installation prefix expected_host target_capacity [storage_bytes]。")
+        if len(sys.argv) not in {6, 7, 8}:
+            raise ValueError(
+                "init 需要 4 到 6 个参数：installation prefix expected_host target_capacity "
+                "[storage_bytes] [existing_pool_json]。"
+            )
         return initialize(*sys.argv[2:])
     if action == "seeds":
         print("通用在线缓存构建已停用离线种子预热，无需执行 seeds 准备。")

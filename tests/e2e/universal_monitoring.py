@@ -1,6 +1,6 @@
-"""Phase 4 端到端通用性自动验证脚本（WSL Ubuntu-24.04 + 真实 PostgreSQL + Docker + Hub API + Remote Agent）。
+"""通用监控、告警通知与故障处置端到端自动验证脚本（WSL Ubuntu-24.04 + 真实 PostgreSQL + Docker + Hub API + Remote Agent）。
 
-完整覆盖 Phase 4 的 5 项核心验收点与彻底清理要求：
+完整覆盖通用监控与故障运维的 5 项核心验收点与彻底清理要求：
 1. Step 4.1 通用多探针与无探针故障：
    - 在已部署的 5 服务通用环境（db / cache / api / web / worker）上配置多条命名探针：
      * api-http（internal_http，GET /health，自定义头 X-Probe-Token、expected_statuses=[200, 204]、
@@ -207,7 +207,7 @@ SENSITIVE_BEARER = "secret-xyz"
 SENSITIVE_DSN = "postgresql://u:pass@db:5432/app"
 SENSITIVE_API_KEY = "sk-1234567890abcdefghijklmnop"
 TRACEBACK_SENTINEL = "RuntimeError: upstream_sync_failed: timeout after 3000ms"
-BACKUP_SENTINEL_PATH = "/var/lib/appdb/p4_backup_test.txt"
+BACKUP_SENTINEL_PATH = "/var/lib/appdb/mon_backup_test.txt"
 BACKUP_ORIGINAL_CONTENT = "CLOUDHELM-MONITOR-BACKUP-ORIGINAL-V1\n"
 BACKUP_TAMPERED_CONTENT = "CLOUDHELM-MONITOR-CORRUPTED-AFTER-BACKUP\n"
 
@@ -1197,8 +1197,8 @@ def _seed_multi_release(
     definition = BuildDefinition(
         recipes=(BuildFileInput(path="Dockerfile", digest=_sha(f"df:{release_tag}".encode("utf-8"))),),
         locks=(BuildFileInput(path="requirements.txt", digest=_sha(f"lock:{release_tag}".encode("utf-8"))),),
-        toolchain_refs=(_ref("artifact", "buildkit-p4"),),
-        base_image_refs=(_ref("artifact", "python-p4"),),
+        toolchain_refs=(_ref("artifact", "buildkit-mon"),),
+        base_image_refs=(_ref("artifact", "python-mon"),),
         platform=platform,
         descriptor=BuildFileInput(path="cloudhelm.project.json", digest=_sha(f"desc:{release_tag}".encode("utf-8"))),
         compose=BuildFileInput(path="compose.yaml", digest=compose_digest),
@@ -1618,7 +1618,7 @@ def _issue_permit(
         executor_instance=reg.executor_instance,
         generation=reg.generation,
         mapping_epoch="m-epoch-mon",
-        clock_continuity_id="clk-p4",
+        clock_continuity_id="clk-mon",
         sample_nonce=uuid4().hex,
     )
     sample = remote_app.sample(SecretStr(remote_token), hello)
@@ -1934,7 +1934,7 @@ def _check_host_compatibility(docker_main, ns_multi: str) -> dict[str, object]:
 
 
 # ==============================================================================
-# 主流程：完整端到端跑通 Phase 4 全部 5 步验收点
+# 主流程：完整端到端跑通通用监控与故障运维全部 5 步验收点
 # ==============================================================================
 
 def _run_monitoring_e2e(
@@ -2333,14 +2333,14 @@ def _run_monitoring_e2e(
             "recovery_seconds": 15,
             "enabled": True,
         }
-        r_p1 = http.post(
+        resp_probe_http = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/probes",
             headers={**hdr, "Idempotency-Key": "mon-probe-api-http"},
             json=probe_api_body,
         )
-        assert r_p1.status_code == 201, r_p1.text
+        assert resp_probe_http.status_code == 201, resp_probe_http.text
 
-        r_p2 = http.post(
+        resp_probe_tcp = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/probes",
             headers={**hdr, "Idempotency-Key": "mon-probe-cache-tcp"},
             json={
@@ -2355,7 +2355,7 @@ def _run_monitoring_e2e(
                 "enabled": True,
             },
         )
-        assert r_p2.status_code == 201, r_p2.text
+        assert resp_probe_tcp.status_code == 201, resp_probe_tcp.text
 
         r_p3 = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/probes",
@@ -2553,13 +2553,13 @@ def _run_monitoring_e2e(
             json={"status": 500}, timeout=5.0, trust_env=False,
         )
         assert flip_500.status_code == 200
-        r_p1_rev2 = http.post(
+        resp_probe_http_rev2 = http.post(
             f"/api/projects/{PROJECT}/environments/{env_multi}/probes",
             headers={**hdr, "Idempotency-Key": "mon-probe-api-http-rev2"},
             json=probe_api_body,
         )
-        assert r_p1_rev2.status_code == 201, r_p1_rev2.text
-        api_http_policy_id = r_p1_rev2.json()["policy_id"]
+        assert resp_probe_http_rev2.status_code == 201, resp_probe_http_rev2.text
+        api_http_policy_id = resp_probe_http_rev2.json()["policy_id"]
 
         agent_main.run_once()
         t_api_fail1 = time.monotonic()

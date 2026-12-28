@@ -1,6 +1,6 @@
 # 日常检查与测试命令
 
-仓库将全部静态契约校验、领域集成测试与通用端到端测试统一组织在 `tests/` 目录下。Linux 后端命令在 WSL `Ubuntu-24.04` 仓库根目录运行，Windows Desktop 命令直接在 Windows PowerShell 执行。纯文档改动无需重跑数据库、模型或容器测试。
+仓库将全部静态契约校验、领域集成测试与通用端到端测试统一组织在 `tests/` 目录下，本文为全仓唯一的日常检查与测试命令入口。Linux 后端命令在 WSL `Ubuntu-24.04` 仓库根目录运行，Windows Desktop 命令直接在 Windows PowerShell 执行。纯文档改动无需重跑数据库、模型或容器测试。
 
 ## 1. CI 必跑静态检查（`仓库验证` / `check`）
 
@@ -18,11 +18,15 @@ GitHub Actions 工作流 [.github/workflows/check.yml](../../.github/workflows/c
 | `uv run --frozen python -m tests.contracts.node_scripts` | 校验 `node_tools`、`node_connect`、`node_builder` 与 `node_services` 的参数与环境变量解析、安全路径约束、默认无头行为及 systemd 单元渲染 |
 | `uv run --frozen python -m tests.contracts.remote_bundle` | 校验 Remote Agent 独立归档的重复打包一致性、传递依赖自包含与控制面隔离、`requirements-remote.txt` 完整性，以及解压后在隔离环境运行 `--help` 与导入核心模块 |
 | `uv run --frozen python -m tests.contracts.stack_runtime` | 校验 `L1`/`L2`/`L3` 运行栈配置加载、Nginx HTTPS 反向代理模板渲染（回环与 UDS 上游）、实例统一 CA 与 SAN 证书续签、`ResourceHost` 自动配置生成及 `scripts.stack.cli` 子命令参数 |
+| `uv run --frozen python -m tests.contracts.docs_consistency` | 校验现行文档相对链接、标题锚点、单一来源基线一致性及禁用阶段代号残留 |
 | `uv lock --check --directory examples/standalone-project/backend` | 校验独立示例后端依赖锁未漂移 |
 | `npm --prefix examples/standalone-project/frontend run build` | 构建独立示例前端 |
+| `node apps/desktop/scripts/generate-hub-contract.mjs --check` | 校验 Desktop 生成的 TS 契约类型与 Rust 路由白名单与 `hub.json` 一致 |
+| `npm --prefix apps/desktop run test` | 运行 Desktop 前端单元测试与组件集成测试（Vitest + Testing Library） |
+| `npm --prefix apps/desktop run build` | 运行 Desktop TypeScript 类型检查与 Vite 构建 |
 | `git show --format= --check HEAD` | 检查提交空白字符与换行差异格式 |
 
-本地离线复跑上述 Python 契约校验时，可将 `uv run --frozen python` 替换为 `uv run --locked --offline --no-sync python -B`。CI 同时会验证仓库必需文件清单、UTF-8 编码、禁用入库路径（`.thesis-work`、`.venv`、`node_modules`、`__pycache__`、`.env` 与私钥文件）、后端全部 Python 模块语法与内部导入完整性、核心模型 JSON Schema、独立示例后端 OpenAPI 快照以及 Desktop 前端构建。
+本地离线复跑上述 Python 契约校验时，可将 `uv run --frozen python` 替换为 `uv run --locked --offline --no-sync python -B`。CI 同时验证仓库必需文件清单、UTF-8 编码、禁用入库路径（`.thesis-work`、`.venv`、`node_modules`、`__pycache__`、`.env` 与私钥文件）、后端全部 Python 模块语法与内部导入完整性、核心模型 JSON Schema 以及独立示例后端 OpenAPI 快照。
 
 ## 2. 领域集成测试（`tests.integration.*`）
 
@@ -40,8 +44,8 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | 身份登录与配对 | `tests.integration.identity.password_and_pairing_login` | 账号密码设置与登录（5 次失败锁定）、改密、一次性配对码生成与防重放兑换、登出吊销、统一中文错误响应与单安装节点硬上限校验 |
 | 实时同步 | `tests.integration.sync.snapshot_and_stream` | 项目首屏概览（`overview-r1`）、增量游标分发（`sync-r1`）、`modules/sync/` 零反向依赖、权限重建与 SSE |
 | 查询一致性与索引 | `tests.integration.queries.consistency` | 交叉验证任务/概览/待办/交付/部署/Release 与单对象详情一致、收件箱截断提示、部署按状态 SQL 游标分页及核心表 `EXPLAIN ANALYZE` 走索引 |
-| 查询与联验 | `tests.integration.queries.phase7_queries_and_auto06` | 大规模分页与双版本配置待办、空闲/活跃日志 SSE 与 1 vs 8 工作区 SQL 实测、全链路 `delivery_id` 反查、7 类等待唤醒及 3 组无人值守端到端场景（含重启 Worker） |
-| 切换与整体验收 | `tests.integration.cutover`（支持 `--with-auto06`、`--groups`、`--json-out`） | 空库与双空账本联合初始化、独立 API/Worker/Runner/Remote 多进程协作与单实例锁验证，以及 `CUT-02` A～J 十组端到端场景（含迁移三态中断核对、本地 Webhook 告警复发链与真实多服务 Docker 换证不重启无关服务） |
+| 分页查询与无人值守 | `tests.integration.queries.pagination_and_autopilot_e2e` | 大规模分页与双版本配置待办、空闲/活跃日志 SSE 与 1 vs 8 工作区 SQL 实测、全链路 `delivery_id` 反查、7 类等待唤醒及 3 组无人值守端到端场景（含重启 Worker） |
+| 全栈联验套件 | `tests.integration.end_to_end_stack`（支持 `--with-unattended`、`--groups`、`--json-out`） | 空库与双空账本联合初始化、独立 API/Worker/Runner/Remote 多进程协作与单实例锁验证，以及十组端到端交付与运维场景（含迁移三态中断核对、本地 Webhook 告警复发链与真实多服务 Docker 换证不重启无关服务） |
 | 研发协作 | `tests.integration.collaboration.autopilot_development` | 单/多 Agent 自动推进、验收、返工、合入完成、发布预检与故障处置 |
 | 研发协作 | `tests.integration.collaboration.task_start` / `task_resume` / `task_cleanup` | 任务启动、暂停恢复、接管交还后自动续跑与软删除清理 |
 | 研发协作 | `tests.integration.collaboration.task_source_branch` / `git_push` | 源分支切换、跟踪最新提交、托管仓库推送与自动推送核对 |
@@ -50,16 +54,16 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | 研发协作 | `tests.integration.collaboration.github_actions` | GitHub Actions 获批工作流只读关联、二次核对触发与原操作查询 |
 | 执行与资源 | `tests.integration.execution.host_capacity` / `resource_access` | 共享宿主机物理容量核算、跨项目占用隔离与资源查询权限 |
 | 执行与资源 | `tests.integration.execution.operation_isolation` / `runner_binding` / `runner_ledger` | 操作隔离、独立 Runner 绑定、资源预留账本与停止核对 |
-| 交付与部署 | `tests.integration.releases.phase4_pipeline` | 独立仓库与 `SourceRevision`、零任务构建与复用、多副本制品切换、发布验证与测试配置隔离、独立 Release 与证据撤销、三路失败分流及按序部署续跑 |
+| 源码构建与发布 | `tests.integration.releases.source_build_and_release` | 独立仓库与 `SourceRevision`、零任务构建与复用、多副本制品切换、发布验证与测试配置隔离、独立 Release 与证据撤销、三路失败分流及按序部署续跑 |
 | 交付与部署 | `tests.integration.delivery.worker_orchestration` | 持久队列持久化卷与 healthcheck 校验、非 HTTP Worker 心跳/exec 就绪探针、在途消息排空、先停旧后启新零重叠交接及排空超时拦停 |
-| 交付与部署 | `tests.integration.delivery.phase5_environment` | 逐服务线上版本与三态密钥、统一回滚计划与迁移兼容拦截、按步骤最小化下发密钥与机密文件 `0400`/`0440` 属主校验、独立维护权限与在线许可、分批探针与异步采证、预授权撤权停止与首轮监测唤醒 |
+| 交付与部署 | `tests.integration.delivery.environment_deployment_lifecycle` | 逐服务线上版本与三态密钥、统一回滚计划与迁移兼容拦截、按步骤最小化下发密钥与机密文件 `0400`/`0440` 属主校验、独立维护权限与在线许可、分批探针与异步采证、预授权撤权停止与首轮监测唤醒 |
 | 交付与部署 | `tests.integration.delivery.deployment_requirements` / `deployment_materials` / `deployment_analysis` | 静态部署要求检查、分析材料脱敏、只读 AI 部署分析与建议采纳 |
 | 交付与部署 | `tests.integration.delivery.deployment_authorization` / `release_preview` / `release_request_order` | 环境预授权、发布前验证与请求排序 |
 | 交付与部署 | `tests.integration.delivery.secrets_and_mounts` / `dual_env_static_site` / `node_artifact_handoff` / `archive_closeout` | 托管密钥与只读挂载、单机多环境共存、同机只读归档交接与迁移前清理 |
 | 应用预览 | `tests.integration.previews.preview_modes_and_review` / `preview_containers` | `web_http`/`api_http`/`none` 预览、产物核验与真实容器预览（容器测试需 WSL root 临时 systemd） |
 | 联网工具 | `tests.integration.tool_gateway.web_tools` | URL/SSRF 拦截、302 跳转校验、SearXNG 适配、HTML 提取、配额与防死循环 |
 | 运维与保留清理 | `tests.integration.operations.retention` | DBOS 终态工作流与高频业务表按保留窗口清理（含 `sync_streams.retained_from` 同步推进）、数据库服务禁重启降级链及通知摘要重试不丢失 |
-| 运维与备份 | `tests.integration.operations.phase6_operations` | 秒级探针调度与漏采隔离、事故按服务分组与复发新建、通知尝试留痕与不明状态回查/核对、多轮调查与多次修复及故障自动处置（`AUTO-05`） |
+| 运维与自动处置 | `tests.integration.operations.monitoring_and_remediation` | 秒级探针调度与漏采隔离、事故按服务分组与复发新建、通知尝试留痕与不明状态回查/核对、多轮调查、多次修复及故障自动处置 |
 | 运维与备份 | `tests.integration.operations.incident_investigation` | 独立故障只读调查、自动启动、人工重试与费用对账 |
 | 运维与备份 | `tests.integration.operations.backup_restore` / `oci_backup` / `oci_selection_backup` | 控制库备份演练、OCI 归档选择性备份与恢复校验 |
 

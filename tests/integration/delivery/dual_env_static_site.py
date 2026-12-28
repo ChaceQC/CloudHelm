@@ -1,4 +1,4 @@
-"""AUTO-01 双环境实测。在 WSL 本机用 Remote Agent 部署 PRE-02 静态站点。"""
+"""双环境静态站点实测。在 WSL 本机用 Remote Agent 部署示例静态站点。"""
 
 from contextlib import ExitStack, closing
 from functools import partial
@@ -37,7 +37,7 @@ def _build(site, tags):
     recipe = (site / "Dockerfile").read_text(encoding="utf-8")
     recipe = recipe.replace("FROM nodebase ", "FROM node:22.23.2-bookworm-slim ")
     recipe = recipe.replace("FROM nginxbase ", "FROM nginx:1.29-alpine ")
-    tag = "cloudhelm-auto01-" + uuid4().hex + ":site"
+    tag = "cloudhelm-dual-env-" + uuid4().hex + ":site"
     subprocess.run([
         "docker", "buildx", "build", "--network=none", "--pull=false", "--load", "--provenance=false",
         "--quiet", "-t", tag, "-f", "-", str(site),

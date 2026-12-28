@@ -1,6 +1,6 @@
 # 验收与审查返工流程
 
-`ReworkApplication` 复用既有任务、工作项、会话、工作区与候选记录管理返工闭环，对外接口为 `GET /api/tasks/{task_id}/rework` 与 `POST /api/tasks/{task_id}/rework/{receive,resolve}`（契约见 [rework.py](../../packages/contracts/tasks/rework.py)）。环境初始化见[Hub 开发与维护](hub.md#2-数据库初始化与-10-个-dbos-队列)，最终集成流程见[项目合并队列](merge-queue.md)。
+`ReworkApplication` 复用既有任务、工作项、会话、工作区与候选记录管理返工闭环，对外接口为 `GET /api/tasks/{task_id}/rework` 与 `POST /api/tasks/{task_id}/rework/{receive,resolve}`（契约见 [rework.py](../../packages/contracts/tasks/rework.py)）。环境初始化见[Hub 开发与维护](hub.md#2-数据库初始化增量迁移与-10-个-dbos-队列)，最终集成流程见[项目合并队列](merge-queue.md)。
 
 ## 1. 返工起点与多人组合处理
 

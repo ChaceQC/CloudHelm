@@ -1,4 +1,4 @@
-"""Disabled P0 emergency profile and explicit maintenance handback shapes."""
+"""Emergency maintenance profile and explicit control handback shapes."""
 
 from typing import Annotated, Literal
 

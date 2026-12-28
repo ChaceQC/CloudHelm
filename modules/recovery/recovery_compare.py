@@ -19,6 +19,7 @@ from modules.workflow.tables import workflow_bindings
 from packages.contracts.common.primitives import Contract, Digest, Identifier, Revision
 from packages.contracts.deployments.records import EnvironmentBinding, EnvironmentState
 from packages.contracts.execution.protocol import canonical_digest
+from packages.contracts.maintenance.recovery import TargetInventory, TargetRequest
 from packages.contracts.tasks.control import TaskState
 
 
@@ -39,24 +40,6 @@ class TaskInventory(Contract):
     installation_id: Identifier
     tasks: dict[Identifier, TaskHead]
     operations: dict[Identifier, Digest]
-
-
-class TargetRequest(Contract):
-    hub_incarnation: Identifier
-    installation_id: Identifier
-    bindings: tuple[EnvironmentBinding, ...]
-
-
-class TargetInventory(Contract):
-    request_digest: Digest
-    installation_id: Identifier
-    target_id: Identifier
-    generation: Revision
-    maintenance: StrictBool
-    pending_maintenance: dict[Identifier, Digest | None]
-    pending_operations: tuple[Identifier, ...]
-    unexpected_bindings: tuple[Identifier, ...]
-    states: dict[Identifier, EnvironmentState]
 
 
 def task_inventory(connection, installation_id, *, handback=None):

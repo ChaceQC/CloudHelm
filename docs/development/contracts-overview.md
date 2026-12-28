@@ -25,11 +25,13 @@
 
 ## 2. OpenAPI 快照与内置定价数据
 
+各接口协议版本与路径/操作/模型规模统一维护在[支持矩阵 §1](../acceptance/support-matrix.md#1-当前组件与协议基线)：
+
 | 路径 | 说明 |
 | --- | --- |
-| `packages/contracts/openapi/hub.json` | Hub 对外 HTTP 接口 OpenAPI 快照（协议版本 `hub-api-r37`，209 条路径、255 个操作、519 个模型） |
-| `packages/contracts/openapi/remote.json` | Hub 面向 Remote Agent 的 `/remote/v1` 通道 OpenAPI 快照（协议版本 `0.16.0`，23 条路径） |
-| `packages/contracts/openapi/runner.json` | Hub 面向独立开发 Runner 的 `/runner/v1` 通道 OpenAPI 快照（协议版本 `0.4.0`，13 条路径） |
+| `packages/contracts/openapi/hub.json` | Hub 对外 HTTP 接口 OpenAPI 快照 |
+| `packages/contracts/openapi/remote.json` | Hub 面向 Remote Agent 的 `/remote/v1` 通道 OpenAPI 快照 |
+| `packages/contracts/openapi/runner.json` | Hub 面向独立开发 Runner 的 `/runner/v1` 通道 OpenAPI 快照 |
 | `packages/contracts/data/model_prices/official-model-prices-r2.json` | 内置官方模型标准档（`standard`）价格快照 |
 | `packages/contracts/data/model_prices/official-model-prices-r3.json` | 内置官方模型高速档（`ultrafast`）价格快照 |
 
@@ -54,7 +56,7 @@ uv run --locked --offline --no-sync python -B -m tests.contracts.artifact_conten
 修改 `packages/contracts/openapi/hub.json` 后，还需在 Windows 仓库根目录同步桌面端生成类型：
 
 ```powershell
-node apps/desktop/scripts/generate-agent-contract.mjs --check
+node apps/desktop/scripts/generate-hub-contract.mjs --check
 ```
 
 更多集成测试与端到端检查入口见[日常检查与测试命令](checks.md)。

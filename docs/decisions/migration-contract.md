@@ -1,7 +1,7 @@
 # 数据库迁移与结果查询方案
 
-> 日期：2026-10-14（Asia/Shanghai）；按现行基线修准于 2026-12-26
-> 协议版本：`decisions-r1`（Hub API `hub-api-r36`）
+> 日期：2026-10-14（Asia/Shanghai）；最近核对：2026-12-28
+> 协议版本：`decisions-r1`（完整组件与接口基线见[支持矩阵](../acceptance/support-matrix.md#1-当前组件与协议基线)）
 > 设计依据：[D04 §9.1～9.2](../design/04-release-deployment.md#91-首批交付项目迁移模式与结果查询协议)
 
 本方案依据 [D04 §9.1～9.2](../design/04-release-deployment.md#91-首批交付项目迁移模式与结果查询协议) 制定，身份、摘要和权限沿用 [身份认证、操作权限与迁移归属方案](identity-and-permissions.md)，步骤许可沿用 [许可时间协议与 PlanStep 方案](permit-time-protocol.md)，并落实 D04 定义的五类迁移查询结果。

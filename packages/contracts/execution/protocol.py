@@ -1,4 +1,4 @@
-"""P1 resource protocol; P0 vectors/identities retain their original semantics."""
+"""Resource lifecycle protocol; base vectors and identities retain their original semantics."""
 
 import hashlib
 from datetime import timedelta

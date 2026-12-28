@@ -1,4 +1,4 @@
-"""Versioned P1 action ceilings; a role name alone never supplies a grant."""
+"""Versioned action ceilings; a role name alone never supplies a grant."""
 
 from collections.abc import Iterable
 

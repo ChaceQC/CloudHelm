@@ -1,4 +1,4 @@
-"""QRY-02 集成测试：验证概览快照、事务提交分派、翻页并发增删、权限变更撤销与零客户端推进。"""
+"""概览快照与增量事件流集成测试：验证概览快照、事务提交分派、翻页并发增删、权限变更撤销与零客户端推进。"""
 
 from __future__ import annotations
 
@@ -434,9 +434,9 @@ def check(fixture) -> dict[str, object]:
             # 翻页第 1 页（limit=2）
             page1 = http.get(f"/api/projects/{project_id}/tasks", headers=owner_hdr, params={"limit": 2})
             assert page1.status_code == 200, page1.text
-            p1_body = page1.json()
-            assert len(p1_body["items"]) == 2 and p1_body["next_cursor"] is not None
-            seen_ids = [item["task_id"] for item in p1_body["items"]]
+            page1_body = page1.json()
+            assert len(page1_body["items"]) == 2 and page1_body["next_cursor"] is not None
+            seen_ids = [item["task_id"] for item in page1_body["items"]]
 
             # 翻页期间：新建 1 个任务（更新于第 1 页），并删除位于后续页的 oldest 任务 initial_tasks[0]
             new_during_paging = _create_draft_task(
@@ -456,7 +456,7 @@ def check(fixture) -> dict[str, object]:
             assert deleted.status_code == 200 and deleted.body.outcome == "deleted", deleted.body
 
             # 继续沿 next_cursor 翻到底部
-            cursor_tok = p1_body["next_cursor"]
+            cursor_tok = page1_body["next_cursor"]
             while cursor_tok is not None:
                 resp = http.get(
                     f"/api/projects/{project_id}/tasks",

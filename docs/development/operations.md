@@ -80,7 +80,7 @@
   - 运维 Agent 使用 `operations-tools-r2` 只读工具集（`incident_read`、`incident_version`、`incident_evidence`），每次查单个服务 15 分钟窗口（截止取当前时间与诊断生成后 5 分钟较早者），最多返回最近 12 行日志、12 条事件和 30 条指标。
   - 调查完成后，Agent 可在结构化结果中提出 `request_restart`、`request_rollback` 或 `request_repair` 建议，Agent 无权直接重启容器、修改代码或批准部署。
 
-### 故障自动处置（`AUTO-05`）
+### 故障自动处置
 
 项目可在「设置 → 基本与自动化」的 `delivery_policy.incident_actions` 中勾选允许自动执行的处置动作（`investigate`、`restart`、`rollback`、`repair`）。除只读调查外，自动重启、自动回滚和自动修复必须同时满足目标环境的有效预授权（取项目策略与环境预授权的交集）。
 
@@ -159,8 +159,8 @@
 # 高频业务表与 DBOS 历史工作流保留窗口清理、禁止重启降级链及通知摘要重试验证
 uv run --locked --offline --no-sync python -B -m tests.integration.operations.retention
 
-# 阶段 6 运维专项集成验证：秒级探针调度与漏采隔离、事故分组与复发新建、通知留痕与回查/核对、多轮调查与多次修复及 AUTO-05 自动处置
-uv run --locked --offline --no-sync python -B -m tests.integration.operations.phase6_operations
+# 运维专项集成验证：秒级探针调度与漏采隔离、事故分组与复发新建、通知留痕与回查/核对、多轮调查、多次修复及故障自动处置
+uv run --locked --offline --no-sync python -B -m tests.integration.operations.monitoring_and_remediation
 
 # 独立故障调查、自动触发、人工重试与费用核对
 uv run --locked --offline --no-sync python -B -m tests.integration.operations.incident_investigation

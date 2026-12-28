@@ -1,5 +1,6 @@
 """在已停止派发的目标机盘点绑定、维护状态、容器和实际数据库版本。"""
 
+import argparse
 from contextlib import closing
 from importlib import import_module
 import json
@@ -7,10 +8,14 @@ from pathlib import Path
 import sys
 
 from packages.contracts.common.primitives import delivery_digest
-from modules.identity.cli import SafeArgumentParser
-from modules.recovery.recovery_compare import TargetInventory, TargetRequest
 from packages.contracts.deployments.records import TargetRegistration
 from packages.contracts.maintenance.emergency import EmergencyReport
+from packages.contracts.maintenance.recovery import TargetInventory, TargetRequest
+
+
+class _SafeArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        self.exit(2, '{"code":"invalid_cli_arguments"}\n')
 
 
 def inventory(request, config):
@@ -59,7 +64,7 @@ def inventory(request, config):
 
 
 def main():
-    parser = SafeArgumentParser(description=__doc__)
+    parser = _SafeArgumentParser(description=__doc__)
     parser.add_argument("--request", required=True, type=Path, help="本次还原发给这台目标机的盘点请求")
     parser.add_argument("--config", required=True, help="本机 Remote Agent 私有配置文件")
     args = parser.parse_args()

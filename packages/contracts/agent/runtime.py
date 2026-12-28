@@ -1,4 +1,4 @@
-"""Internal P2 runtime inputs; snapshots do not replace live admission checks."""
+"""Internal agent runtime inputs; snapshots do not replace live admission checks."""
 
 from decimal import Decimal
 from typing import Annotated, Literal

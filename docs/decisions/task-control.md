@@ -1,7 +1,7 @@
 # Task 完成与取消控制方案
 
-> 日期：2026-10-14（Asia/Shanghai）；按阶段 1～2 现行实现修准于 2026-12-26
-> 协议版本：`decisions-r1` / 请求 schema `task-control-r1`（Hub API `hub-api-r36`）
+> 日期：2026-10-14（Asia/Shanghai）；最近核对：2026-12-28
+> 协议版本：`decisions-r1` / 请求 schema `task-control-r1`（完整组件与接口基线见[支持矩阵](../acceptance/support-matrix.md#1-当前组件与协议基线)）
 > 设计依据：[D01 §2.1～2.2](../design/01-domain-collaboration.md#21-首条链路的-task-完成条件)、[D02 §7](../design/02-execution-recovery.md#71-task-取消传播与独立控制流程)、[D03 §2.3](../design/03-workspace-build-resources.md#23-候选预览与人工测试)
 
 本文明确开发 Task 的状态归属、完成条件检查顺序、唯一完成报告、两种人工测试模式（`live_preview` 与 `artifact_review`）、取消传播边界以及非 Task 只读操作（部署分析、故障调查、发布验证）与 Task 的解耦规则。身份认证、请求摘要与实时权限沿用 [身份认证、操作权限与迁移归属方案](identity-and-permissions.md)，物理资源事实与释放沿用 [共享宿主资源管理方案](shared-host-resources.md)。
@@ -127,4 +127,4 @@ HTTP 状态码映射：新完成提交成功及新键读取既有报告返回 `2
 uv run --frozen python -B -m tests.contracts.rules
 ```
 
-实际验证记录见 [阶段 1 验证记录](../acceptance/backend-refactor/phase-1.md)、[阶段 2 验证记录](../acceptance/backend-refactor/phase-2.md) 与 [项目进度](../../PROJECT_PROGRESS.md)。
+实际验证记录见[支持矩阵](../acceptance/support-matrix.md)与[项目进度](../../PROJECT_PROGRESS.md)。

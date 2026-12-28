@@ -41,8 +41,8 @@
 .venv/bin/python -B -m tests.contracts.public_openapi
 ```
 
-修改 `openapi/hub.json` 后，可在 Windows 端运行以下命令同步或检查桌面端类型定义：
+修改 `openapi/hub.json` 后，可在 Windows 端运行以下命令同步或检查桌面端全量类型与路由定义（完整协议版本与路径统计见[支持矩阵 §1](../../docs/acceptance/support-matrix.md#1-当前组件与协议基线)）：
 
 ```powershell
-node apps/desktop/scripts/generate-agent-contract.mjs --check
+node apps/desktop/scripts/generate-hub-contract.mjs --check
 ```

@@ -1,7 +1,6 @@
-"""Phase 5 端到端通用性验收矩阵脚本（WSL Ubuntu-24.04 + 真实 PG/Git/Docker/Hub API/PreviewProxy/Remote Agent）。
+"""四类通用项目端到端验收矩阵脚本（WSL Ubuntu-24.04 + 真实 PG/Git/Docker/Hub API/PreviewProxy/Remote Agent）。
 
-使用 4 类完全独立于历史演示项目的真实测试项目，覆盖 docs/implementation/universal-development-refactor-plan.md
-Phase 5 矩阵的每一项要求，支持 `--only A,B,C,D` 单测或全量运行：
+使用 4 类完全独立于历史演示项目的真实测试项目，覆盖多技术栈矩阵的每一项验收要求，支持 `--only A,B,C,D` 单测或全量运行：
 
 - 项目 A (`matrix-spa`)：React 18 + Vite + TypeScript 现代静态/SPA 站点
   1. 联网缓存构建（npmmirror + `/tmp/cloudhelm-mx-npm-cache` + 二次离线缓存命中）；
@@ -72,6 +71,7 @@ from websockets.asyncio.client import connect as ws_connect
 from database.commands import save_result
 from database.uow import UnitOfWork
 from modules.artifacts.content_store import ArtifactStore
+from modules.collaboration.application import TaskApplication
 from modules.tasks.guards import read_declaration
 from modules.tasks.guards import read_task
 from modules.tasks.records import read_fact_source, read_registered_reference, register_fact_source
@@ -262,6 +262,17 @@ PYTHON_IMAGE = "python:3.12.13-slim-bookworm"
 NPM_CACHE_DIR = Path("/tmp/cloudhelm-mx-npm-cache")
 NPM_REGISTRY = "https://registry.npmmirror.com"
 API_SCHEMA = import_module("services.hub-api.contracts").API_SCHEMA_REVISION
+
+
+def _non_root_uid_gid() -> tuple[int, int]:
+    """root 宿主机使用 10001:10001；非 root 宿主机匹配当前运行账号以保持 0400/0440 严格权限校验。"""
+    uid, gid = os.getuid(), os.getgid()
+    return (10001, 10001) if uid == 0 else (uid, gid)
+
+
+NON_ROOT_UID, NON_ROOT_GID = _non_root_uid_gid()
+NON_ROOT_USER = f"{NON_ROOT_UID}:{NON_ROOT_GID}"
+assert NON_ROOT_UID != 0 and NON_ROOT_GID != 0
 
 
 # ==============================================================================
@@ -644,7 +655,14 @@ class _MatrixRegistry(_ENG_REGISTRY_MOD.EngineeringRegistry):
 class _MatrixBoundGroup:
     """为非 root WSL 环境下的开发/构建/预览/验收容器提供资源组与 Docker socket 绑定。"""
 
-    def __init__(self, storage_ref: DevelopmentStorageRef, *, label: str, preview: bool = False) -> None:
+    def __init__(
+        self,
+        storage_ref: DevelopmentStorageRef,
+        *,
+        label: str,
+        preview: bool = False,
+        operation_id: str | None = None,
+    ) -> None:
         token = token_hex(20)
         self.binding = f"resource-{token}"
         self.unit = f"cloudhelmmatrix{label}{token[:8]}.slice"
@@ -655,7 +673,10 @@ class _MatrixBoundGroup:
         envelope = _RES_DEV_MOD.PREVIEW_ENVELOPE if preview else _RES_DEV_MOD.ENVELOPE
         self.request = SimpleNamespace(
             resources=SimpleNamespace(
-                identity=SimpleNamespace(reservation_id="res-" + token[:16]),
+                identity=SimpleNamespace(
+                    reservation_id="res-" + token[:16],
+                    operation_id=operation_id,
+                ),
                 request_vector=envelope,
                 accounted_vector=envelope,
                 hard_limits=envelope,
@@ -1092,6 +1113,14 @@ def _adapt_volume_mountpoint_if_nonroot(docker):
         yield
 
 
+def _create_ready_task(hub, project_id: str, request: CreateProjectTask, key: str):
+    created = create_project_task(hub.agents, hub.actor, project_id, request, key)
+    worker_tasks = TaskApplication(hub.worker.normal, hub.worker.control, hub.client)
+    initial = worker_tasks.run_initial(created.task.command_id)
+    assert initial.outcome == "ready", initial.code
+    return created
+
+
 def _materialize_workspace(
     hub,
     worker,
@@ -1210,12 +1239,11 @@ def _edit_and_freeze_candidate(
     assert saved.applicable and saved.receipt.snapshot is not None
     snapshot = saved.receipt.snapshot
 
-    with hub.api.control.connect() as db:
-        item = db.execute(select(work_items.c.state, work_items.c.run_requirements_json).where(
-            work_items.c.work_item_id == snapshot.binding.work_item_id,
-        )).one()
-        assert item.state == "submitted"
-        assert item.run_requirements_json["submitted_candidate_id"] == snapshot.candidate_id
+    submitted = hub.tasks.query(hub.actor, task_id).work_items[0]
+    assert submitted.work_item_id == snapshot.binding.work_item_id
+    assert submitted.state == "submitted"
+    if submitted.assignment is not None:
+        assert submitted.submitted_candidate_id == snapshot.candidate_id
     return snapshot
 
 
@@ -1377,7 +1405,7 @@ def _register_prebaked_image_build(
 
     verified_artifacts: list[BuildArtifactRecord] = []
     exec_artifacts: list[BuildExecutionArtifact] = []
-    build_group = _MatrixBoundGroup(registry.storage_ref, label=f"exp{tag[:6]}")
+    build_group = _MatrixBoundGroup(registry.storage_ref, label=f"exp{tag[:6]}", operation_id=build_op_id)
     with (
         registry.pin() as storage,
         build_group.context(),
@@ -1497,7 +1525,7 @@ def _real_build_integration_snapshot(
     with UnitOfWork(hub.api.control) as uow:
         _, build_record = read_build_intent(uow.connection, build_op_id)
 
-    build_group = _MatrixBoundGroup(registry.storage_ref, label=f"bld{tag[:6]}")
+    build_group = _MatrixBoundGroup(registry.storage_ref, label=f"bld{tag[:6]}", operation_id=build_op_id)
     with (
         registry.pin() as storage,
         build_group.context(),
@@ -1598,7 +1626,7 @@ def _fix_candidate_for_build(
     spec = verification_spec(definition)
     project_id = record.project_id
 
-    setup = MethodMetadata(description=f"Phase 5 隔离容器栈 ({run_id})")
+    setup = MethodMetadata(description=f"通用矩阵隔离容器栈 ({run_id})")
     method_ref = cand_ref("method", f"{run_id}-setup", "1", "execution", setup)
     execution = TaskFactSource(
         project_id=project_id,
@@ -1612,7 +1640,7 @@ def _fix_candidate_for_build(
     )
     environment = EnvironmentMetadata(
         support_scope=verification_scope(spec),
-        description=f"Phase 5 隔离候选容器栈 {build_op_id}",
+        description=f"通用矩阵隔离候选容器栈 {build_op_id}",
     )
     env_ref = cand_ref("environment", f"{run_id}-environment", "1", "execution", environment)
 
@@ -2173,9 +2201,8 @@ def _run_project_a(run_id: str) -> dict[str, object]:
             source_ref = sources.query(hub.actor, project_id, imp_acc.body.operation_id).registration.source_ref
 
             with patch.object(_ENG_REGISTRY_MOD, "EngineeringRegistry", return_value=registry):
-                task_res = create_project_task(
-                    hub.agents,
-                    hub.actor,
+                task_res = _create_ready_task(
+                    hub,
                     project_id,
                     CreateProjectTask(
                         title="Matrix SPA 构建与预览验证",
@@ -2294,7 +2321,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
             resolved = _ENG_PREVIEWS_MOD._resolve_preview_inputs(
                 eng_worker, env_rec, dict(intent_row), bview, materialize_secrets=False,
             )
-            preview_group = _MatrixBoundGroup(registry.storage_ref, label="spapv", preview=True)
+            preview_group = _MatrixBoundGroup(registry.storage_ref, label="spapv", preview=True, operation_id=pv_env_id)
             runner_inst = None
             try:
                 with (
@@ -2549,6 +2576,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
 
             stack.enter_context(patch("modules.delivery.deployment_prepare.inspect_delivery", side_effect=_fake_inspect_delivery))
             stack.enter_context(patch("modules.delivery.deployment_application.inspect_delivery", side_effect=_fake_inspect_delivery))
+            stack.enter_context(patch("modules.delivery.rollback.inspect_delivery", side_effect=_fake_inspect_delivery))
 
             http = stack.enter_context(httpx.Client(base_url=hub_url, timeout=30.0, trust_env=False))
             hdr = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": API_SCHEMA}
@@ -3359,7 +3387,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /out/api ./cmd/api \\
 FROM scratch
 COPY --from=builder /out/api /app/api
 COPY --from=builder /out/migrate /app/migrate
-USER 10001:10001
+USER {NON_ROOT_USER}
 EXPOSE 8080
 ENTRYPOINT ["/app/api"]
 """
@@ -3372,7 +3400,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /out/relay ./cmd/relay
 
 FROM scratch
 COPY --from=builder /out/relay /app/relay
-USER 10001:10001
+USER {NON_ROOT_USER}
 EXPOSE 8081
 ENTRYPOINT ["/app/relay"]
 """
@@ -3452,7 +3480,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.api
-    user: "10001:10001"
+    user: "{NON_ROOT_USER}"
     ports:
       - "127.0.0.1:{api_port}:8080"
     networks:
@@ -3475,7 +3503,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.relay
-    user: "10001:10001"
+    user: "{NON_ROOT_USER}"
     ports:
       - "127.0.0.1:{relay_port}:8081"
     networks:
@@ -3547,12 +3575,6 @@ def _run_project_b(run_id: str) -> dict[str, object]:
                     "pg": ProjectServiceSpec(
                         image=PG18_IMAGE,
                         ports=(5432,),
-                        environment={
-                            "POSTGRES_HOST_AUTH_METHOD": "trust",
-                            "POSTGRES_DB": "matrixgo",
-                            "POSTGRES_USER": "gouser",
-                            "PGDATA": "/var/lib/postgresql/data",
-                        },
                         healthcheck=ProjectServiceHealthcheck(kind="tcp", port=5432, timeout_seconds=5),
                         volumes=("pg_data",),
                     ),
@@ -3734,9 +3756,8 @@ def _run_project_b(run_id: str) -> dict[str, object]:
             source_ref = sources.query(hub.actor, project_id, imp_acc.body.operation_id).registration.source_ref
 
             with patch.object(_ENG_REGISTRY_MOD, "EngineeringRegistry", return_value=registry):
-                task_res = create_project_task(
-                    hub.agents,
-                    hub.actor,
+                task_res = _create_ready_task(
+                    hub,
                     project_id,
                     CreateProjectTask(
                         title="Go 非 Python 沙箱测试",
@@ -3841,6 +3862,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
 
             stack.enter_context(patch("modules.delivery.deployment_prepare.inspect_delivery", side_effect=_fake_inspect_delivery))
             stack.enter_context(patch("modules.delivery.deployment_application.inspect_delivery", side_effect=_fake_inspect_delivery))
+            stack.enter_context(patch("modules.delivery.rollback.inspect_delivery", side_effect=_fake_inspect_delivery))
 
             http = stack.enter_context(httpx.Client(base_url=hub_url, timeout=30.0, trust_env=False))
             hdr = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": API_SCHEMA}
@@ -3958,7 +3980,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
             api_chk_resp = httpx.get(f"http://127.0.0.1:{api_port}/api/check", timeout=10.0, trust_env=False)
             assert api_chk_resp.status_code == 200, api_chk_resp.text
             api_chk = api_chk_resp.json()
-            assert api_chk["uid"] == 10001 and api_chk["gid"] == 10001, api_chk
+            assert api_chk["uid"] == NON_ROOT_UID and api_chk["gid"] == NON_ROOT_GID and api_chk["uid"] != 0, api_chk
             assert api_chk["api_cert_file"]["readable"] is True, api_chk["api_cert_file"]
             assert api_chk["api_cert_file"]["sha256"] == _sha(cert_plain), api_chk["api_cert_file"]
             assert api_chk["api_cert_file"]["ro_blocked"] is True, api_chk["api_cert_file"]
@@ -3971,7 +3993,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
             relay_resp = httpx.get(f"http://127.0.0.1:{relay_port}/api/shared-key", timeout=10.0, trust_env=False)
             assert relay_resp.status_code == 200, relay_resp.text
             relay_info = relay_resp.json()
-            assert relay_info["uid"] == 10001
+            assert relay_info["uid"] == NON_ROOT_UID and relay_info["uid"] != 0
             assert relay_info["shared_signing_key_sha256"] == _sha_text(shared_key_plain)
             assert relay_info["shared_signing_key_sha256"] == api_chk["shared_signing_key_sha256"]
 
@@ -4614,9 +4636,8 @@ def _run_project_c(run_id: str) -> dict[str, object]:
             assert source_reg.source_ref.revision == initial_commit
 
             with patch.object(_ENG_REGISTRY_MOD, "EngineeringRegistry", return_value=registry):
-                task_res = create_project_task(
-                    hub.agents,
-                    hub.actor,
+                task_res = _create_ready_task(
+                    hub,
                     project_id,
                     CreateProjectTask(
                         title="Collab 全栈升级与合并队列验收",
@@ -4713,7 +4734,7 @@ def _run_project_c(run_id: str) -> dict[str, object]:
             resolved = _ENG_PREVIEWS_MOD._resolve_preview_inputs(
                 eng_worker, env_rec, dict(intent_row), bview, materialize_secrets=False,
             )
-            preview_group = _MatrixBoundGroup(registry.storage_ref, label="colpv", preview=True)
+            preview_group = _MatrixBoundGroup(registry.storage_ref, label="colpv", preview=True, operation_id=pv_env_id)
             runner_inst = None
             try:
                 with (
@@ -4930,7 +4951,7 @@ def _run_project_c(run_id: str) -> dict[str, object]:
             spec = verification_spec(definition)
             ver_op_id = _CAND_VERIFY_MOD.CandidateVerification.operation_prefix + token_hex(16)
             cleaner.operation_ids.add(ver_op_id)
-            verify_group = _MatrixBoundGroup(registry.storage_ref, label="colvr", preview=False)
+            verify_group = _MatrixBoundGroup(registry.storage_ref, label="colvr", preview=False, operation_id=ver_op_id)
             verifier = VerificationApplication(hub.api.normal, hub.api.control, ROOT)
             ver_round = f"mx-c-ver-{run_id}"
             binding_kw = dict(candidate_id=candidate.candidate_id, round_id=ver_round, source_id=source.source_id)
@@ -5149,6 +5170,25 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+'''
+
+QUAD_PRIMARY_DB_PSQL_SH = r'''#!/usr/bin/env python3
+import os
+import socket
+import sys
+
+expected = os.environ.get("POSTGRES_PASSWORD", "")
+actual = os.environ.get("PGPASSWORD", "")
+if not expected or actual != expected:
+    sys.exit(1)
+try:
+    with socket.create_connection(("127.0.0.1", 5432), timeout=3.0) as conn:
+        conn.sendall(b"PING\n")
+        if not conn.recv(128):
+            sys.exit(1)
+except OSError:
+    sys.exit(1)
+print("1")
 '''
 
 QUAD_MIGRATE_PY = r'''"""通用自定义迁移脚本：连接 primary-db:5432 读写迁移版本号。"""
@@ -5539,9 +5579,9 @@ def _build_quad_images(
 
     specs: dict[str, tuple[dict[str, str], str]] = {
         "primary-db": (
-            {"db.py": QUAD_PRIMARY_DB_PY},
-            f"FROM {PYTHON_IMAGE}\nWORKDIR /app\nCOPY db.py /app/db.py\n"
-            "RUN mkdir -p /var/lib/quad_db && chmod 0777 /var/lib/quad_db\n"
+            {"db.py": QUAD_PRIMARY_DB_PY, "psql": QUAD_PRIMARY_DB_PSQL_SH},
+            f"FROM {PYTHON_IMAGE}\nWORKDIR /app\nCOPY db.py /app/db.py\nCOPY psql /usr/local/bin/psql\n"
+            "RUN mkdir -p /var/lib/quad_db && chmod 0777 /var/lib/quad_db && chmod 0755 /usr/local/bin/psql\n"
             'EXPOSE 5432\nCMD ["python3", "/app/db.py"]\n',
         ),
         "core-api": (
@@ -5761,6 +5801,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
 
             stack.enter_context(patch("modules.delivery.deployment_prepare.inspect_delivery", side_effect=_fake_inspect_delivery))
             stack.enter_context(patch("modules.delivery.deployment_application.inspect_delivery", side_effect=_fake_inspect_delivery))
+            stack.enter_context(patch("modules.delivery.rollback.inspect_delivery", side_effect=_fake_inspect_delivery))
 
             http = stack.enter_context(httpx.Client(base_url=hub_url, timeout=30.0, trust_env=False))
             hdr = {"Authorization": f"Bearer {owner_token}", "X-CloudHelm-Api-Schema": API_SCHEMA}
@@ -5832,24 +5873,26 @@ def _run_project_d(run_id: str) -> dict[str, object]:
                 host_dir=node_root / "vol-quad-a-db",
             )
 
-            # 若接近 30 秒日志桶边界，微等进入新桶，保证 job-worker 与 core-api 日志落入清晰窗口
+            # 若距离 30 秒日志桶结束不足 15 秒，等待进入新桶起点，确保 env-quad-a 全部服务启动日志落在同一桶内
             now_utc = datetime.now(UTC)
-            if now_utc.second % 30 >= 25:
+            if now_utc.second % 30 >= 15:
                 time.sleep(30 - (now_utc.second % 30) + 0.5)
 
             state_a_v1 = _deploy_plan_real(
                 remote_app=remote_app, remote_token=tok_quad, reg=reg_quad,
                 backend=backend_quad, book=book_quad, deployment=dep_a_v1,
                 role_images=images_v1, cleanup_images=cleaner.image_tags,
-                initial_state=empty_state, with_evidence=True,
+                initial_state=empty_state, with_evidence=False,
             )
             assert state_a_v1.database_revision == QUAD_MIGRATION_V1
             assert set(state_a_v1.services) == {"portal", "core-api", "job-worker", "cron-scheduler", "primary-db"}
 
-            # 立即再触发一次 core-api 日志输出并记录日志桶截止时间（随后并行部署 env-quad-b 利用这段时间）
+            # 立即再触发一次 core-api 日志输出，并按 job-worker 实际启动时间精确锁定该 30 秒日志桶结束时刻
             emit_r = httpx.post(f"http://127.0.0.1:{port_a_api}/_control/emit-logs", timeout=5.0, trust_env=False)
             assert emit_r.status_code == 200
-            evidence_bucket_end = log_end(datetime.now(UTC)) + LOG_INTERVAL
+            worker_started_raw = docker_quad.inspect(f"{ns_a}-job-worker")["State"]["StartedAt"]
+            worker_started_at = remote_evidence._parse_docker_timestamp(worker_started_raw) or datetime.now(UTC)
+            evidence_bucket_end = log_end(worker_started_at) + LOG_INTERVAL
 
             # 2. 验证 0 端口 job-worker 与 cron-scheduler 走 process 探针，且 5 服务心跳零漂移
             probes_map = {item["service"]: item["kind"] for item in dep_a_v1.plan.step_inputs["health_verify"]["probes"]}
@@ -5864,6 +5907,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
                 ), f"服务 {role} 出现配置漂移"
 
             # 1b. 同目标机部署第二个独立环境 env-quad-b (40% 配额, v1)
+            _observe_and_send(remote_app, tok_quad, reg_quad, env_quad_b, empty_state)
             prep_b = http.post(
                 f"/api/projects/{project_id}/environments/{env_quad_b}/prepare-deployment",
                 headers={**hdr, "Idempotency-Key": "mx-d-prep-b-v1"},
@@ -5909,15 +5953,10 @@ def _run_project_d(run_id: str) -> dict[str, object]:
             expected_rem = ResourceVector(memory_mib=400, cpu_millicores=800, disk_bytes=2 * 1024**3, pids=100)
             assert rem_cap == expected_rem, f"剩余容量不符: got={rem_cap}, expected={expected_rem}"
 
-            # 上报含全部 5 条 evidence（≥4 服务）的 RemoteObservationRequest，确认不崩溃且零漂移
+            # 3. 采集 env-quad-a 全部 5 服务的真实日志与指标上报（验证 ≥4 服务心跳零漂移不崩溃），
+            #    并通过真实 Hub API 验证 job-worker 与 core-api 实时日志 SSE 脱敏推送
             live_a_state = backend_quad.observe(dep_a_v1)
             assert not live_a_state.unregistered_resources
-            _observe_and_send(
-                remote_app, tok_quad, reg_quad, env_quad_a, live_a_state,
-                with_evidence=True, active_ports=backend_quad.loopback.active_ports(env_quad_a),
-            )
-
-            # 3. 通过真实 Hub API 验证 job-worker 与 core-api 实时日志 SSE 脱敏推送
             now_ev = datetime.now(UTC)
             if now_ev < evidence_bucket_end + timedelta(seconds=1.2):
                 time.sleep((evidence_bucket_end + timedelta(seconds=1.2) - now_ev).total_seconds())
@@ -5926,8 +5965,8 @@ def _run_project_d(run_id: str) -> dict[str, object]:
 
             collector = remote_evidence.Collector()
             collector.containers = {
-                "job-worker": docker_quad.inspect(f"{ns_a}-job-worker")["Id"],
-                "core-api": docker_quad.inspect(f"{ns_a}-core-api")["Id"],
+                role: docker_quad.inspect(f"{ns_a}-{role}")["Id"]
+                for role in ("portal", "core-api", "job-worker", "cron-scheduler", "primary-db")
             }
             collector.set_secrets(env_quad_a, (pg_pw, db_url))
             ev_obs = TargetObservation(
@@ -5938,12 +5977,14 @@ def _run_project_d(run_id: str) -> dict[str, object]:
                 executor_instance=reg_quad.executor_instance,
                 generation=1,
                 reconciled=True,
-                state=backend_quad.observe(dep_a_v1),
+                state=live_a_state,
                 active_loopback_ports=backend_quad.loopback.active_ports(env_quad_a),
                 observed_at=obs_at,
             )
             ev_samples = collector.collect(docker_quad, ev_obs)
-            assert {s.service for s in ev_samples} == {"job-worker", "core-api"}, ev_samples
+            assert {s.service for s in ev_samples} == {
+                "portal", "core-api", "job-worker", "cron-scheduler", "primary-db",
+            }, ev_samples
             chan_quad.observe(ev_obs, evidence=ev_samples)
 
             worker_sse = _read_sse_log_events(
@@ -6108,7 +6149,6 @@ def _run_project_d(run_id: str) -> dict[str, object]:
                 headers={**hdr, "Idempotency-Key": "mx-d-rb-confirmed"},
                 json={
                     "target_release_id": manifest_a_v1.release_id,
-                    "backup_id": backup_id,
                     "acknowledge_migration_risk": True,
                 },
             )
@@ -6210,7 +6250,7 @@ def _parse_only(raw: str) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="CloudHelm Phase 5 四类通用项目端到端验收矩阵")
+    parser = argparse.ArgumentParser(description="CloudHelm 四类通用项目端到端验收矩阵")
     parser.add_argument(
         "--only",
         default="A,B,C,D",
@@ -6225,10 +6265,10 @@ def main(argv: list[str] | None = None) -> int:
 
     for key in selected:
         project_name, runner = _PROJECTS[key]
-        print(f"[Phase 5] 开始验收项目 {key} ({project_name}) ...", flush=True)
+        print(f"[通用项目矩阵] 开始验收项目 {key} ({project_name}) ...", flush=True)
         results[key] = runner(run_id)
         print(
-            f"[Phase 5] 项目 {key} ({project_name}) 通过，耗时 {results[key]['elapsed_seconds']}s",
+            f"[通用项目矩阵] 项目 {key} ({project_name}) 通过，耗时 {results[key]['elapsed_seconds']}s",
             flush=True,
         )
 

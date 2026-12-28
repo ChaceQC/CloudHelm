@@ -12,6 +12,7 @@ import sqlite3
 import stat
 import subprocess
 import tarfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
@@ -42,6 +43,9 @@ _CHUNK_BYTES = 1024 * 1024
 _MAX_BACKUP_BYTES = 4 * 1024**3
 _MIN_FREE_BYTES = 64 * 1024 * 1024
 _EXEC_TIMEOUT_SECONDS = 600
+_RESTORE_READY_TIMEOUT_SECONDS = 30.0
+_RESTORE_READY_POLL_INTERVAL_SECONDS = 0.5
+_RESTORE_FALLBACK_READY_TIMEOUT_SECONDS = 5.0
 
 
 class _BackupFailure(RuntimeError):
@@ -601,6 +605,85 @@ def _safe_post_state(agent, binding) -> EnvironmentState | None:
         return None
 
 
+def _inspect_restarted_containers(docker, container_ids: list[str]) -> tuple[bool, bool]:
+    """检查重启后容器是否已崩溃退出或仍处于健康检查初始化中。"""
+    health_pending = False
+    for cid in container_ids:
+        try:
+            info = docker.inspect(cid)
+        except RemoteError:
+            return True, False
+        state = info.get("State") or {}
+        status = str(state.get("Status") or "").lower()
+        running = bool(state.get("Running"))
+        if (
+            state.get("OOMKilled")
+            or status in {"exited", "dead", "removing"}
+            or (not running and status not in {"created", "restarting"})
+        ):
+            return True, False
+        if not running:
+            health_pending = True
+            continue
+        health = state.get("Health")
+        if isinstance(health, dict):
+            health_status = str(health.get("Status") or "").lower()
+            if health_status == "unhealthy":
+                return True, False
+            if health_status and health_status != "healthy":
+                health_pending = True
+    return False, health_pending
+
+
+def _wait_post_restore_ready(
+    agent,
+    binding,
+    container_ids: list[str],
+    *,
+    timeout_seconds: float | None = None,
+    poll_interval_seconds: float | None = None,
+) -> EnvironmentState | None:
+    """在拉起停机容器后等待容器健康与入口监听就绪，再采集恢复后真实状态。"""
+    if not container_ids:
+        return _safe_post_state(agent, binding)
+    timeout = _RESTORE_READY_TIMEOUT_SECONDS if timeout_seconds is None else max(0.0, float(timeout_seconds))
+    interval = (
+        _RESTORE_READY_POLL_INTERVAL_SECONDS
+        if poll_interval_seconds is None
+        else max(0.01, float(poll_interval_seconds))
+    )
+    deadline = time.monotonic() + timeout
+    post_state: EnvironmentState | None = None
+    while True:
+        terminated, health_pending = _inspect_restarted_containers(agent.backend.docker, container_ids)
+        if terminated:
+            return _safe_post_state(agent, binding)
+        if not health_pending:
+            post_state = _safe_post_state(agent, binding)
+            if post_state is not None and "entry-unreachable" not in post_state.unregistered_resources:
+                return post_state
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            if post_state is None or health_pending:
+                post_state = _safe_post_state(agent, binding)
+            return post_state
+        time.sleep(min(interval, remaining))
+
+
+def _post_state_ready_for_success(plan, post_state: EnvironmentState | None) -> tuple[bool, str | None]:
+    if post_state is None:
+        return True, None
+    if post_state.unregistered_resources:
+        if "entry-unreachable" in post_state.unregistered_resources:
+            return False, "restore_entry_unreachable"
+        return False, "restore_post_state_unreconciled"
+    for svc_name in plan.downtime_services:
+        observed_svc = post_state.services.get(svc_name)
+        if observed_svc is not None and observed_svc.state != "running":
+            return False, "restore_service_not_running"
+    return True, None
+
+
 def _reconcile_existing_backup(agent, job: RemoteBackupJob, existing) -> RemoteBackupResult:
     plan = job.plan
     if (
@@ -636,7 +719,24 @@ def _reconcile_existing_restore(agent, job: RemoteRestoreJob, existing) -> Remot
     ):
         raise RemoteError("remote_original_operation_binding_invalid")
     if existing["result"]:
-        return RemoteRestoreResult.model_validate_json(existing["result"])
+        saved = RemoteRestoreResult.model_validate_json(existing["result"])
+        if (
+            saved.status == "succeeded"
+            and saved.post_state is not None
+            and saved.post_state.unregistered_resources == ("entry-unreachable",)
+        ):
+            refreshed_state = _safe_post_state(agent, job.binding)
+            ready, _ = _post_state_ready_for_success(plan, refreshed_state)
+            if refreshed_state is not None and ready:
+                refreshed = saved.model_copy(
+                    update={
+                        "observed_at": agent.backend.utc_now(),
+                        "post_database_revision": refreshed_state.database_revision,
+                        "post_state": refreshed_state,
+                    }
+                )
+                return _save_restore_result(agent.ledger, job.operation_id, refreshed)
+        return saved
 
     progress = _parse_progress(existing["progress_json"])
     touched_volumes = tuple(progress["touched_volumes"])
@@ -1271,28 +1371,41 @@ def run_restore(agent, job: RemoteRestoreJob) -> str:
                 progress["database_finished"] = True
                 _update_progress(agent.ledger, job.operation_id, progress)
 
-            _start_stopped_services(agent.backend.docker, stopped_containers)
+            restarted_containers = list(stopped_containers)
+            _start_stopped_services(agent.backend.docker, restarted_containers)
             stopped_containers = []
 
-            post_state = _safe_post_state(agent, binding)
+            post_state = _wait_post_restore_ready(agent, binding, restarted_containers)
+            post_ready, post_reason = _post_state_ready_for_success(plan, post_state)
+            if post_ready:
+                final_status = "succeeded"
+                partial_overwrite = False
+                reason_code = None
+            else:
+                final_status = "unknown"
+                partial_overwrite = bool(progress["touched_volumes"] or progress["database_started"])
+                reason_code = post_reason
             result = _save_restore_result(
                 agent.ledger,
                 job.operation_id,
                 make_result(
-                    "succeeded",
+                    final_status,
                     grant_id=grant.grant_id,
                     verified_sha256=actual_sha256,
-                    partial_overwrite=False,
+                    partial_overwrite=partial_overwrite,
                     touched_volumes=tuple(progress["touched_volumes"]),
                     database_touched=bool(progress["database_started"]),
                     post_database_revision=post_state.database_revision if post_state is not None else None,
                     post_state=post_state,
+                    reason_code=reason_code,
                 ),
                 progress=progress,
             )
         except (_BackupFailure, RemoteError, OSError, tarfile.TarError) as error:
+            restarted_on_error: list[str] = []
             if stopped_containers:
-                _start_stopped_services(agent.backend.docker, stopped_containers)
+                restarted_on_error = list(stopped_containers)
+                _start_stopped_services(agent.backend.docker, restarted_on_error)
             touched_any = bool(progress["touched_volumes"] or progress["database_started"])
             if isinstance(error, _BackupFailure):
                 reason = error.reason_code
@@ -1300,7 +1413,16 @@ def run_restore(agent, job: RemoteRestoreJob) -> str:
             else:
                 reason = str(error) if isinstance(error, RemoteError) else "restore_io_error"
                 status = "unknown" if touched_any else "failed"
-            post_state = _safe_post_state(agent, binding) if touched_any else None
+            post_state = (
+                _wait_post_restore_ready(
+                    agent,
+                    binding,
+                    restarted_on_error,
+                    timeout_seconds=_RESTORE_FALLBACK_READY_TIMEOUT_SECONDS,
+                )
+                if touched_any
+                else None
+            )
             result = _save_restore_result(
                 agent.ledger,
                 job.operation_id,

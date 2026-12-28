@@ -1,6 +1,6 @@
 # Remote Agent 部署执行器说明
 
-Remote Agent 运行在目标 Linux 主机上，主动连接 Hub 拉取获批的部署计划、重启与备份任务，在本地完成容器编排、迁移、探针采样与日志采集。Hub 初始化见[Hub 开发与维护](hub.md#2-数据库初始化与-10-个-dbos-队列)，各部署模式验证状态见[支持矩阵](../acceptance/support-matrix.md)。
+Remote Agent 运行在目标 Linux 主机上，主动连接 Hub 拉取获批的部署计划、重启与备份任务，在本地完成容器编排、迁移、探针采样与日志采集。Hub 初始化见[Hub 开发与维护](hub.md#2-数据库初始化增量迁移与-10-个-dbos-队列)，各部署模式验证状态见[支持矩阵](../acceptance/support-matrix.md)。
 
 ## 1. 通道职责与接口清单
 

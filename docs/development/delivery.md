@@ -73,7 +73,7 @@
 交付控制面、密钥只读挂载、双环境共存、归档清理与通用 Compose 发布验证见[日常检查与测试命令](checks.md)：
 
 ```bash
-uv run --locked --offline --no-sync python -B -m tests.integration.delivery.phase5_environment
+uv run --locked --offline --no-sync python -B -m tests.integration.delivery.environment_deployment_lifecycle
 uv run --locked --offline --no-sync python -B -m tests.integration.delivery.secrets_and_mounts
 uv run --locked --offline --no-sync python -B -m tests.integration.delivery.dual_env_static_site
 uv run --locked --offline --no-sync python -B -m tests.integration.delivery.archive_closeout

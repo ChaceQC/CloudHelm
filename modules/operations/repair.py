@@ -458,7 +458,7 @@ def create_incident_repair(
     schema_revision: str = "incident-repair-auto-r1",
     request_payload: dict[str, Any] | None = None,
 ) -> IncidentRepair:
-    """统一的故障修复任务创建入口，供人工请求、快速启动及自动编排（AUTO-05）复用。
+    """统一的故障修复任务创建入口，供人工请求、快速启动及自动编排复用。
 
     自动处置（origin='automatic'）不会代填人工 acknowledged_at。
     """

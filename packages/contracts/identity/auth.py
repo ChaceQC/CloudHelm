@@ -1,4 +1,4 @@
-"""P0 identity decisions and pure checks; no authentication or persistent ledger."""
+"""Identity decisions and pure checks; no authentication or persistent ledger."""
 
 from __future__ import annotations
 

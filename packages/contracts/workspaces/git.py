@@ -1,4 +1,4 @@
-"""P1.2 Git identities and initial file receipts; these grant no authority."""
+"""Git identities and initial file receipts; these grant no authority."""
 
 import hashlib
 import re

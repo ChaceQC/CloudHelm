@@ -1,4 +1,4 @@
-"""Bounded P0 resource contracts and pure arithmetic; no authoritative ledger."""
+"""Host resource contracts and pure arithmetic; no authoritative ledger."""
 
 from __future__ import annotations
 

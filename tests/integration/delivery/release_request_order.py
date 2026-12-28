@@ -1,4 +1,4 @@
-"""AUTO-02。用临时 Hub 和本地裸仓库验证完成报告、推送结果和发布验证的先后顺序。"""
+"""发布请求顺序验证。用临时 Hub 和本地裸仓库验证完成报告、推送结果和发布验证的先后顺序。"""
 
 import argparse
 from contextlib import nullcontext

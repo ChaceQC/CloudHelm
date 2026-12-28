@@ -1,7 +1,7 @@
 # 身份认证、操作权限与迁移归属方案
 
-> 日期：2026-10-14（Asia/Shanghai）；按现行基线修准于 2026-12-26
-> 协议版本：`decisions-r1`（Hub API `hub-api-r36`）
+> 日期：2026-10-14（Asia/Shanghai）；最近核对：2026-12-28
+> 协议版本：`decisions-r1`（完整组件与接口基线见[支持矩阵](../acceptance/support-matrix.md#1-当前组件与协议基线)）
 > 设计依据：[D02 §1.3～1.4](../design/02-execution-recovery.md)、[D05 §1.1](../design/05-security-sync-operations.md)
 
 本文明确 CloudHelm 的跨层身份连续性、规范请求摘要、命令去重顺序、操作权限清单（含环境级预授权及非 Task 入口权限）以及三类数据库迁移的归属分工。

@@ -134,11 +134,12 @@ jobs:
           print("后端源码语法、内部导入、锁定依赖、核心模型与示例 OpenAPI 校验通过。")
           PY
 
-      - name: 校验核心契约规则、架构边界与数据库迁移链
+      - name: 校验核心契约规则、架构边界、数据库迁移与文档一致性
         run: |
           uv run --frozen python -m tests.contracts.rules
           uv run --frozen python -m tests.contracts.architecture_boundaries
           uv run --frozen python -m tests.contracts.database_migrations
+          uv run --frozen python -m tests.contracts.docs_consistency
 
       - name: 校验 Hub、Remote 与 Runner 接口定义
         run: uv run --frozen python -m tests.contracts.public_openapi

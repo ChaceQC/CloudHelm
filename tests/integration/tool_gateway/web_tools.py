@@ -622,13 +622,13 @@ def check_b4_b5_b6_offline_e2e() -> dict[str, object]:
                     patch("modules.execution.process_inventory._container_ids", lambda: ()),
                 ):
                     with UnitOfWork(hub.api.control) as uow:
-                        auto0 = get_project_automation(uow, hub.actor, PROJECT)
-                    assert auto0.automation.web_access_enabled is False
+                        initial_automation = get_project_automation(uow, hub.actor, PROJECT)
+                    assert initial_automation.automation.web_access_enabled is False
 
                     src_res = source_app.import_git_repository(
                         hub.actor, PROJECT,
                         ImportGitSourceRequest(
-                            expected_project_revision=auto0.project_revision,
+                            expected_project_revision=initial_automation.project_revision,
                             repository_url=f"https://example.invalid/{PROJECT}.git",
                             git_ref="dev",
                         ),
@@ -655,11 +655,11 @@ def check_b4_b5_b6_offline_e2e() -> dict[str, object]:
                             return create_project_task(task_agents, hub.actor, PROJECT, req, key)
 
                     with UnitOfWork(hub.api.control) as uow:
-                        auto0 = get_project_automation(uow, hub.actor, PROJECT)
+                        initial_automation = get_project_automation(uow, hub.actor, PROJECT)
 
                     # Case 1: 项目关闭联网 -> 模型拿不到 web_search/web_fetch
                     created_off = _create_task(
-                        auto0.project_revision,
+                        initial_automation.project_revision,
                         key="stage-b-task-off",
                         title="离线项目任务",
                         goal="验证关闭联网时不暴露联网工具",

@@ -552,7 +552,7 @@ def create_preauthorized_restart_in_uow(
     idempotency_key: str,
     reason: str = "故障自动处置预授权重启",
 ) -> tuple[RestartOperation, str]:
-    """供 Worker 自动处置（AUTO-05）发起预授权服务重启：排除数据库/初始化服务，绝不代填人工确认。"""
+    """供 Worker 自动处置发起预授权服务重启：排除数据库/初始化服务，绝不代填人工确认。"""
     db = uow.connection
     row, _ = lock_binding(db, project_id, binding_id)
     now_check = db.scalar(select(func.clock_timestamp()))

@@ -28,7 +28,7 @@ _TARGET_PROOF = object()
 class TargetFactProducer(Protocol):
     """Composition-root adapter must authenticate the target and query its actual ledger.
 
-    P1.4-02 supplies the remote channel. Request bodies and caller-provided flags
+    The remote channel supplies these facts. Request bodies and caller-provided flags
     cannot implement this boundary. Unknown local ownership is reconciled=False.
     """
 

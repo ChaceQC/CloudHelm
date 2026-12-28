@@ -25,6 +25,8 @@ from packages.contracts.execution.storage import (
 
 _INITIAL_ROOT = state_path("development-storage")
 ROOT = _INITIAL_ROOT
+MOUNTINFO_PATH = Path("/proc/self/mountinfo")
+SYS_BLOCK_ROOT = Path("/sys/block")
 METHOD = DEVELOPMENT_STORAGE_METHOD_R2
 FIXTURE_BYTES = 32 * 1024**2
 SAFETY_BYTES = 1024**2
@@ -220,7 +222,7 @@ def mounted_identity(data: int, storage_id: str) -> dict:
     with instance_descriptors(storage_id) as (_, instance):
         managed_docker = registration_at(instance, storage_id).managed_docker
     matches, extra_mount = [], False
-    for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines():
+    for line in MOUNTINFO_PATH.read_text(encoding="utf-8").splitlines():
         fields = line.split()
         if (fields[4].startswith(expected + "/")
                 or (fields[2] == device and fields[4] != expected)):
@@ -250,6 +252,32 @@ def mounted_identity(data: int, storage_id: str) -> dict:
     return {"mount_id": int(fields[0]), "mount_source": source, "mount_device": device,
             "mount_namespace": os.readlink("/proc/self/ns/mnt"),
             "mount_options": tuple(sorted(options)), "source_directory": expected}
+
+
+def is_storage_unmounted(storage_id: str) -> bool:
+    """只读核实指定工作盘当前未挂载、挂载目录为空且无残留 loop 绑定。"""
+    root_path = storage_root()
+    expected_data = str(root_path / storage_id / "data")
+    expected_backing = str(root_path / storage_id / "volume.ext4")
+    with instance_descriptors(storage_id) as (_, instance):
+        data = directory_at(instance, "data")
+        try:
+            if os.fstat(data).st_dev != os.fstat(instance).st_dev or os.listdir(data):
+                return False
+        finally:
+            os.close(data)
+    for line in MOUNTINFO_PATH.read_text(encoding="utf-8").splitlines():
+        fields = line.split()
+        if len(fields) > 4 and (fields[4] == expected_data or fields[4].startswith(expected_data + "/")):
+            return False
+    if SYS_BLOCK_ROOT.is_dir():
+        for backing_file in SYS_BLOCK_ROOT.glob("loop*/loop/backing_file"):
+            try:
+                if backing_file.read_text(encoding="utf-8").strip() == expected_backing:
+                    return False
+            except OSError:
+                continue
+    return True
 
 
 def registration_at(instance: int, storage_id: str) -> DevelopmentStorageRegistration:

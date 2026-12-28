@@ -1,6 +1,6 @@
 # 独立开发 Runner 通道与跨机节点构建
 
-本手册说明如何将通用容器构建、候选验收与发布前验证委托给另一台 Linux 主机上的独立开发 Runner。托管 Git 裸仓库、工作区、候选快照、开发环境与预览仍留在 Hub 宿主机。首次启动独立控制器前，请先按[Runner 资源账本手册](runner-ledger.md)在目标宿主初始化本地账本。Hub 初始化见[Hub 开发与维护](hub.md#2-数据库初始化与-10-个-dbos-队列)，验证范围见[支持矩阵](../acceptance/support-matrix.md)。
+本手册说明如何将通用容器构建、候选验收与发布前验证委托给另一台 Linux 主机上的独立开发 Runner。托管 Git 裸仓库、工作区、候选快照、开发环境与预览仍留在 Hub 宿主机。首次启动独立控制器前，请先按[Runner 资源账本手册](runner-ledger.md)在目标宿主初始化本地账本。Hub 初始化见[Hub 开发与维护](hub.md#2-数据库初始化增量迁移与-10-个-dbos-队列)，验证范围见[支持矩阵](../acceptance/support-matrix.md)。
 
 通道路由前缀 `/runner/v1`，通道协议版本 `runner-channel-r3`（契约见 [runner_channel.py](../../packages/contracts/nodes/runner_channel.py)，OpenAPI 见 [runner.json](../../packages/contracts/openapi/runner.json)），资源生命周期协议使用 `resources-r2`。
 

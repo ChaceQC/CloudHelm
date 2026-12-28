@@ -10,10 +10,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 
-from modules.delivery import deployment_planning
 from modules.compose import step_planning
+from modules.delivery import deployment_planning
 from modules.delivery.remote_packager import build_remote_agent_bundle
+from modules.recovery import recovery_compare
+from packages.contracts.maintenance import recovery as recovery_contracts
 
 METHOD = "remote-bundle-r1"
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -28,8 +31,13 @@ FORBIDDEN_INTERNAL_PREFIXES = (
     "modules.delivery.deployment_store",
     "modules.delivery.deployment_tables",
     "modules.delivery.target_facts",
+    "modules.identity",
     "modules.maintenance",
+    "modules.recovery",
     "modules.releases",
+    "scripts.ops.backup_postgres",
+    "scripts.ops.oci_backup",
+    "scripts.ops.recovery",
 )
 STEP_PLANNING_FORBIDDEN = (
     "database",
@@ -53,6 +61,8 @@ EXPECTED_IMPORT_MODULES = (
     "services.remote-agent.archive_worker",
     "services.remote-agent.closeout",
     "services.remote-agent.restart",
+    "scripts.ops.backup",
+    "scripts.ops.target_inventory",
 )
 THIRD_PARTY_TO_DIST = {
     "httpx": "httpx",
@@ -171,6 +181,13 @@ def test_step_planning_purity_and_compat() -> None:
         )
 
 
+    require(
+        recovery_compare.TargetRequest is recovery_contracts.TargetRequest
+        and recovery_compare.TargetInventory is recovery_contracts.TargetInventory,
+        "recovery_compare 应直接复用 packages.contracts.maintenance.recovery 中的 TargetRequest/TargetInventory",
+    )
+
+
 def _extract_bundle(archive_path: Path, dest: Path) -> list[str]:
     members: list[str] = []
     with tarfile.open(archive_path, mode="r:gz") as tar:
@@ -190,19 +207,57 @@ def _extract_bundle(archive_path: Path, dest: Path) -> list[str]:
 def _check_bundle_ast_closure(extract_dir: Path, members: list[str]) -> dict[str, object]:
     for member in members:
         require(
-            not member.startswith(("database/", "modules/releases/", "modules/maintenance/")),
+            not member.startswith((
+                "database/",
+                "modules/releases/",
+                "modules/maintenance/",
+                "modules/recovery/",
+                "modules/identity/",
+            )),
             f"归档泄漏控制面/数据库文件：{member}",
         )
+    for forbidden_member in (
+        "modules/delivery/deployment_planning.py",
+        "services/remote-agent/release_validation.py",
+        "scripts/ops/backup_postgres.py",
+        "scripts/ops/oci_backup.py",
+        "scripts/ops/recovery.py",
+    ):
+        require(
+            forbidden_member not in members,
+            f"归档不应包含控制面或 Hub 专用文件：{forbidden_member}",
+        )
+    for required_member in (
+        "scripts/__init__.py",
+        "scripts/ops/__init__.py",
+        "scripts/ops/backup.py",
+        "scripts/ops/target_inventory.py",
+        "packages/contracts/maintenance/recovery.py",
+        "remote-version.json",
+    ):
+        require(required_member in members, f"归档缺少远端运维必需文件：{required_member}")
+
+    backup_script = extract_dir / "scripts/ops/backup.py"
+    backup_internal, backup_external = _parse_module_imports(extract_dir, backup_script, "scripts.ops.backup")
+    backup_third_party = sorted(ext for ext in backup_external if ext not in sys.stdlib_module_names)
     require(
-        "modules/delivery/deployment_planning.py" not in members,
-        "归档不应包含 modules/delivery/deployment_planning.py",
-    )
-    require(
-        "services/remote-agent/release_validation.py" not in members,
-        "归档不应包含 dev-runner 专用的 release_validation.py",
+        not backup_internal and not backup_third_party,
+        f"scripts/ops/backup.py 顶层及静态 AST 仅允许标准库导入，实际发现：internal={sorted(backup_internal)} third_party={backup_third_party}",
     )
 
-    seeds = sorted((extract_dir / "services/remote-agent").glob("*.py"))
+    inventory_script = extract_dir / "scripts/ops/target_inventory.py"
+    inv_internal, _ = _parse_module_imports(extract_dir, inventory_script, "scripts.ops.target_inventory")
+    inv_forbidden = sorted(mod for mod in inv_internal if mod.startswith(("modules.", "database.")))
+    require(
+        not inv_forbidden,
+        f"scripts/ops/target_inventory.py 不得依赖 Hub 控制面模块：{inv_forbidden}",
+    )
+
+    seeds = [
+        *sorted((extract_dir / "services/remote-agent").glob("*.py")),
+        backup_script,
+        inventory_script,
+    ]
     require(bool(seeds), "归档内缺少 services/remote-agent/*.py")
 
     visited: set[Path] = set()
@@ -299,6 +354,214 @@ def _check_isolated_execution(extract_dir: Path) -> dict[str, object]:
         f"--help 输出不符合预期：{help_proc.stdout!r}",
     )
 
+    # 1.5 验证远端运维脚本 target_inventory 与 backup 在隔离归档下可直接运行（backup 甚至零第三方依赖）
+    inv_help = subprocess.run(
+        [sys.executable, "-s", "-B", "-m", "scripts.ops.target_inventory", "--help"],
+        cwd=str(extract_dir),
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    require(
+        inv_help.returncode == 0,
+        f"隔离执行 target_inventory --help 失败（rc={inv_help.returncode}）：{inv_help.stderr.strip() or inv_help.stdout.strip()}",
+    )
+    require(
+        "--request" in inv_help.stdout and "--config" in inv_help.stdout,
+        f"target_inventory --help 输出不符合预期：{inv_help.stdout!r}",
+    )
+    inv_bad = subprocess.run(
+        [sys.executable, "-s", "-B", "-m", "scripts.ops.target_inventory", "--unknown-secret-flag=secret-value"],
+        cwd=str(extract_dir),
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    require(
+        inv_bad.returncode == 2
+        and inv_bad.stderr.strip() == '{"code":"invalid_cli_arguments"}'
+        and "secret-value" not in inv_bad.stderr,
+        f"target_inventory 参数错误处理不符合脱敏要求：rc={inv_bad.returncode} stderr={inv_bad.stderr!r}",
+    )
+
+    backup_help = subprocess.run(
+        [sys.executable, "-S", "-s", "-B", "-m", "scripts.ops.backup", "--help"],
+        cwd=str(extract_dir),
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    require(
+        backup_help.returncode == 0,
+        f"隔离纯标准库执行 backup --help 失败（rc={backup_help.returncode}）：{backup_help.stderr.strip() or backup_help.stdout.strip()}",
+    )
+    require(
+        all(token in backup_help.stdout for token in ("ledger", "verify", "restore")),
+        f"backup --help 输出不符合预期：{backup_help.stdout!r}",
+    )
+
+    # 1.6 在解压后的隔离环境中真实执行一次 ledger 备份 -> list -> verify -> restore（全程 -S 禁用第三方库）
+    expected_version = str(tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"])
+    with tempfile.TemporaryDirectory(prefix="cloudhelm-isolated-ledger-") as ledger_tmp:
+        work = Path(ledger_tmp)
+        os.chmod(work, 0o700)
+        state_dir = work / "state"
+        records_dir = work / "records"
+        backups_root = work / "backups"
+        records_dir.mkdir(mode=0o700)
+        backups_root.mkdir(mode=0o700)
+        (records_dir / "handback.txt").write_text("isolated-handback-record\n", encoding="utf-8")
+
+        init_ledger = subprocess.run(
+            [
+                sys.executable,
+                "-s",
+                "-B",
+                "-c",
+                (
+                    "import importlib, sys; "
+                    "ledger_mod = importlib.import_module('services.remote-agent.ledger'); "
+                    "ledger = ledger_mod.Ledger(sys.argv[1], 'inst-isolated', initialize=True); "
+                    "ledger.db.execute(\"INSERT INTO environments VALUES ('env-1', 'rev-1')\"); "
+                    "ledger.db.commit(); ledger.close()"
+                ),
+                str(state_dir),
+            ],
+            cwd=str(extract_dir),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        require(
+            init_ledger.returncode == 0,
+            f"隔离初始化 Remote Agent 账本失败：{init_ledger.stderr.strip() or init_ledger.stdout.strip()}",
+        )
+
+        backup_dir = backups_root / "node-ledger"
+        backup_proc = subprocess.run(
+            [
+                sys.executable,
+                "-S",
+                "-s",
+                "-B",
+                "-m",
+                "scripts.ops.backup",
+                "ledger",
+                str(backup_dir),
+                "--executor-id",
+                "isolated-node-1",
+                "--ledger",
+                str(state_dir / "ledger.sqlite3"),
+                "--records",
+                str(records_dir),
+                "--freeze-id",
+                "freeze-iso-01",
+                "--code-ref",
+                "deadbeef",
+                "--escrow-id",
+                "escrow-iso-01",
+            ],
+            cwd=str(extract_dir),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        require(
+            backup_proc.returncode == 0,
+            f"隔离执行 backup ledger 失败（rc={backup_proc.returncode}）：{backup_proc.stderr.strip() or backup_proc.stdout.strip()}",
+        )
+        backup_out = json.loads(backup_proc.stdout)
+        require(
+            backup_out["kind"] == "ledger" and backup_out["object_id"] == "isolated-node-1",
+            f"隔离 backup ledger 返回摘要异常：{backup_out}",
+        )
+        manifest_data = json.loads((backup_dir / "manifest.json").read_text(encoding="utf-8"))
+        require(
+            manifest_data["cloudhelm_version"] == expected_version,
+            f"隔离备份版本与 pyproject.toml 不符：{manifest_data['cloudhelm_version']} != {expected_version}",
+        )
+
+        verify_proc = subprocess.run(
+            [
+                sys.executable,
+                "-S",
+                "-s",
+                "-B",
+                "-m",
+                "scripts.ops.backup",
+                "verify",
+                str(backup_dir),
+                "--digest",
+                backup_out["manifest_sha256"],
+            ],
+            cwd=str(extract_dir),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        require(
+            verify_proc.returncode == 0 and json.loads(verify_proc.stdout)["status"] == "verified",
+            f"隔离执行 backup verify 失败：{verify_proc.stderr.strip() or verify_proc.stdout.strip()}",
+        )
+
+        list_proc = subprocess.run(
+            [sys.executable, "-S", "-s", "-B", "-m", "scripts.ops.backup", "list", str(backups_root)],
+            cwd=str(extract_dir),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        require(
+            list_proc.returncode == 0
+            and len(json.loads(list_proc.stdout)["unchecked"]) == 1,
+            f"隔离执行 backup list 失败：{list_proc.stderr.strip() or list_proc.stdout.strip()}",
+        )
+
+        restored_dir = work / "restored-ledger"
+        restore_proc = subprocess.run(
+            [
+                sys.executable,
+                "-S",
+                "-s",
+                "-B",
+                "-m",
+                "scripts.ops.backup",
+                "restore",
+                str(backup_dir),
+                "--digest",
+                backup_out["manifest_sha256"],
+                "--to",
+                str(restored_dir),
+            ],
+            cwd=str(extract_dir),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        require(
+            restore_proc.returncode == 0
+            and json.loads(restore_proc.stdout)["status"] == "review_only"
+            and (restored_dir / "ledger.review.sqlite3").is_file()
+            and (restored_dir / "records" / "handback.txt").read_text(encoding="utf-8") == "isolated-handback-record\n",
+            f"隔离执行 backup restore(ledger) 失败：{restore_proc.stderr.strip() or restore_proc.stdout.strip()}",
+        )
+
     # 2. 使用 -I 彻底隔离环境变量与用户目录，仅将解压目录放入 sys.path[0]，导入核心模块并校验来源路径
     probe_script = r"""
 import importlib, json, sys
@@ -337,21 +600,35 @@ forbidden_loaded = [
     if name in {"alembic", "database", "dbos", "fastapi", "pydantic_ai", "uvicorn"}
     or name.startswith((
         "alembic.", "database.", "dbos.", "fastapi.", "pydantic_ai.", "uvicorn.",
-        "modules.releases.", "modules.maintenance.", "modules.delivery.deployment_planning",
+        "modules.releases.", "modules.maintenance.", "modules.recovery.", "modules.identity.",
+        "modules.delivery.deployment_planning",
     ))
-    or name in {"modules.releases", "modules.maintenance", "modules.delivery.deployment_planning"}
+    or name in {
+        "modules.releases", "modules.maintenance", "modules.recovery", "modules.identity",
+        "modules.delivery.deployment_planning",
+    }
 ]
 assert not forbidden_loaded, f"forbidden modules loaded: {forbidden_loaded}"
 
 for name, mod in list(sys.modules.items()):
-    if name.split(".", 1)[0] not in {"services", "modules", "packages"}:
+    if name.split(".", 1)[0] not in {"services", "modules", "packages", "scripts"}:
         continue
     mod_file = getattr(mod, "__file__", None)
     if mod_file is not None:
         resolved = Path(mod_file).resolve()
         assert resolved.is_relative_to(extract_dir), f"transitive module from repo: {name} -> {resolved}"
 
-for blocked in ("database.connection", "modules.delivery.deployment_planning", "modules.compose.validation_recipe", "modules.releases.commands"):
+for blocked in (
+    "database.connection",
+    "modules.delivery.deployment_planning",
+    "modules.compose.validation_recipe",
+    "modules.releases.commands",
+    "modules.recovery.recovery_compare",
+    "modules.identity.cli",
+    "scripts.ops.backup_postgres",
+    "scripts.ops.oci_backup",
+    "scripts.ops.recovery",
+):
     try:
         importlib.import_module(blocked)
     except ModuleNotFoundError:
@@ -386,6 +663,8 @@ print(json.dumps({"imported_count": len(imported), "imported": imported}, ensure
     payload = json.loads(import_proc.stdout)
     return {
         "cli_help_ok": True,
+        "target_inventory_cli_ok": True,
+        "backup_ledger_isolated_ok": True,
         "imported_count": payload["imported_count"],
     }
 

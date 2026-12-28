@@ -23,6 +23,10 @@ SAFE_HOST_KEY_ALGORITHMS = (
     "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,"
     "ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256"
 )
+CGROUP_V2_REQUIRED_ERROR = (
+    "目标机未启用纯 cgroup v2（独立 Runner 需要纯 cgroup v2，请确认 /sys/fs/cgroup "
+    "挂载类型为 cgroup2 并移除 systemd.unified_cgroup_hierarchy=0 等 cgroup v1/hybrid 配置）"
+)
 
 _SAFE_PATH_RE = re.compile(r"^/[A-Za-z0-9._/-]+$")
 _RUNNER_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{1,31}$")
@@ -312,6 +316,25 @@ def _project_dependency_versions() -> dict[str, str]:
     return {spec.partition("==")[0].partition("[")[0]: spec.partition("==")[2] for spec in packages}
 
 
+def build_cgroup_v2_check_snippet(
+    *,
+    controllers_path: str = "/sys/fs/cgroup/cgroup.controllers",
+    mounts_path: str = "/proc/mounts",
+) -> str:
+    """生成目标机纯 cgroup v2 核验脚本片段，拒绝 cgroup v1 与 hybrid 模式。"""
+    awk_program = (
+        '$2 == "/sys/fs/cgroup" && $3 == "cgroup2" { v2 = 1 } '
+        '($2 == "/sys/fs/cgroup" || index($2, "/sys/fs/cgroup/") == 1) && $3 == "cgroup" { v1 = 1 } '
+        'END { exit !(v2 && !v1) }'
+    )
+    return (
+        f"if ! (test -f {quote(controllers_path)} "
+        f"&& awk {quote(awk_program)} {quote(mounts_path)} 2>/dev/null); then\n"
+        f"    echo {quote(CGROUP_V2_REQUIRED_ERROR)}\n"
+        "fi"
+    )
+
+
 def build_check_script(config: NodeToolsConfig, versions: dict[str, str]) -> str:
     quoted_root = quote(config.tools_dir)
     required = " ".join(quote(item) for item in required_tools(config))
@@ -328,6 +351,7 @@ def build_check_script(config: NodeToolsConfig, versions: dict[str, str]) -> str
         f"cd {quoted_root} || exit 1",
         'export PATH="/usr/sbin:/sbin:$PATH"',
         f"export PATH={quoted_root}:$PATH",
+        build_cgroup_v2_check_snippet(),
         f"for file in {required}; do",
         '    command -v "$file" >/dev/null || echo "$file"',
         "done",
