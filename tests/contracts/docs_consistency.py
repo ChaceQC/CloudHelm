@@ -27,11 +27,12 @@ from database.tables import BASELINE_REVISION, BUSINESS_REVISION
 from modules.workflow.preflight import MAINTENANCE_SCHEDULES
 from modules.workflow.version import APPLICATION_NAME, APPLICATION_VERSION, DBOS_SDK_VERSION
 from packages.contracts.agent.model_configs import MODEL_CONFIG_SCHEMA_REVISION
-from packages.contracts.agent.sessions import AGENT_RUN_STREAM_SCHEMA_REVISION
+from packages.contracts.agent.sessions import AGENT_SESSION_STREAM_SCHEMA_REVISION
 from packages.contracts.agent.turns import (
     DEPLOYMENT_TOOL_PROTOCOL_REVISION,
-    NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION,
     NAMED_FULL_TOOL_PROTOCOL_REVISION,
+    NAMED_SUBAGENT_READONLY_TOOL_PROTOCOL_REVISION,
+    NAMED_SUBAGENT_WRITE_TOOL_PROTOCOL_REVISION,
     OPERATOR_TOOL_PROTOCOL_REVISION,
 )
 from packages.contracts.common.primitives import PROTOCOL_REVISION as DECISIONS_PROTOCOL_REVISION
@@ -318,9 +319,10 @@ def _collect_facts() -> tuple[AuthoritativeFacts, list[Violation]]:
         "sync": frozenset({SYNC_SCHEMA}),
         "overview": frozenset({OVERVIEW_SCHEMA}),
         "inbox": frozenset({INBOX_SCHEMA}),
-        "agent-stream": frozenset({AGENT_RUN_STREAM_SCHEMA_REVISION}),
+        "agent-session-stream": frozenset({AGENT_SESSION_STREAM_SCHEMA_REVISION}),
         "named": frozenset({NAMED_FULL_TOOL_PROTOCOL_REVISION}),
-        "named-coordinator": frozenset({NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION}),
+        "named-subagent-write": frozenset({NAMED_SUBAGENT_WRITE_TOOL_PROTOCOL_REVISION}),
+        "named-subagent-readonly": frozenset({NAMED_SUBAGENT_READONLY_TOOL_PROTOCOL_REVISION}),
         "deployment-tools": frozenset({DEPLOYMENT_TOOL_PROTOCOL_REVISION}),
         "operations-tools": frozenset({OPERATOR_TOOL_PROTOCOL_REVISION}),
         "cloudhelm.compose": frozenset({COMPOSE_CONTRACT}),
@@ -532,6 +534,16 @@ def _check_doc_facts_and_single_source(
         family: re.compile(rf"(?<![A-Za-z0-9_.-])({re.escape(family)}-r\d+)(?![A-Za-z0-9_.-])")
         for family in facts.protocols
     }
+    deprecated_protocol_patterns = (
+        (
+            re.compile(r"(?<![A-Za-z0-9_.-])(agent-stream-r\d+)(?![A-Za-z0-9_.-])"),
+            AGENT_SESSION_STREAM_SCHEMA_REVISION,
+        ),
+        (
+            re.compile(r"(?<![A-Za-z0-9_.-])(named-coordinator-r\d+)(?![A-Za-z0-9_.-])"),
+            NAMED_FULL_TOOL_PROTOCOL_REVISION,
+        ),
+    )
     historic_mid_revs = set(facts.alembic_chain[1:-1])
 
     for path in active_docs:
@@ -657,7 +669,7 @@ def _check_doc_facts_and_single_source(
                         )
                     )
 
-            # c4. 核心协议版本一致性
+            # c4. 核心协议版本一致性与已下线协议检查
             for family, pat in family_patterns.items():
                 allowed = facts.protocols[family]
                 for m in pat.finditer(line):
@@ -671,6 +683,17 @@ def _check_doc_facts_and_single_source(
                                 f"协议版本过时：{token}，当前生效版本为 {sorted(allowed)}",
                             )
                         )
+            for pat, replacement in deprecated_protocol_patterns:
+                for m in pat.finditer(line):
+                    token = m.group(1)
+                    violations.append(
+                        Violation(
+                            "stale_protocol_revision",
+                            rel_str,
+                            lineno,
+                            f"协议已下线：{token}，请改用 {replacement}",
+                        )
+                    )
 
     return violations
 

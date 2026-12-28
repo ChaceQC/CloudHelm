@@ -9,7 +9,6 @@ from packages.contracts.common.references import UtcTimestamp
 from packages.contracts.deployments.records import DatabaseRevisionId, ObservedService
 from packages.contracts.integration.merge_queue import MergeQueueState
 from packages.contracts.projects.descriptor import ServiceKey
-from packages.contracts.projects.settings import CollaborationMode
 from packages.contracts.tasks.control import TaskState
 from packages.contracts.tasks.requests import TaskBudget
 from packages.contracts.workspaces.git import GitObjectId
@@ -43,7 +42,6 @@ class QuickRepairRequest(Contract):
     acceptance_criteria: str | None = Field(default=None, min_length=1, max_length=2048, pattern=r"\S")
     target_services: tuple[ServiceKey, ...] = Field(default=(), max_length=16)
     budget: TaskBudget | None = None
-    collaboration_mode: CollaborationMode | None = None
 
 
 class IncidentRepair(Contract):

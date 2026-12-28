@@ -16,7 +16,6 @@ projects = Table(
     Column("revision", BigInteger, nullable=False, server_default="1"),
     Column("default_budget_amount", String(25), nullable=False, server_default="10"),
     Column("default_budget_currency", String(3), nullable=False, server_default="USD"),
-    Column("default_collaboration_mode", String(16), nullable=False, server_default="single"),
     Column("max_auto_continue_rounds", Integer, nullable=False, server_default="8"),
     Column("max_auto_rework_attempts", Integer, nullable=False, server_default="3"),
     Column("incident_investigation_budget_amount", String(25), nullable=False, server_default="2"),
@@ -34,7 +33,6 @@ projects = Table(
         name="project_default_budget_amount",
     ),
     CheckConstraint("default_budget_currency IN ('USD', 'CNY')", name="project_default_budget_currency"),
-    CheckConstraint("default_collaboration_mode IN ('single', 'multi')", name="project_default_collaboration_mode"),
     CheckConstraint("max_auto_continue_rounds BETWEEN 0 AND 32", name="project_max_auto_continue_rounds"),
     CheckConstraint("max_auto_rework_attempts BETWEEN 0 AND 16", name="project_max_auto_rework_attempts"),
     CheckConstraint(

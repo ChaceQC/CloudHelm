@@ -67,7 +67,7 @@ API 与 Worker 均无建库、建角色或 DDL 权限；Runner 与 Remote Agent 
 
 ## 2. 数据库初始化、增量迁移与 10 个 DBOS 队列
 
-平台数据库采用标准 Alembic 线性迁移链（位于 [`database/migrations/versions/`](../../database/migrations/versions/)），以 `0001_hub_baseline`（对应冻结的 `database/migrations/hub_baseline.sql`）为初装基线，当前最新版本为 `0003_user_login_and_pairing`，共包含 **126 张业务表、106 个索引**（新增 `user_credentials` 与 `login_pairing_codes` 表用于账号密码和一次性配对码登录，后续结构变更均通过顺序迁移脚本平滑升级）：
+平台数据库采用标准 Alembic 线性迁移链（位于 [`database/migrations/versions/`](../../database/migrations/versions/)），以 `0001_hub_baseline`（对应冻结的 `database/migrations/hub_baseline.sql`）为初装基线，在 `0003_user_login_and_pairing` 基础上升级至当前最新版本 `0004_agent_harness_threads`，共包含 **125 张业务表、106 个索引**（删除 `collaboration_mode`/`default_collaboration_mode` 与旧提案/收件箱表，扩充 `agent_sessions` 并新增 `agent_session_inputs`、`agent_tool_io`、`agent_session_turns`，后续结构变更均通过顺序迁移脚本平滑升级）：
 
 ```bash
 uv sync --locked
@@ -91,7 +91,7 @@ uv run --locked python -m database.manage history      # 查看已记录的迁�
 | `external_probes` | 默认 4（1～16） | `operations.external_probe.v1`（定时调度）与无绑定临时工作流 `operations.external_probe_batch.v1`（按环境并发执行机外探针，可用 `CLOUDHELM_WORKER_PROBE_CONCURRENCY` 调整，与通知和维护队列隔离） |
 | `maintenance` | 1 | 定时维护巡检：`workspaces.preview.maintenance.v1`（预览撤销与验收清理）、`agent_runtime.reply_timeouts.v1`（回复超时）、`operations.data_retention.v1`（DBOS 历史工作流与高频业务表按窗口清理） |
 | `model_probe` | 4 | 无绑定临时工作流 `agent_runtime.model_probe.v1`：模型配置在线连通性只读探测 |
-| `models` | 默认 1（实验 2） | `agent_runtime.advance.v1`：开发、审查、验收、协调、部署分析与故障调查 Agent 执行（加 `--experimental-parallel-models` 并发为 2） |
+| `models` | 默认 4（1～16，随 Harness 改造启用 `CLOUDHELM_WORKER_MODEL_CONCURRENCY`） | `agent_runtime.advance.v1`：主会话开发、写代码/只读子 Agent、审查、验收、部署分析与故障调查 Agent 执行 |
 | `notifications` | 2 | `operations.notifications.v1`：独立处理告警投递、渠道状态回查与超时升级 |
 | `orchestration` | 1 | `collaboration.task_initial.v1`：任务首次启动与编排初始化 |
 | `validation` | 默认 2（1～16） | `integration.final_check.v1`、`releases.validate.v1`：合入最终验收与发布前验证（并发与 `engineering` 一致） |
@@ -116,7 +116,7 @@ Worker 启动后注册以下 6 项 DBOS 定时调度：
 | `CLOUDHELM_RETENTION_OBSERVATIONS_DAYS` | `7` | `delivery_target_observations` 与 `drift_records`（保留每环境最新 1 条及活跃故障引用） |
 | `CLOUDHELM_RETENTION_PROBE_SAMPLES_DAYS` | `7` | `probe_samples`（下限 24 小时，每条策略至少保留最新 16 条） |
 | `CLOUDHELM_RETENTION_REMOTE_SAMPLES_HOURS` | `24` | `delivery_remote_samples`（远端时间校对样本） |
-| `CLOUDHELM_RETENTION_STREAM_CHUNKS_DAYS` | `7` | `agent_run_stream_chunks`（仅清已结束 Run，不动排队或运行中的 Run） |
+| `CLOUDHELM_RETENTION_STREAM_CHUNKS_DAYS` | `7` | `agent_run_stream_chunks` 与超期 `agent_tool_io`（仅清已结束记录，不动排队或运行中的会话） |
 | `CLOUDHELM_RETENTION_OUTBOX_HOURS` | `24` | 已分发的 `outbox` 记录（不动未分发记录） |
 | `CLOUDHELM_RETENTION_SYNC_EVENTS_DAYS` | `7` | `sync_dispatch_events`（同事务推进 `sync_streams.retained_from`） |
 | `CLOUDHELM_RETENTION_NOTIFICATION_ATTEMPTS_DAYS` | `30` | `notification_attempts`（仅清已终态且无需人工核对的通知） |
@@ -170,7 +170,7 @@ HTTP 接口调用规则：
 | 认证、会话与项目 | `POST /api/auth/{login,pairing/exchange,pairing-codes,password,logout}`、`GET /api/auth/me`、`GET/POST /api/projects`、`PATCH /api/projects/{project_id}`、`GET/POST .../automation-settings`、`.../role-bindings` |
 | 查询与增量同步 | `GET /api/projects/{project_id}/{overview,inbox,events,tasks,releases,deployment-plans,incidents,operations,deliveries}`、`GET .../deliveries/{delivery_id}` |
 | 源码、构建与分析 | `GET/POST .../repositories`、`POST .../repositories/{repository_id}/{fetches,pushes}`、`GET .../source-revisions`、`POST .../source-revisions/{source_revision_id}/deployment-requirements`、`.../deployment-analyses`、`GET/POST .../builds`（见[工程手册](engineering.md)） |
-| 任务与 Agent | `POST /api/projects/{project_id}/tasks`、`POST /api/tasks/{task_id}/{start,pause,resume,complete,cancel,reconcile,delete}`、`.../agent-runs`、`GET/POST .../interface-proposals`（见[Agent 运行时](agent-runtime.md)） |
+| 任务与 Agent | `POST /api/projects/{project_id}/tasks`、`POST /api/tasks/{task_id}/{start,pause,resume,complete,cancel,reconcile,delete}`、`.../agent-runs` 与 `.../agent-sessions/*`（见[Agent 运行时](agent-runtime.md)） |
 | 交付与环境 | `GET/POST /api/projects/{project_id}/environments`、`.../prepare-deployment`、`GET .../deployment-operations/{operation_id}`（见[归档交付](delivery.md)） |
 | 监控、日志与故障 | `GET/POST .../probes`、`.../services/{service}/logs`、`.../notification-channels`、`/incidents`（见[持续运维](operations.md)） |
 | 健康检查 | `GET /health/live`、`GET /api/health/stack` |

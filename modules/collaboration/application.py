@@ -21,21 +21,16 @@ from modules.common.errors import TaskBoundaryError
 from modules.tasks.guards import read_completion_report
 from modules.tasks.guards import read_task
 from modules.tasks.input_commands import bind_initial_input_in_uow, invalidate_input, register_write_intent
-from modules.tasks.interface_proposals import list_interface_proposals_in_uow
-from modules.collaboration.proposal_decision import resolve_interface_proposal_in_uow
 from modules.collaboration.lifecycle_commands import create_task, start_task_in_uow
-from modules.collaboration.path_transfer import transfer_path
 from modules.collaboration.queries import task_view
 from modules.collaboration.step_commands import pending_cancellation_builds, run_step
 from modules.collaboration.work_item_acceptance import accept_work_item
-from modules.collaboration.work_plan import expand_plan, set_work_plan
 from modules.identity.actors import Actor, validate_actor
 from modules.common.errors import IdentityError
 from modules.projects.tables import project_deliveries
 from modules.workflow.version import CONTROL_WORKFLOW, INITIAL_WORKFLOW
 from packages.contracts.integration.composition import ComposeCandidatesRequest
 from packages.contracts.tasks.control import TaskCompletionReport
-from packages.contracts.tasks.proposals import InterfaceProposalListView, ResolveInterfaceProposalRequest
 from packages.contracts.tasks.requests import (
     AcceptWorkItemResultRequest,
     CancelTaskRequest,
@@ -54,13 +49,6 @@ from packages.contracts.tasks.results import (
     TaskCommandResult,
     TaskHttpResult,
     TaskView,
-)
-from packages.contracts.tasks.work_plan import (
-    ConsolidatePlanRequest,
-    ExpandPlanRequest,
-    ReviseWorkPlanRequest,
-    SetWorkPlanRequest,
-    TransferPathRequest,
 )
 
 
@@ -93,23 +81,8 @@ class TaskApplication:
     def resume(self, actor: Actor, task_id: str, request: ResumeTaskRequest, *, idempotency_key: str) -> TaskHttpResult:
         return self._execute(actor, task_id, request, ResumeTaskRequest, idempotency_key, self.control_engine)
 
-    def set_work_plan(self, actor: Actor, task_id: str, request: SetWorkPlanRequest, *, idempotency_key: str) -> TaskHttpResult:
-        return self._execute(actor, task_id, request, SetWorkPlanRequest, idempotency_key, self.engine)
-
-    def revise_work_plan(self, actor, task_id, request: ReviseWorkPlanRequest, *, idempotency_key: str) -> TaskHttpResult:
-        return self._execute(actor, task_id, request, ReviseWorkPlanRequest, idempotency_key, self.engine)
-
-    def expand_plan(self, actor, task_id, request: ExpandPlanRequest, *, idempotency_key: str) -> TaskHttpResult:
-        return self._execute(actor, task_id, request, ExpandPlanRequest, idempotency_key, self.engine)
-
-    def consolidate_plan(self, actor, task_id, request: ConsolidatePlanRequest, *, idempotency_key: str) -> TaskHttpResult:
-        return self._execute(actor, task_id, request, ConsolidatePlanRequest, idempotency_key, self.engine)
-
     def compose_candidates(self, actor, task_id, request: ComposeCandidatesRequest, *, idempotency_key: str) -> TaskHttpResult:
         return self._execute(actor, task_id, request, ComposeCandidatesRequest, idempotency_key, self.engine)
-
-    def transfer_path(self, actor: Actor, task_id: str, request: TransferPathRequest, *, idempotency_key: str) -> TaskHttpResult:
-        return self._execute(actor, task_id, request, TransferPathRequest, idempotency_key, self.engine)
 
     def complete(self, actor: Actor, task_id: str, request: CompleteTaskRequest, *, idempotency_key: str) -> TaskHttpResult:
         return self._execute(actor, task_id, request, CompleteTaskRequest, idempotency_key, self.control_engine)
@@ -147,20 +120,6 @@ class TaskApplication:
             from modules.integration.composition import select_composition
 
             return select_composition(context, request, self.dbos_client)
-        if isinstance(request, ReviseWorkPlanRequest):
-            from modules.collaboration.requirement_change import revise_work_plan
-
-            return revise_work_plan(context, request)
-        if isinstance(request, ExpandPlanRequest):
-            return expand_plan(context, request)
-        if isinstance(request, ConsolidatePlanRequest):
-            from modules.collaboration.consolidate_plan import consolidate_plan
-
-            return consolidate_plan(context, request)
-        if isinstance(request, SetWorkPlanRequest):
-            return set_work_plan(context, request)
-        if isinstance(request, TransferPathRequest):
-            return transfer_path(context, request)
         if isinstance(request, (PauseTaskRequest, ResumeTaskRequest)):
             return set_task_paused(context, request, self.dbos_client)
         if isinstance(request, CompleteTaskRequest):
@@ -237,46 +196,6 @@ class TaskApplication:
             if report is None:
                 raise TaskBoundaryError("completion_report_not_available")
             return report
-
-    def list_interface_proposals(
-        self, actor: Actor, task_id: str, *, state: str = "all", limit: int = 32,
-    ) -> InterfaceProposalListView:
-        validate_actor(actor)
-        bounded = max(1, min(int(limit), 64))
-        with UnitOfWork(self.engine) as uow:
-            lock_task_access(uow, actor, task_id, "resource.read")
-            items = list_interface_proposals_in_uow(uow, task_id, state=state, limit=bounded + 1)
-            return InterfaceProposalListView(
-                task_id=task_id,
-                proposals=items[:bounded],
-                truncated=len(items) > bounded,
-            )
-
-    def resolve_interface_proposal(
-        self,
-        actor: Actor,
-        task_id: str,
-        proposal_id: str,
-        request: ResolveInterfaceProposalRequest,
-        *,
-        idempotency_key: str,
-    ) -> TaskHttpResult:
-        if type(request) is not ResolveInterfaceProposalRequest:
-            raise TaskBoundaryError("task_request_schema_invalid", status_code=422)
-        validate_actor(actor)
-        try:
-            with UnitOfWork(self.engine) as uow:
-                return resolve_interface_proposal_in_uow(
-                    uow,
-                    self.dbos_client,
-                    actor,
-                    task_id,
-                    proposal_id,
-                    request,
-                    idempotency_key=idempotency_key,
-                )
-        except CommandConflict as error:
-            raise TaskBoundaryError(str(error)) from None
 
     def run_initial(self, command_id: str) -> TaskCommandResult:
         return run_step(self.engine, command_id, INITIAL_WORKFLOW, client=self.dbos_client)

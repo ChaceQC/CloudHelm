@@ -10,7 +10,6 @@ from packages.contracts.execution.resources import ResourceVector
 from packages.contracts.identity.auth import canonical_decimal
 from packages.contracts.identity.sessions import IDENTITY_SCHEMA_REVISION, RoleBindingView
 
-CollaborationMode = Literal["single", "multi"]
 ProjectBudgetAmount = Annotated[
     str, Field(pattern=r"^(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?$", max_length=25),
 ]
@@ -49,7 +48,6 @@ class ProjectAutomationSettings(Contract):
 
     default_budget_amount: ProjectBudgetAmount = "10"
     default_budget_currency: ProjectBudgetCurrency = "USD"
-    default_collaboration_mode: CollaborationMode = "single"
     max_auto_continue_rounds: int = Field(default=8, strict=True, ge=0, le=32)
     max_auto_rework_attempts: int = Field(default=3, strict=True, ge=0, le=16)
     incident_investigation_budget_amount: ProjectBudgetAmount = "2"

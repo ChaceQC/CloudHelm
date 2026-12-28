@@ -9,8 +9,6 @@ from sqlalchemy.engine import Connection
 
 from database.uow import UnitOfWork
 from modules.tasks.guards import read_declaration
-from modules.tasks.interface_proposals import list_interface_proposals
-from modules.tasks.messages import task_messages
 from modules.tasks.tables import task_wait_conditions, work_items
 from modules.identity.actors import Actor
 from modules.workspaces.handoff_tables import workspace_handoffs
@@ -34,7 +32,7 @@ from modules.agent_runtime.tables import agent_model_requests, agent_runs, agent
 from modules.agent_runtime.work_item_capabilities import project_work_items_capabilities_in_uow
 
 
-_SESSION_LIMIT = 8
+_SESSION_LIMIT = 32
 _RUN_LIMIT = 8
 _WORK_ITEM_LIMIT = 32
 _WAIT_LIMIT = 8
@@ -44,7 +42,18 @@ def _read_sessions(
     connection: Connection, task_id: str, project_id: str,
 ) -> tuple[tuple[TaskAgentSessionSummary, ...], bool]:
     session = agent_sessions.c
-    rows = connection.execute(select(session.session_id, session.version, session.state).where(
+    rows = connection.execute(select(
+        session.session_id,
+        session.parent_session_id,
+        session.session_kind,
+        session.title,
+        session.version,
+        session.state,
+        session.last_activity_at,
+        session.last_context_tokens,
+        session.last_context_window_tokens,
+        session.last_output_tps,
+    ).where(
         session.task_id == task_id,
         session.deleted_at.is_(None),
     ).order_by(session.created_at.desc(), session.session_id.desc()).limit(_SESSION_LIMIT + 1)).mappings().all()
@@ -115,7 +124,16 @@ def _read_sessions(
         else:
             policy_summary = None
         sessions.append(TaskAgentSessionSummary(
-            session_id=session_row["session_id"], version=session_row["version"], state=session_row["state"],
+            session_id=session_row["session_id"],
+            parent_session_id=session_row["parent_session_id"],
+            session_kind=session_row["session_kind"],
+            title=session_row["title"],
+            version=session_row["version"],
+            state=session_row["state"],
+            last_activity_at=session_row["last_activity_at"],
+            last_context_tokens=session_row["last_context_tokens"],
+            last_context_window_tokens=session_row["last_context_window_tokens"],
+            last_output_tps=float(session_row["last_output_tps"]) if session_row["last_output_tps"] is not None else None,
             work_item_id=latest["work_item_id"] if latest is not None else None,
             policy=policy_summary,
             runs=tuple(TaskAgentRunSummary(
@@ -172,10 +190,6 @@ def query_agent_summary_in_uow(
         authorization_revision=authorization_revision, engineering_registration=engineering_registration,
         preview_installation=preview_installation, descriptors=descriptors)
     sessions, sessions_truncated = _read_sessions(connection, task_id, task["project_id"])
-    messages, messages_truncated = task_messages(connection, task_id)
-    proposals_raw = list_interface_proposals(connection, task_id, limit=33)
-    proposals_truncated = len(proposals_raw) > 32
-    proposals = proposals_raw[:32]
     budget, item_budgets = read_task_budgets(connection, task_id, read_declaration(connection, task).budget,
         {row["work_item_id"]: row["budget_limit"] for row in items})
     wait, condition = agent_operation_waits.c, task_wait_conditions.c
@@ -198,7 +212,6 @@ def query_agent_summary_in_uow(
             handoff_id=row["handoff_id"], handoff_state=row["handoff_state"],
             capabilities=capability, budget=item_budgets[row["work_item_id"]],
         ) for row, capability in zip(items, capabilities, strict=True)), sessions=sessions,
-        waits=tuple(TaskAgentWait(**row) for row in waits[:_WAIT_LIMIT]), messages=messages,
-        interface_proposals=proposals,
+        waits=tuple(TaskAgentWait(**row) for row in waits[:_WAIT_LIMIT]),
         budget=budget, fees=_read_fees(connection, budget.currency, [run.run_id for session in sessions for run in session.runs]),
-        truncated=messages_truncated or proposals_truncated or sessions_truncated or len(item_rows) > _WORK_ITEM_LIMIT or len(waits) > _WAIT_LIMIT)
+        truncated=sessions_truncated or len(item_rows) > _WORK_ITEM_LIMIT or len(waits) > _WAIT_LIMIT)

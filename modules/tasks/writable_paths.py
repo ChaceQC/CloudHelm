@@ -11,7 +11,6 @@ from modules.tasks.records import read_registered_reference
 from packages.contracts.projects.descriptor import ProjectDescriptor, match_workspace_glob
 from packages.contracts.tasks.facts import DEFAULT_PROTECTED_GLOBS, ResourcePolicyMetadata, validate_writable_glob
 from packages.contracts.tasks.requests import TaskDeclaration
-from packages.contracts.tasks.work_plan import Assignment
 
 _ALLOWED_ENV_TEMPLATES = frozenset({".env.example", ".env.sample", ".env.template"})
 _FORBIDDEN_PATH_SEGMENTS = frozenset({".git", ".gitmodules", ".lfsconfig"})
@@ -266,9 +265,10 @@ def read_writable_paths(
     return read_writable_policy(connection, project_id, declaration)[0]
 
 
-def assigned_paths(project_globs: tuple[str, ...], assignment: Assignment | None) -> tuple[str, ...]:
+def assigned_paths(project_globs: tuple[str, ...], assignment: object | None) -> tuple[str, ...]:
     if assignment is None:
         return project_globs
-    if not all(glob_covered_by(pattern, project_globs) for pattern in assignment.writable_globs):
+    writable_globs = tuple(getattr(assignment, "writable_globs", ()))
+    if not all(glob_covered_by(pattern, project_globs) for pattern in writable_globs):
         raise TaskBoundaryError("workspace_path_not_assigned")
-    return assignment.writable_globs
+    return writable_globs

@@ -1,6 +1,6 @@
 # 云舵 CloudHelm 毕设设计书
 
-> 文档版本：v4.13
+> 文档版本：v4.14
 > 修订日期：2026-12-28
 > 配套专题的版本与规则归属见[详细设计索引](docs/design/README.md)；现行软件、协议与数据库基线见[支持矩阵](docs/acceptance/support-matrix.md#1-当前组件与协议基线)；实际开发进展见[项目进度](PROJECT_PROGRESS.md)。
 
@@ -26,6 +26,7 @@
 
 ### 1.1 核心演进决策
 
+- **v4.14**：去掉静态单/多 Agent 模式选择、只读协调者与静态分工计划，升级为以 `AgentSession` 为核心的连续会话树。每个开发任务从主会话起步，由主会话按需动态派生隔离工作区写代码子 Agent 和只读子 Agent 并行推进，并通过 Git 三方合并整合代码；运行中随时支持用户发送引导（`steer`）或排队（`queue`）消息，自然回复停在 `waiting_input` 并在同一会话连续续聊；工具调用保留脱敏后的完整输入输出，采集实时上下文占用与生成速率（TPS），桌面端任务页重构为三栏对话式工作台。
 - **v4.13**：确立以软件项目和长期运行环境为中心的交付边界（见[项目交付与权限边界决定](docs/decisions/project-delivery-boundaries.md)）：支持按环境提前授权；提需求时只需选择交付目标，代码完成后按逐服务清单补齐运行配置；部署分析与故障调查脱离 `Task` 独立运行；工程操作与宿主资源池按物理宿主机（`physical_host_id`）统一核算。
 - **v4.12**：支持多服务项目、自定义服务名与依赖分层更新；支持内置线性 Alembic 与自定义迁移命令及迁移结果核对；补齐 Hub 侧只读联网与 SSRF 防护，并收口 Compose 与环境密钥/配置文件分步只读挂载链路。
 - **v4.8～v4.11**：远程交付改由目标机独立 Runner 构建验收，同机只读归档交接、Hub 备份与镜像副本分开管理；支持单服务无库站点与只读部署分析。
@@ -38,7 +39,7 @@
 平台覆盖仓库接入、需求分析、多 Agent 协作开发、独立开发环境、代码集成、正式验收、构建发布、远程交付、持续运维与灾备恢复。Desktop 关闭后，Hub 继续推进已授权工作，仅在需要新人工决策时可靠等待。
 
 1. **接入与授权**：创建项目并接入 Git 仓库，配置技术约束、预算、验收方式、交付目标环境与环境预授权（提交需求时不必提前填齐业务参数与密钥）。
-2. **多 Agent 协作与接管**：协调 Agent 拆分工作项与接口约定，开发 Agent 在隔离工作区编码、自测与提案协同；确认执行器交出写入权后，用户可随时接管编辑，交还后按差异重核证据。
+2. **动态多 Agent 协作与接管**：每个任务从主会话起步，主会话可直接改代码并自测，也可按需派生隔离工作区的写代码子 Agent 或只读子 Agent 并行推进，完成后经三方合并汇入主工作区。运行中支持随时引导或排队续聊；确认执行器交出写入权后，用户可随时接管编辑，交还后按差异重核证据。
 3. **合并集成与验收**：开发产出进入项目级合并队列，基于目标分支最新提交重新集成并绑定独立验收资产执行验证与审查。
 4. **候选构建与可选人测**：按最终提交核对逐服务配置清单、构建只读制品并执行发布前验证；若策略开启人工测试，测试人员在隔离沙箱完成在线试用（`live_preview`）或产物核验（`artifact_review`），提交 `passed` 或按策略 `skipped` 后生成 `Release`。
 5. **环境配置与审批部署**：Hub 按目标环境匹配逐服务运行配置与起始状态（缺必填配置时保留待办，补齐采用后自动继续）；符合环境预授权的计划自动批准，超出范围或要求独立审批的计划等待审批人批准。
@@ -50,7 +51,7 @@
 
 | 端 | 核心职责 | 严格禁止的行为 |
 | --- | --- | --- |
-| Desktop（Windows / Linux） | 需求输入、团队与依赖视图、代码差异、预览入口、审批、部署与运维展示 | 不执行 Git、依赖安装、项目测试、镜像构建或 Agent 模型循环 |
+| Desktop（Windows / Linux） | 三栏对话式开发工作台（实时流、运行中引导/排队、代码差异、工具 IO 与上下文/TPS 展示）、预览入口、审批、部署与运维展示 | 不执行 Git、依赖安装、项目测试、镜像构建或 Agent 模型循环 |
 | Ops Hub 控制面 | HTTP API、领域规则、授权、DBOS 持久调度、模型适配与证据索引 | 不以控制面身份运行生成的业务代码或仓库脚本 |
 | 开发 Runner | 隔离工作区、开发环境、自测、构建、验收与预览（远程交付优先目标机独立 Runner） | 不访问 Hub 数据库、共享 Git 元数据、生产部署凭据、业务卷或生产 Docker socket |
 | Remote Agent | 执行获批只读部署计划、管理业务容器与数据、维护本地 SQLite 账本与现场观测 | 不执行源码构建，不把业务容器交给开发 Runner 控制 |
@@ -66,18 +67,18 @@ Desktop 通过 HTTPS REST 提交命令、经 SSE 接收增量同步与日志流�
 | 层次 | 核心对象 | 责任归属 |
 | --- | --- | --- |
 | 业务目标与结果 | `Task`、`Release`、`Deployment`、`Incident` | 生命周期各自独立，仅由所属领域服务校验与修改 |
-| 内部协作与分析 | `WorkItem`、`ContractRevision`、`Review`、`WaitCondition`、`DeploymentAnalysis`、`IncidentInvestigation` | 维护分工依赖、证据、等待及脱离 `Task` 的只读分析/排查 |
-| 执行与尝试 | `AgentRun`、`ModelRequestRecord`、`Operation`、`ExecutionAttempt`、`StepExecution` | 区分单轮推理、真实模型请求与外部执行；远端步骤以执行器本地账本为准 |
-| 基础设施记录 | DBOS 工作流/队列/检查点、`WorkflowBinding`、`ResourceReservation`、`InboxDelivery`、事件游标 | DBOS 负责持久运行，平台管理业务关联、物理预留与增量同步 |
+| 内部协作与分析 | `WorkItem`、`ContractRevision`、`Review`、`WaitCondition`、`DeploymentAnalysis`、`IncidentInvestigation` | 维护工作项边界、证据、等待及脱离 `Task` 的只读分析/排查 |
+| 执行与尝试 | `AgentSession`、`AgentRun`、`ModelRequestRecord`、`Operation`、`ExecutionAttempt`、`StepExecution` | 以 `AgentSession` 组织主/子连续会话树，`AgentRun` 记录单次调度与计费；远端步骤以执行器本地账本为准 |
+| 基础设施记录 | DBOS 工作流/队列/检查点、`WorkflowBinding`、`ResourceReservation`、`agent_session_inputs`、`agent_tool_io`、事件游标 | DBOS 负责持久运行，平台管理业务关联、会话输入队列、脱敏工具 IO、物理预留与增量同步 |
 
 - **Task 完成**：须在短事务内校验权限、前置状态、控制版本、输入有效性、必需工作项与验收结果（含策略要求的人工测试 `passed`/`skipped` 结论），并确认所有受影响写操作均已结束、停止或永久作废；通过后生成唯一只读完成报告，阻止后续新步骤与新 Run。详见 [D01 §2.1](docs/design/01-domain-collaboration.md#21-首条链路的-task-完成条件)与 [D02 §7.2](docs/design/02-execution-recovery.md#72-task-完成关闭与在途执行收尾)。
 - **Task 取消**：通过取消请求字段和递增的 `control_revision` 阻断后续调度，按归属停止本任务操作、对共享操作仅解除引用、不动独立 `Deployment`；存在结果不明且可能仍在运行的外部进程时保持核对。详见 [D01 §2.2](docs/design/01-domain-collaboration.md#22-task-取消命令与终态判定)与 [D02 §7.1](docs/design/02-execution-recovery.md#71-task-取消传播与独立控制流程)。
 
 ## 5. 多 Agent 协作与版本化输入
 
-- **角色与独立会话**：协调、开发、验证、审查、部署分析与运维调查共用同一套 PydanticAI Runtime，按任务需要启用。部署分析（`analysis_id`）与故障调查（`incident_id`）彻底脱离 `Task` 独立计费与鉴权，只读不写代码；`agent_sessions` 三选一互斥绑定 `(task_id, work_item_id)`、`analysis_id` 或 `incident_id`。
-- **单活跃 Run 与长工具拆分**：同一 Session 同时最多有一个活跃 `AgentRun`（崩溃恢复沿用原 Run，等待结束后新建 Run）。长耗时工具拆成“提交受理（`submit_operation`）”和“按需等待（`await_operation`）”，互不依赖的长任务不必一起阻塞；带副作用操作一律经 `tool_gateway` 实时鉴权并转为 `Operation`，每次真实模型请求（含自动重试与压缩）均单独登记并检查预算。
-- **版本化输入与证据失效**：用统一的 `EngineeringRef`、`InputSet`、`EvidenceRecord` 与 `DependencyLink` 追踪输入和验证范围。上游需求、接口约定、代码或构建参数变更时，沿依赖链将受影响项标记为 `needs_review` 并保留历史记录，避免拿过期证据解锁下游任务。模型缓存通过稳定前缀与追加式历史优化，撤权时立即切换 `ConversationEpoch`。详见 [D01](docs/design/01-domain-collaboration.md)。
+- **连续会话树与动态子 Agent**：去掉静态单/多模式和只读协调者，开发任务统一从主会话（`primary`）起步。主会话按任务规模决定直接编码，或调用子 Agent 工具动态派生隔离工作区写代码子 Agent（`subagent_write`）和只读子 Agent（`subagent_readonly`）并行执行，再经 Git 三方合并整合代码。用户可随时发送引导（`steer`）纠偏或排队（`queue`）续聊，Agent 自然回复后停在 `waiting_input` 并在同一会话携带原上下文继续。部署分析（`analysis_id`）与故障调查（`incident_id`）作为独立只读专员会话（`specialist`）脱离 `Task` 独立计费与鉴权。
+- **步进执行、工具 IO 与长工具拆分**：同一 Session 同时最多有一个活跃 `AgentRun`（作为内部单次调度与计费单元，对话对外保持连续）。执行引擎采用外层 Turn Loop 与内层步进循环，每步前实时核对权限、取消与预算，采集实时上下文占用和生成速率（TPS）；长耗时工具拆成“提交受理（`submit_operation`）”和“按需等待（`await_operation`）”；带副作用操作统一经 `tool_gateway` 鉴权并登记 `Operation`，工具输入输出仅做密钥和敏感路径脱敏后持久化供完整查看。
+- **版本化输入与证据失效**：用统一的 `EngineeringRef`、`InputSet`、`EvidenceRecord` 与 `DependencyLink` 追踪输入和验证范围。上游需求、接口约定、代码或构建参数变更时，沿依赖链将受影响项标记为 `needs_review` 并保留历史记录，避免拿过期证据解锁下游任务。模型缓存通过稳定前缀与原生追加历史优化，接近窗口上限时原地压缩模型历史而不动展示记录，撤权时立即切换 `ConversationEpoch`。详见 [D01](docs/design/01-domain-collaboration.md)。
 
 ## 6. 统一可靠执行与物理宿主资源
 
@@ -114,7 +115,7 @@ Desktop 通过 HTTPS REST 提交命令、经 SSE 接收增量同步与日志流�
 | 能力域 | 核心范围 | 验收标准 |
 | --- | --- | --- |
 | 底座与可靠执行 | 身份授权、统一事务入队、DBOS 10 队列、操作索引、跨层幂等与取消/完成收尾 | 跨模块写入失败整体回滚；丢响应按幂等键返回原结果；任务完成产出唯一只读报告，未结束写操作阻断完成 |
-| 开发环境与多 Agent 协作 | 隔离工作区、增量环境、人工接管交还、合并队列、单/多开发角色、独立分析与调查会话 | 人工接管确认旧写入停稳，交还差异触发复核；多开发协作按接口与产物依赖收敛；分析与调查脱离 `Task` 且只读隔离 |
+| 开发环境与多 Agent 协作 | 隔离工作区、增量环境、人工接管交还、合并队列、连续会话树、动态子 Agent 编排、运行中引导/排队与独立分析/调查会话 | 人工接管确认旧写入停稳，交还差异触发复核；并行子 Agent 在隔离工作区修改并通过三方合并收敛；分析与调查脱离 `Task` 且只读隔离 |
 | 构建、验收与发布 | 隔离 Runner 构建、第三方白名单镜像、独立验收资产、发布验证与 `Release` 清单 | 同机交付镜像不经 Hub 往返；源码无法修改正式验收标准；编译期差异建新变体，运行配置变更复用镜像 |
 | 远程交付与环境配置 | Compose 两阶段解析、逐服务配置与密钥只读挂载、预授权审批、单调时钟许可与迁移核对 | 首次部署不带入验证参数；机密文件按 `0400`/`0440` 权限落盘并核对容器属主，失败即中止；支持线性 Alembic 与自定义迁移；业务离线自治 |
 | 安全与预览隔离 | 服务端实时鉴权、Hub 联网 SSRF 防护、无 URL 票据预览代理（含 WebSocket）、逐代理撤销 | 六组预览隔离实测通过；原始端口禁止直连；撤销同时阻断新请求并强断已有 SSE/WebSocket 连接 |

@@ -1,6 +1,6 @@
 # Desktop 客户端与项目同步
 
-Desktop 客户端源码位于 [apps/desktop](../../apps/desktop/README.md)，基于 Tauri 2 + React 19 + TypeScript 开发，与 Hub API 保持同版配对（现行版本与协议基线见[支持矩阵 §1](../acceptance/support-matrix.md#1-当前组件与协议基线)，连接时自动核对协议版本）。全部 TypeScript 接口类型与 Rust 原生路由白名单由 `apps/desktop/scripts/generate-hub-contract.mjs` 从 [hub.json](../../packages/contracts/openapi/hub.json) 统一生成。首页轻量概览协议为 `overview-r1`，增量事件流协议为 `sync-r1`（由后端下发 `affected_domains` 与 `affected_binding_ids`），待办聚合协议为 `inbox-r1`，Agent Run 实时流协议为 `agent-stream-r1`。
+Desktop 客户端源码位于 [apps/desktop](../../apps/desktop/README.md)，基于 Tauri 2 + React 19 + TypeScript 开发，与 Hub API 保持同版配对（现行版本与协议基线见[支持矩阵 §1](../acceptance/support-matrix.md#1-当前组件与协议基线)，连接时自动核对协议版本）。全部 TypeScript 接口类型与 Rust 原生路由白名单由 `apps/desktop/scripts/generate-hub-contract.mjs` 从 [hub.json](../../packages/contracts/openapi/hub.json) 统一生成。首页轻量概览协议为 `overview-r1`，增量事件流协议为 `sync-r1`（由后端下发 `affected_domains` 与 `affected_binding_ids`），待办聚合协议为 `inbox-r1`，Agent 会话实时流协议为 `agent-session-stream-r1`。
 
 ## 启动、构建、打包与连接 Hub
 
@@ -50,9 +50,9 @@ Desktop 每次收到项目概览或待办聚合时，根据 Hub 返回的 `captu
 
 顶部子页签在 **需求任务** 与 **合并队列** 之间切换：
 
-- **新建需求**：填写标题、目标和协作方式（单 Agent / 多 Agent 自动协作），核对默认仓库、开发起点、合入分支、模型预算、验收方式与交付终点。可选择从目标分支最新提交开始开发，或以 JSON 声明创建草稿。
-- **任务详情**：分为「概览」「Agent 推进」「验证与测试（含自动验收与人工测试子页签）」「合并与资源」等视图。优先呈现当前自动动作、实时流输出摘要、代码差异预览、正式验收结果、费用汇总（预留、已知计算费用与外部账单分开显示）与只读完成报告。
-- **人工干预入口**：提供分工调整、需求修订、工作区接管抽屉（申请接手后直接编辑保存，接管期间暂停自动推进，交还后按差异确认新输入，详见[工作区接管与交还](handoffs.md)）及 Runner 资源占用查看。
+- **新建需求**：填写标题与目标，核对默认仓库、开发起点、合入分支、模型预算、验收方式与交付终点，任务默认从主会话起步并按需由主 Agent 动态派生并行子 Agent（不再要求提前手选单/多模式）。可选择从目标分支最新提交开始开发，或以 JSON 声明创建草稿。
+- **任务详情**：分为「概览」「Agent 推进」「验证与测试（含自动验收与人工测试子页签）」「合并与资源」等视图（按 `v4.14` 计划逐步重构为三栏对话式工作台，集成全对话 GFM Markdown 高亮、工具脱敏完整 IO 卡片、底部引导/排队输入与实时上下文/TPS 展示）。优先呈现当前自动动作、实时流输出摘要、代码差异预览、正式验收结果、费用汇总（预留、已知计算费用与外部账单分开显示）与只读完成报告。
+- **人工干预入口**：提供需求更新、工作区接管抽屉（申请接手后直接编辑保存，接管期间暂停自动推进，交还后按差异确认新输入，详见[工作区接管与交还](handoffs.md)）及 Runner 资源占用查看。
 - **合并队列**：集中查看项目各分支的排队条目、`IntegrationAttempt` 构建/验收状态、冲突文件与人工审查操作，详见[项目合并队列](merge-queue.md)。
 
 ### 3. 发布与环境（`deploy`）
@@ -82,7 +82,7 @@ Desktop 每次收到项目概览或待办聚合时，根据 Hub 返回的 `captu
 
 | 分组 | 页签 | 主要能力 |
 | --- | --- | --- |
-| 当前项目 | **基本与自动化** | 修改项目名称、协作模式、默认预算、自动续跑轮次（0～32）、返工上限（0～16）、故障调查预算、允许的故障自动处置动作（调查/重启/回滚/修复）与恢复后自动关闭事故开关、联网查阅开关、默认部署配额、交付目标环境顺序及各环境预授权范围（允许 `deploy`/`restart`/`rollback`/`repair`/`backup`，不含 `restore`） |
+| 当前项目 | **基本与自动化** | 修改项目名称、默认预算、自动续跑轮次（0～32）、返工上限（0～16）、故障调查预算、允许的故障自动处置动作（调查/重启/回滚/修复）与恢复后自动关闭事故开关、联网查阅开关、默认部署配额、交付目标环境顺序及各环境预授权范围（允许 `deploy`/`restart`/`rollback`/`repair`/`backup`，不含 `restore`） |
 | 当前项目 | **代码仓库** | 导入与同步项目 Git 仓库、切换默认来源与分支、运行静态部署要求检查、启动只读 AI 部署分析并采纳文件建议，下方折叠区集成 **GitHub Actions**（只读关联运行或触发获批工作流，见[GitHub Actions 集成](github-actions.md)） |
 | 当前项目 | **成员与权限** | 查看项目成员，授予或撤销 `developer`、`reviewer`、`tester`、`deployment_approver`（含 `maintenance.request`/`maintenance.approve`）等角色绑定 |
 | 全局与诊断 | **模型配置** | 管理全局与项目级 AI 模型配置（支持 OpenAI Responses、OpenAI Chat Completions、Anthropic Messages 三协议与官方 r2/r3 价格预设）、经加密通道录入/轮换 API Key 及在线连通性测试 |
@@ -103,7 +103,7 @@ Desktop 每次收到项目概览或待办聚合时，根据 Hub 返回的 `captu
 | `GET /api/projects/{project_id}/{tasks,releases,deployment-plans,incidents,operations,deliveries}` | 游标分页列表（`limit` + `after`），仅按本页 ID 批量加载摘要；点开单条记录再按需查详情，单条详情出错不影响其余列表展示 |
 | `GET /api/projects/{project_id}/inbox` | `inbox-r1`；单个 `REPEATABLE READ` 只读事务汇总活跃流水线、待批部署、按未结束交付记录的多版本缺配置待办、故障建议、停滞任务与待人工测试项 |
 | `GET /api/projects/{project_id}/events?stream_id=...&after=...&permission_revision=...` | `sync-r1` SSE；走 `normal` 连接池，由 PostgreSQL `LISTEN/NOTIFY` 实时唤醒并配合退避兜底，每次拉取最多 32 条仅含 ID 与版本的轻量元数据事件，空闲不占数据库连接 |
-| `GET /api/tasks/{task_id}/agent-runs/{run_id}/stream?after=...` | `agent-stream-r1` SSE；走 `normal` 连接池，由 PostgreSQL 通知唤醒并在空闲期释放连接按退避复核，每次发新批次前重新检查读取权限，撤权后立刻停发并断开 |
+| 会话级 Agent 实时流（`agent-session-stream-r1`） | 跨 Run 自动衔接的会话级 SSE；走 `normal` 连接池，由 PostgreSQL 通知（`cloudhelm_agent_stream` / `cloudhelm_agent_inputs`）唤醒并在空闲期释放连接按退避复核，每次发新批次前重新检查读取权限，撤权后立刻停发并断开 |
 | `GET /api/projects/{project_id}/environments/{binding_id}/services/{service}/logs?follow=true` | 容器实时日志 SSE；单连接最长 300 秒，按服务持续推送脱敏日志行与心跳 |
 
 - 客户端收到 `sync-r1` 事件批次或写命令响应后，直接根据后端下发的 `affected_domains` 与 `affected_binding_ids` 精准刷新受影响查询域，并结合 `queryCache` 短窗去重避免重复拉取；整批处理完成后推进本地游标。

@@ -2,18 +2,13 @@
 
 本手册说明如何冻结工作区源码、组合多人开发候选、完成构建并登记只读候选版本（契约 `fixed-candidate-r1`，见 [candidates.py](../../packages/contracts/integration/candidates.py)）。登记候选后按[正式验收](verification.md)执行验收；如需人工编辑代码，先按[工作区接管与交还](handoffs.md)接管再交还。环境初始化见[Hub 开发与维护](hub.md#2-数据库初始化增量迁移与-10-个-dbos-队列)。
 
-## 1. 多人开发时组合候选
+## 1. 并行子 Agent 改动合并
 
-在多 Agent 协作任务中，各开发工作项分别提交工作区候选后，由用户或自动推进把各开发项候选组合成集成工作区候选：
+当主会话派生多个写代码子 Agent（`subagent_write`）在独立隔离工作区并行修改代码时，由主会话负责把各子工作区的改动合并回主工作区后再冻结候选：
 
-1. 调用 `POST /api/tasks/{task_id}/work-plan/compose`（需 `task.command`、`workspace.write`、`candidate.submit`、`operation.query`），携带 `Idempotency-Key`、三个任务版本号及 `candidate_ids`（映射各开发项名称到选定候选编号）。
-2. 服务端基于同一任务起始提交逐项核对差异与可写范围归属，写入独立集成工作区并校验全部文件后保存组合候选。
-3. 收到 `202` 后刷新任务详情查看 `latest_composition`：
-   - `queued`：选择已入队，等待工程队列组合；
-   - `ready`：已产出集成候选与 Git 提交，随后进入[项目合并队列](merge-queue.md)；
-   - `blocked`：出现文件冲突或范围越界，查看 `conflict_path` 与 `conflict_owners`，由指定开发项提交新候选后重新组合（其余未变的有效候选可继续沿用）。
-
-开发会话可通过 `task_read` 查看 `collaboration.peer_candidates`，并用 `peer_diff` 按同事候选编号分页查阅差异。
+1. 各写代码子 Agent 在各自隔离分支与 `writable_globs` 范围内完成修改与自测，进入 `waiting_input` 并汇报改动清单。
+2. 主会话调用 `agent_integrate` 对指定子工作区执行 Git 三方合并回主工作区：无冲突时直接落盘并返回改动统计；存在冲突时返回冲突文件列表和冲突片段，由主会话解决冲突并补跑自测。
+3. 全部并行改动在主工作区合并验证完成后，统一冻结只读候选版本并进入[项目合并队列](merge-queue.md)。
 
 ## 2. 提交流程与构建前置核对
 

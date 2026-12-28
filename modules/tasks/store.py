@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from sqlalchemy import case, func, insert, select, update
+from sqlalchemy import case, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Connection
 
@@ -13,7 +13,6 @@ from database.uow import require_transaction
 from modules.common.errors import TaskBoundaryError
 from modules.tasks.fact_tables import task_evidence_links, task_fact_sources
 from modules.tasks.guards import MAX_REVISION
-from modules.tasks.proposal_tables import interface_change_notices, interface_change_proposals
 from modules.tasks.tables import (
     task_completion_reports,
     task_declarations,
@@ -199,28 +198,3 @@ def close_waiting_conditions_in_uow(
         )
         .values(state="closed", closed_control_revision=control_revision)
     )
-
-
-def mark_proposal_reviewing_in_uow(connection: Connection, proposal_id: str, coordinator_run_id: str | None) -> None:
-    require_transaction(connection)
-    p = interface_change_proposals.c
-    connection.execute(
-        update(interface_change_proposals)
-        .where(p.proposal_id == proposal_id, p.state == "open")
-        .values(state="reviewing", coordinator_run_id=coordinator_run_id, updated_at=func.clock_timestamp())
-    )
-
-
-def update_proposal_decision_in_uow(connection: Connection, proposal_id: str, values: dict[str, Any]) -> None:
-    require_transaction(connection)
-    connection.execute(
-        update(interface_change_proposals)
-        .where(interface_change_proposals.c.proposal_id == proposal_id)
-        .values(**values)
-    )
-
-
-def insert_proposal_notices_in_uow(connection: Connection, notice_rows: Sequence[dict[str, Any]]) -> None:
-    require_transaction(connection)
-    if notice_rows:
-        connection.execute(insert(interface_change_notices), list(notice_rows))

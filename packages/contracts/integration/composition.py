@@ -1,14 +1,15 @@
 """A selection names the exact developer candidates used to create one integration candidate."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field
 
 from packages.contracts.common.primitives import Contract, Identifier, Revision
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.tasks.requests import StartTaskRequest
-from packages.contracts.tasks.work_plan import AssignmentKey
 from packages.contracts.workspaces.git import GitObjectId
+
+AssignmentKey = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")]
 
 
 class ComposeCandidatesRequest(StartTaskRequest):

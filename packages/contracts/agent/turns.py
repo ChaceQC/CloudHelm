@@ -137,15 +137,42 @@ class RunContinuity(Contract):
         return self
 
 
-NAMED_FULL_TOOL_PROTOCOL_REVISION = "named-r6"
+NAMED_FULL_TOOL_PROTOCOL_REVISION = "named-r7"
+NAMED_SUBAGENT_WRITE_TOOL_PROTOCOL_REVISION = "named-subagent-write-r1"
+NAMED_SUBAGENT_READONLY_TOOL_PROTOCOL_REVISION = "named-subagent-readonly-r1"
 NAMED_REVIEW_TOOL_PROTOCOL_REVISION = "named-review-r1"
 NAMED_VERIFY_TOOL_PROTOCOL_REVISION = "named-verify-r1"
-NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION = "named-coordinator-r3"
 OPERATOR_TOOL_PROTOCOL_REVISION = "operations-tools-r2"
 DEPLOYMENT_TOOL_PROTOCOL_REVISION = "deployment-tools-r2"
 
-AgentRunRole = Literal["developer", "verifier", "reviewer", "coordinator", "operator", "deployment_planner"]
+AgentSessionState = Literal[
+    "idle",
+    "queued",
+    "running",
+    "waiting_input",
+    "waiting_external",
+    "paused",
+    "failed",
+    "completed",
+]
+AgentSessionKind = Literal["primary", "subagent_write", "subagent_readonly", "specialist"]
+ToolDisplayKind = Literal["diff", "terminal", "code", "search", "subagent", "json"]
+ToolGroup = Literal["readonly", "edit", "sandbox", "subagent", "delivery_web"]
+AgentRunRole = Literal[
+    "developer",
+    "subagent_write",
+    "subagent_readonly",
+    "verifier",
+    "reviewer",
+    "operator",
+    "deployment_planner",
+]
 AgentToolProtocolRevision = Literal[
-    "named-r6", "named-review-r1", "named-verify-r1", "named-coordinator-r3", "operations-tools-r2",
+    "named-r7",
+    "named-subagent-write-r1",
+    "named-subagent-readonly-r1",
+    "named-review-r1",
+    "named-verify-r1",
+    "operations-tools-r2",
     "deployment-tools-r2",
 ]

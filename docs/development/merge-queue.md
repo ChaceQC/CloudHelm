@@ -4,7 +4,7 @@
 
 ## 1. 排队、三方合并与合入步骤
 
-同一项目下指向不同 `target_branch`（如 `main` 与 `release/v1`）的任务各自拥有独立 FIFO 队列，互不阻塞。单人任务可直接入队工作区候选，多人协作任务须先完成[组合候选](candidates.md#1-多人开发时组合候选)再入队。所有写接口均需携带当前任务三版本（`expected_version`、`expected_control_revision`、`expected_input_validity_revision`）和 `Idempotency-Key`。
+同一项目下指向不同 `target_branch`（如 `main` 与 `release/v1`）的任务各自拥有独立 FIFO 队列，互不阻塞。主会话直接入队工作区候选；若派生了写代码子 Agent 并行修改，先按[并行子 Agent 改动合并](candidates.md#1-并行子-agent-改动合并)把子工作区改动合并回主工作区后再冻结候选入队。所有写接口均需携带当前任务三版本（`expected_version`、`expected_control_revision`、`expected_input_validity_revision`）和 `Idempotency-Key`。
 
 1. **入队**：冻结或组合候选后调用 `POST /api/tasks/{task_id}/merge-queue`（需 `candidate.submit`），传 `candidate_id`；Hub 从任务声明读取 `target_branch`。
 2. **分页查询队列**：调用 `GET /api/projects/{project_id}/merge-queue`（支持按 `source_id`、`target_branch`、`state` 筛选，以及 `cursor`、`limit` 1～128 游标分页），调用 `GET /api/merge-queue/{entry_id}` 查看当前 `IntegrationAttempt`、组合来源、冲突文件与审查记录。只有队首进入准备阶段，其余保持 `queued`。

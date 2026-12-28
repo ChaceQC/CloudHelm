@@ -40,7 +40,6 @@ from packages.contracts.tasks.facts import RegisteredReference
 from packages.contracts.tasks.work_items import WorkItemRunHandoff
 from packages.contracts.workspaces.git import RegisteredGitSource, WorkspaceBinding
 from packages.contracts.workspaces.records import workspace_metadata_digest
-from .coordinator import COORDINATOR_INSTRUCTIONS, read_coordinator_source, read_work_plan
 from modules.common.text_safety import safe_context_text, safe_context_value
 
 if TYPE_CHECKING:
@@ -152,11 +151,8 @@ def read_context_spec_in_uow(uow, task, run, request):
         build_inputs = build.fixed_inputs
         candidate = read_current_candidate_spec(connection, task, build_inputs)
     else:
-        if request.policy.role == "coordinator":
-            work_plan = read_work_plan(connection, task)
-        else:
-            workspace = _workspace_binding(connection, task_id, context.work_item_id)
-            handoff = read_returned_handoff_spec(connection, workspace) if workspace is not None else None
+        workspace = _workspace_binding(connection, task_id, context.work_item_id)
+        handoff = read_returned_handoff_spec(connection, workspace) if workspace is not None else None
         if work_item is not None and (work_item.workspace, work_item.handoff) != (workspace, handoff):
             raise TaskBoundaryError("agent_work_item_spec_not_current")
         row = connection.execute(select(repositories.c.source_json, repositories.c.source_digest).where(
@@ -174,35 +170,11 @@ def read_context_spec_in_uow(uow, task, run, request):
         from modules.tasks.rework_records import unresolved_rework
 
         issues = unresolved_rework(connection, task, work_item_id=context.work_item_id)
-        if work_item.assignment:
-            from modules.tasks.interface_proposals import pending_notices_for_work_item_in_uow
-            from modules.workflow.hooks import require_hook
-            from .peer_diff import developer_collaboration
-
-            contacts = developer_collaboration(uow, task, run, request)
-            interface_notices = tuple(
-                notice.model_dump(mode="json")
-                for notice in pending_notices_for_work_item_in_uow(uow, task_id, context.work_item_id)
-            )
-            # 下游会话在上游重新提交后才启动，也要看到原组合收到的人工反馈。
-            integration_id = connection.scalar(select(work_items.c.work_item_id).where(
-                work_items.c.task_id == task_id, work_items.c.declaration_id == task["declaration_id"],
-                work_items.c.run_requirements_json["assignment"]["key"].astext == "integration"))
-            if integration_id:
-                for issue in unresolved_rework(connection, task, work_item_id=integration_id):
-                    if issue["source_kind"] != "human_test":
-                        continue
-                    composition = require_hook("collaboration.human_rework_composition")(
-                        connection, task, issue["source_id"],
-                    )
-                    if composition and any(src.work_item_id == context.work_item_id and
-                            src.owner_session_id == request.runtime_input.session_id for src in composition.sources):
-                        issues.append(issue)
         rework = [{key: issue[key] for key in (
             "issue_id", "source_kind", "source_id", "candidate_id", "candidate_commit", "evidence_refs",
             "title", "reason", "severity", "path", "line", "check_ids", "previous_issue_ids", "state")}
             for issue in issues]
-    task_goal = work_plan["goal"] if work_plan is not None else read_declaration(connection, task).goal
+    task_goal = read_declaration(connection, task).goal
     changes = ()
     if request.policy.role == "developer":
         from modules.projects.deployment_tables import deployment_adoptions, deployment_analyses
@@ -536,10 +508,7 @@ def assemble_context(
     else:
         if source_loader is None:
             raise TaskBoundaryError("agent_context_source_loader_unavailable")
-        if spec.work_plan is not None:
-            payload["source"] = read_coordinator_source(source_loader, spec.source, context)
-        else:
-            payload["source"] = source_loader(spec.source, spec.source_commit, context.source_reads)
+        payload["source"] = source_loader(spec.source, spec.source_commit, context.source_reads)
     descriptor, descriptor_present = _load_project_descriptor(
         spec, source_loader, candidate_reader, payload["source"], code_reader=code_reader,
     )
@@ -557,7 +526,7 @@ def assemble_context(
         payload["human_guidance"] = {"message": context.human_message}
     role_instructions = (VERIFICATION_INSTRUCTIONS if verifier else
                          REVIEW_INSTRUCTIONS if reviewer else
-                         COORDINATOR_INSTRUCTIONS if spec.work_plan is not None else NAMED_FULL_INSTRUCTIONS)
+                         NAMED_FULL_INSTRUCTIONS)
     role_instructions += descriptor_note
     if spec.deployment_changes:
         role_instructions += (" selected_deployment_changes 是用户选定的文件建议。先核对工作区差异和原文件摘要，"

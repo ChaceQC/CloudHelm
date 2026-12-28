@@ -4,16 +4,17 @@
 
 ## 角色与工具协议
 
-平台支持单 Agent、多 Agent 协作、只读部署分析与独立故障调查，六种角色均使用 `instruction_revision="agent-r2"` 指令框架，并绑定各自独立的工具协议（定义见 [turns.py](../../packages/contracts/agent/turns.py) 与 [tool_protocol.py](../../packages/contracts/agent/tool_protocol.py)）：
+平台支持主会话连续开发、动态并行写代码/只读子 Agent、只读部署分析与独立故障调查，不再保留静态单/多模式选择与只读协调者。各角色共用同一套指令框架并绑定各自独立的工具协议（定义见 [turns.py](../../packages/contracts/agent/turns.py) 与 [tool_protocol.py](../../packages/contracts/agent/tool_protocol.py)）：
 
-| 角色 | 归属对象 | 工具协议 | 工具范围与说明 |
+| 角色 / 会话类型 | 归属对象 | 工具协议 | 工具范围与说明 |
 | --- | --- | --- | --- |
-| `developer` | `task_id` | `named-r6` | 28 个基础开发工具（含可选联网工具），保存多 Agent 分工后自动增加 8 个协作工具（消息、同事差异与接口变更提案），共 36 个 |
-| `reviewer` | `task_id` | `named-review-r1` | 5 个只读候选代码与证据审查工具，详见[代码审查](review.md) |
-| `verifier` | `task_id` | `named-verify-r1` | 6 个候选只读与正式验收工具，详见[正式验收](verification.md) |
-| `coordinator` | `task_id` | `named-coordinator-r3` | 7 个只读工具（`task_read`、`code_list_files`、`code_read_file`、`code_search`、`code_repo_map`、`proposal_list`、`peer_diff`）及 2 个可选联网工具（`web_search`、`web_fetch`），共 9 个 |
-| `deployment_planner` | `analysis_id` | `deployment-tools-r2` | 4 个只读部署分析工具（`deployment_read_source`、`deployment_check_spec`、`deployment_read_target`、`deployment_read_result`），独立于 `Task` |
-| `operator` | `incident_id` | `operations-tools-r2` | 3 个只读故障调查工具（`incident_read`、`incident_version`、`incident_evidence`），独立于 `Task`，详见[持续运维手册](operations.md) |
+| `developer`（`primary` 主会话） | `task_id` | `named-r7` | 基础开发工具（只读、同步编辑、开发环境、沙箱自测、Compose、依赖、候选/构建与可选联网）及 6 个动态子 Agent 编排工具（`agent_spawn`/`agent_send`/`agent_status`/`agent_wait`/`agent_integrate`/`agent_cancel`） |
+| `subagent_write`（写代码子 Agent） | `task_id` | `named-subagent-write-r1` | 在主会话分配的独立隔离工作区与 `writable_globs` 内执行读写、同步编辑与沙箱自测，不可调用 `agent_spawn` |
+| `subagent_readonly`（只读子 Agent） | `task_id` | `named-subagent-readonly-r1` | 共享只读视角查阅源码、搜索、差异与目录结构映射，无文件写入权限 |
+| `reviewer`（`specialist`） | `task_id` | `named-review-r1` | 5 个只读候选代码与证据审查工具，详见[代码审查](review.md) |
+| `verifier`（`specialist`） | `task_id` | `named-verify-r1` | 6 个候选只读与正式验收工具，详见[正式验收](verification.md) |
+| `deployment_planner`（`specialist`） | `analysis_id` | `deployment-tools-r2` | 4 个只读部署分析工具（`deployment_read_source`、`deployment_check_spec`、`deployment_read_target`、`deployment_read_result`），独立于 `Task` |
+| `operator`（`specialist`） | `incident_id` | `operations-tools-r2` | 3 个只读故障调查工具（`incident_read`、`incident_version`、`incident_evidence`），独立于 `Task`，详见[持续运维手册](operations.md) |
 
 ## 模型配置、三协议与凭据隔离
 
@@ -44,47 +45,46 @@
 
 由故障创建时自动触发或在故障页手动启动，使用 `operations-tools-r2` 的 `incident_read`、`incident_version`、`incident_evidence` 三个工具，核对故障现场与 15 分钟证据窗口，完成后可在 `OperatorHandoff` 中给出 `request_restart` 或 `request_repair` 建议，详见[持续运维手册](operations.md)。
 
-## 任务启动、续跑与多人协作
+## 任务启动、连续会话与动态子 Agent
+
+> 说明：本节按 `v4.14` 设计和现行契约描述连续会话、运行中插话与动态子 Agent 机制；具体 HTTP 接口目前仍对齐 `hub-api-r39`（见 [hub.json](../../packages/contracts/openapi/hub.json)），新会话级接口与步进循环按改造计划分步切换。
 
 ### 主要 HTTP 接口
 
 | 接口 | 说明 |
 | --- | --- |
-| `POST /api/tasks/{task_id}/agent-runs` | 启动或续接开发/协调 Run（需 `task.command`，开发另需 `workspace.write`）。可选传 `role`、`session_id`、`expected_session_version`、`model_config_id`、`model_name`、`reasoning_effort`、`service_tier`、`max_output_tokens`、`human_message`（≤ 4096 字） |
+| `POST /api/tasks/{task_id}/agent-runs` | 启动或续接开发 Run（需 `task.command`，开发另需 `workspace.write`）。后续切换为会话级统一发消息入口，支持空闲续聊与运行中 `steer`/`queue` |
 | `POST /api/tasks/{task_id}/agent-runs/{run_id}/cancel` | 仅取消单条 Run：`queued` 直接转 `interrupted`（200）；`running` 写取消标记（202），待 Worker 停流保存已完成历史和请求记录后再转 `interrupted` 并暂停 Session |
 | `POST /api/tasks/{task_id}/agent-sessions/{session_id}/delete` | 无活跃 Run 和未完等待时软删除会话并解除工作项绑定，保留历史审计与已发生费用 |
 | `POST /api/tasks/{task_id}/review-runs` / `verification-runs` | 启动或续接只读审查（`named-review-r1`）或独立验证（`named-verify-r1`） |
 | `GET /api/tasks/{task_id}/rework` 与 `POST .../rework/{receive,resolve}` | 查看返工队列、接收或凭新候选验证证据关闭返工 |
-| `GET /api/tasks/{task_id}/interface-proposals` 与 `POST .../interface-proposals/{proposal_id}/resolve` | 查看多 Agent 公共接口变更提案（需 `resource.read`），或由有权限的用户人工处理已升级/待复核提案（需 `task.command`、`workspace.write`） |
 | `GET/POST /api/(projects/{project_id}/)model-configs` 等 | 管理模型配置、默认项、加密密钥、在线测试（`/test`）和删除（`/{config_id}/delete`） |
 | `GET /api/tasks/{task_id}/agent-summary` | 返回任务版本、工作项能力与预算、最近 8 个 Session（每 Session 8 个 Run）、8 个未完等待与费用汇总（需 `resource.read`、`operation.query`） |
-| `GET /api/tasks/{task_id}/agent-runs/{run_id}` | 返回单轮终止原因、结构化 `handoff`、最多 256 条工具事件、128 条请求摘要与 64 条等待/证据引用 |
-| `GET /api/tasks/{task_id}/agent-runs/{run_id}/stream?after=0` | `agent-stream-r1` SSE 实时展示流，25 秒窗口内由 PostgreSQL 通知唤醒读 `agent_run_stream_chunks`，空闲期释放数据库连接并按 5/8/12 秒退避等待（单 Run 上限 4096 帧、每批最多 256 帧） |
+| `GET /api/tasks/{task_id}/agent-runs/{run_id}` | 返回单轮终止原因、结构化交接、最多 256 条工具事件、128 条请求摘要与 64 条等待/证据引用 |
+| 会话级实时流（`agent-session-stream-r1`） | 由 PostgreSQL 频道 `cloudhelm_agent_stream` 与 `cloudhelm_agent_inputs` 唤醒，跨 Run 自动衔接并推送思考、正文、脱敏工具预览、排队状态、子 Agent 进度与上下文/TPS 指标，空闲期释放数据库连接并按退避复核，每次发新批次前重新检查读取权限 |
 | `GET /api/tasks/{task_id}/agent-diff/{work_item_id}` | 查看工作区相对检出提交的当前差异（最多 16 文件、单文件 8 KiB、总计 32 KiB，脱敏敏感内容） |
 
-### 续跑上下文衔接与历史压缩
+### 续跑上下文衔接、实时指标与历史压缩
 
-- **增量续跑**：继续已有非空历史 Session 时，不再重发首轮全量上下文。若历史末尾存在未获模型回复的原用户请求且本轮无新补充意见，直接重发原请求；若有补充说明、接口变更通知或衔接上一轮回复，仅追加精简增量提示，必要时与末尾未回复请求合并，避免产生连续 `user` 消息。
-- **语义保留历史压缩**：SDK 历史同时按紧凑 JSON 与 PostgreSQL `jsonb::text` 展开长度校验 **256 KiB**（`262,144` 字节，含 6 KiB 安全余量 `HISTORY_JSONB_SAFE_MARGIN_BYTES`）硬上限和 **196 KiB** 软阈值。超限时，`modules/agent_runtime/compaction.py` 不额外调用模型，分三层渐进压缩：先折叠最早完整工具调用块，再由宽到紧裁剪旧消息正文与过长思考片段（较近消息保留更多正文，错误与日志留尾，源码、差异与搜索留头），仍超限时再折叠本轮已完成块，始终不拆分工具调用与返回配对，也不改动未返回调用。折叠摘要（标记 `cloudhelm_history_compaction_v1`）保留任务目标（`task_goal`）、已修改文件清单（`modified_files`）、已读文件（`read_files`）、近期报错（`recent_errors`）、关键检查与分析发现（`key_findings`）以及涉及路径、操作/候选/环境/报告 ID 和工具计数，并推进 `epoch_id`（如 `:e1`、`:e2`）。
+- **连续会话与原生追加**：用户首轮需求、后续追问、`steer` 引导与 `queue` 排队消息均直接以原生纯文本进入对话历史，不再包裹 JSON 信封；稳定前缀（系统提示词 + `AGENTS.md` + 初始目录概览）不含动态时间戳和版本号，维持高 Prompt Cache 命中率。允许在同一会话中切换模型、推理强度与服务档位，每次请求独立计费。
+- **实时上下文占用与 TPS**：流式传输期间由 `ObservedSSEStream` 记录首字耗时（`ttft_ms`）、生成耗时（`generation_ms`）和输出速率（`output_tps`），并结合模型的 `context_window_tokens` 实时计算上下文占用长度与百分比，推入会话流并回写到 `agent_sessions`。
+- **语义保留历史压缩**：当模型历史接近 `context_window_tokens` 的 80% 或 PostgreSQL `jsonb::text` **256 KiB**（`262,144` 字节，含 6 KiB 安全余量 `HISTORY_JSONB_SAFE_MARGIN_BYTES`）硬上限（软阈值 196 KiB）时，`modules/agent_runtime/compaction.py` 不额外调用模型，分三层渐进原地压缩发给模型的历史（`agent_session_turns` 中的展示记录不受影响）：先折叠最早完整工具调用块，再裁剪旧消息正文与过长思考片段，始终不拆分工具调用与返回配对，也不改动未返回调用。折叠摘要（标记 `cloudhelm_history_compaction_v1`）保留任务目标（`task_goal`）、已修改文件清单（`modified_files`）、已读文件（`read_files`）、近期报错（`recent_errors`）与关键检查发现（`key_findings`），并推进 `epoch_id`。
 - **思考输出截断保护**：模型在思考阶段触及 `max_output_tokens` 且未产生工具调用或正文时，保留已生成的思考摘要供下一轮续跑接力。
 
-### 多 Agent 协作、接口变更提案与需求修订
+### 运行中插话、动态子 Agent 编排与并行执行
 
-1. **分工规划**：新任务尚未动工时，可启动 `coordinator`（`named-coordinator-r3`）只读浏览基准源码并给出分工建议（`WorkPlan`，2～8 名开发者），确认后经 `POST /api/tasks/{task_id}/work-plan` 保存（或用 `work-plan/expand` 在已有单人工作区基础上扩容，用 `work-plan/consolidate` 收敛合并到单一接手人，用 `work-plan/transfer` 移交可写路径）。
-2. **并行模型 Worker**：Worker 默认串行执行模型工作流；隔离环境下启动 Worker 时添加 `--experimental-parallel-models` 可将 `models` 队列并发设为 2。
-3. **开发者间协作工具**：保存分工后，开发会话自动开放 8 个协作工具：5 个消息与差异工具（`message_send`、`message_inbox`、`message_process`、`message_await`、`peer_diff`）以及 3 个接口变更提案工具（`proposal_submit`、`proposal_await`、`proposal_list`）。`CollaborationSettings` 默认 `reply_timeout_minutes=120`、`rework_limit=3`。
-4. **多 Agent 接口变更提案**：开发途中若发现需要修改跨模块公共类型、接口、路由或调整可写路径，活跃开发者可调用 `proposal_submit`（按 `proposal_key` 幂等去重）提交结构化提案，需要等结果再开工时调用 `proposal_await` 挂起，并可随时调用 `proposal_list` 查看历史记录。
-   - **轻量复核与增量生效**：提案落入 `interface_change_proposals` 后，系统通过 `task.review_interface_proposal` 排队启动一轮 `coordinator`（`named-coordinator-r3`）轻量复核；协调者读取任务进度和待复核提案，按需通过 `peer_diff` 查看同事已提交候选改动，给出 `approved`、`rejected` 或 `human_decision_required` 结论。批准后在任务锁事务内增量更新共享 `contract`（`contract_revision` 递增）与受影响工作项的 `writable_globs`（支持 `path_grants` 新增授权与 `path_transfers` 路径转移，校验两两不重叠且不越出项目允许范围），只清空受影响项的过期候选，向 `interface_change_notices` 写入变更通知并唤醒等待该提案或需要调整（`modify`/`recheck`）的开发者，未受影响开发项保留原产出。
-   - **冲突升级人工处理**：若路径转移涉及原开发者已修改过的文件（`interface_proposal_written_path_conflict`），或协调者判断存在破坏性需求分歧，系统会将提案标为 `escalated` 交由人工拍板。用户可通过 `GET /api/tasks/{task_id}/interface-proposals` 查看列表，并调用 `POST /api/tasks/{task_id}/interface-proposals/{proposal_id}/resolve` 提交人工处理结果。
-5. **通用需求修订**：调用 `POST /api/tasks/{task_id}/work-plan/revise`（需 `task.command`、`workspace.write`、`operation.query`、`project.manage`、`fact.archive`），提交新 `goal`、`contract`、可选 `summary`/`affected_paths` 及覆盖全部在岗开发项的 `changes`（`modify` / `recheck` / `unchanged`）。不受影响且依赖未变的开发项可沿用原候选，其余按新输入版本重新开发和组合。
-6. **任务暂停与恢复**：`POST /api/tasks/{task_id}/pause` 停止后续派发并排队核对在途操作；`POST /api/tasks/{task_id}/resume` 复查已满足的等待与因瞬时失败/超时/暂停进入 `paused` 的会话，过期输入、撤权或余额不足时记录 `resume_blocked_reason` 而不盲目重启。
+1. **运行中引导（`steer`）与排队（`queue`）**：用户输入存入 `agent_session_inputs` 并触发 PostgreSQL 频道 `cloudhelm_agent_inputs` 通知。`steer` 在工具返回后立刻注入上下文纠偏（勾选 `interrupt_streaming=true` 且无在途工具时立即中断流式输出生效）；`queue` 支持发送前编辑、撤回和一键转为 `steer`，并在当前执行停下前原地连续消费。
+2. **并行模型 Worker**：`models` 队列设计默认并发为 `4`（可通过 `CLOUDHELM_WORKER_MODEL_CONCURRENCY` 在 `1～16` 调整），支撑主会话与多个子 Agent 并行推进。
+3. **动态子 Agent 与三方合并**：主会话在需要多模块并行开发、大范围调研或独立代码审查时，调用 `agent_spawn` 创建写代码子 Agent（`write_isolated`，检出独立隔离工作区和分支 `cloudhelm/subagent/<short_id>`）或只读子 Agent（`read_only`，共享只读视角）。主会话可通过 `agent_send` 复用同一子会话继续沟通、用 `agent_status` 查看进展、用 `agent_wait` 等待阶段完成、用 `agent_integrate` 执行 Git 三方合并回主工作区（有冲突则返回冲突文件与片段由主 Agent 解决），以及用 `agent_cancel` 停止子会话。
+4. **工具完整脱敏 IO**：工具调用不再屏蔽业务代码或截断命令输出，仅对密钥字段（API Key、Token、密码、Cookie、`Authorization`、私钥）和敏感路径脱敏，完整入参与输出（每侧上限 64 KiB）及 `display_kind` 落盘 `agent_tool_io` 供按需查看，由数据保留任务定期清理。
+5. **任务暂停、恢复与取消**：`POST /api/tasks/{task_id}/pause` 停止后续派发并排队核对在途操作；`POST /api/tasks/{task_id}/resume` 复查已满足的等待与暂停会话，过期输入、撤权或余额不足时记录 `resume_blocked_reason` 而不盲目重启；取消任务时级联停止主会话及所有子会话并释放工作区锁。
 
 ## 流式调用、同 Run 自动重试与费用结算
 
 - **流式与正文上限**：全部模型调用与在线探测强制 `stream=true`（Chat Completions 开启 `stream_options.include_usage=true`），单次请求正文上限 4 MiB（`MAX_REQUEST_BYTES`），单流空闲超时 600 秒。不启用宿主 shell、直连数据库或外部 MCP，拒绝非流式与后台模式。
 - **同 Run 自动重试**：OpenAI Responses、OpenAI Chat Completions 与 Anthropic Messages 遇到网络抖动、超时、408/409/429/5xx 或 SSE 断流时，由 `modules/agent_runtime/sdk.py` 的 `run_turn()` 原地执行退避重试（单步最多 3 次、单轮最多 6 次，指数退避并遵守 `Retry-After`）。每次重试均经过 `_AdmittedTransport` 重新核对当前权限、任务控制版本、Session/Run 状态和剩余预算。
 - **0 费用结算与未知对账**：建连前未送达（如连接失败、连接超时、连接池超时）或服务端返回 HTTP ≥ 400 且响应中无 usage 时，立刻写入 `no_charge_reason` 按 0 费用结算并释放该次预留。若 HTTP 200 SSE 流中途断开且未返回 usage，则保持 `unknown` 并保留预留额等待对账。
-- **精确计费与预算**：使用 `Decimal` 按 Run 锁定的配置修订、实测 usage、长上下文阈值与 `service_tier_multipliers` 计算费用，计算费用与外部账单分开存储；`free` 模型不扣预算，协调和已分工工作项要求配置可计价（缺单价返回 `model_pricing_unavailable`）。每次请求前按请求字节加 8192 与 `max_output_tokens` 计算保守预留，超预算时仍记录本次费用并停发后续请求；迟到账单走 `RuntimeBilling.reconcile(...)` 核对补记。
+- **精确计费与预算**：使用 `Decimal` 按 Run 锁定的配置修订、实测 usage、长上下文阈值与 `service_tier_multipliers` 计算费用，计算费用与外部账单分开存储；`free` 模型不扣预算，计费任务要求配置可计价（缺单价返回 `model_pricing_unavailable`）。每次请求前按请求字节加 8192 与 `max_output_tokens` 计算保守预留，超预算时仍记录本次费用并停发后续请求；迟到账单走 `RuntimeBilling.reconcile(...)` 核对补记。
 
 ## 通用开发环境与沙箱工具
 
@@ -96,9 +96,9 @@
 - 未配置 `dev_environment` 时，按仓库清单自动匹配默认语言镜像：Go（`golang:1.23`）、Rust（`rust:1.83`）、Node（`node:22`）、Python（`python:3.12`）、Java（`eclipse-temurin:21`）、PHP（`php:8.3-cli`）、Ruby（`ruby:3.3`），其余默认 `alpine:3.20`。
 - 自动按生态挂载离线缓存卷（`/cache/uv`、`/cache/npm`、`/cache/gomod`、`/cache/cargo`、`/cache/maven`、`/cache/composer`、`/cache/bundler`、`/cache/nuget`）。
 
-### 开发者工具（`named-r6`）
+### 主会话开发工具（`named-r7`）
 
-内循环开启 `parallel_tool_calls=True`，单轮最多并发 8 个只读工具调用（`MAX_READ_ONLY_BATCH = 8`）；所有写入、沙箱执行、提交、构建和等待工具必须单独调用，不能与其他工具合并。模型侧使用下划线记名工具名，Gateway 内部动作名带点分隔：
+内循环开启 `parallel_tool_calls=True`，单轮最多并发 8 个只读工具调用（`MAX_READ_ONLY_BATCH = 8`）；所有写入、沙箱执行、提交、构建和等待工具必须单独调用，不能与其他工具合并。模型侧使用下划线记名工具名，Gateway 内部动作名带点分隔（写代码子 Agent 使用 `named-subagent-write-r1` 仅开放工作区读写、同步编辑与沙箱自测，只读子 Agent 使用 `named-subagent-readonly-r1` 仅开放工作区只读工具）：
 
 | 分类 | 工具（内部动作名） | 能力与约束 |
 | --- | --- | --- |
@@ -108,6 +108,7 @@
 | 沙箱自测与调试 | `workspace.run_test`、`workspace.run_lint`、`workspace.http_probe`、`sandbox.exec` | 在断网、非 root、只读根、无 Docker socket/密钥、带 cgroup 限额的 `ready` 容器内执行测试、静态检查、内部 HTTP 探针或白名单命令。`sandbox_exec` 支持常见多语言工具链、`sqlite3`/`psql`/`redis-cli`、常规文本/文件调试命令以及 `env`、`timeout`、`xargs`、`sh -c`/`bash -c` 和经检查的 `python -c`/`node -e`（支持项目通过 `dev_environment.allowed_executables` 补充，仍拦截外联、提权、容器逃逸、`pip install`、危险环境变量与越出 `/workspace` 路径）。纯源码改动自动增量同步进现有开发容器（自定义常驻服务自动重启），无需重新 `resume` 或重建；锁文件、Dockerfile、构建镜像、迁移或服务配置变动时提示调用 `workspace_control_environment(action='resume')` 刷新。自测结果仅作开发线索，正式通过结论由[正式验收](verification.md)产出 |
 | 规格与依赖 | `compose.validate`、`workspace.dependency_plan` | 按 `cloudhelm.compose-r3` 预检仓库内 Compose 或草稿并给出字段修改建议；检查依赖清单与锁文件摘要，引导离线缓存更新 |
 | 候选与构建 | `workspace.submit_candidate`、`build.request`、`build.result` | 异步冻结工作区生成只读候选版本、提交容器镜像构建（均需配合 `await_operation`），并分页查看构建诊断日志（单次 4～8192 字节） |
+| 动态子 Agent 编排 | `subagent.spawn`、`subagent.send`、`subagent.status`、`subagent.wait`、`subagent.integrate`、`subagent.cancel` | 仅主会话（`named-r7`）开放：派生隔离写代码或只读子 Agent 并行执行、向子会话续发消息、查询状态、等待完成、将写代码子 Agent 改动三方合并回主工作区，以及停止子会话 |
 | 联网查阅 | `web.search`、`web.fetch` | 仅项目开启联网且任务具备 `web.read` 权限时开放；搜索经本机 SearXNG（`CLOUDHELM_SEARXNG_ENABLED=1`，`127.0.0.1:18080`），抓取经 `url_safety.py` 拦截回环、私网、云元数据与 302 内网跳转。默认每轮限 10 次搜索、15 次抓取，结果带 `untrusted_web_content` 标记；开发和构建容器始终断网 |
 
 ### 工具报错现场线索
@@ -121,6 +122,6 @@
 ## 工程上下文加载、执行循环与崩溃恢复
 
 - **上下文装配**：Worker 从精确基准 commit 通过 `GitObjectStore` 装配需求、验收配置、祖先目录 `AGENTS.md`、最多 8 段 `source_reads`（每片 ≤ 160 行、单文件 ≤ 64 KiB、合计 ≤ 32 KiB）及人工交还差异（最多 32 项变更、前 8 项 diff ≤ 8 KiB），总 prompt 上限 64 KiB。在事务外装配并做敏感路径过滤与脱敏，发首个模型请求前再次复核权限与工作项绑定。
-- **执行循环与交接**：`RunPolicy.max_no_progress_calls` 默认 8（2～16），相同工具、参数和有效反馈连续重复达上限即停并暂停 Session。模型以 `DevelopmentHandoff` 交接（`candidate_ready` 须带已确认的 `candidate_operation_id`，由服务端回查候选记录后再标记工作项为 `submitted`）；遇 `continue_required` 或输出 token 上限时，按项目 `max_auto_continue_rounds`（默认 8，可设 0～32）自动续跑。
+- **执行循环与自然停顿**：`RunPolicy.max_no_progress_calls` 默认 8（2～16），相同工具、参数和有效反馈连续重复达上限即提示纠偏或停下。Agent 可直接输出自然 Markdown 回复进入 `waiting_input` 等用户继续对话，不再强制拼装结构化交接体；需要提交交付时调用 `workspace_submit_candidate` 冻结只读候选；遇 `continue_required` 或输出 token 上限时，按项目 `max_auto_continue_rounds`（默认 8，可设 0～32）自动续跑。
 - **异步等待**：`submit_operation`、`query_operation`、`await_operation` 将提交与等待解耦。操作尚未终态时，`await_operation` 保存历史并登记绑定 `tool_call_id` 的 `WaitCondition` 后结束当前 Run；操作终态落库时在同一事务检查并唤醒，建新 Run 把工具结果接回原 `tool_call_id`。
 - **崩溃恢复与未配对工具核对**：DBOS 工作流仅传递 `run_id` 等最小引用，完整历史存于业务表。Worker 崩溃后沿原 Run 恢复；已有请求记录但缺少响应时停止自动重发并要求对账。手动续跑若发现上轮中断残留未配对工具调用，写命令与 `build.request` 按幂等前缀回查原记录，已启动的正式验收阶段保持 `verification_phase_outcome_unknown`，只读工具返回安全中断失败供模型按需重查。

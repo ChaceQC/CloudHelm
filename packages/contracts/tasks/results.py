@@ -7,15 +7,8 @@ from pydantic import Field, model_validator
 from packages.contracts.common.primitives import Contract, Identifier, Revision
 from packages.contracts.common.references import EngineeringRef, expect_kind
 from packages.contracts.integration.composition import CompositionView
-from packages.contracts.projects.settings import CollaborationMode
 from packages.contracts.tasks.control import CancellationIntent, TaskState
 from packages.contracts.tasks.requests import TaskDeclaration
-from packages.contracts.tasks.work_plan import (
-    Assignment,
-    ConsolidatePlanRequest,
-    RequirementChange,
-    TransferPathRequest,
-)
 
 WorkItemState = Literal[
     "pending", "ready", "running", "blocked", "submitted", "accepted", "failed", "cancelled",
@@ -73,7 +66,6 @@ class WorkItemView(Contract):
     blocked_reason: Identifier | None = None
     accepted_input_set_ref: EngineeringRef | None = None
     owner_session_id: Identifier | None
-    assignment: Assignment | None
     waiting_for: tuple[Identifier, ...]
     submitted_candidate_id: Identifier | None
     dependency_candidates: dict[str, Identifier]
@@ -88,13 +80,11 @@ class TaskView(Contract):
     control_revision: Revision
     input_validity_revision: Revision
     declaration: TaskDeclaration
-    latest_requirement_change: RequirementChange | None = None
     latest_composition: CompositionView | None = None
     cancellation: CancellationIntent | None = None
     completion_report_id: Identifier | None = None
     input_status: Literal["valid", "needs_review", "superseded"]
     ordinary_progress_closed: bool
-    collaboration_mode: CollaborationMode = "single"
     stage: TaskStage = "starting"
     attention: TaskAttention | None = None
     work_items: tuple[WorkItemView, ...] = Field(default=(), max_length=128)
@@ -111,7 +101,6 @@ class TaskCommandResult(Contract):
         "already_completed", "already_cancelled", "reconciled", "rejected", "blocked",
         "input_invalidated", "impact_archived", "write_intent_registered",
         "reconciliation_requested", "input_bound", "work_item_accepted", "planned", "ready",
-        "proposal_resolved",
     ]
     code: Identifier
     state: TaskState
@@ -185,8 +174,6 @@ class TaskAdvanceRequest(Contract):
 
 class TaskChangedEvent(Contract):
     result: TaskCommandResult
-    path_transfer: TransferPathRequest | None = None
-    consolidation: ConsolidatePlanRequest | None = None
     source_command_id: Identifier | None = None
     change_ref: EngineeringRef | None = None
     operation_ref: EngineeringRef | None = None

@@ -1,7 +1,7 @@
 # 05 安全、同步与持续运维
 
-> 文档版本：v4.13.0
-> 对齐总体设计：v4.13
+> 文档版本：v4.14.0
+> 对齐总体设计：v4.14
 > 修订日期：2026-12-28
 > 状态：设计说明；现行接口基线见[支持矩阵](../acceptance/support-matrix.md#1-当前组件与协议基线)，运维与备份操作见[持续运维手册](../development/operations.md)和[备份与恢复](../development/backup.md)。
 
@@ -16,7 +16,7 @@
 | User / Desktop Session | 发起项目操作、审查、人工测试与部署审批 | 会话令牌存操作系统密钥库，不进 SQLite 普通缓存 |
 | Agent 身份 | 代表委托用户及互斥归属对象（`task_id`/`analysis_id`/`incident_id`）调工具 | 权限取用户、归属对象与策略交集，不可代批或代填人测结论 |
 | `hub-api` / `DBOSClient` | 命令受理、入队、查询与预览代理 | 经领域层鉴权，不下发数据库直连凭据 |
-| `hub-worker` / PydanticAI / DBOS | 运行单轮 Run 与领域工作流 | 模型输出无宿主权限，DBOS 管理口不对普通用户开放 |
+| `hub-worker` / PydanticAI / DBOS | 运行步进式 Agent 会话循环与领域工作流 | 模型输出无宿主权限，DBOS 管理口不对普通用户开放 |
 | Git 服务 / Runner | 仓库操作、沙箱、资源计量与隔离构建 | 禁跑仓库 hooks，宿主控制接口不对 Agent 或业务代码开放 |
 | `Remote Agent` / 本机应急管理员 | 目标机部署、观测与预授权本机恢复 | 机器身份独立；应急认证独立于 Hub 普通会话，Agent 无权调用 |
 
@@ -68,6 +68,14 @@ Agent 联网仅在 `hub-worker` 的 `tool_gateway` 执行，开发容器（`Inte
 
 `SecretReference` 记录用途、所属项目与环境、提供方、只读 `version_id`、状态和策略；轮换生成新版本并标明旧版本状态，`DeploymentPlan` 绑定具体版本引用，不静默替换或回滚到已撤销凭据。密钥明文绝不进入模型上下文、聊天记录、客户端 SQLite、公开制品、日志或 DBOS 检查点（仅在执行步骤内按引用解密）；权限收紧立即切换 `ConversationEpoch`。
 
+### 3.1 工具输入输出的安全脱敏与展示边界
+
+为了在桌面端完整展示开发过程同时守住凭据边界，工具调用入参与输出不再屏蔽业务代码、文件修改内容或强行截断命令输出，而是走统一脱敏中间件：
+
+- **脱敏范围**：仅屏蔽和替换密钥类字段（API Key、Token、密码、Cookie、`Authorization`、私钥文本）以及敏感路径（`.env`、私钥与凭据目录等）。
+- **保留内容**：完整保留代码修改 Diff、命令参数、`stdout`/`stderr`、代码片段与搜索命中结果，供用户核对与排障。
+- **落盘与清理**：脱敏后的完整入参 `arguments_json`、输出 `output_json`（每侧上限 64 KiB）与 `display_kind`（`diff`、`terminal`、`code`、`search`、`subagent`、`json`）写入 `cloudhelm.agent_tool_io`，流式事件携带可读预览和 `has_full_io` 标记供按需拉取，超期记录由 `operations.data_retention.v1` 定期分批清理。
+
 ## 4. 预览域名与浏览器隔离
 
 管理端与预览端必须使用不同主机名，每个预览实例分配独立 origin（禁同主机不同端口），管理 Cookie 配 `host-only`/`Secure`/`HttpOnly`/`SameSite`/CSRF 且不发往预览域，专用预览 Cookie 由代理校验后剥离不透传上游。Desktop 通过剥离 Tauri 原生能力的独立 WebView 或外部浏览器打开预览，裸 IP 场景正式预览不可用。详细客户端路线、无 URL 票据 POST 表单兑换协议、端口清单与误差计算见[预览入口、票据兑换与撤销方案](../decisions/preview-access.md)。
@@ -99,15 +107,17 @@ Agent 联网仅在 `hub-worker` 的 `tool_gateway` 执行，开发容器（`Inte
 
 ## 5. 数据、事件与 API 规范
 
-PostgreSQL 同库分 `cloudhelm` 与 `dbos` schema（角色权限、连接池与清理分开，禁手改 DBOS 表），大对象存 `artifacts`。对外 HTTP 接口协议基线统一维护在[支持矩阵 §1](../acceptance/support-matrix.md#1-当前组件与协议基线)，完整 OpenAPI 快照位于 [hub.json](../../packages/contracts/openapi/hub.json)（远端与 Runner 通道分别位于 `remote.json`、`runner.json`），核心路由域覆盖：认证登录与健康检查（`/api/auth/*`、`/api/health/stack`）、项目源码与部署分析、任务协作与接口提案、工作区与预览、合并队列/构建/资源与 GitHub Actions、交付/Release/环境密钥与预授权、运维探针/日志/通知与故障处置，以及概览/分页/待办与增量同步。所有写命令要求 `Idempotency-Key` 与必要 `expected_version`，错误统一返回中文原因与排障建议（`ApiErrorResponse`）。
+PostgreSQL 同库分 `cloudhelm` 与 `dbos` schema（角色权限、连接池与清理分开，禁手改 DBOS 表），大对象存 `artifacts`。对外 HTTP 接口协议基线统一维护在[支持矩阵 §1](../acceptance/support-matrix.md#1-当前组件与协议基线)，完整 OpenAPI 快照位于 [hub.json](../../packages/contracts/openapi/hub.json)（远端与 Runner 通道分别位于 `remote.json`、`runner.json`），核心路由域覆盖：认证登录与健康检查（`/api/auth/*`、`/api/health/stack`）、项目源码与部署分析、任务协作、连续会话输入与工具 IO 查询、工作区与预览、合并队列/构建/资源与 GitHub Actions、交付/Release/环境密钥与预授权、运维探针/日志/通知与故障处置，以及概览/分页/待办与增量同步。所有写命令要求 `Idempotency-Key` 与必要 `expected_version`，错误统一返回中文原因与排障建议（`ApiErrorResponse`）。
 
 ## 6. 快照与事件流无缺口恢复
 
-写命令同事务写业务表与 `Outbox`，分发器在短事务内分配单调游标写 `DispatchEvent`（协议 `sync-r1`；模型流式输出走 `agent-stream-r1`）。项目首屏概览（`overview-r1`）在单个 `REPEATABLE READ` 只读事务内返回最大游标 `C`、权限与摘要，客户端从 `> C` 订阅 SSE（PostgreSQL `LISTEN/NOTIFY` 唤醒）并按聚合版本去重，确保不漏事件。软删除保留至重放窗口结束，业务 ID 不复用；游标超期或 Hub 从旧备份还原换新流 ID 时提示重拉概览；权限收紧立刻断开订阅并清客户端本地缓存。
+写命令同事务写业务表与 `Outbox`，分发器在短事务内分配单调游标写 `DispatchEvent`（协议 `sync-r1`）。项目首屏概览（`overview-r1`）在单个 `REPEATABLE READ` 只读事务内返回最大游标 `C`、权限与摘要，客户端从 `> C` 订阅 SSE（PostgreSQL `LISTEN/NOTIFY` 唤醒）并按聚合版本去重，确保不漏事件。软删除保留至重放窗口结束，业务 ID 不复用；游标超期或 Hub 从旧备份还原换新流 ID 时提示重拉概览；权限收紧立刻断开订阅并清客户端本地缓存。
+
+Agent 对话实时输出采用会话级 SSE 协议 `agent-session-stream-r1`（替代旧的单 Run 流），对同一 `AgentSession` 跨 Run 自动衔接，统一推送思考分片、正文分片、工具调用与脱敏预览、用户消息、排队输入变更、子 Agent 进度、实时上下文占用与 TPS 指标以及会话状态帧。服务端同时监听 PostgreSQL `cloudhelm_agent_stream` 与 `cloudhelm_agent_inputs` 两个通知频道实现即时唤醒，空闲期释放数据库连接并按退避复核；每次下发新批次前重新检查读取权限，撤权后立刻停发并断开连接。
 
 ## 7. Desktop 产品行为
 
-Desktop 提供日常/专家双层视图与 5 项导航，主状态全在 Hub，本地 SQLite 仅存未确认写命令日志、偏好与可重建缓存，不装项目构建工具链。界面清晰区分 Run 结束、等待、工具受理、物理完成与验收通过，以及环境目标版本与逐服务实际生效版本。本机应急仅在目标机执行，Desktop 仅展示状态与交还进度。
+Desktop 提供日常/专家双层视图，任务页采用三栏对话式工作台（左栏展示进行中任务与折叠的已收尾任务，中栏提供新建空态大输入框、连续对话流、全对话 GFM Markdown 语法高亮、分类型工具 IO 卡片与底部引导/排队及实时上下文/TPS 状态栏，右栏提供可折叠的代码改动、分支与合并队列、验收与预算面板），底层模型请求耗时、Token/缓存账单与同步明细归入专家运维视图。主状态全在 Hub，本地 SQLite 仅存未确认写命令日志、偏好与可重建缓存，不装项目构建工具链。界面清晰区分会话停在 `waiting_input`、外部工具等待、物理完成与验收通过，以及环境目标版本与逐服务实际生效版本。本机应急仅在目标机执行，Desktop 仅展示状态与交还进度。
 
 ### 7.1 人工测试交付与访问
 

@@ -1,7 +1,7 @@
 # 02 可靠执行与恢复协议
 
-> 文档版本：v4.13.0
-> 对齐总体设计：v4.13
+> 文档版本：v4.14.0
+> 对齐总体设计：v4.14
 > 修订日期：2026-12-28
 > 状态：设计说明；现行版本、队列与数据库基线见[支持矩阵](../acceptance/support-matrix.md#1-当前组件与协议基线)和[Hub 开发与维护](../development/hub.md#2-数据库初始化增量迁移与-10-个-dbos-队列)。
 
@@ -39,8 +39,8 @@
 | 对象 | 工作流映射 | ID 连续性 |
 | --- | --- | --- |
 | `Task` / `DeploymentAnalysis` / `IncidentInvestigation` | 长期或独立业务对象，不绑常驻工作流 | 分别以 `task_id`、`analysis_id`、`incident_id` 贯穿全周期 |
-| `AgentSession` | 长期会话，历史与等待存业务表 | 多轮 Run 共用同一 Session；框架内部 `run_id` 另记 |
-| `AgentRun` | 单轮限时工作流（`agent_runtime.advance.v1`） | 崩溃恢复沿用原 Run；等待解除后新建 Run |
+| `AgentSession` | 长期连续会话树节点，历史、输入队列与脱敏工具 IO 存业务表 | 主会话与子会话各自保持连续上下文；内部 `AgentRun` 另记 |
+| `AgentRun` | 内部单次调度工作流（`agent_runtime.advance.v1`） | 崩溃恢复沿用原 Run；等待外部条件或用户续聊后新建 Run |
 | `Operation` | 登记在 `engineering_operations` 的独立外部执行意图 | 重发、查询和接管沿用原 `operation_id`；本机应急恢复另建关联 Operation |
 | `Deployment` | Hub 提交、查询、授权和核对引用同一计划与 Operation | 远端步骤只在 Remote Agent 本地推进 |
 | `WorkflowBinding` | 业务对象到 DBOS `workflow_id` 的关联 | 允许保留历史绑定，不复制调度状态 |
@@ -112,7 +112,8 @@ DBOS 是唯一持久调度引擎，由 API 和领域服务通过 SDK 入队，�
 
 - **控制与运维隔离**：`control`（任务控制与部署推进）、`external_probes`（机外秒级探针）、`notifications`（告警投递与升级）与 `maintenance`（预览巡检、回复超时与数据保留清理）各自独立队列，防止慢构建、慢模型或慢探针饿死取消、许可、通知和维护任务。
 - **防父子死锁与物理限额**：长期等待存业务表，不常驻 `orchestration` 或 `models` 队列；组合任务用一份父级物理预留覆盖全部子进程。队列槽只控调度并发，真实物理并发受 [D03 §4.2](03-workspace-build-resources.md#42-共享宿主资源池与计量) 的宿主机 `resource_pools` 硬上限约束。
-- **模型逐笔校验与紧急排队**：接入 DBOS 后仍须对每笔真实模型请求独立校验权限与预算。紧急优先级只调整已就绪任务排队顺序，严禁拆分额外物理并发槽突破宿主机容量上限。
+- **模型队列并发与逐笔校验**：`models` 队列默认并发为 `4`，可通过 `CLOUDHELM_WORKER_MODEL_CONCURRENCY` 在 `1～16` 范围内调整（同步放大内部执行线程数），支撑主会话与多个子 Agent 真正并行运行。并发放开后，每次真实模型请求仍须在出站前独立校验权限、取消状态与预算；紧急优先级只调整已就绪任务排队顺序，严禁拆分额外物理并发槽突破宿主机容量上限。
+- **实时通知唤醒**：Worker 订阅 PostgreSQL 频道 `cloudhelm_agent_inputs`，API 写入或修改 `agent_session_inputs` 时实时通知运行中的步进循环，空闲期不占数据库连接。
 - **同环境串行与统一锁序**：同一目标环境部署由环境执行锁串行，申请多个物理资源按统一顺序加锁，拿不到则整体回退等待。
 
 ## 7. 超时、暂停、取消与完成收尾
@@ -126,7 +127,7 @@ Task 取消终态见 [D01 §2.2](01-domain-collaboration.md#22-task-取消命令
 | 关联对象 | 收到取消请求后的处理 | 留存记录与约束 |
 | --- | --- | --- |
 | `Task` / `WorkItem` | 写取消字段并递增 `control_revision`，停新分配领取（仅限本 Task 的工作项） | 取消命令、操作者与版本号 |
-| `AgentSession` / `AgentRun` | 停新推理和续接；运行中 Run 到安全点退出，不为取消建新 Run | 保留历史、状态与费用 |
+| `AgentSession` / `AgentRun` | 级联停止主会话及全部派生子会话，取消待处理的 `agent_session_inputs`，停新推理和续接；运行中步进循环在安全点或流式中断点退出并释放工作区锁 | 保留历史、状态与费用 |
 | `Operation` | 本 Task 拥有的沿原 `operation_id` 停止或核对；共享的只解引用；部署由 Deployment 自行管理 | 停止请求、执行器上报与后置核对；不明继续阻塞 |
 | `WaitCondition` | 关闭本 Task 自动续接 | 迟到结果仅追加存档 |
 | `ResourceReservation` | 保持反映真实物理占用，不因取消提前释放 | 依未启动作废或退出/磁盘回收证据分维释放 |
@@ -175,8 +176,15 @@ Task 完成业务条件见 [D01 §2.1](01-domain-collaboration.md#21-首条链�
 
 单 worker 崩溃由服务管理器重启同版进程自动恢复；工作流恢复、重试、fork 与 rewind 仅经平台授权入口并先核对原 Operation 与物理占用，不可用于绕过已执行步骤、审批或审计。旧备份恢复须在 `DBOS.launch` 前走 [D05 §9](05-security-sync-operations.md#9-备份与旧控制面恢复) 隔离核对。
 
-### 12.1 SDK 集成与检查点约束
+### 12.1 SDK 集成、步进循环与检查点约束
 
-PydanticAI 与 DBOS 集成运行期间，内置/外部工具、流式回调与自动重试均须保证出站前实时鉴权与预算校验，流式事件不反向改写业务状态。工作流采用 `DBOSPortableJSONSerializer`，检查点只存脱敏后的精简状态与工程引用，完整对话、分析建议和大输出存业务表或制品存储，凭据仅在具体执行步骤内部按引用解密。
+Agent 执行引擎采用“**外层 Turn Loop + 内层 PydanticAI `agent.iter()` 步进循环**”两层结构，替换黑盒式单次调用：
+
+1. **步前准入核对**：每一步开始前在短事务内校验当前用户权限、对象状态、`control_revision` 取消标记与剩余预算，不通过则立即停步。
+2. **流式推理与实时指标采集**：经 `ObservedSSEStream` 建立流式请求，同时监听取消信号与 `cloudhelm_agent_inputs` 的立即打断引导信号；收到首个思考或正文分片时记录 `first_token_at`，流结束后计算并写入 `ttft_ms`（首字耗时）、`generation_ms`（首字到结束耗时）、`output_tps`（生成速率）以及最近一次请求的 `context_tokens`、`context_window_tokens` 与上下文占用比例，并推送至会话流与回写会话最新指标。
+3. **步间引导与自动压缩**：每次工具返回后，步间钩子拉取 `agent_session_inputs` 中待处理的 `steer` 消息直接注入对话历史（若勾选 `interrupt_streaming=true` 且当前无在途工具，则直接中止当前流式输出、保留已完成历史并转入新引导）；同时执行无进展循环检测，并在历史接近 `context_window_tokens` 的 80% 或 256 KiB 存储上限时原地压缩发给模型的历史（不动 `agent_session_turns` 展示记录）。
+4. **结尾排队衔接**：当前推理自然停下前检查 `agent_session_inputs` 中待发的 `queue` 消息，若存在则在同一 Turn Loop 协程内连续消费；收尾短事务再次核查刚刚到达的待发输入，确保不漏唤醒。
+
+内置/外部工具、流式回调与自动重试均须保证出站前实时鉴权与预算校验，流式事件不反向改写业务状态。工作流采用 `DBOSPortableJSONSerializer`，检查点只存脱敏后的精简状态与工程引用，完整对话、工具 IO 与大输出存业务表或制品存储，凭据仅在具体执行步骤内部按引用解密。
 
 DBOS 官方参考：[架构与恢复](https://docs.dbos.dev/architecture) · [Python 接入](https://docs.dbos.dev/python/integrating-dbos) · [事务入队](https://docs.dbos.dev/python/reference/client#enqueue_in_transaction) · [队列并发](https://docs.dbos.dev/python/tutorials/queue-tutorial) · [持久通信](https://docs.dbos.dev/python/tutorials/workflow-communication) · [工作流管理](https://docs.dbos.dev/python/tutorials/workflow-management) · [代码升级](https://docs.dbos.dev/python/tutorials/upgrading-workflows)。

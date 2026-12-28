@@ -5,7 +5,7 @@ import re
 from typing import Annotated, Literal
 
 import rfc8785
-from pydantic import Field, field_validator, model_validator
+from pydantic import AfterValidator, Field, field_validator, model_validator
 
 from packages.contracts.common.primitives import Contract, Digest, Identifier, Revision
 from packages.contracts.common.references import UtcTimestamp
@@ -34,6 +34,9 @@ def workspace_path(value: str, *, allow_root: bool = False) -> str:
     ):
         raise ValueError("workspace_path_invalid")
     return value
+
+
+WritablePath = Annotated[str, AfterValidator(workspace_path)]
 
 
 def git_branch_ref(value: str) -> str:

@@ -7,7 +7,6 @@ from pydantic import Field, StrictBool, model_validator
 from packages.contracts.common.primitives import Contract, Digest, Identifier, Revision
 from packages.contracts.common.references import EngineeringRef, expect_kind
 from packages.contracts.tasks.facts import DEFAULT_PROTECTED_GLOBS, ProtectedGlob, WritableGlob
-from packages.contracts.tasks.work_plan import Assignment
 from packages.contracts.workspaces.git import GitObjectId, WorkspaceBinding
 
 
@@ -34,7 +33,6 @@ class WorkItemRequirements(Contract):
     schema_revision: Literal["work-item-requirements-r1"] = "work-item-requirements-r1"
     prerequisites: tuple[WorkItemPrerequisite, ...] = Field(default=(), max_length=32)
     formal_preview_required: StrictBool = False
-    assignment: Assignment | None = None
     submitted_candidate_id: Identifier | None = None
     continued_from: Revision | None = None
     continued_through: Revision | None = None
@@ -60,7 +58,6 @@ class WorkItemRunSpec(Contract):
     required_check_ids: tuple[Identifier, ...] = Field(min_length=1, max_length=64)
     prerequisites: tuple[WorkItemPrerequisite, ...] = Field(default=(), max_length=32)
     workspace: WorkspaceBinding | None = None
-    assignment: Assignment | None = None
     dependency_candidates: dict[str, Identifier] = Field(default_factory=dict)
     writable_globs: tuple[WritableGlob, ...] = ()
     protected_globs: tuple[ProtectedGlob, ...] = DEFAULT_PROTECTED_GLOBS
@@ -71,8 +68,6 @@ class WorkItemRunSpec(Contract):
         expect_kind(self.acceptance_method_ref, "method", "acceptance_assets")
         if self.workspace is None and (self.writable_globs or self.handoff is not None):
             raise ValueError("work_item_run_workspace_required")
-        if self.assignment and self.writable_globs and self.writable_globs != self.assignment.writable_globs:
-            raise ValueError("work_item_run_writable_globs_invalid")
         return self
 
 

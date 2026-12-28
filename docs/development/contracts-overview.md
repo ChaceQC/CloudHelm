@@ -10,14 +10,14 @@
 | `workflow/` | 命令持久化信封、业务事件信封与 DBOS 工作流派发参数 | — |
 | `identity/` | 主体与权限模型、规范化请求摘要、幂等校验、当前登录会话与项目成员角色绑定 | [身份与权限](../decisions/identity-and-permissions.md) |
 | `projects/` | 项目基本设置、自动化策略、`cloudhelm.project.json`（`project-descriptor-r2`）、Git 来源与部署分析 | — |
-| `tasks/` | 任务生命周期控制、创建与修改请求、工作项拆分与协作计划、返工记录及开发者消息 | [任务控制](../decisions/task-control.md) |
+| `tasks/` | 任务生命周期控制、创建与修改请求、工作项记录与返工记录 | [任务控制](../decisions/task-control.md) |
 | `workspaces/` | Git 提交与安全路径视图、工作区记录、文件操作请求、物理候选与人工接管交还 | — |
 | `integration/` | 候选锁定、多工作项组合、按分支合并队列、正式验收（`verification-r2`）、产品检查、人工测试与 GitHub Actions | — |
 | `releases/` | 通用构建定义（`build-definition-r6`）、构建记录、OCI 归档校验、镜像仓库来源、Compose（`cloudhelm.compose-r3`）与迁移链 | [迁移契约](../decisions/migration-contract.md) |
 | `deployments/` | Release 清单、环境绑定、部署计划与预授权、就绪预检、托管密钥、步骤许可、取消与首装清理 | [许可时间协议](../decisions/permit-time-protocol.md) |
 | `maintenance/` | 通用多服务重启、在线备份还原与回滚、本机应急维护与控制权交还 | — |
 | `operations/` | 多源 HTTP/TCP 探针、配置漂移、脱敏日志与指标采样、故障单与多渠道告警、独立故障调查、修复与应急资源控制 | — |
-| `agent/` | 轮次输入输出、运行时上下文、会话与实时展示流（`agent-stream-r1`）、模型配置（`model-config-r2`）、计费与六种角色工具协议 | [Agent 复用](../decisions/agent-reuse.md) |
+| `agent/` | 连续会话树、运行中引导/排队输入、会话级实时流（`agent-session-stream-r1`）、工具脱敏完整 IO、动态子 Agent 编排、模型配置（`model-config-r2`）、计费与主会话/子 Agent/专员工具协议（`named-r7`、`named-subagent-write-r1`、`named-subagent-readonly-r1` 等） | [Agent 复用](../decisions/agent-reuse.md) |
 | `execution/` | 宿主机资源池配额、执行器预留与释放协议（`resources-r2`）、开发存储引用 | [共享宿主资源](../decisions/shared-host-resources.md) |
 | `nodes/` | Remote Agent 与独立开发 Runner 通道协议（`runner-channel-r3`）、SSH 引导与节点能力检查 | — |
 | `sandboxes/` | 可变开发环境生命周期、应用预览访问策略与预览环境实例 | [预览访问](../decisions/preview-access.md) |

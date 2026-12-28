@@ -41,8 +41,9 @@ from database.tables import (
     schema_migration_history,
 )
 from database.uow import UnitOfWork
+from modules.agent_runtime.tables import agent_sessions
 from modules.builds.tables import build_runs
-from modules.tasks.tables import task_declarations, tasks
+from modules.tasks.tables import task_declarations, tasks, work_items
 from modules.delivery.deployment_tables import environment_bindings
 from modules.identity.tables import audit_records, project_policies, users
 from modules.projects.tables import projects
@@ -214,7 +215,6 @@ def _seed_business_data(fixture: DatabaseFixture) -> dict[str, dict[str, object]
                 control_revision=1,
                 input_validity_revision=1,
                 input_status="valid",
-                collaboration_mode="single",
             ))
             commit_sha = "1" * 40
             tree_id = "2" * 40
@@ -540,6 +540,15 @@ def _verify_runtime_roles_after_upgrade(fixture: DatabaseFixture, expected_snaps
                     "UPDATE cloudhelm.user_credentials SET username = username WHERE false",
                     "DELETE FROM cloudhelm.user_credentials WHERE false",
                     "DELETE FROM cloudhelm.login_pairing_codes WHERE false",
+                    "DELETE FROM cloudhelm.agent_session_inputs WHERE false",
+                    "UPDATE cloudhelm.agent_session_inputs SET consumed_by_run_id = NULL WHERE false",
+                    "INSERT INTO cloudhelm.agent_tool_io "
+                    "(session_id, tool_call_id, run_id, tool_name, action, display_kind, arguments_json) "
+                    "VALUES ('denied', 'denied', 'denied', 'denied', 'denied', 'json', '{}'::jsonb)",
+                    "UPDATE cloudhelm.agent_tool_io SET ok = true WHERE false",
+                    "DELETE FROM cloudhelm.agent_tool_io WHERE false",
+                    "UPDATE cloudhelm.agent_session_turns SET kind = kind WHERE false",
+                    "DELETE FROM cloudhelm.agent_session_turns WHERE false",
                 ):
                     _expect_denied(pools.normal, stmt)
             else:
@@ -548,6 +557,11 @@ def _verify_runtime_roles_after_upgrade(fixture: DatabaseFixture, expected_snaps
                     "DELETE FROM cloudhelm.user_credentials WHERE false",
                     "UPDATE cloudhelm.login_pairing_codes SET consumed_at = now() WHERE false",
                     "DELETE FROM cloudhelm.login_pairing_codes WHERE false",
+                    "DELETE FROM cloudhelm.agent_session_inputs WHERE false",
+                    "UPDATE cloudhelm.agent_session_inputs SET content = content WHERE false",
+                    "UPDATE cloudhelm.agent_tool_io SET tool_name = tool_name WHERE false",
+                    "UPDATE cloudhelm.agent_session_turns SET kind = kind WHERE false",
+                    "DELETE FROM cloudhelm.agent_session_turns WHERE false",
                 ):
                     _expect_denied(pools.normal, stmt)
         finally:
@@ -768,6 +782,245 @@ def _verify_0002_to_0003_upgrade(fixture: DatabaseFixture) -> dict[str, object]:
         engine.dispose()
 
 
+def _verify_0003_to_0004_upgrade(fixture: DatabaseFixture) -> dict[str, object]:
+    """验证从 0003_user_login_and_pairing 增量升级到 0004_agent_harness_threads。"""
+    settings = fixture.settings("migrator")
+    engine = create_engine_from_settings(settings, purpose="maintenance")
+    try:
+        config = _alembic_config()
+        now = datetime.now(timezone.utc)
+        primary_created = datetime(2026, 12, 1, 8, 0, 0, tzinfo=timezone.utc)
+        specialist_created = datetime(2026, 12, 2, 9, 30, 0, tzinfo=timezone.utc)
+        with engine.begin() as connection:
+            actual_pg = int(connection.scalar(text("SHOW server_version_num")))
+            connection.exec_driver_sql("CREATE SCHEMA cloudhelm AUTHORIZATION cloudhelm_migrator")
+            config.attributes["connection"] = connection
+            command.upgrade(config, "0003_user_login_and_pairing")
+            connection.execute(
+                text(
+                    "INSERT INTO cloudhelm.runtime_baseline ("
+                    "installation_id, singleton_key, mode, initialization_operation_id, "
+                    "business_revision, application_name, application_version, "
+                    "dbos_sdk_version, dbos_schema, dbos_schema_version, dbos_initialized, "
+                    "postgresql_version_num, initialized_at"
+                    ") VALUES ("
+                    ":installation_id, 1, 'ready', :init_op_id, '0003_user_login_and_pairing', :app_name, :app_version, "
+                    ":sdk_version, :dbos_schema, NULL, TRUE, :pg_version, :initialized_at"
+                    ")"
+                ),
+                {
+                    "installation_id": "install-legacy-0003",
+                    "init_op_id": "init-legacy-0003",
+                    "app_name": APPLICATION_NAME,
+                    "app_version": "0.35.0",
+                    "sdk_version": DBOS_SDK_VERSION,
+                    "dbos_schema": DBOS_SCHEMA,
+                    "pg_version": actual_pg,
+                    "initialized_at": now,
+                },
+            )
+            connection.execute(insert(users).values(
+                user_id="user-from-0003",
+                display_name="0003 升级保留用户",
+                status="active",
+                revision=1,
+            ))
+            connection.execute(insert(projects).values(
+                project_id="proj-from-0003",
+                name="0003 升级保留项目",
+                owner_user_id="user-from-0003",
+                revision=1,
+            ))
+            connection.execute(insert(project_policies).values(project_id="proj-from-0003"))
+            connection.execute(insert(audit_records).values(
+                decision_id="audit-0003-1",
+                audit_session_id="audit-sess-0003-1",
+                authentication_source="maintenance",
+                caller_kind="human",
+                subject_id="user-from-0003",
+                project_id="proj-from-0003",
+                scope_json={"project_id": "proj-from-0003"},
+                target_json={"project_id": "proj-from-0003"},
+                action="project.write",
+                outcome="allowed",
+                reason_code="allowed",
+            ))
+            for cmd_id, kind, res_id, idem in (
+                ("cmd-0003-task", "task", "task-from-0003", "idem-0003-task"),
+                ("cmd-0003-sess-1", "agent_session", "sess-from-0003-primary", "idem-0003-sess-1"),
+                ("cmd-0003-analysis", "deployment_analysis", "analysis-from-0003", "idem-0003-analysis"),
+                ("cmd-0003-sess-2", "agent_session", "sess-from-0003-specialist", "idem-0003-sess-2"),
+            ):
+                connection.execute(insert(commands).values(
+                    command_id=cmd_id,
+                    caller_kind="human",
+                    subject_id="user-from-0003",
+                    delegator_id=None,
+                    project_id="proj-from-0003",
+                    resource_kind=kind,
+                    resource_id=res_id,
+                    idempotency_key=idem,
+                    request_schema_revision="v1",
+                    release_id=None,
+                    request_digest=_digest("a"),
+                    envelope_json={"command_id": cmd_id},
+                    status_code=200,
+                    result_json={"ok": True},
+                    audit_session_id="audit-sess-0003-1",
+                    authorization_decision_id="audit-0003-1",
+                ))
+            connection.execute(insert(task_declarations).values(
+                declaration_id="decl-from-0003",
+                project_id="proj-from-0003",
+                declaration_json={"goal": "验证 0003 升级到 0004 历史会话回填"},
+                declaration_digest=_digest("b"),
+                created_by_command_id="cmd-0003-task",
+            ))
+            connection.execute(insert(tasks).values(
+                task_id="task-from-0003",
+                project_id="proj-from-0003",
+                declaration_id="decl-from-0003",
+                state="active",
+                version=2,
+                control_revision=1,
+                input_validity_revision=1,
+                input_status="valid",
+            ))
+            connection.execute(insert(work_items).values(
+                work_item_id="wi-from-0003",
+                task_id="task-from-0003",
+                declaration_id="decl-from-0003",
+                goal="开发主流程验证",
+            ))
+            connection.execute(
+                text(
+                    "INSERT INTO cloudhelm.deployment_analyses ("
+                    "analysis_id, project_id, source_ref_json, app_directory, reason, "
+                    "command_id, budget_amount, budget_currency, created_by"
+                    ") VALUES ("
+                    "'analysis-from-0003', 'proj-from-0003', '{}'::jsonb, '.', '升级回填验证', "
+                    "'cmd-0003-analysis', '2', 'USD', 'user-from-0003'"
+                    ")"
+                )
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO cloudhelm.agent_sessions ("
+                    "session_id, task_id, work_item_id, analysis_id, incident_id, "
+                    "source_command_id, version, auto_continue_rounds, state, epoch_id, created_at"
+                    ") VALUES ("
+                    "'sess-from-0003-primary', 'task-from-0003', 'wi-from-0003', NULL, NULL, "
+                    "'cmd-0003-sess-1', 1, 0, 'idle', 'epoch-1', :created_at"
+                    ")"
+                ),
+                {"created_at": primary_created},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO cloudhelm.agent_sessions ("
+                    "session_id, task_id, work_item_id, analysis_id, incident_id, "
+                    "source_command_id, version, auto_continue_rounds, state, epoch_id, created_at"
+                    ") VALUES ("
+                    "'sess-from-0003-specialist', NULL, NULL, 'analysis-from-0003', NULL, "
+                    "'cmd-0003-sess-2', 1, 0, 'paused', 'epoch-2', :created_at"
+                    ")"
+                ),
+                {"created_at": specialist_created},
+            )
+        _initialize_dbos(settings)
+        with engine.begin() as connection:
+            apply_runtime_permissions(connection)
+            inspector = inspect(connection)
+            for legacy_table in (
+                "interface_change_proposals",
+                "interface_change_notices",
+                "agent_messages",
+                "agent_inbox_deliveries",
+            ):
+                if not inspector.has_table(legacy_table, schema=BUSINESS_SCHEMA):
+                    raise MigrationCheckFailure(f"0003 数据库缺少旧表 {legacy_table}")
+            for new_table in ("agent_session_inputs", "agent_tool_io", "agent_session_turns"):
+                if inspector.has_table(new_table, schema=BUSINESS_SCHEMA):
+                    raise MigrationCheckFailure(f"0003 数据库不应预先存在新表 {new_table}")
+
+        upgraded = upgrade_database(settings, operation_id="upgrade-0003-to-0004")
+        if upgraded.business_revision != BUSINESS_REVISION:
+            raise MigrationCheckFailure(f"0003 升级后版本不匹配：{upgraded.business_revision}")
+        with engine.connect() as connection:
+            inspector = inspect(connection)
+            for legacy_table in (
+                "interface_change_proposals",
+                "interface_change_notices",
+                "agent_messages",
+                "agent_inbox_deliveries",
+            ):
+                if inspector.has_table(legacy_table, schema=BUSINESS_SCHEMA):
+                    raise MigrationCheckFailure(f"升级到 0004 后旧表 {legacy_table} 未删除")
+            for new_table in ("agent_session_inputs", "agent_tool_io", "agent_session_turns"):
+                if not inspector.has_table(new_table, schema=BUSINESS_SCHEMA):
+                    raise MigrationCheckFailure(f"升级到 0004 后缺少新表 {new_table}")
+            task_cols = {col["name"] for col in inspector.get_columns("tasks", schema=BUSINESS_SCHEMA)}
+            project_cols = {col["name"] for col in inspector.get_columns("projects", schema=BUSINESS_SCHEMA)}
+            if "collaboration_mode" in task_cols:
+                raise MigrationCheckFailure("升级到 0004 后 tasks.collaboration_mode 列未删除")
+            if "default_collaboration_mode" in project_cols:
+                raise MigrationCheckFailure("升级到 0004 后 projects.default_collaboration_mode 列未删除")
+
+            kept_project = connection.scalar(select(projects.c.name).where(projects.c.project_id == "proj-from-0003"))
+            kept_task = connection.scalar(select(tasks.c.state).where(tasks.c.task_id == "task-from-0003"))
+            if kept_project != "0003 升级保留项目" or kept_task != "active":
+                raise MigrationCheckFailure("0003 -> 0004 升级后已有项目或任务数据异常")
+
+            sessions_by_id = {
+                row["session_id"]: dict(row)
+                for row in connection.execute(
+                    select(
+                        agent_sessions.c.session_id,
+                        agent_sessions.c.parent_session_id,
+                        agent_sessions.c.session_kind,
+                        agent_sessions.c.state,
+                        agent_sessions.c.created_at,
+                        agent_sessions.c.last_activity_at,
+                    )
+                ).mappings()
+            }
+            primary_row = sessions_by_id.get("sess-from-0003-primary")
+            specialist_row = sessions_by_id.get("sess-from-0003-specialist")
+            if (
+                primary_row is None
+                or primary_row["session_kind"] != "primary"
+                or primary_row["parent_session_id"] is not None
+                or primary_row["last_activity_at"] != primary_created
+            ):
+                raise MigrationCheckFailure(f"主会话回填结果不符合预期：{primary_row}")
+            if (
+                specialist_row is None
+                or specialist_row["session_kind"] != "specialist"
+                or specialist_row["parent_session_id"] is not None
+                or specialist_row["last_activity_at"] != specialist_created
+            ):
+                raise MigrationCheckFailure(f"专员会话回填结果不符合预期：{specialist_row}")
+
+            counts = _verify_schema_matches_metadata(connection)
+
+        history = migration_history(settings)
+        if (
+            len(history) != 1
+            or history[0]["from_revision"] != "0003_user_login_and_pairing"
+            or history[0]["to_revision"] != BUSINESS_REVISION
+            or history[0]["status"] != "succeeded"
+        ):
+            raise MigrationCheckFailure(f"0003 -> 0004 迁移历史不符合预期：{history}")
+        return {
+            "from_revision": "0003_user_login_and_pairing",
+            "to_revision": BUSINESS_REVISION,
+            "sessions_backfilled": 2,
+            "schema": counts,
+        }
+    finally:
+        engine.dispose()
+
+
 def main() -> int:
     started_at = datetime.now(timezone.utc).isoformat()
     load_business_metadata()
@@ -777,6 +1030,8 @@ def main() -> int:
             report = _run_upgrade_scenario(fixture)
         with database_fixture(port=55435, initialize=False) as fixture_0002:
             step_0002 = _verify_0002_to_0003_upgrade(fixture_0002)
+        with database_fixture(port=55436, initialize=False) as fixture_0003:
+            step_0003 = _verify_0003_to_0004_upgrade(fixture_0003)
         print(json.dumps({
             "status": "passed",
             "method": "database-incremental-migration",
@@ -785,6 +1040,7 @@ def main() -> int:
             "cleanup": "complete",
             **report,
             "upgrade_0002_to_0003": step_0002,
+            "upgrade_0003_to_0004": step_0003,
         }, ensure_ascii=False, sort_keys=True))
         return 0
     except Exception as failure:

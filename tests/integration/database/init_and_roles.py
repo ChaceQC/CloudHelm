@@ -82,11 +82,27 @@ def _runtime_role(fixture: DatabaseFixture, role: str) -> dict[str, object]:
             forbidden.append("UPDATE cloudhelm.user_credentials SET username = username WHERE false")
             forbidden.append("DELETE FROM cloudhelm.user_credentials WHERE false")
             forbidden.append("DELETE FROM cloudhelm.login_pairing_codes WHERE false")
+            forbidden.append("DELETE FROM cloudhelm.agent_session_inputs WHERE false")
+            forbidden.append("UPDATE cloudhelm.agent_session_inputs SET consumed_by_run_id = NULL WHERE false")
+            forbidden.append(
+                "INSERT INTO cloudhelm.agent_tool_io "
+                "(session_id, tool_call_id, run_id, tool_name, action, display_kind, arguments_json) "
+                "VALUES ('denied', 'denied', 'denied', 'denied', 'denied', 'json', '{}'::jsonb)"
+            )
+            forbidden.append("UPDATE cloudhelm.agent_tool_io SET ok = true WHERE false")
+            forbidden.append("DELETE FROM cloudhelm.agent_tool_io WHERE false")
+            forbidden.append("UPDATE cloudhelm.agent_session_turns SET kind = kind WHERE false")
+            forbidden.append("DELETE FROM cloudhelm.agent_session_turns WHERE false")
         if role == "worker":
             forbidden.append("UPDATE cloudhelm.user_credentials SET failed_attempts = 0 WHERE false")
             forbidden.append("DELETE FROM cloudhelm.user_credentials WHERE false")
             forbidden.append("UPDATE cloudhelm.login_pairing_codes SET consumed_at = now() WHERE false")
             forbidden.append("DELETE FROM cloudhelm.login_pairing_codes WHERE false")
+            forbidden.append("DELETE FROM cloudhelm.agent_session_inputs WHERE false")
+            forbidden.append("UPDATE cloudhelm.agent_session_inputs SET content = content WHERE false")
+            forbidden.append("UPDATE cloudhelm.agent_tool_io SET tool_name = tool_name WHERE false")
+            forbidden.append("UPDATE cloudhelm.agent_session_turns SET kind = kind WHERE false")
+            forbidden.append("DELETE FROM cloudhelm.agent_session_turns WHERE false")
         for statement in forbidden:
             _expect_denied(pools.normal, statement)
         with UnitOfWork(pools.normal) as uow:

@@ -8,7 +8,6 @@ from packages.contracts.common.primitives import Contract, Digest, Identifier, R
 from packages.contracts.common.references import UtcTimestamp
 from packages.contracts.deployments.prepare import MissingConfigFileSlot, MissingParameterSlot, MissingSecretSlot
 from packages.contracts.deployments.readiness import DeploymentReadiness
-from packages.contracts.projects.settings import CollaborationMode
 from packages.contracts.tasks.control import TaskState
 from packages.contracts.tasks.results import TaskAttention, TaskStage
 
@@ -19,7 +18,6 @@ class InboxPipelineItem(Contract):
     task_id: Identifier
     delivery_id: Identifier | None = None
     title: str = Field(min_length=1, max_length=160)
-    collaboration_mode: CollaborationMode
     state: TaskState
     stage: TaskStage
     step_index: int = Field(strict=True, ge=1, le=5)
@@ -108,7 +106,6 @@ class InboxTaskAttention(Contract):
     control_revision: Revision = 0
     input_validity_revision: Revision = 0
     input_status: Literal["valid", "needs_review", "superseded"] = "valid"
-    collaboration_mode: CollaborationMode
     attention: TaskAttention
 
 

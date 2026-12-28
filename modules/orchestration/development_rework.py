@@ -33,7 +33,6 @@ from packages.contracts.integration.composition import CompositionView
 from packages.contracts.integration.merge_queue import IntegrationAttempt, MergeQueueEntry
 from packages.contracts.integration.product_checks import ProductCheck
 from packages.contracts.integration.verification import VerificationReport
-from packages.contracts.projects.settings import CollaborationMode
 from packages.contracts.tasks.requests import TaskBudget
 from packages.contracts.workflow.commands import ProjectTaskResult
 
@@ -278,7 +277,7 @@ def accept_deployment_code_rework_in_uow(
     checks,
     human_mode: Literal["required", "disabled"],
     skip_allowed: bool,
-    collaboration_mode: CollaborationMode,
+    collaboration_mode: str = "single",
     client=None,
 ) -> ProjectTaskResult:
     """在调用方事务内受理部署代码修复任务：登记提交起点、绑定任务输入、启动并记录交付关联。"""

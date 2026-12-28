@@ -7,7 +7,6 @@ from pydantic import Field, field_validator, model_validator
 from packages.contracts.common.primitives import Contract, Identifier, Revision
 from packages.contracts.common.references import EngineeringRef, expect_kind
 from packages.contracts.identity.auth import canonical_decimal
-from packages.contracts.projects.settings import CollaborationMode
 from packages.contracts.projects.sources import normalize_target_branch
 from packages.contracts.tasks.facts import WritableGlob
 
@@ -70,7 +69,6 @@ class TaskDeclaration(Contract):
 class CreateTaskRequest(Contract):
     expected_project_revision: Revision
     declaration: TaskDeclaration
-    collaboration_mode: CollaborationMode = "single"
 
 
 class StartTaskRequest(Contract):
@@ -151,7 +149,6 @@ class ProjectDevelopment(Contract):
     resource_policy: Literal["project-development"]
     human_test: Literal["required", "disabled"]
     skip_allowed: bool = False
-    collaboration_mode: CollaborationMode = "single"
 
 
 class CreateProjectTask(ProjectDevelopment):

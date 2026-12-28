@@ -12,7 +12,6 @@ from sqlalchemy.engine import Connection
 from database.json_access import json_text
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.workspaces.handoff_gates import has_active_handoff
-from modules.tasks.proposal_tables import interface_change_proposals
 from modules.tasks.tables import task_wait_conditions
 from modules.queries.task_progress_eval import (
     BUDGET_REASON_CODES,
@@ -287,12 +286,6 @@ def _load_active_inputs(
         if merge_entry is None and (not work_items or all(item.state == "pending" for item in work_items))
         else None
     )
-    p = interface_change_proposals.c
-    escalated_proposal = connection.execute(
-        select(p.proposal_id, p.proposal_json, p.decision_json)
-        .where(p.task_id == task["task_id"], p.state == "escalated")
-        .order_by(p.updated_at.desc(), p.proposal_id.desc()).limit(1)
-    ).mappings().one_or_none()
     return TaskStageInputs(
         task=task, work_items=work_items, blockers=blockers, composition=composition,
         active_roles=active_roles, latest_runs=latest_runs, pending_autopilot_actions=pending,
@@ -301,7 +294,7 @@ def _load_active_inputs(
         latest_final_check=final_check, latest_release_validation=release_check,
         latest_check_at=latest_check_at, has_active_human_test=has_active_ht,
         has_unknown_dev_op=has_unknown_dev, has_unknown_merge_op=has_unknown_merge,
-        initial_permission_denied_reason=init_perm_reason, escalated_proposal=escalated_proposal,
+        initial_permission_denied_reason=init_perm_reason, escalated_proposal=None,
     )
 
 

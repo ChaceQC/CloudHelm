@@ -32,8 +32,9 @@ from packages.contracts.agent.sessions import (
 )
 from packages.contracts.agent.tool_protocol import (
     DEPLOYMENT_TOOL_PROTOCOL_REVISION,
-    NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION,
     NAMED_FULL_TOOL_PROTOCOL_REVISION,
+    NAMED_SUBAGENT_READONLY_TOOL_PROTOCOL_REVISION,
+    NAMED_SUBAGENT_WRITE_TOOL_PROTOCOL_REVISION,
     OPERATOR_TOOL_PROTOCOL_REVISION,
 )
 from packages.contracts.agent.turns import RuntimeInput
@@ -384,8 +385,10 @@ def _new_policy(connection, project_id, request, role):
     )
     if role == "deployment_planner":
         epoch_id, protocol = "agent-deployment-r1", DEPLOYMENT_TOOL_PROTOCOL_REVISION
-    elif role == "coordinator":
-        epoch_id, protocol = "agent-coordinator-r2", NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION
+    elif role == "subagent_write":
+        epoch_id, protocol = "agent-subagent-write-r1", NAMED_SUBAGENT_WRITE_TOOL_PROTOCOL_REVISION
+    elif role == "subagent_readonly":
+        epoch_id, protocol = "agent-subagent-readonly-r1", NAMED_SUBAGENT_READONLY_TOOL_PROTOCOL_REVISION
     elif role == "operator":
         epoch_id, protocol = "agent-operator-r1", OPERATOR_TOOL_PROTOCOL_REVISION
     else:

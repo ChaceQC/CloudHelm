@@ -43,13 +43,6 @@ from packages.contracts.tasks.results import (
     TaskCommandResult,
     TaskHttpResult,
 )
-from packages.contracts.tasks.work_plan import (
-    ConsolidatePlanRequest,
-    ExpandPlanRequest,
-    ReviseWorkPlanRequest,
-    SetWorkPlanRequest,
-    TransferPathRequest,
-)
 
 
 @dataclass
@@ -92,12 +85,7 @@ def normalized_request(request: Contract) -> tuple[str, Contract]:
     schemas = {
         StartTaskRequest: TASK_START_SCHEMA, ReconcileTaskRequest: TASK_RECONCILE_SCHEMA,
         PauseTaskRequest: TASK_PAUSE_SCHEMA, ResumeTaskRequest: "task-resume-r1",
-        SetWorkPlanRequest: "work-plan-r1",
-        ReviseWorkPlanRequest: "work-plan-revise-r1",
-        ExpandPlanRequest: "work-plan-expand-r1",
-        ConsolidatePlanRequest: "work-plan-consolidate-r1",
         ComposeCandidatesRequest: "compose-candidates-r1",
-        TransferPathRequest: "work-plan-transfer-r1",
         DeleteTaskRequest: "task-delete-r1",
         AcceptWorkItemResultRequest: "work-item-accept-r2",
         BindInitialTaskInputRequest: "task-initial-input-bind-r1",
@@ -132,15 +120,9 @@ def prepare_task_command(uow: UnitOfWork, actor: Actor, task_id: str, request: C
     )
     schema, body = normalized_request(request)
     resource = task_resource(task)
-    if isinstance(request, (SetWorkPlanRequest, TransferPathRequest, ReviseWorkPlanRequest,
-                            ConsolidatePlanRequest, ComposeCandidatesRequest)):
-        authorize_current(uow, actor, resource, "workspace.write")
     if isinstance(request, ComposeCandidatesRequest):
+        authorize_current(uow, actor, resource, "workspace.write")
         authorize_current(uow, actor, resource, "candidate.submit")
-        authorize_current(uow, actor, resource, "operation.query")
-    if isinstance(request, (ReviseWorkPlanRequest, ExpandPlanRequest, ConsolidatePlanRequest)):
-        if actor.principal.kind != "human":
-            raise TaskBoundaryError("work_plan_user_required", status_code=403)
         authorize_current(uow, actor, resource, "operation.query")
     intent = CommandIntent(request_schema_revision=schema, caller=actor.principal,
                            scope=resource.scope, target=resource.target_scope, action=action,

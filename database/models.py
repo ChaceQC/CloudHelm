@@ -10,8 +10,6 @@ TABLE_MODULES = (
     "database.tables", "database.commands", "modules.sync.tables", "modules.workflow.tables",
     "modules.identity.tables", "modules.projects.tables", "modules.tasks.tables",
     "modules.tasks.fact_tables",
-    "modules.tasks.message_tables",
-    "modules.tasks.proposal_tables",
     "modules.repositories.tables", "modules.projects.deployment_tables",
     "modules.workspaces.tables",
     "modules.sandboxes.development_tables", "modules.builds.tables", "modules.artifacts.tables", "modules.releases.tables",

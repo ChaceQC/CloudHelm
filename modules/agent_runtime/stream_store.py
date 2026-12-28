@@ -17,7 +17,7 @@ from modules.common.errors import TaskBoundaryError
 from modules.tasks.guards import read_task, task_resource
 from modules.identity.actors import validate_actor
 from modules.identity.authorization import authorize_current
-from packages.contracts.agent.sessions import AgentRunStreamChunk, AgentRunStreamStatus
+from packages.contracts.agent.sessions import AgentSessionStreamFrame, AgentSessionStreamStatus
 from modules.common.text_safety import safe_context_text
 from .tables import agent_run_stream_chunks, agent_runs, agent_sessions
 
@@ -35,8 +35,8 @@ STREAM_READ_BATCH_LIMIT = 256
 class AgentRunStreamBatch:
     """一次增量日志流读取的结果，附带所属项目 ID 供订阅权限变更频道。"""
 
-    status: AgentRunStreamStatus
-    chunks: tuple[AgentRunStreamChunk, ...]
+    status: AgentSessionStreamStatus
+    chunks: tuple[AgentSessionStreamFrame, ...]
     project_id: str
 
     def __iter__(self):
@@ -351,7 +351,13 @@ def read_run_stream_batch(
         authorize_current(uow, actor, resource, "resource.read")
         authorize_current(uow, actor, resource, "operation.query")
         run = uow.connection.execute(
-            select(agent_runs.c.run_id, agent_runs.c.state, agent_runs.c.request_count)
+            select(
+                agent_runs.c.run_id,
+                agent_runs.c.session_id,
+                agent_runs.c.state,
+                agent_runs.c.request_count,
+                agent_sessions.c.state.label("session_state"),
+            )
             .join(agent_sessions)
             .where(
                 agent_runs.c.run_id == run_id,
@@ -376,7 +382,7 @@ def read_run_stream_batch(
             .limit(STREAM_READ_BATCH_LIMIT)
         ).mappings().all()
 
-    chunks: list[AgentRunStreamChunk] = []
+    chunks: list[AgentSessionStreamFrame] = []
     cursor = after
     for row in rows:
         payload = row["payload_json"] if isinstance(row["payload_json"], dict) else {}
@@ -385,10 +391,12 @@ def read_run_stream_batch(
         raw_output_summary = payload.get("output_summary")
         raw_duration = payload.get("duration_ms")
         raw_ok = payload.get("ok")
-        chunks.append(AgentRunStreamChunk(
+        kind = "status" if row["kind"] == "handoff_started" else row["kind"]
+        chunks.append(AgentSessionStreamFrame(
+            session_id=run["session_id"],
             run_id=run_id,
             seq=row["seq"],
-            kind=row["kind"],
+            kind=kind,
             created_at=row["created_at"],
             request_sequence=payload.get("request_sequence"),
             request_record_id=payload.get("request_record_id"),
@@ -402,15 +410,16 @@ def read_run_stream_batch(
             tool_status=payload.get("tool_status"),
             operation_id=payload.get("operation_id"),
             summary=raw_summary[:512] if isinstance(raw_summary, str) and raw_summary else None,
-            arguments_summary=raw_args_summary[:512] if isinstance(raw_args_summary, str) and raw_args_summary else None,
-            output_summary=raw_output_summary[:1024] if isinstance(raw_output_summary, str) and raw_output_summary else None,
+            arguments_summary=raw_args_summary[:2048] if isinstance(raw_args_summary, str) and raw_args_summary else None,
+            output_summary=raw_output_summary[:4096] if isinstance(raw_output_summary, str) and raw_output_summary else None,
             duration_ms=raw_duration if type(raw_duration) is int and 0 <= raw_duration <= 86_400_000 else None,
             ok=raw_ok if isinstance(raw_ok, bool) else None,
         ))
         cursor = row["seq"]
-    status = AgentRunStreamStatus(
+    status = AgentSessionStreamStatus(
+        session_id=run["session_id"],
         run_id=run_id,
-        state=run["state"],
+        state=run["session_state"],
         request_count=run["request_count"],
         cursor=cursor,
     )

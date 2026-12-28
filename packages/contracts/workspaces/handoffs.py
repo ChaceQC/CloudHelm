@@ -6,9 +6,14 @@ from pydantic import Field, field_validator, model_validator
 
 from packages.contracts.common.primitives import Contract, Digest, Identifier, Revision
 from packages.contracts.common.references import EngineeringRef, UtcTimestamp
-from packages.contracts.tasks.work_plan import WritablePath
 from packages.contracts.workspaces.candidates import CandidateFreezeReceipt, CandidateFreezeSpec
-from packages.contracts.workspaces.git import CandidateSnapshot, WorkspaceBinding, WorkspaceChange, WorkspaceFile
+from packages.contracts.workspaces.git import (
+    CandidateSnapshot,
+    WorkspaceBinding,
+    WorkspaceChange,
+    WorkspaceFile,
+    WritablePath,
+)
 from packages.contracts.workspaces.requests import MAX_UPLOAD_BYTES, WorkspaceVersionGuard
 
 WORKSPACE_HANDOFF_SCHEMA = "workspace-handoff-r1"

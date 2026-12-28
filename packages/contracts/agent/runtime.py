@@ -13,9 +13,7 @@ from packages.contracts.agent.verification_agent import VerificationContext
 from packages.contracts.agent.web_tools import WEB_TOOL_ACTIONS
 from packages.contracts.common.primitives import Contract, Digest, Identifier, Revision
 from packages.contracts.common.references import EngineeringRef, expect_kind
-from packages.contracts.tasks.proposals import InterfaceChangeDecision
 from packages.contracts.tasks.work_items import WorkItemRunSpec
-from packages.contracts.tasks.work_plan import WorkPlan
 from packages.contracts.workspaces.git import workspace_path
 
 Amount = Annotated[Decimal, Field(ge=0, max_digits=24, decimal_places=8, allow_inf_nan=False)]
@@ -120,42 +118,6 @@ class RunPolicy(Contract):
     def check_secret_reference(self):
         if self.secret_version_ref is not None:
             expect_kind(self.secret_version_ref, "secret_version")
-        return self
-
-
-class DevelopmentHandoff(Contract):
-    """开发会话交接结果：候选冻结确认后填 candidate_ready 与 workspace_submit_candidate 返回的 operation_id。"""
-
-    reason: Literal["candidate_ready", "human_decision_required", "no_progress", "continue_required"]
-    summary: str = Field(min_length=1, max_length=2048)
-    next_action: str = Field(min_length=1, max_length=1024)
-    candidate_operation_id: Identifier | None = Field(
-        default=None,
-        description="仅 reason='candidate_ready' 时填写 workspace_submit_candidate 返回的 operation_id（如 workspace-candidate-...）。",
-    )
-
-    @model_validator(mode="after")
-    def check_candidate(self):
-        if (self.reason == "candidate_ready") != (self.candidate_operation_id is not None):
-            raise ValueError("agent_handoff_candidate_required")
-        return self
-
-
-class CoordinatorHandoff(Contract):
-    """协调者交接结果：初始分工填 plan，复核提案填 proposal_decision，其余留空。"""
-
-    reason: Literal["plan_ready", "human_decision_required", "rework_suggested", "proposal_decided"]
-    summary: str = Field(min_length=1, max_length=2048)
-    next_action: str = Field(min_length=1, max_length=1024)
-    plan: WorkPlan | None = None
-    proposal_decision: InterfaceChangeDecision | None = None
-
-    @model_validator(mode="after")
-    def check_plan(self):
-        if (self.reason == "plan_ready") != (self.plan is not None):
-            raise ValueError("coordinator_handoff_plan_required")
-        if (self.reason == "proposal_decided") != (self.proposal_decision is not None):
-            raise ValueError("coordinator_handoff_proposal_decision_required")
         return self
 
 

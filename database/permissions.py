@@ -19,8 +19,6 @@ TASK_MUTABLE_TABLES = (
     "work_items",
     "task_wait_conditions",
     "task_run_links",
-    "interface_change_proposals",
-    "interface_change_notices",
 )
 WORKSPACE_INSERTS = {
     "api": ("repositories", "repository_operations", "workspaces"),
@@ -52,7 +50,7 @@ _IDENTITY_UPDATES = {
         "users": ("revision",), "device_sessions": ("revoked_at", "revision"),
         "projects": (
             "name", "revision", "default_budget_amount", "default_budget_currency",
-            "default_collaboration_mode", "max_auto_continue_rounds", "max_auto_rework_attempts",
+            "max_auto_continue_rounds", "max_auto_rework_attempts",
             "incident_investigation_budget_amount", "default_deployment_binding_ids", "delivery_policy",
             "web_access_enabled", "web_allowed_domains",
             "default_human_test", "default_human_test_skip_allowed",
@@ -76,6 +74,15 @@ def apply_runtime_permissions(connection: Connection) -> None:
     )
     has_login_pairing_codes = bool(
         connection.scalar(text("SELECT to_regclass('cloudhelm.login_pairing_codes') IS NOT NULL"))
+    )
+    has_agent_session_inputs = bool(
+        connection.scalar(text("SELECT to_regclass('cloudhelm.agent_session_inputs') IS NOT NULL"))
+    )
+    has_agent_tool_io = bool(
+        connection.scalar(text("SELECT to_regclass('cloudhelm.agent_tool_io') IS NOT NULL"))
+    )
+    has_agent_session_turns = bool(
+        connection.scalar(text("SELECT to_regclass('cloudhelm.agent_session_turns') IS NOT NULL"))
     )
     for role in ("api", "worker"):
         name = ROLE_NAMES[role]
@@ -222,6 +229,16 @@ def apply_runtime_permissions(connection: Connection) -> None:
             connection.exec_driver_sql(
                 f"GRANT UPDATE (state, version, deleted_at, auto_continue_rounds) ON cloudhelm.agent_sessions TO {name}"
             )
+            if has_agent_session_inputs:
+                connection.exec_driver_sql(
+                    f"GRANT UPDATE (title, last_activity_at) ON cloudhelm.agent_sessions TO {name}"
+                )
+                connection.exec_driver_sql(
+                    "GRANT INSERT, UPDATE (content, mode, interrupt_streaming, model_override_json, state, updated_at) "
+                    f"ON cloudhelm.agent_session_inputs TO {name}"
+                )
+            if has_agent_session_turns:
+                connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.agent_session_turns TO {name}")
             connection.exec_driver_sql(
                 f"GRANT UPDATE (state, result_json, cancel_requested_at, cancel_reason) ON cloudhelm.agent_runs TO {name}"
             )
@@ -267,15 +284,24 @@ def apply_runtime_permissions(connection: Connection) -> None:
             for table in ("agent_sessions", "agent_runs", "agent_operation_waits"):
                 connection.exec_driver_sql(f"GRANT INSERT, UPDATE ON cloudhelm.{table} TO {name}")
             for table in ("agent_histories", "agent_model_requests", "agent_model_request_results",
-                          "agent_run_stream_chunks", "agent_messages", "agent_inbox_deliveries"):
+                          "agent_run_stream_chunks"):
                 connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.{table} TO {name}")
+            if has_agent_session_inputs:
+                connection.exec_driver_sql(
+                    "GRANT INSERT, UPDATE (state, consumed_by_run_id, consumed_at, updated_at) "
+                    f"ON cloudhelm.agent_session_inputs TO {name}"
+                )
+            if has_agent_tool_io:
+                connection.exec_driver_sql(
+                    "GRANT INSERT, UPDATE (output_json, ok, duration_ms, truncated, finished_at), DELETE "
+                    f"ON cloudhelm.agent_tool_io TO {name}"
+                )
+            if has_agent_session_turns:
+                connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.agent_session_turns TO {name}")
             connection.exec_driver_sql(f"GRANT DELETE ON cloudhelm.agent_run_stream_chunks TO {name}")
             connection.exec_driver_sql(f"GRANT DELETE ON cloudhelm.outbox TO {name}")
             connection.exec_driver_sql(f"GRANT DELETE ON cloudhelm.sync_dispatch_events TO {name}")
             connection.exec_driver_sql(f"GRANT UPDATE (retained_from) ON cloudhelm.sync_streams TO {name}")
-            connection.exec_driver_sql(
-                f"GRANT UPDATE (state, delivered_at, processed_at) ON cloudhelm.agent_inbox_deliveries TO {name}"
-            )
             connection.exec_driver_sql(f"GRANT UPDATE (lock_revision) ON cloudhelm.delivery_remote_credentials TO {name}")
             connection.exec_driver_sql(
                 f"GRANT UPDATE ({', '.join(WORKSPACE_RECEIPT_COLUMNS)}) ON cloudhelm.workspaces TO {name}"

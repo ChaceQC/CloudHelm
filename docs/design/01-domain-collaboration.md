@@ -1,7 +1,7 @@
 # 01 领域模型与 Agent 协作
 
-> 文档版本：v4.13.0
-> 对齐总体设计：v4.13
+> 文档版本：v4.14.0
+> 对齐总体设计：v4.14
 > 修订日期：2026-12-28
 > 状态：设计说明；现行接口基线见[支持矩阵](../acceptance/support-matrix.md#1-当前组件与协议基线)，开发进展见[项目进度](../../PROJECT_PROGRESS.md)。
 
@@ -17,8 +17,8 @@
 | --- | --- | --- |
 | `identity` | `User`、`DeviceSession`、`RoleBinding`、`Policy`、`Approval`、应急授权签发与审计 | 查询当前权限、提交审批请求 |
 | `projects` | `Project`、仓库来源与导入、项目策略与自动化设置、`deployment_analyses`（只读部署分析） | 读取项目基线、策略与源码版本；部署分析独立计费，不写 `work_items` |
-| `collaboration` | `Task`、`WorkItem`、`Decision`、`ContractRevision`、`Message`、`WaitCondition`、`DependencyLink`、`interface_change_proposals`、`interface_change_notices` | 提交带版本号的分配、交付、变更、提案处理、取消和完成命令；仅本模块写 `work_items` |
-| `agent_runtime` | `AgentMember`、`AgentSession`、`AgentRun`、`ContextPackage`、`ModelRequestRecord`、模型配置与计费 | 调度模型请求、读取执行结果 |
+| `collaboration` | `Task`、`WorkItem`、`Decision`、`ContractRevision`、`WaitCondition`、`DependencyLink` | 提交带版本号的任务启动、工作项推进、变更、取消和完成命令；仅本模块写 `work_items` |
+| `agent_runtime` | `AgentMember`、`AgentSession`（主/子会话树）、`AgentRun`、`agent_session_inputs`、`agent_session_turns`、`agent_tool_io`、`ContextPackage`、`ModelRequestRecord`、模型配置与计费 | 驱动步进执行循环、运行中引导/排队、动态子 Agent 编排与费用核算 |
 | `workspaces` | `Workspace` 写入权与交接（`workspace_handoffs`）、Git 文件视图、`workspace_candidates` | 按写入权版本读写工作区、提交候选 |
 | `sandboxes` | `workspace_development_environments`、`preview_environments`、`preview_authorizations` | 申请与管理隔离开发和预览实例，执行预览鉴权与撤销确认 |
 | `integration` | `IntegrationAttempt`、`MergeQueueEntry`、`AcceptanceSuiteRevision`、`HumanTestSession`、`VerificationReport`、`Review` 及对应 `EvidenceRecord` | 提交候选版本和验证记录，按精确版本查询结果 |
@@ -44,7 +44,7 @@
 
 部署分析（`deployment_analyses`，归 `projects`）按 `analysis_id` 独立管理权限、只读工具、预算与报告；故障调查（`incident_investigations`，归 `operations`）按 `incident_id` 绑定故障单与线上 `Release`，独立管理预算与排查结论。两者均脱离开发 `Task`，不创建开发任务或 `WorkItem`。
 
-`agent_sessions` 通过数据库互斥约束三选一绑定：**开发工作项（`task_id` 与 `work_item_id` 同时非空）**、**部署分析（`analysis_id`）**或**故障调查（`incident_id`）**，均遵守“同一会话同时最多一个活跃 `AgentRun`”。分析与调查会话仅调用只读工具，确需改代码时另行授权创建开发 `Task`。
+`agent_sessions` 通过数据库互斥约束三选一绑定：**开发工作项（`task_id` 与 `work_item_id` 同时非空）**、**部署分析（`analysis_id`）**或**故障调查（`incident_id`）**，均遵守“同一会话同时最多一个活跃 `AgentRun`”。会话通过 `parent_session_id`（自引用外键）和 `session_kind`（`primary`、`subagent_write`、`subagent_readonly`、`specialist`）组成连续会话树，并记录 `title`、`last_activity_at` 以及实时上下文和速率指标（`last_context_tokens`、`last_context_window_tokens`、`last_output_tps`）。分析与调查会话仅调用只读工具，确需改代码时另行授权创建开发 `Task`。
 
 | 对象 | 状态枚举与说明 |
 | --- | --- |
@@ -52,8 +52,8 @@
 | `WorkItem` | `pending`、`ready`、`running`、`blocked`、`submitted`、`accepted`、`failed`、`cancelled`；只校验自身声明的依赖 |
 | `DeploymentAnalysis` | 归属项目与源码版本（`analysis_id`），独立管理分析状态、只读工具结果、预算与取消 |
 | `IncidentInvestigation` | 归属事故与线上版本（`incident_id`），独立管理调查状态、诊断证据与预算 |
-| `AgentSession` | `idle`、`queued`、`running`、`waiting`、`paused`、`completed`、`failed`；每轮运行记录存于 `AgentRun` |
-| `AgentRun` | `queued`、`running`、`succeeded`、`failed`、`interrupted`；具体退出语义看 `outcome`（`tool_requests`/`waiting_condition`/`submitted`/`continue_required`） |
+| `AgentSession` | `idle`、`queued`、`running`、`waiting_input`、`waiting_external`、`paused`、`failed`、`completed`；作为对外连续会话树节点，支持自然回复后停在 `waiting_input` 并在同一会话续聊 |
+| `AgentRun` | `queued`、`running`、`succeeded`、`failed`、`interrupted`；退回内部记录单次 Worker 调度与计费，退出语义记录在 `outcome` |
 | `ReleaseCandidate` | `created`、`policy_check`、`pending_approval`、`building`、`human_test_pending`、`verified`、`failed` |
 | `HumanTestSession` | 针对锁定候选版本的可选人工测试，会话状态与测试结论分开存（见 [D03 §2.3](03-workspace-build-resources.md#23-候选预览与人工测试)） |
 | `Deployment` | `planned`、`pending_approval`、`queued`、`preflight`、`applying`、`verifying`、`needs_reconciliation`、`succeeded`、`failed`、`partially_applied`、`cancelled`（见 [D04](04-release-deployment.md)） |
@@ -106,7 +106,7 @@
 
 取消传播与独立控制流程见 [D02 §7.1](02-execution-recovery.md#71-task-取消传播与独立控制流程)。系统不新增 `cancel_requested` 状态，而是写入 `cancel_requested_at`、`cancel_requested_by`、`cancel_reason` 并递增 `control_revision` 与业务版本（界面显示“取消处理中”）。`cancel_task` 在事务内完成鉴权、去重与版本校验；登记后所有普通调度入口均校验最新 `control_revision` 并拦停新动作。
 
-取消按归属传播：本任务拥有的操作进入停止或核对；引用的共享 `Operation` 仅解除引用；独立 `Deployment` 与线上服务不受 `Task` 取消影响。同时满足以下五项条件时，`Task` 转为 `cancelled`：
+取消按归属传播：本任务的主会话及其派生的全部子会话会级联停止并释放工作区锁，待处理的 `agent_session_inputs` 同步取消；本任务拥有的操作进入停止或核对；引用的共享 `Operation` 仅解除引用；独立 `Deployment` 与线上服务不受 `Task` 取消影响。同时满足以下五项条件时，`Task` 转为 `cancelled`：
 
 1. 取消意图已落库，普通调度入口均受最新 `control_revision` 约束；
 2. 当前 Run 已结束或失去调度资格，对话历史与请求记录已入库；
@@ -129,55 +129,71 @@
 
 增改依赖在任务图版本条件更新下执行并检测环路。接口变更后沿依赖链标出受影响项，无法证明向后兼容的标为 `needs_review`；模型自评“兼容”不能直接消除该标记。
 
-## 4. 团队调度与协作角色
+## 4. 连续会话树与动态子 Agent 协作
 
-`AgentMember` 定义角色、模型配置与工具上限；`AgentSession` 是某个成员在单个工作项、部署分析或故障调查中的长期会话；`AgentRun` 是单轮执行。同一 Session 通过数据库部分唯一索引 `uq_agent_runs_active_session` 与 `session_version` 条件更新保证同时最多一个活跃 Run：崩溃恢复沿用原 Run，等待解除后新建 Run 续接历史。
+平台去掉静态单/多 Agent 模式选择（删除 `tasks.collaboration_mode` 与 `projects.default_collaboration_mode`）、只读协调者（`coordinator`）、静态 `WorkPlan`、接口变更提案表（`interface_change_proposals` / `interface_change_notices`）以及旧同事收件箱表（`agent_messages` / `agent_inbox_deliveries`）。
 
-Run 触及延迟工具、等待条件、提交结果或单轮限额时正常退出；触及限额记为 `continue_required`，依当前权限和剩余预算决定是否排下一轮。连续返工、死锁或无进展触及阈值时升级人工处理。
+每个开发任务直接从一条主会话（`session_kind="primary"`，`parent_session_id=NULL`）起步。主会话可根据任务复杂度直接修改代码并自测，也可动态派生多个写代码或只读子会话并行推进。`AgentSession` 是对外唯一的一等对话对象，`AgentRun` 退回内部记录单次 Worker 调度与模型计费，前端不再按 Run 割裂“第 1 轮 / 第 2 轮”。
 
-### 4.1 角色职责与能力范围
+同一 Session 通过数据库部分唯一索引 `uq_agent_runs_active_session` 与 `session_version` 条件更新保证同时最多一个活跃 Run：崩溃恢复沿用原 Run，等待外部条件或用户输入结束后新建 Run 续接原有历史。主会话与子会话都可直接输出自然 Markdown 回复停在 `waiting_input` 状态，无需强行输出结构化交接体；用户发下一条消息时直接在同一 `session_id` 上携带原上下文继续，且允许随时切换模型、推理强度与服务档位（按当次模型配置独立计费）。
 
-各角色在启动时消费 `ContextPackage`，在 `ConversationEpoch` 内锁定模型、模板与工具包版本（运行时说明见[Agent 运行时说明](../development/agent-runtime.md)）。下表为各角色能力上限，运行时实际权限取当前委托用户、归属对象、资源状态、角色上限与策略的交集，由 `tool_gateway` 每次现查；读取到的代码、日志和网页均视为不可信数据：
+### 4.1 会话类型与能力范围
 
-| 角色 | 职责与主要输入 | 工具能力上限 | 输出与交接条件 |
+各类会话按 `session_kind` 区分职责与工具上限（运行时说明见[Agent 运行时说明](../development/agent-runtime.md)）。运行时实际权限取当前委托用户、归属对象、资源状态、角色上限与策略的交集，由 `tool_gateway` 每次现查；读取到的代码、日志和网页均视为不可信数据：
+
+| 会话类型与角色 | 职责与主要输入 | 工具能力上限 | 输出与交接条件 |
 | --- | --- | --- | --- |
-| 协调 | 看目标、需求/验收版本、任务图、接口约定与反馈，提分工、依赖或返工建议 | 读获准任务、依赖、消息及同事候选差异；提交协作建议，按策略调用只读联网 | 输出分工、依赖、提案复核或返工建议；遇冲突或需求不明升级用户 |
-| 开发 | 按工作项、约定、代码基线与反馈改代码、自测并准备候选 | 在持写权工作区和允许路径内读写、沙箱自测、构建与提交候选，按策略只读联网；禁改正式验收资产 | 输出差异、检查结果与候选引用；遇阻塞或交接条件结束本轮 |
-| 验证 | 按锁定候选、`InputSet` 和正式验收资产独立验证 | 只读候选与验收资产，提交获准验证操作并查结果；禁改断言或跳过规则 | 输出绑定输入与环境的验证报告及通过/跳过/失败明细 |
-| 审查 | 审锁定代码差异、需求/约定与构建验收记录 | 只读候选与证据，提交审查意见（建议性质，不替代人工 `Review.approved`） | 输出带位置与证据的评审意见及未覆盖范围 |
-| 部署分析 | 审已登记源码提交、Compose 与项目描述及目标摘要 | 只读源码材料、预检 Compose 草稿、查目标摘要，按策略只读联网；无写文件或部署权 | 输出结构化部署建议与依据；采纳改代码须另授权建开发 `Task` |
-| 运维调查 | 查线上实际版本、`Incident`、限额日志、指标与部署历史 | 只读观测数据与历史记录，提诊断与处置建议；无宿主 shell、改配置或应急权 | 输出区分事实、推断、未知项与建议的排查报告 |
+| 主会话开发（`primary`） | 承接任务目标、需求/验收版本、用户实时引导与代码基线，直接编码或编排子 Agent 并行开发 | 在持写权工作区读写、同步单文件编辑、沙箱自测、构建、提交候选、按策略只读联网，以及 6 个子 Agent 编排工具；禁改正式验收资产 | 直接输出 Markdown 回复停在 `waiting_input`，或冻结候选进入集成验收；遇需求歧义直接向用户提问 |
+| 写代码子 Agent（`subagent_write`） | 专注主会话分配的子目标与 `writable_globs`，在独立隔离工作区和分支中修改并自测 | 在分配隔离工作区和可写路径内读写、同步单文件编辑与沙箱自测；不可调用 `agent_spawn` 嵌套派生 | 完成后进入 `waiting_input` 并汇报改动文件、核心变更与自测结果，等待主会话 `agent_integrate` 合并或 `agent_send` 补改 |
+| 只读子 Agent（`subagent_readonly`） | 并行查阅代码、差异、目录结构与日志，完成大范围调研或独立代码审查 | 共享只读视角读文件、搜索、查差异与结构映射；无写文件权限，不创建写工作区，不可派生子 Agent | 完成后进入 `waiting_input`，输出带精确文件路径与行号的结论供主会话汇总 |
+| 验证专员（`specialist` / `verifier`） | 按锁定候选、`InputSet` 和正式验收资产独立验证 | 只读候选与验收资产，提交获准验证操作并查结果；禁改断言或跳过规则 | 输出绑定输入与环境的验证报告及通过/跳过/失败明细 |
+| 审查专员（`specialist` / `reviewer`） | 审锁定代码差异、需求/约定与构建验收记录 | 只读候选与证据，提交审查意见（建议性质，不替代人工 `Review.approved`） | 输出带位置与证据的评审意见及未覆盖范围 |
+| 部署分析（`specialist` / `deployment_planner`） | 审已登记源码提交、Compose 与项目描述及目标摘要 | 只读源码材料、预检 Compose 草稿、查目标摘要，按策略只读联网；无写文件或部署权 | 输出结构化部署建议与依据；采纳改代码须另授权建开发 `Task` |
+| 运维调查（`specialist` / `operator`） | 查线上实际版本、`Incident`、限额日志、指标与部署历史 | 只读观测数据与历史记录，提诊断与处置建议；无宿主 shell、改配置或应急权 | 输出区分事实、推断、未知项与建议的排查报告 |
 
 部署审批、人工测试结论与工作区接管/交还必须由有权限的用户提交，Agent 不可代填。
 
-### 4.2 开发循环与交接流程
+### 4.2 开发循环与连续会话
 
-开发复用现有 `Task`/`WorkItem`、`AgentSession`/`AgentRun`、`Message` 和 `WaitCondition`：
+开发任务以主会话为核心，采用现代 Coding Harness 节奏推进：
 
-1. 阅读目标、需求/验收版本、接口约定、基线与可写路径，有疑问先提问。
-2. 定位调用链并制定方案；只读工具单轮最多并发 8 个调用，写操作、沙箱执行与等待工具单独调用。
-3. 通过同步单文件编辑工具（`workspace_create_file`/`workspace_apply_patch`/`workspace_delete_file`）修改文件，服务端自动核对工作区状态与实时可写范围并原子落盘，失败带回脱敏现场线索。
+1. 阅读需求目标、仓库 `AGENTS.md`、初始目录概览与相关代码，只读工具单轮最多并发 8 个调用；发现需求歧义直接用自然中文提问并停在 `waiting_input`。
+2. 小范围改动由主会话直接通过同步单文件编辑工具（`workspace_create_file`/`workspace_apply_patch`/`workspace_delete_file`）修改并原子落盘，服务端自动核对工作区状态与实时可写范围，失败带回脱敏现场线索。
+3. 多模块并行开发、大范围调研或独立代码审查时，主会话按需调用 `agent_spawn` 派生子 Agent 并行推进，完成后用 `agent_integrate` 将写代码子 Agent 的改动合并回主工作区。
 4. 在隔离开发容器（断网、非 root、无密钥、受 cgroup 限制）运行自测或常用调试命令；纯源码改动自动增量同步进就绪开发容器，依赖或拓扑变动按提示刷新环境。构建、环境准备和候选冻结走异步 `Operation` 并配合 `await_operation`；结果不明先按原 `operation_id` 查询。
-5. 提交锁定候选与 `InputSet` 进入独立验证、审查和合并队列；遇到人工决策、接管、撤权、预算耗尽或结果不明时记录原因交接。
+5. 自然回复汇报改动、验证结果与下一步并停在 `waiting_input` 等待继续对话；明确交付时调用 `workspace_submit_candidate` 冻结只读候选与 `InputSet`，进入独立验证、审查和合并队列。
 
-### 4.3 多 Agent 接口变更提案
+### 4.3 动态子 Agent 编排与三方合并
 
-并行开发中需要修改跨模块公共接口或调整可写路径时，由 `collaboration` 维护 `interface_change_proposals`（`open`/`reviewing`/`approved`/`rejected`/`escalated`/`superseded`）和 `interface_change_notices`（`pending`/`delivered`/`acknowledged`，影响类型 `modify`/`recheck`/`unchanged`）：
+主会话在工具协议 `named-r7` 中直接内置 6 个子 Agent 编排工具，全部经 `tool_gateway` 实时鉴权与配额校验：
 
-1. 活跃开发项调用 `proposal_submit`（按 `proposal_key` 去重）提交变更说明、路径增授或转移请求及受影响同事列表；需等待时调用 `proposal_await`，随时可用 `proposal_list` 查询。
-2. 提案落库后通过 `task.review_interface_proposal` 排队启动一轮 `coordinator`（`named-coordinator-r3`）复核，结合 `peer_diff` 输出 `approved`、`rejected` 或 `human_decision_required`。
-3. 批准结论在任务锁事务内生效：更新 `contract` 并递增 `contract_revision`，按 `path_grants`/`path_transfers` 更新受影响工作项的 `writable_globs`（校验两两不重叠且不越出项目允许范围），仅清空受影响项过期候选，写入变更通知并唤醒需调整（`modify`/`recheck`）的开发会话，未受影响项保留原产出。
-4. 路径转移命中原开发者已改文件（`interface_proposal_written_path_conflict`）或存在破坏性需求分歧时自动转为 `escalated`，由有权限用户通过 `GET/POST /api/tasks/{task_id}/interface-proposals` 处理。
+| 工具名 | 动作名 | 只读 | 职责与行为 |
+| --- | --- | --- | --- |
+| `agent_spawn` | `subagent.spawn` | 否 | 派生子会话，指定 `title`、`goal`、`access_mode`（`write_isolated` \| `read_only`）、可选 `writable_globs`、`base_from`（`task_base` \| `parent_current`）及可选模型参数。写代码子 Agent 检出独立隔离工作区和分支（`cloudhelm/subagent/<short_id>`），只读子 Agent 共享只读视角，创建后立刻入队 `models` 并行执行 |
+| `agent_send` | `subagent.send` | 否 | 向运行中或停在 `waiting_input` 的子会话发送新消息（支持 `steer` / `queue`），复用同一子会话上下文继续修改或补充调研 |
+| `agent_status` | `subagent.status` | 是 | 查询当前任务下全部子会话的状态、当前在跑的工具、改动文件清单与费用消耗 |
+| `agent_wait` | `subagent.wait` | 否 | 等待指定子会话集合达到阶段完成（支持 `all` 或 `any`）；未满足时挂起主会话进入 `waiting_external`，满足后由子会话收尾事务自动唤醒并带回结果摘要 |
+| `agent_integrate` | `subagent.integrate` | 否 | 将指定 `write_isolated` 子会话的隔离工作区改动用 Git 三方合并回主工作区；无冲突直接落盘并返回改动统计，有冲突返回冲突文件清单与冲突片段交由主会话解决 |
+| `agent_cancel` | `subagent.cancel` | 否 | 停止指定子会话当前执行并释放其隔离工作区锁 |
 
-## 5. 消息、收件箱与等待
+子 Agent 编排受任务总预算与最大并发数约束。子会话完成当前阶段进入 `waiting_input` 时，自动重算父会话关联的等待条件并在满足时唤醒主会话。任务被取消时，主会话及其所有子会话按统一 `control_revision` 级联停止并清理工作区写锁。
 
-`Message` 正文只读（类型含 `question`/`answer`、`change_proposal`、`blocker`/`unblock`、`review_feedback`、`handoff`、`decision_notice`），发消息本身不会跳过审批或解锁依赖。每个接收方 Session 维护按 `message_id + recipient_session` 唯一的 `InboxDelivery`（`queued` → `delivered` → `processed`），业务处理与标记 `processed` 同事务提交。`WaitCondition` 存在业务表，不绑定常驻 DBOS 工作流。
+## 5. 运行中插话、会话队列与等待
+
+为了支持用户和主会话在 Agent 运行期间随时纠偏或衔接后续要求，平台新增 `cloudhelm.agent_session_inputs` 表与 `cloudhelm.agent_session_turns` 展示归档表，并取消旧的同事 `Message` 与 `InboxDelivery` 机制。`WaitCondition` 继续存在业务表，不绑定常驻 DBOS 工作流。
+
+`agent_session_inputs` 按会话记录每条用户或父会话发来的输入，包含 `mode`（`steer` | `queue`）、`interrupt_streaming`、`content`、`model_override_json` 与 `state`（`pending` | `injected` | `consumed` | `cancelled`）。API 写入、编辑、撤回或转换输入模式时通过 PostgreSQL 频道 `cloudhelm_agent_inputs` 发出实时通知：
+
+- **引导（`steer`）**：在当前工具返回、发起下一次模型请求前，执行引擎拉取待处理的 `steer` 消息，以自然文本 `UserPromptPart` 直接注入当前历史并标为 `injected`，下一次推理立即按新指示调整。若勾选 `interrupt_streaming=true` 且当前没有正在执行的工具，引擎立即中断流式输出，保留已完成历史并带着新引导进入下一步。
+- **排队（`queue`）**：允许用户提前写好下一句需求并在发送前编辑、撤回或一键转为 `steer`。当前执行自然停下前，执行引擎原地消费待发 `queue` 消息并在同一会话内连续接着跑；若消息在收尾瞬间才到达，收尾短事务会检测到待发输入并立即再排一次延续执行。
+
+`agent_session_turns` 按 `(session_id, turn_seq)` 顺序持久化对话正文、思考、工具调用引用、用户消息和子 Agent 事件，与发给模型的内部压缩历史彻底分开，确保用户刷新界面或触发历史压缩后仍能查看完整连续对话。
 
 ### 5.1 可靠交接与续接
 
-1. Run 结束时在单个短事务提交历史位置、更新 Run 状态并释放 Session 活跃占用；仅在业务对象仍允许推进时写入新工具意图、`Operation` 与 `WaitCondition`。
-2. 写入等待条件时同步检查目标回复或结果是否已到达；已到达且允许推进则同事务建续接请求并入队 DBOS。
-3. 新消息、工具结果、审批或依赖变化在业务事务内重算关联 `WaitCondition`；条件满足、Session 空闲且版本与 `control_revision` 允许时，按 `session_id + continuation_revision` 去新建唯一续接请求、新 Run 和 `WorkflowBinding` 并同事务入队；若 Session 已有活跃 Run，仅记待处理标记，由活跃 Run 安全点读取或结束事务复查。
+1. Run 结束时在单个短事务提交模型历史位置、写入最新 `agent_session_turns` 与上下文/TPS 指标、更新 Run 状态并释放 Session 活跃占用；仅在业务对象仍允许推进时写入新工具意图、`Operation` 与 `WaitCondition`。
+2. 写入等待条件（异步长工具或 `agent_wait`）时同步检查目标结果或子会话是否已就绪；若已就绪或 `agent_session_inputs` 中已有待发消息且允许推进，则同事务建续接请求并入队 DBOS。
+3. 异步工具完成、子会话停稳、审批通过或新用户输入到达时，在业务事务内重算等待条件或待发输入；当 Session 空闲（`idle` / `waiting_input` / `waiting_external`）且版本与 `control_revision` 允许时，按 `session_id + continuation_revision` 去重创建唯一续接 Run 与 `WorkflowBinding` 并同事务入队；若 Session 正在运行，则写入 `agent_session_inputs` 并通知活跃步进循环在步间消费。
 4. 延迟工具由 PydanticAI 的 `DeferredToolRequests`/`DeferredToolResults` 承载；`unknown` 结果绝不伪装成成功或失败喂给模型。超时检查由 `maintenance` 队列定时短批次扫描，按 `wait_id + condition_revision` 去重，超时不会自动算同意。
 
 ### 5.2 长工具提交与按需等待
@@ -202,23 +218,26 @@ Run 触及延迟工具、等待条件、提交结果或单轮限额时正常退�
 
 ## 7. 缓存与会话协议
 
-上下文前缀按“平台协议 → 项目基线 → 角色指令 → 初始任务”排序，瞬时状态放增量消息；同一 `ConversationEpoch` 内锁定模型、模板与 `ToolBundleRevision`，已提交历史与待提交增量分离，流式中断半截输出不入历史。撤权导致隐藏工具或移除敏感内容时立刻切新 Epoch。上下文接近 PostgreSQL `jsonb::text` 256 KiB 上限时触发确定性语义保留压缩并开新 Epoch（保留目标、已改文件、近期报错与生效约束引用）。缺少 `usage` 记 `unknown`，不记 0，不为保缓存发空请求。
+稳定缓存前缀按“角色系统提示词 → 仓库 `AGENTS.md` → 初始仓库概览”组织，不放动态时间戳和版本号，维持高 Prompt Cache 命中率。用户的首轮需求、续聊消息、`steer` 引导和 `queue` 排队消息均直接以原生纯文本 `UserPromptPart` 追加进历史，不再套 JSON 信封；仅在人工接管改过代码、返工或子 Agent 返回时在末尾追加简短变更提示。
+
+同一会话允许随时切换模型、推理强度或服务档位，切换模型或撤权导致隐藏工具/移除敏感内容时切换新 `ConversationEpoch`；已提交历史与流式半截输出分离。当模型历史接近 `context_window_tokens` 的 80% 或 PostgreSQL `jsonb::text` 256 KiB 上限时，原地执行确定性语义保留压缩并开新 Epoch（保留目标、已改文件、近期报错与生效约束引用），`agent_session_turns` 中的展示记录不受影响。缺少 `usage` 记 `unknown`，不记 0，不为保缓存发空请求。
 
 ## 8. Agent Runtime 集成与工具协议
 
-平台在 `modules/agent_runtime/` 中集成 PydanticAI 与 DBOS（版本见[支持矩阵](../acceptance/support-matrix.md#1-当前组件与协议基线)，选型边界见[Agent 框架复用决策](../decisions/agent-reuse.md)）：PydanticAI 负责消息协议、工具参数校验、结构化输出、流式事件（`agent-stream-r1`）与延迟工具续接；DBOS 通过 `agent_runtime.advance.v1` 运行单轮工作流；上下文装配、实时鉴权、工具路由和计费由平台控制。工作流参数严禁放明文密钥或完整代码仓库，模型密钥仅在获准请求步骤内按引用解密。
+平台在 `modules/agent_runtime/` 中集成 PydanticAI 与 DBOS（版本见[支持矩阵](../acceptance/support-matrix.md#1-当前组件与协议基线)，选型边界见[Agent 框架复用决策](../decisions/agent-reuse.md)）：PydanticAI 通过 `agent.iter()` 步进循环负责消息协议、工具参数校验、流式事件（`agent-session-stream-r1`）与延迟工具续接；DBOS 通过 `agent_runtime.advance.v1` 驱动执行工作流；上下文装配、步间 `steer`/`queue` 注入、实时鉴权、工具路由和计费由平台控制。工作流参数严禁放明文密钥或完整代码仓库，模型密钥仅在获准请求步骤内按引用解密。
 
-`advance_session` 接收 `session_id`、`run_id`、`expected_session_version`、`ContextPackage`/`InputSet` 引用、历史位置、待处理消息和 `DeferredToolResults` 引用，输出 `TurnResult`（`run_id`、`outcome`、历史增量与近期请求引用）。禁止通过框架内置本地 workspace、shell 或外部 MCP 绕过 `tool_gateway`。
+`advance_session` 接收 `session_id`、`run_id`、`expected_session_version`、`ContextPackage`/`InputSet` 引用、历史位置、待处理输入和 `DeferredToolResults` 引用，输出 `TurnResult`（`run_id`、`outcome`、历史增量与近期请求引用）。禁止通过框架内置本地 workspace、shell 或外部 MCP 绕过 `tool_gateway`。
 
-各角色工具协议定义在 `packages/contracts/agent/turns.py`：
+各角色工具协议定义在 `packages/contracts/agent/turns.py` 与 `packages/contracts/agent/tool_protocol.py`：
 
-- **开发角色（`named-r6`）**：28 个基础开发工具（只读浏览、同步单文件编辑、开发环境管理、沙箱自测调试、Compose 预检、依赖查看、候选与构建、按策略开放的 `web_search`/`web_fetch`）+ 保存多人分工后自动启用的 8 个协作工具（`message_send`、`message_inbox`、`message_process`、`message_await`、`peer_diff`、`proposal_submit`、`proposal_await`、`proposal_list`），共 36 个。自测结果标为 `developer_self_check_only`，正式验收另行执行。
-- **协调角色（`named-coordinator-r3`）**：7 个只读工具（`task_read`、`code_list_files`、`code_read_file`、`code_search`、`code_repo_map`、`proposal_list`、`peer_diff`）+ 2 个可选联网工具，共 9 个。
+- **主会话开发角色（`named-r7`）**：覆盖只读浏览、同步单文件编辑、开发环境管理、沙箱自测调试、Compose 预检、依赖查看、候选与构建、按策略开放的 `web_search`/`web_fetch`，以及 6 个动态子 Agent 编排工具（`agent_spawn`、`agent_send`、`agent_status`、`agent_wait`、`agent_integrate`、`agent_cancel`）。自测结果标为 `developer_self_check_only`，正式验收另行执行。
+- **写代码子 Agent（`named-subagent-write-r1`）**：在独立隔离工作区和指定 `writable_globs` 内调用只读浏览、同步单文件编辑与沙箱自测工具，不包含子 Agent 派生或合并工具。
+- **只读子 Agent（`named-subagent-readonly-r1`）**：共享只读视角调用代码浏览、搜索、差异与结构映射工具，无文件写入权限。
 - **部署分析角色（`deployment-tools-r2`）**：独立 `analysis_id` 会话下只读过滤后的源码材料、预检 Compose 草稿、查询目标摘要与操作结果（开启联网且具 `web.read` 时可用只读联网工具）。
 - **运维调查角色（`operations-tools-r2`）**：独立 `incident_id` 会话下只读故障上下文、线上生效版本、限额日志、指标与历史部署记录。
 - **审查角色（`named-review-r1`）与验证角色（`named-verify-r1`）**：分别只读任务/候选/差异/构建验收记录，以及执行服务端准备的验收阶段并归档报告。
 
-同一 Session 锁定角色和工具协议，换角色新建 Session。单轮 Run 按费用、输出额度和无进展限制控制，不按请求次数硬停。
+同一 Session 锁定角色类别与工具协议，换角色新建 Session（同会话内允许切换模型配置）。执行循环按费用、输出额度和无进展限制控制，不按请求次数硬停。
 
 ## 9. 工程引用、输入集合与证据有效性
 

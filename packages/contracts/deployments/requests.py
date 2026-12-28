@@ -7,7 +7,6 @@ from pydantic import Field, StrictBool
 from packages.contracts.common.primitives import Contract, Digest, Identifier, Revision
 from packages.contracts.common.references import EngineeringRef, UtcTimestamp
 from packages.contracts.execution.resources import ResourceVector
-from packages.contracts.projects.settings import CollaborationMode
 from packages.contracts.releases.compose import ComposeEnvironmentConfig
 from packages.contracts.releases.registry import RegistryImageSource
 
@@ -84,7 +83,6 @@ class DeliveryCommandBody(Contract):
 
 class CreateDeploymentReworkRequest(Contract):
     reason: str | None = Field(default=None, max_length=2000)
-    collaboration_mode: CollaborationMode = "single"
 
 
 DeploymentFailureCategory = Literal["environment_config", "node_or_capacity", "repository_code"]
