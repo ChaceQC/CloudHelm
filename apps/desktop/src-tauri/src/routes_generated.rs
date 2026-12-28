@@ -5,7 +5,7 @@ use crate::security::{
     is_safe_filter_token, is_safe_search_query, is_safe_segment, is_safe_service_key,
 };
 
-pub const API_SCHEMA: &str = "hub-api-r39";
+pub const API_SCHEMA: &str = "hub-api-r40";
 
 #[derive(Clone, Copy)]
 enum SegmentRule {
@@ -1378,14 +1378,6 @@ const ROUTES: &[RouteRule] = &[
         allows_empty_body: true,
     },
     RouteRule {
-        method: "POST",
-        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("agent-runs")],
-        query: &[],
-        max_query_len: 384,
-        requires_idempotency: true,
-        allows_empty_body: false,
-    },
-    RouteRule {
         method: "GET",
         segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("agent-runs"), SegmentRule::SafeSegment { excluded: &[] }],
         query: &[],
@@ -1395,7 +1387,7 @@ const ROUTES: &[RouteRule] = &[
     },
     RouteRule {
         method: "POST",
-        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("agent-runs"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("cancel")],
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("agent-sessions"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("delete")],
         query: &[],
         max_query_len: 384,
         requires_idempotency: true,
@@ -1403,11 +1395,51 @@ const ROUTES: &[RouteRule] = &[
     },
     RouteRule {
         method: "POST",
-        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("agent-sessions"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("delete")],
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("agent-sessions"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("messages")],
         query: &[],
         max_query_len: 384,
         requires_idempotency: true,
         allows_empty_body: false,
+    },
+    RouteRule {
+        method: "PATCH",
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("agent-sessions"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("messages"), SegmentRule::SafeSegment { excluded: &[] }],
+        query: &[],
+        max_query_len: 384,
+        requires_idempotency: true,
+        allows_empty_body: false,
+    },
+    RouteRule {
+        method: "DELETE",
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("agent-sessions"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("messages"), SegmentRule::SafeSegment { excluded: &[] }],
+        query: &[],
+        max_query_len: 384,
+        requires_idempotency: true,
+        allows_empty_body: false,
+    },
+    RouteRule {
+        method: "POST",
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("agent-sessions"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("stop")],
+        query: &[],
+        max_query_len: 384,
+        requires_idempotency: true,
+        allows_empty_body: false,
+    },
+    RouteRule {
+        method: "GET",
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("agent-sessions"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("timeline")],
+        query: &[QueryParamRule { name: "after", required: false, multi: false, kind: QueryKind::IntRange { min: 0, max: 9007199254740991 } }, QueryParamRule { name: "limit", required: false, multi: false, kind: QueryKind::IntRange { min: 1, max: 256 } }],
+        max_query_len: 384,
+        requires_idempotency: false,
+        allows_empty_body: true,
+    },
+    RouteRule {
+        method: "GET",
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("agent-sessions"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("tools"), SegmentRule::SafeSegment { excluded: &[] }],
+        query: &[],
+        max_query_len: 384,
+        requires_idempotency: false,
+        allows_empty_body: true,
     },
     RouteRule {
         method: "GET",
@@ -1516,22 +1548,6 @@ const ROUTES: &[RouteRule] = &[
     RouteRule {
         method: "POST",
         segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("human-tests")],
-        query: &[],
-        max_query_len: 384,
-        requires_idempotency: true,
-        allows_empty_body: false,
-    },
-    RouteRule {
-        method: "GET",
-        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("interface-proposals")],
-        query: &[QueryParamRule { name: "state", required: false, multi: false, kind: QueryKind::Enum(&["all", "open", "decided"]) }, QueryParamRule { name: "limit", required: false, multi: false, kind: QueryKind::IntRange { min: 1, max: 64 } }],
-        max_query_len: 384,
-        requires_idempotency: false,
-        allows_empty_body: true,
-    },
-    RouteRule {
-        method: "POST",
-        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("interface-proposals"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("resolve")],
         query: &[],
         max_query_len: 384,
         requires_idempotency: true,
@@ -1668,54 +1684,6 @@ const ROUTES: &[RouteRule] = &[
     RouteRule {
         method: "POST",
         segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("work-items"), SegmentRule::Literal("accept")],
-        query: &[],
-        max_query_len: 384,
-        requires_idempotency: true,
-        allows_empty_body: false,
-    },
-    RouteRule {
-        method: "POST",
-        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("work-plan")],
-        query: &[],
-        max_query_len: 384,
-        requires_idempotency: true,
-        allows_empty_body: false,
-    },
-    RouteRule {
-        method: "POST",
-        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("work-plan"), SegmentRule::Literal("compose")],
-        query: &[],
-        max_query_len: 384,
-        requires_idempotency: true,
-        allows_empty_body: false,
-    },
-    RouteRule {
-        method: "POST",
-        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("work-plan"), SegmentRule::Literal("consolidate")],
-        query: &[],
-        max_query_len: 384,
-        requires_idempotency: true,
-        allows_empty_body: false,
-    },
-    RouteRule {
-        method: "POST",
-        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("work-plan"), SegmentRule::Literal("expand")],
-        query: &[],
-        max_query_len: 384,
-        requires_idempotency: true,
-        allows_empty_body: false,
-    },
-    RouteRule {
-        method: "POST",
-        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("work-plan"), SegmentRule::Literal("revise")],
-        query: &[],
-        max_query_len: 384,
-        requires_idempotency: true,
-        allows_empty_body: false,
-    },
-    RouteRule {
-        method: "POST",
-        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("work-plan"), SegmentRule::Literal("transfer")],
         query: &[],
         max_query_len: 384,
         requires_idempotency: true,
@@ -1958,13 +1926,10 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
     }
     match route.split_once('?') {
         Some((path, query)) => {
-            if method != "GET" {
-                return false;
-            }
             let Some(rule) = find_route(method, path) else { return false; };
             match_query(rule, query)
         }
-        None => find_route(method, route).is_some(),
+        None => find_route(method, route).is_some_and(|rule| rule.query.iter().all(|q| !q.required)),
     }
 }
 

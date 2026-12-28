@@ -28,6 +28,9 @@ _REQUEST_LIMIT = 128
 _WAIT_LIMIT = 64
 _OPERATION_LIMIT = 128
 _EVIDENCE_LIMIT = 64
+_TOOL_SUMMARY_MAX_CHARS = 512
+_TOOL_ARGUMENTS_SUMMARY_MAX_CHARS = 512
+_TOOL_OUTPUT_SUMMARY_MAX_CHARS = 1024
 
 _OPERATION_TOOLS = {
     "submit_operation", "query_operation", "await_operation", "workspace.create_file", "workspace.apply_patch",
@@ -139,6 +142,16 @@ def _non_negative_int(value) -> int | None:
 
 def _bounded_ms(value) -> int | None:
     return value if type(value) is int and 0 <= value <= 86_400_000 else None
+
+
+def _clip_summary(value: str | None, limit: int) -> str | None:
+    if not isinstance(value, str) or not value:
+        return None
+    if len(value) <= limit:
+        return value
+    if limit <= 1:
+        return value[:limit]
+    return value[: limit - 1].rstrip() + "…"
 
 
 def _read_requests(connection, run_id, *, default_model_name: str | None = None):
@@ -330,9 +343,9 @@ def _read_tool_timeline(connection, run, waits, continuation_wait):
             "tool_name": call["tool_name"],
             "call_run_id": call["call_run_id"],
             "operation_id": operation_id,
-            "summary": summary,
-            "arguments_summary": arguments_summary,
-            "output_summary": output_summary,
+            "summary": _clip_summary(summary, _TOOL_SUMMARY_MAX_CHARS),
+            "arguments_summary": _clip_summary(arguments_summary, _TOOL_ARGUMENTS_SUMMARY_MAX_CHARS),
+            "output_summary": _clip_summary(output_summary, _TOOL_OUTPUT_SUMMARY_MAX_CHARS),
             "duration_ms": duration_ms,
             "ok": ok,
         })

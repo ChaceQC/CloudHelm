@@ -15,7 +15,10 @@ from sqlalchemy.engine import Connection, Engine
 
 from database.tables import runtime_baseline
 from database.uow import UnitOfWork
-from modules.agent_runtime.retention import prune_agent_run_stream_chunks_in_uow
+from modules.agent_runtime.retention import (
+    prune_agent_run_stream_chunks_in_uow,
+    prune_agent_tool_io_in_uow,
+)
 from modules.agent_runtime.tables import agent_runs
 from modules.delivery.deployment_tables import target_observations
 from modules.delivery.retention import (
@@ -67,6 +70,7 @@ class RetentionSummary(TypedDict, total=False):
     probe_samples: int
     delivery_remote_samples: int
     agent_run_stream_chunks: int
+    agent_tool_io: int
     outbox: int
     sync_dispatch_events: int
     notification_attempts: int
@@ -99,6 +103,7 @@ class RetentionPolicy:
     probe_samples_days: int = 7
     remote_samples_hours: int = 24
     stream_chunks_days: int = 7
+    tool_io_days: int = 7
     outbox_hours: int = 24
     sync_events_days: int = 7
     notification_attempts_days: int = 30
@@ -112,6 +117,7 @@ class RetentionPolicy:
         _validate_int_range("probe_samples_days", self.probe_samples_days, minimum=1)
         _validate_int_range("remote_samples_hours", self.remote_samples_hours, minimum=1)
         _validate_int_range("stream_chunks_days", self.stream_chunks_days, minimum=1)
+        _validate_int_range("tool_io_days", self.tool_io_days, minimum=1)
         _validate_int_range("outbox_hours", self.outbox_hours, minimum=1)
         _validate_int_range("sync_events_days", self.sync_events_days, minimum=1)
         _validate_int_range("notification_attempts_days", self.notification_attempts_days, minimum=1)
@@ -151,6 +157,10 @@ class RetentionPolicy:
         return timedelta(days=self.stream_chunks_days)
 
     @property
+    def tool_io_retention(self) -> timedelta:
+        return timedelta(days=self.tool_io_days)
+
+    @property
     def outbox_retention(self) -> timedelta:
         return timedelta(hours=self.outbox_hours)
 
@@ -172,6 +182,7 @@ class RetentionPolicy:
             probe_samples_days=_read_env_int(values, "CLOUDHELM_RETENTION_PROBE_SAMPLES_DAYS", 7),
             remote_samples_hours=_read_env_int(values, "CLOUDHELM_RETENTION_REMOTE_SAMPLES_HOURS", 24),
             stream_chunks_days=_read_env_int(values, "CLOUDHELM_RETENTION_STREAM_CHUNKS_DAYS", 7),
+            tool_io_days=_read_env_int(values, "CLOUDHELM_RETENTION_TOOL_IO_DAYS", 7),
             outbox_hours=_read_env_int(values, "CLOUDHELM_RETENTION_OUTBOX_HOURS", 24),
             sync_events_days=_read_env_int(values, "CLOUDHELM_RETENTION_SYNC_EVENTS_DAYS", 7),
             notification_attempts_days=_read_env_int(values, "CLOUDHELM_RETENTION_NOTIFICATION_ATTEMPTS_DAYS", 30),
@@ -443,6 +454,18 @@ def _cleanup_stream_chunks(engine: Engine, cutoff: datetime, policy: RetentionPo
     return _run_batched_deletes(engine, policy, _batch)
 
 
+def _cleanup_tool_io(engine: Engine, cutoff: datetime, policy: RetentionPolicy) -> int:
+    def _batch(connection: Connection) -> int:
+        return prune_agent_tool_io_in_uow(
+            connection,
+            cutoff=cutoff,
+            batch_size=policy.batch_size,
+            terminal_states=_TERMINAL_AGENT_RUN_STATES,
+        )
+
+    return _run_batched_deletes(engine, policy, _batch)
+
+
 def _cleanup_outbox(engine: Engine, cutoff: datetime, policy: RetentionPolicy) -> int:
     def _batch(connection: Connection) -> int:
         return prune_outbox_in_uow(connection, cutoff=cutoff, batch_size=policy.batch_size)
@@ -506,7 +529,7 @@ def cleanup_business_tables(
     now: datetime | None = None,
     policy: RetentionPolicy | None = None,
 ) -> RetentionSummary:
-    """按保留窗口分表、分批在独立短事务中清理证据表与 7 张高频业务表。"""
+    """按保留窗口分表、分批在独立短事务中清理证据表与 8 张高频业务表。"""
     current = _normalize_utc(now)
     active_policy = policy if policy is not None else RetentionPolicy.from_env()
 
@@ -519,6 +542,7 @@ def cleanup_business_tables(
     probe_deleted = _cleanup_probe_samples(engine, current - active_policy.probe_samples_retention, active_policy)
     remote_deleted = _cleanup_remote_samples(engine, current - active_policy.remote_samples_retention, active_policy)
     chunks_deleted = _cleanup_stream_chunks(engine, current - active_policy.stream_chunks_retention, active_policy)
+    tool_io_deleted = _cleanup_tool_io(engine, current - active_policy.tool_io_retention, active_policy)
     outbox_deleted = _cleanup_outbox(engine, current - active_policy.outbox_retention, active_policy)
     sync_deleted = _cleanup_sync_dispatch_events(engine, current - active_policy.sync_events_retention, active_policy)
     attempts_deleted = _cleanup_notification_attempts(
@@ -533,6 +557,7 @@ def cleanup_business_tables(
         "probe_samples": probe_deleted,
         "delivery_remote_samples": remote_deleted,
         "agent_run_stream_chunks": chunks_deleted,
+        "agent_tool_io": tool_io_deleted,
         "outbox": outbox_deleted,
         "sync_dispatch_events": sync_deleted,
         "notification_attempts": attempts_deleted,

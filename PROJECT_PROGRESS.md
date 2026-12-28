@@ -2,6 +2,31 @@
 
 本文件记录实际开发、验证与交付状态（按 `Asia/Shanghai` 日期记录，运行时间戳采用带时区的 UTC）。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；当前任务拆解与入口见[项目计划](PROJECT_PLAN.md)，已验证能力范围见[支持矩阵](docs/acceptance/support-matrix.md)。
 
+## 2026-12-29 完成 Agent Harness 改造步骤四（工具完整脱敏 IO、会话级时间线与跨 Run SSE、`hub-api-r40` 契约刷新）
+
+- **已完成**：
+  - **工具脱敏 IO 落盘与定期清理**：重写 [tool_summaries.py](modules/agent_runtime/tool_summaries.py)，移除对代码内容、编辑补丁、命令输出等业务字段的屏蔽和 6 行截断，只脱敏密钥字段、CLI 敏感参数、内联凭据与敏感路径（`.env`、私钥、凭据文件等），支持按字段优先级裁剪到 64 KiB JSONB 上限并标记 `truncated`。新建 [tool_io_store.py](modules/agent_runtime/tool_io_store.py) 落盘 `cloudhelm.agent_tool_io`，在 [harness_loop.py](modules/agent_runtime/harness_loop.py)、[application.py](modules/agent_runtime/application.py) 与 [sdk.py](modules/agent_runtime/sdk.py) 接通工具调用前/返回后双阶段写入、`has_full_io` 标记与安全时间线写入（同时在 [task_run_detail.py](modules/agent_runtime/task_run_detail.py) 对齐 `TaskAgentToolEvent` 字段长度）；在 [modules/agent_runtime/retention.py](modules/agent_runtime/retention.py) 与 [modules/operations/retention.py](modules/operations/retention.py) 接入 `agent_tool_io` 分批清理（默认保留 7 天，通过 `CLOUDHELM_RETENTION_TOOL_IO_DAYS` 配置）。
+  - **会话级时间线、跨 Run SSE 与路由重写**：新建 [session_timeline.py](modules/agent_runtime/session_timeline.py)，实现按 `turn_seq` 分页的时间线查询、单次工具完整 IO 查询、跨 Run 单调游标增量读取（`run_index * 4096 + seq`，单次 Run 结束不中断连接），以及同时订阅 `cloudhelm_agent_stream` 与 `cloudhelm_agent_inputs` 的双频道通知封装；在 [sessions.py](packages/contracts/agent/sessions.py) 为 `AgentSessionStreamStatus` 补充 `pending_inputs`。在 [specialist_entry.py](modules/collaboration/specialist_entry.py) 新增 `stop_agent_session`，在 [task_entry.py](modules/collaboration/task_entry.py) 暴露会话级查询与停止入口，重写 [routes_agent.py](services/hub-api/routes_agent.py) 上线 `GET /timeline`、`GET /stream`、`POST/PATCH/DELETE /messages`、`GET /tools/{tool_call_id}`、`POST /stop` 共 7 个接口并下线旧的 `POST /agent-runs`、`POST /agent-runs/{run_id}/cancel` 与 `GET /agent-runs/{run_id}/stream`。
+  - **同步域、错误目录、任务统计与 `hub-api-r40` 契约生成**：在 [domains.py](modules/sync/domains.py) 将 `agent_session` 加入 `tasks` 和 `inbox` 同步域；在 [error_catalog.py](services/hub-api/error_catalog.py) 补齐 45 条会话消息、工具 IO 与子 Agent 简体中文错误说明；在 [pages.py](packages/contracts/queries/pages.py) 与 [modules/queries/tasks.py](modules/queries/tasks.py) 为 `TaskSummaryItem` 批量回填 `subagent_count`、`active_subagent_count`、`changed_files_count`、`lines_added`、`lines_removed`（页级批量 SQL，零 N+1）。升级 [contracts.py](services/hub-api/contracts.py) 至 `hub-api-r40`，刷新 [hub.json](packages/contracts/openapi/hub.json)（209 条路径 / 256 个操作 / 517 个模型），更新 [generate-hub-contract.mjs](apps/desktop/scripts/generate-hub-contract.mjs) 并生成 [hub-contract.generated.ts](apps/desktop/src/hub-contract.generated.ts) 与 [routes_generated.rs](apps/desktop/src-tauri/src/routes_generated.rs)（218 条路由），同步更新 [security.rs](apps/desktop/src-tauri/src/security.rs) 路由单测与 [support-matrix.md](docs/acceptance/support-matrix.md)、[hub.md](docs/development/hub.md)、[agent-runtime.md](docs/development/agent-runtime.md)、[defense-demo-script.md](docs/acceptance/defense-demo-script.md)、[PROJECT_PLAN.md](PROJECT_PLAN.md)。
+  - **端到端集成验收**：新建 [tool_io_and_session_stream.py](tests/integration/collaboration/tool_io_and_session_stream.py)，覆盖改文件 Diff 与多行终端完整 `stdout`/`stderr` 及 64 KiB 截断、API Key/密码/敏感路径负向脱敏（同时校验白名单字段不被误杀）、旧接口 404 与时间线分页及任务轻量改动统计、单条 SSE 跨 Run 不断开与 `POST/PATCH/DELETE /messages` 实时唤醒、`POST /stop`、撤权 31ms 断开重连 403，以及 `agent_tool_io` 定期清理。
+- **进行中**：无（步骤四已完成，步骤五～七按计划推进）。
+- **阻塞与风险**：无。
+- **涉及文件**：新建 `modules/agent_runtime/{tool_io_store,session_timeline}.py`、`tests/integration/collaboration/tool_io_and_session_stream.py`；修改 `packages/contracts/agent/sessions.py`、`packages/contracts/queries/pages.py`、`packages/contracts/openapi/hub.json`、`modules/agent_runtime/{application,harness_loop,retention,sdk,task_run_detail,tool_summaries}.py`、`modules/collaboration/{specialist_entry,task_entry}.py`、`modules/operations/retention.py`、`modules/queries/tasks.py`、`modules/sync/domains.py`、`services/hub-api/{contracts,error_catalog,routes_agent}.py`、`apps/desktop/scripts/generate-hub-contract.mjs`、`apps/desktop/src/hub-contract.generated.ts`、`apps/desktop/src-tauri/src/{routes_generated,security}.rs`、`docs/acceptance/{support-matrix,defense-demo-script}.md`、`docs/development/{hub,agent-runtime}.md`、`PROJECT_PLAN.md`、`PROJECT_PROGRESS.md`。
+- **验证**：
+  - WSL `Ubuntu-24.04`：
+    - `uv run --locked --offline --no-sync python -B -m tests.integration.collaboration.tool_io_and_session_stream`：通过（6/6 组全绿，`2026-12-28T17:12:23Z`～`17:13:30Z`）。
+    - `uv run --locked --offline --no-sync python -B -m tests.integration.collaboration.session_steer_and_queue`：通过（6/6 场景，`max_in_flight=3`）。
+    - `uv run --locked --offline --no-sync python -B -m tests.integration.collaboration.dynamic_subagents`：通过（5/5 场景，`subagent_max_in_flight=3`）。
+    - `uv run --locked --offline --no-sync python -B -m tests.integration.collaboration.autopilot_development`：通过（自动返工复测通过、一次合入与完成报告）。
+    - `uv run --locked --offline --no-sync python -B -m tests.integration.operations.retention`：通过（3/3 组全绿，含 `agent_tool_io` 汇总）。
+    - `uv run --locked --offline --no-sync python -B -m tests.contracts.{rules,architecture_boundaries,database_migrations,public_openapi,docs_consistency,workspace_git,node_scripts,stack_runtime}`：全部通过（`hub-api-r40` / 209 路径 / 256 操作 / 517 模型；25 域 / 473 模块文件 / 0 违规；125 表 / 106 索引；53 份文档 / 0 违规）。
+  - Windows 本机：
+    - `node apps/desktop/scripts/generate-hub-contract.mjs --check`：通过（`hub-api-r40`，517 TS schemas + 3 aliases，218 Rust routes）。
+    - `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline`：通过（39/39）。
+    - `git diff --check`：通过（0 告警）。
+  - 未执行：Desktop 前端 `npm run test` 与 `npm run build`（旧桌面页面组件仍引用已下线的 `collaboration_mode` 与旧契约，按计划在步骤五～六完成 HIG 设计与三栏工作台重构后执行）。
+- **下一步**：按 [agent-harness-conversational-ui-plan.md](docs/implementation/agent-harness-conversational-ui-plan.md) 推进步骤五，编写遵循 Apple Human Interface Guidelines 的桌面端 UI/UX 规范 `docs/implementation/desktop-ui-ux-hig-spec.md`。
+
 ## 2026-12-29 完成 Agent Harness 改造步骤三（主会话动态子 Agent 编排、隔离工作区合并与提示词重写）
 
 - **已完成**：

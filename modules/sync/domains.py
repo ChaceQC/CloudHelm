@@ -13,6 +13,7 @@ _VALID_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$")
 _TASK_KINDS = frozenset({
     "task",
     "agent_run",
+    "agent_session",
     "workspace",
     "workspace_development_environment",
     "candidate",
@@ -164,6 +165,7 @@ _OVERVIEW_KINDS = frozenset({
 _INBOX_KINDS = frozenset({
     "task",
     "agent_run",
+    "agent_session",
     "work_item",
     "human_test",
     "human_test_session",

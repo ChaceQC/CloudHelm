@@ -34,6 +34,11 @@ class TaskSummaryItem(Contract):
     attention: TaskAttention | None = None
     cancellation: CancellationIntent | None = None
     work_item_count: int = Field(default=0, strict=True, ge=0)
+    subagent_count: int = Field(default=0, strict=True, ge=0)
+    active_subagent_count: int = Field(default=0, strict=True, ge=0)
+    changed_files_count: int = Field(default=0, strict=True, ge=0)
+    lines_added: int = Field(default=0, strict=True, ge=0)
+    lines_removed: int = Field(default=0, strict=True, ge=0)
     created_at: UtcTimestamp
     updated_at: UtcTimestamp
 

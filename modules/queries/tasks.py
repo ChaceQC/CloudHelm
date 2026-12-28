@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 
 from database.uow import UnitOfWork
+from modules.agent_runtime.tables import agent_sessions, agent_tool_io
 from modules.common.errors import TaskBoundaryError
 from modules.tasks.tables import task_declarations, tasks
 from modules.identity.actors import Actor
@@ -25,6 +26,75 @@ from packages.contracts.queries.pages import TaskPage, TaskSummaryItem
 _VALID_TASK_STATES = frozenset({
     "draft", "active", "paused", "waiting_input", "completed", "failed", "cancelled",
 })
+_ACTIVE_SUBAGENT_STATES = ("queued", "running", "waiting_external")
+_CODE_CHANGE_ACTIONS = ("workspace.create_file", "workspace.apply_patch", "workspace.delete_file")
+
+
+def _safe_nonneg_int(value: object) -> int:
+    return value if type(value) is int and value >= 0 else 0
+
+
+def _load_subagent_counts(connection, task_ids: tuple[str, ...]) -> dict[str, tuple[int, int]]:
+    """按页批量统计任务下未删除子 Agent 的总数与活跃数。"""
+    if not task_ids:
+        return {}
+    s = agent_sessions.c
+    rows = connection.execute(
+        select(
+            s.task_id,
+            func.count(s.session_id).label("subagent_count"),
+            func.coalesce(
+                func.sum(case((s.state.in_(_ACTIVE_SUBAGENT_STATES), 1), else_=0)),
+                0,
+            ).label("active_subagent_count"),
+        )
+        .where(
+            s.task_id.in_(task_ids),
+            s.deleted_at.is_(None),
+            s.parent_session_id.is_not(None),
+        )
+        .group_by(s.task_id)
+    ).mappings()
+    return {
+        row["task_id"]: (int(row["subagent_count"] or 0), int(row["active_subagent_count"] or 0))
+        for row in rows
+        if row["task_id"]
+    }
+
+
+def _load_code_change_stats(connection, task_ids: tuple[str, ...]) -> dict[str, tuple[int, int, int]]:
+    """按页批量统计任务已成功落盘的改动文件数与增删行数。"""
+    if not task_ids:
+        return {}
+    io = agent_tool_io.c
+    files_by_task: dict[str, set[str]] = {}
+    added_by_task: dict[str, int] = {}
+    removed_by_task: dict[str, int] = {}
+    rows = connection.execute(
+        select(io.task_id, io.output_json).where(
+            io.task_id.in_(task_ids),
+            io.action.in_(_CODE_CHANGE_ACTIONS),
+            io.ok.is_(True),
+        )
+    )
+    for tid, output_json in rows:
+        if not tid or not isinstance(output_json, dict):
+            continue
+        if output_json.get("status") != "applied":
+            continue
+        raw_path = output_json.get("path")
+        if isinstance(raw_path, str):
+            trimmed_path = raw_path.strip()
+            if trimmed_path:
+                files_by_task.setdefault(tid, set()).add(trimmed_path)
+        added_by_task[tid] = added_by_task.get(tid, 0) + _safe_nonneg_int(output_json.get("lines_added"))
+        removed_by_task[tid] = removed_by_task.get(tid, 0) + _safe_nonneg_int(output_json.get("lines_removed"))
+
+    all_tids = set(files_by_task) | set(added_by_task) | set(removed_by_task)
+    return {
+        tid: (len(files_by_task.get(tid, ())), added_by_task.get(tid, 0), removed_by_task.get(tid, 0))
+        for tid in all_tids
+    }
 
 
 def _load_source_branches(connection, project_id: str, task_rows) -> tuple[dict[str, str], dict[str, tuple[str | None, str | None]]]:
@@ -177,6 +247,9 @@ def list_tasks(
 
     batch_states = batch_derive_task_states(connection, project_id, page_rows)
     source_branches, del_info = _load_source_branches(connection, project_id, page_rows)
+    page_task_ids = tuple(row["task_id"] for row in page_rows)
+    subagent_counts = _load_subagent_counts(connection, page_task_ids)
+    change_stats = _load_code_change_stats(connection, page_task_ids)
 
     items: list[TaskSummaryItem] = []
     for row in page_rows:
@@ -187,6 +260,8 @@ def list_tasks(
         del_src, del_target_branch = del_info.get(tid, (None, None))
         source_id = src_ref.get("object_id") or del_src
         target_branch = row["decl_target_branch"] or del_target_branch
+        subagent_count, active_subagent_count = subagent_counts.get(tid, (0, 0))
+        changed_files_count, lines_added, lines_removed = change_stats.get(tid, (0, 0, 0))
         items.append(
             TaskSummaryItem(
                 task_id=tid,
@@ -206,6 +281,11 @@ def list_tasks(
                 attention=info.attention,
                 cancellation=info.cancellation,
                 work_item_count=info.work_item_count,
+                subagent_count=subagent_count,
+                active_subagent_count=active_subagent_count,
+                changed_files_count=changed_files_count,
+                lines_added=lines_added,
+                lines_removed=lines_removed,
                 created_at=row["created_at"],
                 updated_at=info.updated_at,
             )

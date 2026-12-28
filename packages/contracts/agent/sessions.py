@@ -669,4 +669,5 @@ class AgentSessionStreamStatus(Contract):
     request_count: int = Field(strict=True, ge=0)
     cursor: int = Field(strict=True, ge=0)
     pending_input_count: int = Field(default=0, strict=True, ge=0)
+    pending_inputs: tuple[AgentSessionInputView, ...] = Field(default=(), max_length=64)
     metrics: AgentSessionMetrics | None = None

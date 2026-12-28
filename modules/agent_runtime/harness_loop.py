@@ -160,6 +160,8 @@ class HarnessCallbacks:
     pull_next_queue: Callable[[], Awaitable[tuple[Any | None, Sequence[Any], bool]]] | None = None
     on_stream_event: StreamEventCallback | None = None
     on_turn_item: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None
+    on_tool_io_call: Callable[[dict[str, Any]], Awaitable[bool]] | None = None
+    on_tool_io_result: Callable[[dict[str, Any]], Awaitable[bool]] | None = None
     on_metrics: MetricsCallback | None = None
 
 
@@ -242,6 +244,17 @@ async def _emit_turn_item_safe(
     try:
         await callback(kind, payload)
         return True
+    except Exception:
+        return False
+
+
+async def _invoke_tool_io_safe(
+    callback: Callable[[dict[str, Any]], Awaitable[bool]] | None, payload: dict[str, Any],
+) -> bool:
+    if callback is None:
+        return False
+    try:
+        return bool(await callback(payload))
     except Exception:
         return False
 
@@ -492,44 +505,86 @@ async def _handle_model_request_node(
     return await agent_run.next(node)
 
 
+async def _handle_tool_result_event(
+    part: Any, *, args_dict: dict[str, Any], translated: dict[str, Any] | None,
+    callbacks: HarnessCallbacks, state: HarnessRunState, tracker: ProgressTracker | None,
+) -> None:
+    raw_name = getattr(part, "tool_name", None) or ""
+    action = resolve_stream_tool_action(raw_name) if raw_name else ""
+    display_kind = resolve_stream_tool_display_kind(raw_name)
+    call_id = getattr(part, "tool_call_id", None) or ""
+    if isinstance(part, ToolReturnPart):
+        if tracker is not None:
+            tracker.observe_stream_result(action, args_dict, call_id, part.content)
+        else:
+            changed, candidate_op = _candidate_op_from_result(action, part.content)
+            if changed:
+                state.candidate_operation_id = candidate_op
+    if not isinstance(part, (ToolReturnPart, RetryPromptPart)):
+        return
+    has_full_io = False
+    if call_id and callbacks.on_tool_io_result is not None:
+        has_full_io = await _invoke_tool_io_safe(callbacks.on_tool_io_result, {
+            "tool_call_id": call_id,
+            "tool_name": raw_name or action,
+            "action": action or raw_name,
+            "display_kind": display_kind,
+            "arguments": args_dict,
+            "output": part.content,
+            "ok": translated.get("ok") if translated else None,
+            "duration_ms": translated.get("duration_ms") if translated else None,
+        })
+        if has_full_io and translated is not None:
+            translated["has_full_io"] = True
+    if callbacks.on_turn_item is not None:
+        await _emit_turn_item_safe(callbacks.on_turn_item, "tool_call", {
+            "tool_call_id": call_id or None,
+            "tool_name": raw_name or None,
+            "action": action or None,
+            "display_kind": display_kind,
+            "tool_status": translated.get("tool_status") if translated else None,
+            "operation_id": translated.get("operation_id") if translated else None,
+            "summary": translated.get("summary") if translated else None,
+            "arguments_summary": summarize_tool_arguments(action, args_dict),
+            "output_summary": translated.get("output_summary") if translated else None,
+            "has_full_io": has_full_io,
+            "duration_ms": translated.get("duration_ms") if translated else None,
+            "ok": translated.get("ok") if translated else None,
+        })
+
+
 async def _handle_tool_event(
     ev: Any, *, call_args_by_id: dict[str, dict[str, Any]], tool_started_at: dict[str, float],
     callbacks: HarnessCallbacks, state: HarnessRunState, tracker: ProgressTracker | None,
 ) -> None:
+    raw_call_args: Any = None
     if isinstance(ev, FunctionToolCallEvent) and ev.part.tool_call_id:
         try:
-            call_args_by_id[ev.part.tool_call_id] = ev.part.args_as_dict()
+            parsed_args = ev.part.args_as_dict()
+            call_args_by_id[ev.part.tool_call_id] = parsed_args
+            raw_call_args = parsed_args
         except Exception:
             call_args_by_id.setdefault(ev.part.tool_call_id, {})
+            raw_call_args = ev.part.args
     translated = _translate_safe(ev, tool_started_at)
-    if isinstance(ev, FunctionToolResultEvent):
-        part = ev.part
-        raw_name = getattr(part, "tool_name", None) or ""
+    if isinstance(ev, FunctionToolCallEvent) and ev.part.tool_call_id and callbacks.on_tool_io_call is not None:
+        raw_name = ev.part.tool_name or ""
         action = resolve_stream_tool_action(raw_name) if raw_name else ""
-        call_id = getattr(part, "tool_call_id", None) or ""
-        args_dict = call_args_by_id.get(call_id, {})
-        if isinstance(part, ToolReturnPart):
-            if tracker is not None:
-                tracker.observe_stream_result(action, args_dict, call_id, part.content)
-            else:
-                changed, candidate_op = _candidate_op_from_result(action, part.content)
-                if changed:
-                    state.candidate_operation_id = candidate_op
-        if isinstance(part, (ToolReturnPart, RetryPromptPart)) and callbacks.on_turn_item is not None:
-            archived = await _emit_turn_item_safe(callbacks.on_turn_item, "tool_call", {
-                "tool_call_id": call_id or None, "tool_name": raw_name or None, "action": action or None,
-                "display_kind": resolve_stream_tool_display_kind(raw_name),
-                "tool_status": translated.get("tool_status") if translated else None,
-                "operation_id": translated.get("operation_id") if translated else None,
-                "summary": translated.get("summary") if translated else None,
-                "arguments_summary": summarize_tool_arguments(action, args_dict),
-                "output_summary": translated.get("output_summary") if translated else None,
-                "arguments": args_dict, "output": part.content,
-                "duration_ms": translated.get("duration_ms") if translated else None,
-                "ok": translated.get("ok") if translated else None,
-            })
-            if archived and translated is not None:
-                translated["has_full_io"] = True
+        stored = await _invoke_tool_io_safe(callbacks.on_tool_io_call, {
+            "tool_call_id": ev.part.tool_call_id,
+            "tool_name": raw_name or action,
+            "action": action or raw_name,
+            "display_kind": resolve_stream_tool_display_kind(raw_name),
+            "arguments": raw_call_args,
+        })
+        if stored and translated is not None:
+            translated["has_full_io"] = True
+    if isinstance(ev, FunctionToolResultEvent):
+        call_id = getattr(ev.part, "tool_call_id", None) or ""
+        await _handle_tool_result_event(
+            ev.part, args_dict=call_args_by_id.get(call_id, {}), translated=translated,
+            callbacks=callbacks, state=state, tracker=tracker,
+        )
     if translated is not None:
         await emit_safe(callbacks.on_stream_event, translated)
 

@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn generated_whitelist_matches_schema_revision_and_excludes_dedicated_channels() {
-        assert_eq!(API_SCHEMA, "hub-api-r39");
+        assert_eq!(API_SCHEMA, "hub-api-r40");
         assert!(GENERATED_ROUTE_COUNT >= 200);
 
         // 专用认证、SSE、预览鉴权、探活与已部署应用代理通道均被普通白名单严格拦截
@@ -291,6 +291,8 @@ mod tests {
             ("GET", "/preview/start/env-1"),
             ("POST", "/api/preview-environments/env-1/access"),
             ("GET", "/api/projects/p1/events?stream_id=s1&after=0&permission_revision=1"),
+            ("GET", "/api/tasks/t1/agent-sessions/sess-1/stream"),
+            ("GET", "/api/tasks/t1/agent-sessions/sess-1/stream?after=0"),
             ("GET", "/api/tasks/t1/agent-runs/r1/stream?after=0"),
             ("GET", "/api/projects/p1/deployment-plans/pl1/application"),
             ("POST", "/api/projects/p1/deployment-plans/pl1/application/api/x"),
@@ -542,12 +544,6 @@ mod tests {
             ("POST", "/api/tasks/t1/verification-selection"),
             ("GET", "/api/tasks/t1/candidates/fixed-candidate-1"),
             ("POST", "/api/tasks/t1/work-items/accept"),
-            ("POST", "/api/tasks/t1/work-plan"),
-            ("POST", "/api/tasks/t1/work-plan/transfer"),
-            ("POST", "/api/tasks/t1/work-plan/revise"),
-            ("POST", "/api/tasks/t1/work-plan/expand"),
-            ("POST", "/api/tasks/t1/work-plan/consolidate"),
-            ("POST", "/api/tasks/t1/work-plan/compose"),
             ("POST", "/api/tasks/t1/pause"),
             ("POST", "/api/tasks/t1/resume"),
             ("POST", "/api/tasks/t1/complete"),
@@ -564,7 +560,6 @@ mod tests {
             ("POST", "/api/projects/p1/deployment-plans/pl1/closeout"),
             ("POST", "/api/tasks/t1/review-runs"),
             ("POST", "/api/tasks/t1/verification-runs"),
-            ("POST", "/api/tasks/t1/agent-runs/run-1/cancel"),
             ("POST", "/api/tasks/t1/agent-sessions/sess-1/delete"),
             ("GET", "/api/tasks/t1/rework"),
             ("POST", "/api/tasks/t1/rework/receive"),
@@ -783,7 +778,7 @@ mod tests {
     }
 
     #[test]
-    fn overview_paged_lists_and_interface_proposals() {
+    fn overview_paged_lists_and_retired_interface_proposals() {
         let max_cursor = "a".repeat(180);
         let too_long_cursor = "a".repeat(181);
         assert!(is_safe_cursor("Abc_09-xyZ"));
@@ -817,12 +812,9 @@ mod tests {
             "/api/projects/p1/deployment-plans?limit=30&after=dp_1&binding_id=env-prod&status=ready_to_deploy",
             "/api/projects/p1/incidents?limit=25&after=inc_2&state=investigating&binding_id=env-prod",
             "/api/projects/p1/deliveries?limit=40&after=del_4&task_id=t1&release_id=r1&binding_id=b1&incident_id=i1",
-            "/api/tasks/t1/interface-proposals",
-            "/api/tasks/t1/interface-proposals?state=open&limit=32",
         ] {
             assert!(route_allowed("GET", route), "应放行分页路由: GET {route}");
         }
-        assert!(route_allowed("POST", "/api/tasks/t1/interface-proposals/prop-1/resolve"));
 
         let tasks_too_long_after = format!("/api/projects/p1/tasks?after={too_long_cursor}");
         let tasks_too_long_search = format!("/api/projects/p1/tasks?search={too_long_search}");
@@ -838,10 +830,58 @@ mod tests {
             "/api/projects/p1/deployment-plans?status=INVALID",
             "/api/projects/p1/incidents?state=Open",
             "/api/projects/p1/deliveries?task_id=..",
+            "/api/tasks/t1/interface-proposals",
+            "/api/tasks/t1/interface-proposals?state=open&limit=32",
             "/api/tasks/t1/interface-proposals?state=pending",
             "/api/tasks/t1/interface-proposals?limit=65",
         ] {
-            assert!(!route_allowed("GET", route), "应拒绝非法分页路由: GET {route}");
+            assert!(!route_allowed("GET", route), "应拒绝非法或已下线分页路由: GET {route}");
+        }
+        assert!(!route_allowed("POST", "/api/tasks/t1/interface-proposals/prop-1/resolve"));
+    }
+
+    #[test]
+    fn agent_session_routes_and_retired_task_routes() {
+        for (method, route) in [
+            ("GET", "/api/tasks/t1/agent-sessions/sess-1/timeline"),
+            ("GET", "/api/tasks/t1/agent-sessions/sess-1/timeline?after=0&limit=100"),
+            ("GET", "/api/tasks/t1/agent-sessions/sess-1/timeline?after=42&limit=256"),
+            ("GET", "/api/tasks/t1/agent-sessions/sess-1/tools/call-1"),
+            ("POST", "/api/tasks/t1/agent-sessions/sess-1/messages"),
+            ("PATCH", "/api/tasks/t1/agent-sessions/sess-1/messages/inp-1"),
+            ("DELETE", "/api/tasks/t1/agent-sessions/sess-1/messages/inp-1"),
+            ("POST", "/api/tasks/t1/agent-sessions/sess-1/stop"),
+            ("POST", "/api/tasks/t1/agent-sessions/sess-1/delete"),
+        ] {
+            assert!(route_allowed(method, route), "应放行会话级路由: {method} {route}");
+            if method != "GET" {
+                assert!(!is_readonly_post(method, route));
+                assert!(!is_secret_route(method, route));
+            }
+        }
+
+        for (method, route) in [
+            ("GET", "/api/tasks/t1/agent-sessions/sess-1/timeline?limit=0"),
+            ("GET", "/api/tasks/t1/agent-sessions/sess-1/timeline?limit=257"),
+            ("GET", "/api/tasks/t1/agent-sessions/sess-1/timeline?"),
+            ("GET", "/api/tasks/t1/agent-sessions/sess-1/timeline?after=-1"),
+            ("GET", "/api/tasks/t1/agent-sessions/sess-1/timeline?foo=bar"),
+            ("GET", "/api/tasks/t1/agent-sessions/sess-1/stream"),
+            ("GET", "/api/tasks/t1/agent-sessions/sess-1/stream?after=0"),
+            ("POST", "/api/tasks/t1/agent-runs"),
+            ("POST", "/api/tasks/t1/agent-runs/r1/cancel"),
+            ("POST", "/api/tasks/t1/agent-runs/run-1/cancel"),
+            ("POST", "/api/tasks/t1/work-plan"),
+            ("POST", "/api/tasks/t1/work-plan/transfer"),
+            ("POST", "/api/tasks/t1/work-plan/revise"),
+            ("POST", "/api/tasks/t1/work-plan/expand"),
+            ("POST", "/api/tasks/t1/work-plan/consolidate"),
+            ("POST", "/api/tasks/t1/work-plan/compose"),
+            ("GET", "/api/tasks/t1/interface-proposals"),
+            ("GET", "/api/tasks/t1/interface-proposals?state=open&limit=32"),
+            ("POST", "/api/tasks/t1/interface-proposals/prop-1/resolve"),
+        ] {
+            assert!(!route_allowed(method, route), "应拒绝非法或已下线路由: {method} {route}");
         }
     }
 }

@@ -79,6 +79,7 @@ from .stream_store import AgentRunStreamWriter
 from .subagents import SubagentGateway
 from .tables import agent_histories, agent_runs, agent_session_turns
 from .tool_errors import rejected_response
+from .tool_io_store import record_tool_call_io_in_uow, record_tool_result_io_in_uow
 from .turn_finish import finish_agent_run
 from .verification import VerificationGateway, verification_handoff
 from .workspace_builds import WorkspaceBuildGateway
@@ -487,6 +488,7 @@ class AgentRuntimeApplication:
     ) -> HarnessCallbacks:
         run_id = request.runtime_input.run_id
         session_id = request.runtime_input.session_id
+        task_id = getattr(request.runtime_input, "task_id", None)
         continuous = spec is not None and request.policy.role in CONTINUOUS_CHAT_ROLES
 
         def combined_stop_reason() -> str | None:
@@ -524,6 +526,45 @@ class AgentRuntimeApplication:
                     )
             await asyncio.to_thread(_sync)
 
+        async def _on_tool_io_call(event: dict[str, Any]) -> bool:
+            def _sync() -> bool:
+                with UnitOfWork(self.control_engine) as uow:
+                    stored, _ = record_tool_call_io_in_uow(
+                        uow.connection,
+                        session_id=session_id,
+                        run_id=run_id,
+                        task_id=task_id,
+                        tool_call_id=str(event.get("tool_call_id") or ""),
+                        tool_name=str(event.get("tool_name") or ""),
+                        action=str(event.get("action") or ""),
+                        display_kind=str(event.get("display_kind") or "json"),
+                        arguments=event.get("arguments"),
+                    )
+                    return stored
+
+            return await asyncio.to_thread(_sync)
+
+        async def _on_tool_io_result(event: dict[str, Any]) -> bool:
+            def _sync() -> bool:
+                with UnitOfWork(self.control_engine) as uow:
+                    stored, _ = record_tool_result_io_in_uow(
+                        uow.connection,
+                        session_id=session_id,
+                        run_id=run_id,
+                        task_id=task_id,
+                        tool_call_id=str(event.get("tool_call_id") or ""),
+                        tool_name=str(event.get("tool_name") or ""),
+                        action=str(event.get("action") or ""),
+                        display_kind=str(event.get("display_kind") or "json"),
+                        arguments=event.get("arguments"),
+                        output=event.get("output"),
+                        ok=event.get("ok") if isinstance(event.get("ok"), bool) else None,
+                        duration_ms=event.get("duration_ms") if type(event.get("duration_ms")) is int else None,
+                    )
+                    return stored
+
+            return await asyncio.to_thread(_sync)
+
         async def _on_metrics(metrics: dict[str, Any]) -> None:
             if spec is not None:
                 await stream_writer.emit({"kind": "metrics", "metrics": metrics})
@@ -547,6 +588,8 @@ class AgentRuntimeApplication:
             pull_next_queue=_pull_next_queue if continuous else None,
             on_stream_event=stream_writer.emit if spec is not None else None,
             on_turn_item=_on_turn_item if spec is not None else None,
+            on_tool_io_call=_on_tool_io_call,
+            on_tool_io_result=_on_tool_io_result,
             on_metrics=_on_metrics,
         )
 

@@ -3764,1747 +3764,6 @@
         }
       }
     },
-    "/api/tasks/{task_id}/work-plan": {
-      "post": {
-        "tags": [
-          "tasks"
-        ],
-        "summary": "Tasks.Set Work Plan",
-        "operationId": "tasks_set_work_plan_api_tasks__task_id__work_plan_post",
-        "security": [
-          {
-            "CloudHelmSession": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "task_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Task Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Idempotency-Key"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SetWorkPlanRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 403 Tasks Set Work Plan Api Tasks  Task Id  Work Plan Post"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 404 Tasks Set Work Plan Api Tasks  Task Id  Work Plan Post"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 409 Tasks Set Work Plan Api Tasks  Task Id  Work Plan Post"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Request Entity Too Large"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 422 Tasks Set Work Plan Api Tasks  Task Id  Work Plan Post"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          },
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            },
-            "description": "Created"
-          },
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            },
-            "description": "Accepted"
-          }
-        }
-      }
-    },
-    "/api/tasks/{task_id}/work-plan/revise": {
-      "post": {
-        "tags": [
-          "tasks"
-        ],
-        "summary": "Tasks.Revise Work Plan",
-        "operationId": "tasks_revise_work_plan_api_tasks__task_id__work_plan_revise_post",
-        "security": [
-          {
-            "CloudHelmSession": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "task_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Task Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Idempotency-Key"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReviseWorkPlanRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 403 Tasks Revise Work Plan Api Tasks  Task Id  Work Plan Revise Post"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 404 Tasks Revise Work Plan Api Tasks  Task Id  Work Plan Revise Post"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 409 Tasks Revise Work Plan Api Tasks  Task Id  Work Plan Revise Post"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Request Entity Too Large"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 422 Tasks Revise Work Plan Api Tasks  Task Id  Work Plan Revise Post"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          },
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            },
-            "description": "Created"
-          },
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            },
-            "description": "Accepted"
-          }
-        }
-      }
-    },
-    "/api/tasks/{task_id}/work-plan/expand": {
-      "post": {
-        "tags": [
-          "tasks"
-        ],
-        "summary": "Tasks.Expand Plan",
-        "operationId": "tasks_expand_plan_api_tasks__task_id__work_plan_expand_post",
-        "security": [
-          {
-            "CloudHelmSession": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "task_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Task Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Idempotency-Key"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ExpandPlanRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 403 Tasks Expand Plan Api Tasks  Task Id  Work Plan Expand Post"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 404 Tasks Expand Plan Api Tasks  Task Id  Work Plan Expand Post"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 409 Tasks Expand Plan Api Tasks  Task Id  Work Plan Expand Post"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Request Entity Too Large"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 422 Tasks Expand Plan Api Tasks  Task Id  Work Plan Expand Post"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          },
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            },
-            "description": "Created"
-          },
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            },
-            "description": "Accepted"
-          }
-        }
-      }
-    },
-    "/api/tasks/{task_id}/work-plan/consolidate": {
-      "post": {
-        "tags": [
-          "tasks"
-        ],
-        "summary": "Tasks.Consolidate Plan",
-        "operationId": "tasks_consolidate_plan_api_tasks__task_id__work_plan_consolidate_post",
-        "security": [
-          {
-            "CloudHelmSession": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "task_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Task Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Idempotency-Key"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ConsolidatePlanRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 403 Tasks Consolidate Plan Api Tasks  Task Id  Work Plan Consolidate Post"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 404 Tasks Consolidate Plan Api Tasks  Task Id  Work Plan Consolidate Post"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 409 Tasks Consolidate Plan Api Tasks  Task Id  Work Plan Consolidate Post"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Request Entity Too Large"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 422 Tasks Consolidate Plan Api Tasks  Task Id  Work Plan Consolidate Post"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          },
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            },
-            "description": "Created"
-          },
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            },
-            "description": "Accepted"
-          }
-        }
-      }
-    },
-    "/api/tasks/{task_id}/work-plan/compose": {
-      "post": {
-        "tags": [
-          "tasks"
-        ],
-        "summary": "Tasks.Compose Candidates",
-        "operationId": "tasks_compose_candidates_api_tasks__task_id__work_plan_compose_post",
-        "security": [
-          {
-            "CloudHelmSession": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "task_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Task Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Idempotency-Key"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ComposeCandidatesRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "202": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 403 Tasks Compose Candidates Api Tasks  Task Id  Work Plan Compose Post"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 404 Tasks Compose Candidates Api Tasks  Task Id  Work Plan Compose Post"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 409 Tasks Compose Candidates Api Tasks  Task Id  Work Plan Compose Post"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Request Entity Too Large"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 422 Tasks Compose Candidates Api Tasks  Task Id  Work Plan Compose Post"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          },
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            },
-            "description": "Created"
-          }
-        }
-      }
-    },
-    "/api/tasks/{task_id}/work-plan/transfer": {
-      "post": {
-        "tags": [
-          "tasks"
-        ],
-        "summary": "Tasks.Transfer Path",
-        "operationId": "tasks_transfer_path_api_tasks__task_id__work_plan_transfer_post",
-        "security": [
-          {
-            "CloudHelmSession": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "task_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Task Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Idempotency-Key"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TransferPathRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 403 Tasks Transfer Path Api Tasks  Task Id  Work Plan Transfer Post"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 404 Tasks Transfer Path Api Tasks  Task Id  Work Plan Transfer Post"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 409 Tasks Transfer Path Api Tasks  Task Id  Work Plan Transfer Post"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Request Entity Too Large"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 422 Tasks Transfer Path Api Tasks  Task Id  Work Plan Transfer Post"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          },
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            },
-            "description": "Created"
-          },
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            },
-            "description": "Accepted"
-          }
-        }
-      }
-    },
-    "/api/tasks/{task_id}/interface-proposals": {
-      "get": {
-        "tags": [
-          "tasks"
-        ],
-        "summary": "Tasks.List Interface Proposals",
-        "operationId": "tasks_list_interface_proposals_api_tasks__task_id__interface_proposals_get",
-        "security": [
-          {
-            "CloudHelmSession": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "task_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Task Id"
-            }
-          },
-          {
-            "name": "state",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "enum": [
-                "all",
-                "open",
-                "decided"
-              ],
-              "type": "string",
-              "default": "all",
-              "title": "State"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 64,
-              "minimum": 1,
-              "default": 32,
-              "title": "Limit"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InterfaceProposalListView"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Request Entity Too Large"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        }
-      }
-    },
-    "/api/tasks/{task_id}/interface-proposals/{proposal_id}/resolve": {
-      "post": {
-        "tags": [
-          "tasks"
-        ],
-        "summary": "Tasks.Resolve Interface Proposal",
-        "operationId": "tasks_resolve_interface_proposal_api_tasks__task_id__interface_proposals__proposal_id__resolve_post",
-        "security": [
-          {
-            "CloudHelmSession": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "task_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Task Id"
-            }
-          },
-          {
-            "name": "proposal_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Proposal Id"
-            }
-          },
-          {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Idempotency-Key"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ResolveInterfaceProposalRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 403 Tasks Resolve Interface Proposal Api Tasks  Task Id  Interface Proposals  Proposal Id  Resolve Post"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 404 Tasks Resolve Interface Proposal Api Tasks  Task Id  Interface Proposals  Proposal Id  Resolve Post"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 409 Tasks Resolve Interface Proposal Api Tasks  Task Id  Interface Proposals  Proposal Id  Resolve Post"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Request Entity Too Large"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 422 Tasks Resolve Interface Proposal Api Tasks  Task Id  Interface Proposals  Proposal Id  Resolve Post"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          },
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            },
-            "description": "Created"
-          },
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TaskCommandResult"
-                }
-              }
-            },
-            "description": "Accepted"
-          }
-        }
-      }
-    },
     "/api/tasks/{task_id}/complete": {
       "post": {
         "tags": [
@@ -6615,13 +4874,13 @@
         }
       }
     },
-    "/api/tasks/{task_id}/agent-runs": {
-      "post": {
+    "/api/tasks/{task_id}/agent-sessions/{session_id}/timeline": {
+      "get": {
         "tags": [
           "task-agent"
         ],
-        "summary": "Start Agent",
-        "operationId": "start_agent_api_tasks__task_id__agent_runs_post",
+        "summary": "Query Agent Session Timeline",
+        "operationId": "query_agent_session_timeline_api_tasks__task_id__agent_sessions__session_id__timeline_get",
         "security": [
           {
             "CloudHelmSession": []
@@ -6640,34 +4899,48 @@
             }
           },
           {
-            "name": "Idempotency-Key",
-            "in": "header",
+            "name": "session_id",
+            "in": "path",
             "required": true,
             "schema": {
               "type": "string",
               "minLength": 1,
               "maxLength": 160,
-              "title": "Idempotency-Key"
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "default": 0,
+              "title": "After"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 256,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/StartTaskAgentRequest"
-              }
-            }
-          }
-        },
         "responses": {
-          "202": {
+          "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TaskAgentCommandResult"
+                  "$ref": "#/components/schemas/AgentSessionTimelinePage"
                 }
               }
             }
@@ -6696,15 +4969,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskAgentCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 403 Start Agent Api Tasks  Task Id  Agent Runs Post"
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             },
@@ -6714,15 +4979,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskAgentCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 404 Start Agent Api Tasks  Task Id  Agent Runs Post"
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             },
@@ -6732,15 +4989,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskAgentCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 409 Start Agent Api Tasks  Task Id  Agent Runs Post"
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             },
@@ -6770,15 +5019,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/TaskAgentCommandResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 422 Start Agent Api Tasks  Task Id  Agent Runs Post"
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             },
@@ -6817,13 +5058,13 @@
         }
       }
     },
-    "/api/tasks/{task_id}/agent-runs/{run_id}/cancel": {
-      "post": {
+    "/api/tasks/{task_id}/agent-sessions/{session_id}/stream": {
+      "get": {
         "tags": [
           "task-agent"
         ],
-        "summary": "Cancel Agent Run",
-        "operationId": "cancel_agent_run_api_tasks__task_id__agent_runs__run_id__cancel_post",
+        "summary": "Agent.Session Stream",
+        "operationId": "agent_session_stream_api_tasks__task_id__agent_sessions__session_id__stream_get",
         "security": [
           {
             "CloudHelmSession": []
@@ -6842,47 +5083,34 @@
             }
           },
           {
-            "name": "run_id",
+            "name": "session_id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "string",
               "minLength": 1,
               "maxLength": 160,
-              "title": "Run Id"
+              "title": "Session Id"
             }
           },
           {
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": true,
+            "name": "after",
+            "in": "query",
+            "required": false,
             "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Idempotency-Key"
+              "type": "integer",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "default": 0,
+              "title": "After"
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CancelAgentRunRequest"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "agent-session-stream-r1 会话级实时事件流",
             "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CancelAgentRunResult"
-                }
-              }
+              "text/event-stream": {}
             }
           },
           "400": {
@@ -6909,15 +5137,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/CancelAgentRunResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 403 Cancel Agent Run Api Tasks  Task Id  Agent Runs  Run Id  Cancel Post"
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             },
@@ -6927,15 +5147,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/CancelAgentRunResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 404 Cancel Agent Run Api Tasks  Task Id  Agent Runs  Run Id  Cancel Post"
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             },
@@ -6945,15 +5157,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/CancelAgentRunResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 409 Cancel Agent Run Api Tasks  Task Id  Agent Runs  Run Id  Cancel Post"
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             },
@@ -6983,15 +5187,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
-                      "$ref": "#/components/schemas/CancelAgentRunResult"
-                    },
-                    {
-                      "$ref": "#/components/schemas/ApiErrorResponse"
-                    }
-                  ],
-                  "title": "Response 422 Cancel Agent Run Api Tasks  Task Id  Agent Runs  Run Id  Cancel Post"
+                  "$ref": "#/components/schemas/ApiErrorResponse"
                 }
               }
             },
@@ -7026,6 +5222,1059 @@
               }
             },
             "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/tasks/{task_id}/agent-sessions/{session_id}/messages": {
+      "post": {
+        "tags": [
+          "task-agent"
+        ],
+        "summary": "Send Session Message",
+        "operationId": "send_session_message_api_tasks__task_id__agent_sessions__session_id__messages_post",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendSessionMessageRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSessionMessageResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentSessionMessageResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 403 Send Session Message Api Tasks  Task Id  Agent Sessions  Session Id  Messages Post"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentSessionMessageResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 404 Send Session Message Api Tasks  Task Id  Agent Sessions  Session Id  Messages Post"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentSessionMessageResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 409 Send Session Message Api Tasks  Task Id  Agent Sessions  Session Id  Messages Post"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentSessionMessageResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 422 Send Session Message Api Tasks  Task Id  Agent Sessions  Session Id  Messages Post"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/tasks/{task_id}/agent-sessions/{session_id}/messages/{input_id}": {
+      "patch": {
+        "tags": [
+          "task-agent"
+        ],
+        "summary": "Update Session Message",
+        "operationId": "update_session_message_api_tasks__task_id__agent_sessions__session_id__messages__input_id__patch",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "input_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Input Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSessionMessageRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSessionMessageResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentSessionMessageResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 403 Update Session Message Api Tasks  Task Id  Agent Sessions  Session Id  Messages  Input Id  Patch"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentSessionMessageResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 404 Update Session Message Api Tasks  Task Id  Agent Sessions  Session Id  Messages  Input Id  Patch"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentSessionMessageResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 409 Update Session Message Api Tasks  Task Id  Agent Sessions  Session Id  Messages  Input Id  Patch"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentSessionMessageResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 422 Update Session Message Api Tasks  Task Id  Agent Sessions  Session Id  Messages  Input Id  Patch"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "task-agent"
+        ],
+        "summary": "Delete Session Message",
+        "operationId": "delete_session_message_api_tasks__task_id__agent_sessions__session_id__messages__input_id__delete",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "input_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Input Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteSessionMessageRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSessionMessageResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentSessionMessageResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 403 Delete Session Message Api Tasks  Task Id  Agent Sessions  Session Id  Messages  Input Id  Delete"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentSessionMessageResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 404 Delete Session Message Api Tasks  Task Id  Agent Sessions  Session Id  Messages  Input Id  Delete"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentSessionMessageResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 409 Delete Session Message Api Tasks  Task Id  Agent Sessions  Session Id  Messages  Input Id  Delete"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentSessionMessageResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 422 Delete Session Message Api Tasks  Task Id  Agent Sessions  Session Id  Messages  Input Id  Delete"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/tasks/{task_id}/agent-sessions/{session_id}/tools/{tool_call_id}": {
+      "get": {
+        "tags": [
+          "task-agent"
+        ],
+        "summary": "Query Agent Session Tool Io",
+        "operationId": "query_agent_session_tool_io_api_tasks__task_id__agent_sessions__session_id__tools__tool_call_id__get",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "tool_call_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Tool Call Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentToolIoView"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/tasks/{task_id}/agent-sessions/{session_id}/stop": {
+      "post": {
+        "tags": [
+          "task-agent"
+        ],
+        "summary": "Stop Agent Session",
+        "operationId": "stop_agent_session_api_tasks__task_id__agent_sessions__session_id__stop_post",
+        "security": [
+          {
+            "CloudHelmSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Task Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopAgentSessionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StopAgentSessionResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StopAgentSessionResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 403 Stop Agent Session Api Tasks  Task Id  Agent Sessions  Session Id  Stop Post"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StopAgentSessionResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 404 Stop Agent Session Api Tasks  Task Id  Agent Sessions  Session Id  Stop Post"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StopAgentSessionResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 409 Stop Agent Session Api Tasks  Task Id  Agent Sessions  Session Id  Stop Post"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StopAgentSessionResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ApiErrorResponse"
+                    }
+                  ],
+                  "title": "Response 422 Stop Agent Session Api Tasks  Task Id  Agent Sessions  Session Id  Stop Post"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StopAgentSessionResult"
+                }
+              }
+            },
+            "description": "Accepted"
           }
         }
       }
@@ -7841,174 +7090,6 @@
                   "$ref": "#/components/schemas/TaskAgentRunDetail"
                 }
               }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Request Entity Too Large"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Entity"
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        }
-      }
-    },
-    "/api/tasks/{task_id}/agent-runs/{run_id}/stream": {
-      "get": {
-        "tags": [
-          "task-agent"
-        ],
-        "summary": "Agent.Run Stream",
-        "operationId": "agent_run_stream_api_tasks__task_id__agent_runs__run_id__stream_get",
-        "security": [
-          {
-            "CloudHelmSession": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "task_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Task Id"
-            }
-          },
-          {
-            "name": "run_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 160,
-              "title": "Run Id"
-            }
-          },
-          {
-            "name": "after",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 4096,
-              "minimum": 0,
-              "default": 0,
-              "title": "After"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "agent-stream-r1 finite live display SSE stream (non-authoritative)",
-            "content": {
-              "text/event-stream": {}
             }
           },
           "400": {
@@ -45721,6 +44802,499 @@
         ],
         "title": "AdvanceMergeRequest"
       },
+      "AgentSessionInputView": {
+        "properties": {
+          "input_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Input Id"
+          },
+          "session_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Session Id"
+          },
+          "sender_kind": {
+            "type": "string",
+            "enum": [
+              "human",
+              "agent",
+              "system"
+            ],
+            "title": "Sender Kind"
+          },
+          "sender_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Sender Id"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "steer",
+              "queue"
+            ],
+            "title": "Mode"
+          },
+          "interrupt_streaming": {
+            "type": "boolean",
+            "title": "Interrupt Streaming",
+            "default": false
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 16384,
+            "minLength": 1,
+            "title": "Content"
+          },
+          "model_override": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionModelOverride"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "injected",
+              "consumed",
+              "cancelled"
+            ],
+            "title": "State"
+          },
+          "consumed_by_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consumed By Run Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "consumed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consumed At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "input_id",
+          "session_id",
+          "sender_kind",
+          "sender_id",
+          "mode",
+          "content",
+          "state",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "AgentSessionInputView",
+        "description": "会话输入队列中的单条用户或父会话消息。"
+      },
+      "AgentSessionMessageResult": {
+        "properties": {
+          "command_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Command Id"
+          },
+          "task_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Task Id"
+          },
+          "session_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Session Id"
+          },
+          "input_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Id"
+          },
+          "code": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Code"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "injected",
+              "updated",
+              "cancelled",
+              "started",
+              "rejected"
+            ],
+            "title": "State"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "input": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentSessionInputView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "command_id",
+          "task_id",
+          "session_id",
+          "code",
+          "state"
+        ],
+        "title": "AgentSessionMessageResult",
+        "description": "向会话发送、修改或撤回消息的命令结果。"
+      },
+      "AgentSessionTimelinePage": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Session Id"
+          },
+          "task_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Task Id"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AgentSessionTurnItem"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Items",
+            "default": []
+          },
+          "pending_inputs": {
+            "items": {
+              "$ref": "#/components/schemas/AgentSessionInputView"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Pending Inputs",
+            "default": []
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "has_more": {
+            "type": "boolean",
+            "title": "Has More",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "task_id"
+        ],
+        "title": "AgentSessionTimelinePage",
+        "description": "会话对话时间线的分页查询结果，附带当前待消费输入列表。"
+      },
+      "AgentSessionTurnItem": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Session Id"
+          },
+          "turn_seq": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Turn Seq"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user_message",
+              "steer_message",
+              "thinking",
+              "assistant_text",
+              "tool_call",
+              "subagent_event",
+              "system_notice",
+              "status_card"
+            ],
+            "title": "Kind"
+          },
+          "input_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Id"
+          },
+          "tool_call_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Call Id"
+          },
+          "child_session_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Child Session Id"
+          },
+          "payload": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Payload"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "turn_seq",
+          "kind",
+          "payload",
+          "created_at"
+        ],
+        "title": "AgentSessionTurnItem",
+        "description": "会话时间线里的单条连续对话记录。"
+      },
+      "AgentToolIoView": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Session Id"
+          },
+          "run_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Run Id"
+          },
+          "tool_call_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Tool Call Id"
+          },
+          "tool_name": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Tool Name"
+          },
+          "action": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Action"
+          },
+          "display_kind": {
+            "type": "string",
+            "enum": [
+              "diff",
+              "terminal",
+              "code",
+              "search",
+              "subagent",
+              "json"
+            ],
+            "title": "Display Kind"
+          },
+          "arguments": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "type": "object",
+            "title": "Arguments"
+          },
+          "output": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JsonValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ok": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ok"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 86400000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "default": false
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "session_id",
+          "run_id",
+          "tool_call_id",
+          "tool_name",
+          "action",
+          "display_kind",
+          "arguments",
+          "created_at"
+        ],
+        "title": "AgentToolIoView",
+        "description": "单次工具调用脱敏后的完整入参与输出详情。"
+      },
       "AllocationIdentity": {
         "properties": {
           "reservation_id": {
@@ -46444,127 +46018,6 @@
         ],
         "title": "ArtifactDeliveryRoute",
         "description": "部署计划中为单个服务选定的制品读取路径。"
-      },
-      "Assignment": {
-        "properties": {
-          "reply_timeout_minutes": {
-            "type": "integer",
-            "maximum": 525600.0,
-            "minimum": 1.0,
-            "title": "Reply Timeout Minutes",
-            "default": 120
-          },
-          "rework_limit": {
-            "type": "integer",
-            "maximum": 128.0,
-            "minimum": 2.0,
-            "title": "Rework Limit",
-            "default": 3
-          },
-          "key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
-            "title": "Key"
-          },
-          "transferred_to": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9_-]{0,31}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Transferred To"
-          },
-          "deliverable": {
-            "type": "string",
-            "maxLength": 4096,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Deliverable"
-          },
-          "writable_globs": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Writable Globs"
-          },
-          "depends_on": {
-            "items": {
-              "type": "string",
-              "pattern": "^[a-z][a-z0-9_-]{0,31}$"
-            },
-            "type": "array",
-            "title": "Depends On"
-          },
-          "budget_limit": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 25,
-                "pattern": "^(0|[1-9][0-9]{0,15})(\\.[0-9]{1,8})?$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Budget Limit"
-          },
-          "base_commit": {
-            "type": "string",
-            "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
-            "title": "Base Commit"
-          },
-          "plan_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Plan Revision"
-          },
-          "contract": {
-            "type": "string",
-            "maxLength": 8192,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Contract"
-          },
-          "contract_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Contract Revision"
-          },
-          "confirmed_by": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Confirmed By"
-          },
-          "command_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Command Id"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "key",
-          "deliverable",
-          "writable_globs",
-          "depends_on",
-          "base_commit",
-          "plan_revision",
-          "contract",
-          "contract_revision",
-          "confirmed_by",
-          "command_id"
-        ],
-        "title": "Assignment"
       },
       "AttachDevelopmentPreviewRequest": {
         "properties": {
@@ -48032,110 +47485,6 @@
         ],
         "title": "BuildView"
       },
-      "CancelAgentRunRequest": {
-        "properties": {
-          "expected_version": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Version"
-          },
-          "expected_control_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Control Revision"
-          },
-          "expected_input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Input Validity Revision"
-          },
-          "reason": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 256,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reason"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "expected_version",
-          "expected_control_revision",
-          "expected_input_validity_revision"
-        ],
-        "title": "CancelAgentRunRequest",
-        "description": "Cancel one queued or running Agent Run without cancelling the owning Task."
-      },
-      "CancelAgentRunResult": {
-        "properties": {
-          "command_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Command Id"
-          },
-          "task_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Task Id"
-          },
-          "session_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 160,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Session Id"
-          },
-          "run_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Run Id"
-          },
-          "code": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Code"
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "interrupted",
-              "cancel_requested",
-              "rejected"
-            ],
-            "title": "State"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "command_id",
-          "task_id",
-          "run_id",
-          "code",
-          "state"
-        ],
-        "title": "CancelAgentRunResult"
-      },
       "CancelDeploymentRequest": {
         "properties": {
           "plan_digest": {
@@ -48821,50 +48170,6 @@
           "context"
         ],
         "title": "ComposeBuildSpec"
-      },
-      "ComposeCandidatesRequest": {
-        "properties": {
-          "expected_version": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Version"
-          },
-          "expected_control_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Control Revision"
-          },
-          "expected_input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Input Validity Revision"
-          },
-          "candidate_ids": {
-            "patternProperties": {
-              "^[a-z][a-z0-9_-]{0,31}$": {
-                "type": "string",
-                "maxLength": 160,
-                "minLength": 1
-              }
-            },
-            "type": "object",
-            "maxProperties": 8,
-            "minProperties": 1,
-            "title": "Candidate Ids"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "expected_version",
-          "expected_control_revision",
-          "expected_input_validity_revision",
-          "candidate_ids"
-        ],
-        "title": "ComposeCandidatesRequest"
       },
       "ComposeConfigMount": {
         "properties": {
@@ -50816,50 +50121,6 @@
         "title": "ConfigHint",
         "description": "从 Compose env_file 或示例环境文件提取的配置提示，不含真实配置值。"
       },
-      "ConsolidatePlanRequest": {
-        "properties": {
-          "expected_version": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Version"
-          },
-          "expected_control_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Control Revision"
-          },
-          "expected_input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Input Validity Revision"
-          },
-          "target_key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
-            "title": "Target Key"
-          },
-          "reason": {
-            "type": "string",
-            "maxLength": 4096,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Reason"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "expected_version",
-          "expected_control_revision",
-          "expected_input_validity_revision",
-          "target_key",
-          "reason"
-        ],
-        "title": "ConsolidatePlanRequest"
-      },
       "CreateBackupRequest": {
         "properties": {
           "note": {
@@ -51014,15 +50275,6 @@
               }
             ],
             "title": "Reason"
-          },
-          "collaboration_mode": {
-            "type": "string",
-            "enum": [
-              "single",
-              "multi"
-            ],
-            "title": "Collaboration Mode",
-            "default": "single"
           }
         },
         "additionalProperties": false,
@@ -51544,15 +50796,6 @@
             "title": "Skip Allowed",
             "default": false
           },
-          "collaboration_mode": {
-            "type": "string",
-            "enum": [
-              "single",
-              "multi"
-            ],
-            "title": "Collaboration Mode",
-            "default": "single"
-          },
           "expected_project_revision": {
             "type": "integer",
             "maximum": 9007199254740991.0,
@@ -51916,15 +51159,6 @@
           },
           "declaration": {
             "$ref": "#/components/schemas/TaskDeclaration"
-          },
-          "collaboration_mode": {
-            "type": "string",
-            "enum": [
-              "single",
-              "multi"
-            ],
-            "title": "Collaboration Mode",
-            "default": "single"
           }
         },
         "additionalProperties": false,
@@ -52252,7 +51486,7 @@
           "expected_session_version"
         ],
         "title": "DeleteAgentSessionRequest",
-        "description": "Soft-delete one idle or stopped Agent Session after checking no active Run or pending wait exists."
+        "description": "在确认没有运行中执行和未完成等待后，软删除指定空闲或已停止会话。"
       },
       "DeleteAgentSessionResult": {
         "properties": {
@@ -52339,6 +51573,37 @@
         "type": "object",
         "title": "DeleteModelConfigRequest",
         "description": "Soft-delete one model configuration when no active Agent Run references it."
+      },
+      "DeleteSessionMessageRequest": {
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Version"
+          },
+          "expected_control_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Control Revision"
+          },
+          "expected_input_validity_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Input Validity Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_version",
+          "expected_control_revision",
+          "expected_input_validity_revision"
+        ],
+        "title": "DeleteSessionMessageRequest",
+        "description": "撤回尚未被消费的排队消息。"
       },
       "DeleteTaskRequest": {
         "properties": {
@@ -55873,69 +55138,6 @@
         ],
         "title": "DeploymentView"
       },
-      "DeveloperAssignment": {
-        "properties": {
-          "key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
-            "title": "Key"
-          },
-          "goal": {
-            "type": "string",
-            "maxLength": 4096,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Goal"
-          },
-          "deliverable": {
-            "type": "string",
-            "maxLength": 4096,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Deliverable"
-          },
-          "writable_globs": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "maxItems": 128,
-            "minItems": 1,
-            "title": "Writable Globs"
-          },
-          "depends_on": {
-            "items": {
-              "type": "string",
-              "pattern": "^[a-z][a-z0-9_-]{0,31}$"
-            },
-            "type": "array",
-            "title": "Depends On",
-            "default": []
-          },
-          "budget_limit": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 25,
-                "pattern": "^(0|[1-9][0-9]{0,15})(\\.[0-9]{1,8})?$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Budget Limit"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "key",
-          "goal",
-          "deliverable",
-          "writable_globs"
-        ],
-        "title": "DeveloperAssignment"
-      },
       "DevelopmentStorageRef": {
         "properties": {
           "schema_revision": {
@@ -58679,41 +57881,6 @@
         ],
         "title": "EvidenceWindow"
       },
-      "ExpandPlanRequest": {
-        "properties": {
-          "expected_version": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Version"
-          },
-          "expected_control_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Control Revision"
-          },
-          "expected_input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Input Validity Revision"
-          },
-          "plan": {
-            "$ref": "#/components/schemas/WorkPlan"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "expected_version",
-          "expected_control_revision",
-          "expected_input_validity_revision",
-          "plan"
-        ],
-        "title": "ExpandPlanRequest",
-        "description": "The first developer continues in the existing workspace."
-      },
       "FetchGitSourceRequest": {
         "properties": {
           "expected_project_revision": {
@@ -61179,14 +60346,6 @@
             "minLength": 1,
             "title": "Title"
           },
-          "collaboration_mode": {
-            "type": "string",
-            "enum": [
-              "single",
-              "multi"
-            ],
-            "title": "Collaboration Mode"
-          },
           "state": {
             "type": "string",
             "enum": [
@@ -61252,7 +60411,6 @@
         "required": [
           "task_id",
           "title",
-          "collaboration_mode",
           "state",
           "stage",
           "step_index",
@@ -61333,14 +60491,6 @@
             "title": "Input Status",
             "default": "valid"
           },
-          "collaboration_mode": {
-            "type": "string",
-            "enum": [
-              "single",
-              "multi"
-            ],
-            "title": "Collaboration Mode"
-          },
           "attention": {
             "$ref": "#/components/schemas/TaskAttention"
           }
@@ -61351,7 +60501,6 @@
           "task_id",
           "title",
           "state",
-          "collaboration_mode",
           "attention"
         ],
         "title": "InboxTaskAttention"
@@ -63395,421 +62544,6 @@
         ],
         "title": "IntegrationReview"
       },
-      "InterfaceChangeDecision": {
-        "properties": {
-          "proposal_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Proposal Id"
-          },
-          "outcome": {
-            "type": "string",
-            "enum": [
-              "approved",
-              "rejected",
-              "human_decision_required"
-            ],
-            "title": "Outcome"
-          },
-          "updated_contract": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 8192,
-                "minLength": 1,
-                "pattern": "\\S"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Updated Contract"
-          },
-          "path_grants": {
-            "items": {
-              "$ref": "#/components/schemas/InterfacePathGrant"
-            },
-            "type": "array",
-            "maxItems": 8,
-            "title": "Path Grants",
-            "default": []
-          },
-          "path_transfers": {
-            "items": {
-              "$ref": "#/components/schemas/InterfacePathTransfer"
-            },
-            "type": "array",
-            "maxItems": 8,
-            "title": "Path Transfers",
-            "default": []
-          },
-          "work_item_effects": {
-            "items": {
-              "$ref": "#/components/schemas/InterfaceWorkItemEffect"
-            },
-            "type": "array",
-            "maxItems": 8,
-            "title": "Work Item Effects",
-            "default": []
-          },
-          "summary": {
-            "type": "string",
-            "maxLength": 1024,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Summary"
-          },
-          "next_action": {
-            "type": "string",
-            "maxLength": 512,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Next Action"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "proposal_id",
-          "outcome",
-          "summary",
-          "next_action"
-        ],
-        "title": "InterfaceChangeDecision"
-      },
-      "InterfaceChangeProposalView": {
-        "properties": {
-          "proposal_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Proposal Id"
-          },
-          "task_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Task Id"
-          },
-          "declaration_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Declaration Id"
-          },
-          "proposer_work_item_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Proposer Work Item Id"
-          },
-          "proposer_session_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Proposer Session Id"
-          },
-          "proposer_run_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Proposer Run Id"
-          },
-          "proposer_key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
-            "title": "Proposer Key"
-          },
-          "proposal_key": {
-            "type": "string",
-            "maxLength": 128,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Proposal Key"
-          },
-          "base_plan_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Base Plan Revision"
-          },
-          "base_contract_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Base Contract Revision"
-          },
-          "control_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Control Revision"
-          },
-          "input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Input Validity Revision"
-          },
-          "title": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Title"
-          },
-          "rationale": {
-            "type": "string",
-            "maxLength": 2048,
-            "minLength": 1,
-            "title": "Rationale"
-          },
-          "proposed_contract_delta": {
-            "type": "string",
-            "maxLength": 4096,
-            "minLength": 1,
-            "title": "Proposed Contract Delta"
-          },
-          "requested_writable_globs": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "maxItems": 8,
-            "title": "Requested Writable Globs",
-            "default": []
-          },
-          "requested_path_transfers": {
-            "items": {
-              "$ref": "#/components/schemas/InterfacePathTransfer"
-            },
-            "type": "array",
-            "maxItems": 4,
-            "title": "Requested Path Transfers",
-            "default": []
-          },
-          "affected_keys": {
-            "items": {
-              "type": "string",
-              "pattern": "^[a-z][a-z0-9_-]{0,31}$"
-            },
-            "type": "array",
-            "maxItems": 8,
-            "title": "Affected Keys",
-            "default": []
-          },
-          "breaking_change": {
-            "type": "boolean",
-            "title": "Breaking Change",
-            "default": false
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "open",
-              "reviewing",
-              "approved",
-              "rejected",
-              "escalated",
-              "superseded"
-            ],
-            "title": "State"
-          },
-          "coordinator_run_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 160,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Coordinator Run Id"
-          },
-          "decision": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/InterfaceChangeDecision"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "applied_command_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 160,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Applied Command Id"
-          },
-          "decided_at": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Decided At"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Created At"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Updated At"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "proposal_id",
-          "task_id",
-          "declaration_id",
-          "proposer_work_item_id",
-          "proposer_session_id",
-          "proposer_run_id",
-          "proposer_key",
-          "proposal_key",
-          "base_plan_revision",
-          "base_contract_revision",
-          "control_revision",
-          "input_validity_revision",
-          "title",
-          "rationale",
-          "proposed_contract_delta",
-          "state",
-          "created_at",
-          "updated_at"
-        ],
-        "title": "InterfaceChangeProposalView"
-      },
-      "InterfacePathGrant": {
-        "properties": {
-          "work_item_key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
-            "title": "Work Item Key"
-          },
-          "globs": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "maxItems": 8,
-            "minItems": 1,
-            "title": "Globs"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "work_item_key",
-          "globs"
-        ],
-        "title": "InterfacePathGrant"
-      },
-      "InterfacePathTransfer": {
-        "properties": {
-          "from_key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
-            "title": "From Key"
-          },
-          "to_key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
-            "title": "To Key"
-          },
-          "pattern": {
-            "type": "string",
-            "title": "Pattern"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "from_key",
-          "to_key",
-          "pattern"
-        ],
-        "title": "InterfacePathTransfer"
-      },
-      "InterfaceProposalListView": {
-        "properties": {
-          "task_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Task Id"
-          },
-          "proposals": {
-            "items": {
-              "$ref": "#/components/schemas/InterfaceChangeProposalView"
-            },
-            "type": "array",
-            "maxItems": 64,
-            "title": "Proposals",
-            "default": []
-          },
-          "truncated": {
-            "type": "boolean",
-            "title": "Truncated",
-            "default": false
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "task_id"
-        ],
-        "title": "InterfaceProposalListView"
-      },
-      "InterfaceWorkItemEffect": {
-        "properties": {
-          "key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
-            "title": "Key"
-          },
-          "effect": {
-            "type": "string",
-            "enum": [
-              "modify",
-              "recheck",
-              "unchanged"
-            ],
-            "title": "Effect"
-          },
-          "guidance": {
-            "type": "string",
-            "maxLength": 1024,
-            "title": "Guidance",
-            "default": ""
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "key",
-          "effect"
-        ],
-        "title": "InterfaceWorkItemEffect"
-      },
       "InvestigationRequest": {
         "properties": {
           "budget": {
@@ -64799,161 +63533,6 @@
           "entry"
         ],
         "title": "MergeQueueView"
-      },
-      "MessageView": {
-        "properties": {
-          "message_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Message Id"
-          },
-          "task_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Task Id"
-          },
-          "sender_session_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Sender Session Id"
-          },
-          "sender_key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
-            "title": "Sender Key"
-          },
-          "recipient_key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
-            "title": "Recipient Key"
-          },
-          "recipient_session_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Recipient Session Id"
-          },
-          "from_run_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "From Run Id"
-          },
-          "kind": {
-            "type": "string",
-            "enum": [
-              "question",
-              "answer"
-            ],
-            "title": "Kind"
-          },
-          "conversation_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Conversation Id"
-          },
-          "correlation_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Correlation Id"
-          },
-          "body": {
-            "type": "string",
-            "maxLength": 4096,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Body"
-          },
-          "path": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Path"
-          },
-          "plan_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Plan Revision"
-          },
-          "contract_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Contract Revision"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Created At"
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "queued",
-              "delivered",
-              "processed"
-            ],
-            "title": "State"
-          },
-          "delivered_at": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Delivered At"
-          },
-          "processed_at": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Processed At"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "message_id",
-          "task_id",
-          "sender_session_id",
-          "sender_key",
-          "recipient_key",
-          "recipient_session_id",
-          "from_run_id",
-          "kind",
-          "conversation_id",
-          "correlation_id",
-          "body",
-          "path",
-          "plan_revision",
-          "contract_revision",
-          "created_at",
-          "state",
-          "delivered_at",
-          "processed_at"
-        ],
-        "title": "MessageView"
       },
       "MigrationRevision": {
         "properties": {
@@ -69722,15 +68301,6 @@
             "title": "Default Budget Currency",
             "default": "USD"
           },
-          "default_collaboration_mode": {
-            "type": "string",
-            "enum": [
-              "single",
-              "multi"
-            ],
-            "title": "Default Collaboration Mode",
-            "default": "single"
-          },
           "max_auto_continue_rounds": {
             "type": "integer",
             "maximum": 32.0,
@@ -70168,15 +68738,6 @@
             "type": "boolean",
             "title": "Skip Allowed",
             "default": false
-          },
-          "collaboration_mode": {
-            "type": "string",
-            "enum": [
-              "single",
-              "multi"
-            ],
-            "title": "Collaboration Mode",
-            "default": "single"
           }
         },
         "additionalProperties": false,
@@ -71716,21 +70277,6 @@
                 "type": "null"
               }
             ]
-          },
-          "collaboration_mode": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "single",
-                  "multi"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Collaboration Mode"
           }
         },
         "additionalProperties": false,
@@ -71799,10 +70345,11 @@
           "tool_protocol_revision": {
             "type": "string",
             "enum": [
-              "named-r6",
+              "named-r7",
+              "named-subagent-write-r1",
+              "named-subagent-readonly-r1",
               "named-review-r1",
               "named-verify-r1",
-              "named-coordinator-r3",
               "operations-tools-r2",
               "deployment-tools-r2"
             ],
@@ -71879,7 +70426,7 @@
             "type": "array",
             "maxItems": 64,
             "title": "Evidence Refs",
-            "description": "Registered delivery references from the Run's turn result."
+            "description": "本轮执行登记的产物或报告引用。"
           },
           "handoff": {
             "anyOf": [
@@ -74880,104 +73427,6 @@
         ],
         "title": "RequestRepair"
       },
-      "RequirementChange": {
-        "properties": {
-          "goal": {
-            "type": "string",
-            "maxLength": 4096,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Goal"
-          },
-          "contract": {
-            "type": "string",
-            "maxLength": 8192,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Contract"
-          },
-          "summary": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 2048,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Summary"
-          },
-          "affected_paths": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "maxItems": 64,
-            "title": "Affected Paths",
-            "default": []
-          },
-          "changes": {
-            "items": {
-              "$ref": "#/components/schemas/WorkItemChange"
-            },
-            "type": "array",
-            "maxItems": 8,
-            "minItems": 1,
-            "title": "Changes"
-          },
-          "input_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Input Revision"
-          },
-          "previous_goal": {
-            "type": "string",
-            "maxLength": 4096,
-            "minLength": 1,
-            "title": "Previous Goal"
-          },
-          "confirmed_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Confirmed At"
-          },
-          "confirmed_by": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Confirmed By"
-          },
-          "previous_declaration_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Previous Declaration Id"
-          },
-          "declaration_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Declaration Id"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "goal",
-          "contract",
-          "changes",
-          "input_revision",
-          "previous_goal",
-          "confirmed_at",
-          "confirmed_by",
-          "previous_declaration_id",
-          "declaration_id"
-        ],
-        "title": "RequirementChange"
-      },
       "ReservationResult": {
         "properties": {
           "command_id": {
@@ -75090,40 +73539,6 @@
           "target_data_revision"
         ],
         "title": "ResetWorkspaceDevelopmentDataRequest"
-      },
-      "ResolveInterfaceProposalRequest": {
-        "properties": {
-          "expected_version": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Version"
-          },
-          "expected_control_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Control Revision"
-          },
-          "expected_input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Input Validity Revision"
-          },
-          "decision": {
-            "$ref": "#/components/schemas/InterfaceChangeDecision"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "expected_version",
-          "expected_control_revision",
-          "expected_input_validity_revision",
-          "decision"
-        ],
-        "title": "ResolveInterfaceProposalRequest"
       },
       "ResolveReworkRequest": {
         "properties": {
@@ -76506,84 +74921,6 @@
         ],
         "title": "ReviewMergeRequest"
       },
-      "ReviseWorkPlanRequest": {
-        "properties": {
-          "goal": {
-            "type": "string",
-            "maxLength": 4096,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Goal"
-          },
-          "contract": {
-            "type": "string",
-            "maxLength": 8192,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Contract"
-          },
-          "summary": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 2048,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Summary"
-          },
-          "affected_paths": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "maxItems": 64,
-            "title": "Affected Paths",
-            "default": []
-          },
-          "changes": {
-            "items": {
-              "$ref": "#/components/schemas/WorkItemChange"
-            },
-            "type": "array",
-            "maxItems": 8,
-            "minItems": 1,
-            "title": "Changes"
-          },
-          "expected_version": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Version"
-          },
-          "expected_control_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Control Revision"
-          },
-          "expected_input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Input Validity Revision"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "goal",
-          "contract",
-          "changes",
-          "expected_version",
-          "expected_control_revision",
-          "expected_input_validity_revision"
-        ],
-        "title": "ReviseWorkPlanRequest"
-      },
       "RevokeEvidenceRequest": {
         "properties": {
           "reason": {
@@ -77327,6 +75664,68 @@
         ],
         "title": "RollbackPlanResult"
       },
+      "SendSessionMessageRequest": {
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Version"
+          },
+          "expected_control_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Control Revision"
+          },
+          "expected_input_validity_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Input Validity Revision"
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 16384,
+            "minLength": 1,
+            "title": "Content"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "steer",
+              "queue"
+            ],
+            "title": "Mode",
+            "default": "queue"
+          },
+          "interrupt_streaming": {
+            "type": "boolean",
+            "title": "Interrupt Streaming",
+            "default": false
+          },
+          "model_override": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionModelOverride"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_version",
+          "expected_control_revision",
+          "expected_input_validity_revision",
+          "content"
+        ],
+        "title": "SendSessionMessageRequest",
+        "description": "向会话发送消息：空闲时立即续聊，运行中按引导（steer）或排队（queue）插入。"
+      },
       "ServiceConfigPreviewItem": {
         "properties": {
           "service": {
@@ -77813,6 +76212,89 @@
         ],
         "title": "ServiceRuntimeOrigin"
       },
+      "SessionModelOverride": {
+        "properties": {
+          "model_config_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Config Id"
+          },
+          "model_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Name"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Effort"
+          },
+          "service_tier": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 48,
+                "minLength": 1,
+                "pattern": "^[a-z0-9_-]+$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Tier"
+          },
+          "max_output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 1000000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Output Tokens"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SessionModelOverride",
+        "description": "单条消息可选的模型配置、模型名称、推理强度或输出上限覆盖。"
+      },
       "SetDefaultModelConfigRequest": {
         "properties": {
           "config_id": {
@@ -77861,40 +76343,6 @@
           "scope"
         ],
         "title": "SetEnvironmentAuthorization"
-      },
-      "SetWorkPlanRequest": {
-        "properties": {
-          "expected_version": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Version"
-          },
-          "expected_control_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Control Revision"
-          },
-          "expected_input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Input Validity Revision"
-          },
-          "plan": {
-            "$ref": "#/components/schemas/WorkPlan"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "expected_version",
-          "expected_control_revision",
-          "expected_input_validity_revision",
-          "plan"
-        ],
-        "title": "SetWorkPlanRequest"
       },
       "SourceAcceptanceRecord": {
         "properties": {
@@ -79717,162 +78165,7 @@
           "candidate_id"
         ],
         "title": "StartReviewAgentRequest",
-        "description": "Start or continue a read-only Reviewer Agent Session bound to a fixed candidate."
-      },
-      "StartTaskAgentRequest": {
-        "properties": {
-          "expected_version": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Version"
-          },
-          "expected_control_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Control Revision"
-          },
-          "expected_input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Input Validity Revision"
-          },
-          "work_item_id": {
-            "type": "string",
-            "maxLength": 160,
-            "minLength": 1,
-            "title": "Work Item Id"
-          },
-          "role": {
-            "type": "string",
-            "enum": [
-              "developer",
-              "coordinator"
-            ],
-            "title": "Role",
-            "default": "developer"
-          },
-          "session_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 160,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Session Id"
-          },
-          "expected_session_version": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Session Version",
-            "default": 0
-          },
-          "model_config_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 160,
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Model Config Id"
-          },
-          "model_name": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 160,
-                "minLength": 1,
-                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Model Name"
-          },
-          "reasoning_effort": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "none",
-                  "minimal",
-                  "low",
-                  "medium",
-                  "high",
-                  "xhigh",
-                  "max"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reasoning Effort"
-          },
-          "service_tier": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 48,
-                "minLength": 1,
-                "pattern": "^[a-z0-9_-]+$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Service Tier"
-          },
-          "max_output_tokens": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "maximum": 1000000.0,
-                "minimum": 1.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Max Output Tokens"
-          },
-          "human_message": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 4096,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Human Message",
-            "description": "Optional human decision or follow-up guidance delivered to this Run as data only."
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "expected_version",
-          "expected_control_revision",
-          "expected_input_validity_revision",
-          "work_item_id"
-        ],
-        "title": "StartTaskAgentRequest"
+        "description": "针对固定候选版本启动或继续只读审查 Agent 会话。"
       },
       "StartTaskRequest": {
         "properties": {
@@ -80072,7 +78365,113 @@
           "round_id"
         ],
         "title": "StartVerificationAgentRequest",
-        "description": "Start or continue a Verifier Agent Session bound to a fixed candidate and controlled round."
+        "description": "针对固定候选版本与验收轮次启动或继续验收 Agent 会话。"
+      },
+      "StopAgentSessionRequest": {
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Version"
+          },
+          "expected_control_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Control Revision"
+          },
+          "expected_input_validity_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Input Validity Revision"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_version",
+          "expected_control_revision",
+          "expected_input_validity_revision"
+        ],
+        "title": "StopAgentSessionRequest",
+        "description": "停止指定会话当前正在运行或排队的执行，不影响所属任务状态。"
+      },
+      "StopAgentSessionResult": {
+        "properties": {
+          "command_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Command Id"
+          },
+          "task_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Task Id"
+          },
+          "session_id": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Session Id"
+          },
+          "code": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Code"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "stopped",
+              "stop_requested",
+              "already_idle",
+              "rejected"
+            ],
+            "title": "State"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "command_id",
+          "task_id",
+          "session_id",
+          "code",
+          "state"
+        ],
+        "title": "StopAgentSessionResult",
+        "description": "停止会话执行的命令结果。"
       },
       "SubmitWorkspaceCandidateRequest": {
         "properties": {
@@ -80540,7 +78939,7 @@
               }
             ],
             "title": "Budget Limit",
-            "description": "Null for a WorkItem sharing the Task ceiling."
+            "description": "工作项共享任务预算上限时为 null。"
           },
           "known_calculated_cost": {
             "anyOf": [
@@ -80579,7 +78978,7 @@
             "maxLength": 29,
             "pattern": "^(0|[1-9][0-9]{0,15})(\\.[0-9]{1,12})?$",
             "title": "Remaining Budget",
-            "description": "可用余额。工作项还受所属任务余额限制。"
+            "description": "可用余额，工作项同时受所属任务余额限制。"
           },
           "unknown_request_count": {
             "type": "integer",
@@ -80606,7 +79005,7 @@
           "unknown_reserved_cost"
         ],
         "title": "TaskAgentBudgetSummary",
-        "description": "按工作项、任务、部署分析或故障统计费用，保留已删除会话的请求。"
+        "description": "按工作项、任务、部署分析或故障统计费用，保留已删除会话的请求记录。"
       },
       "TaskAgentCommandResult": {
         "properties": {
@@ -80760,7 +79159,7 @@
               }
             ],
             "title": "Known Calculated Cost",
-            "description": "Sum of known calculated amounts; null when none are known."
+            "description": "已知估算费用之和，全部未知时为 null。"
           },
           "known_billed_cost": {
             "anyOf": [
@@ -80774,7 +79173,7 @@
               }
             ],
             "title": "Known Billed Cost",
-            "description": "Sum of recorded supplier billed amounts in the Task currency; null when none are known."
+            "description": "任务币种下已知供应商账单之和，全部未知时为 null。"
           },
           "unknown_request_count": {
             "type": "integer",
@@ -80786,14 +79185,14 @@
             "maxLength": 32,
             "pattern": "^(0|[1-9][0-9]{0,18})(\\.[0-9]{1,12})?$",
             "title": "Unknown Reserved Cost",
-            "description": "Total reserved cost for requests whose calculated cost is unknown."
+            "description": "估算费用未知的请求所占预留金额合计。"
           },
           "effective_budget_cost": {
             "type": "string",
             "maxLength": 32,
             "pattern": "^(0|[1-9][0-9]{0,18})(\\.[0-9]{1,12})?$",
             "title": "Effective Budget Cost",
-            "description": "Conservative budget charge matching admission accounting: sum of greatest(calculated or reserved, same-currency billed).",
+            "description": "按预算核对规则取估算（或预留）与同币种账单较大值后的总额。",
             "default": "0"
           }
         },
@@ -80807,7 +79206,7 @@
           "unknown_reserved_cost"
         ],
         "title": "TaskAgentFeeSummary",
-        "description": "Latest usage calculations, same-currency supplier bills, and conservative budget total for listed Runs."
+        "description": "已列出执行的估算费用、同币种账单金额和保守计费总额。"
       },
       "TaskAgentHandoffFinding": {
         "properties": {
@@ -80861,26 +79260,6 @@
             "maxLength": 160,
             "minLength": 1,
             "title": "Reason"
-          },
-          "plan": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/WorkPlan"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "proposal_decision": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/InterfaceChangeDecision"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "summary": {
             "type": "string",
@@ -80984,7 +79363,7 @@
           "next_action"
         ],
         "title": "TaskAgentHandoffSummary",
-        "description": "Bounded, redacted projection of the Run's structured handoff for human review."
+        "description": "专员角色（审查、验收等）的结构化结论摘要。"
       },
       "TaskAgentPolicySummary": {
         "properties": {
@@ -80992,9 +79371,10 @@
             "type": "string",
             "enum": [
               "developer",
+              "subagent_write",
+              "subagent_readonly",
               "verifier",
               "reviewer",
-              "coordinator",
               "operator",
               "deployment_planner"
             ],
@@ -81109,7 +79489,7 @@
           "max_output_tokens"
         ],
         "title": "TaskAgentPolicySummary",
-        "description": "Public limits and non-secret model binding from the latest Run policy."
+        "description": "最近一次执行策略里的公开限额与模型绑定信息（不含密钥）。"
       },
       "TaskAgentRequestSummary": {
         "properties": {
@@ -81126,7 +79506,7 @@
               "unknown"
             ],
             "title": "State",
-            "description": "Whether a supplier observation exists; calculated cost may still be unknown."
+            "description": "是否已收到供应商返回记录，估算费用在缺少定价或用量时仍可能未知。"
           },
           "service_tier": {
             "anyOf": [
@@ -81365,10 +79745,11 @@
           "tool_protocol_revision": {
             "type": "string",
             "enum": [
-              "named-r6",
+              "named-r7",
+              "named-subagent-write-r1",
+              "named-subagent-readonly-r1",
               "named-review-r1",
               "named-verify-r1",
-              "named-coordinator-r3",
               "operations-tools-r2",
               "deployment-tools-r2"
             ],
@@ -81457,7 +79838,7 @@
             "type": "array",
             "maxItems": 64,
             "title": "Evidence Refs",
-            "description": "Registered delivery references from the Run's turn result."
+            "description": "本轮执行登记的产物或报告引用。"
           },
           "handoff": {
             "anyOf": [
@@ -81618,10 +79999,11 @@
           "tool_protocol_revision": {
             "type": "string",
             "enum": [
-              "named-r6",
+              "named-r7",
+              "named-subagent-write-r1",
+              "named-subagent-readonly-r1",
               "named-review-r1",
               "named-verify-r1",
-              "named-coordinator-r3",
               "operations-tools-r2",
               "deployment-tools-r2"
             ],
@@ -81702,11 +80084,49 @@
               "idle",
               "queued",
               "running",
+              "waiting_input",
+              "waiting_external",
               "paused",
               "failed",
               "completed"
             ],
             "title": "State"
+          },
+          "parent_session_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Session Id"
+          },
+          "session_kind": {
+            "type": "string",
+            "enum": [
+              "primary",
+              "subagent_write",
+              "subagent_readonly",
+              "specialist"
+            ],
+            "title": "Session Kind",
+            "default": "primary"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 160
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
           },
           "work_item_id": {
             "anyOf": [
@@ -81731,13 +80151,62 @@
               }
             ]
           },
+          "last_activity_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Activity At"
+          },
+          "last_context_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Context Tokens"
+          },
+          "last_context_window_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Context Window Tokens"
+          },
+          "last_output_tps": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Output Tps"
+          },
           "runs": {
             "items": {
               "$ref": "#/components/schemas/TaskAgentRunSummary"
             },
             "type": "array",
             "maxItems": 8,
-            "title": "Runs"
+            "title": "Runs",
+            "default": []
           }
         },
         "additionalProperties": false,
@@ -81747,10 +80216,10 @@
           "version",
           "state",
           "work_item_id",
-          "policy",
-          "runs"
+          "policy"
         ],
-        "title": "TaskAgentSessionSummary"
+        "title": "TaskAgentSessionSummary",
+        "description": "任务内的单个 Agent 会话摘要，支持主会话与子 Agent 会话树展示。"
       },
       "TaskAgentSummary": {
         "properties": {
@@ -81823,7 +80292,7 @@
               "$ref": "#/components/schemas/TaskAgentSessionSummary"
             },
             "type": "array",
-            "maxItems": 8,
+            "maxItems": 32,
             "title": "Sessions"
           },
           "waits": {
@@ -81833,23 +80302,6 @@
             "type": "array",
             "maxItems": 8,
             "title": "Waits"
-          },
-          "messages": {
-            "items": {
-              "$ref": "#/components/schemas/MessageView"
-            },
-            "type": "array",
-            "maxItems": 32,
-            "title": "Messages"
-          },
-          "interface_proposals": {
-            "items": {
-              "$ref": "#/components/schemas/InterfaceChangeProposalView"
-            },
-            "type": "array",
-            "maxItems": 32,
-            "title": "Interface Proposals",
-            "default": []
           },
           "budget": {
             "$ref": "#/components/schemas/TaskAgentBudgetSummary"
@@ -81876,13 +80328,12 @@
           "work_items",
           "sessions",
           "waits",
-          "messages",
           "budget",
           "fees",
           "truncated"
         ],
         "title": "TaskAgentSummary",
-        "description": "Current Task facts, visible WorkItems, and bounded Agent activity."
+        "description": "任务当前状态、工作项与会话树摘要。"
       },
       "TaskAgentToolEvent": {
         "properties": {
@@ -81912,7 +80363,7 @@
             "maxLength": 160,
             "minLength": 1,
             "title": "Call Run Id",
-            "description": "Run containing the original tool call."
+            "description": "发起该工具调用的运行编号。"
           },
           "operation_id": {
             "anyOf": [
@@ -81938,7 +80389,7 @@
               }
             ],
             "title": "Summary",
-            "description": "Redacted display text, without tool arguments or raw tool results."
+            "description": "脱敏后的工具调用摘要文本。"
           },
           "arguments_summary": {
             "anyOf": [
@@ -82226,7 +80677,7 @@
               }
             ],
             "title": "Materialization Operation Id",
-            "description": "Original preparation operation only after its verified file receipt has been registered."
+            "description": "初始工作区物化核对完成后记录的原始操作编号。"
           },
           "capabilities": {
             "$ref": "#/components/schemas/WorkItemCapabilities"
@@ -82416,8 +80867,7 @@
               "input_bound",
               "work_item_accepted",
               "planned",
-              "ready",
-              "proposal_resolved"
+              "ready"
             ],
             "title": "Outcome"
           },
@@ -83072,6 +81522,36 @@
             "title": "Work Item Count",
             "default": 0
           },
+          "subagent_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Subagent Count",
+            "default": 0
+          },
+          "active_subagent_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Active Subagent Count",
+            "default": 0
+          },
+          "changed_files_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Changed Files Count",
+            "default": 0
+          },
+          "lines_added": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Lines Added",
+            "default": 0
+          },
+          "lines_removed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Lines Removed",
+            "default": 0
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -83160,16 +81640,6 @@
           "declaration": {
             "$ref": "#/components/schemas/TaskDeclaration"
           },
-          "latest_requirement_change": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/RequirementChange"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "latest_composition": {
             "anyOf": [
               {
@@ -83215,15 +81685,6 @@
           "ordinary_progress_closed": {
             "type": "boolean",
             "title": "Ordinary Progress Closed"
-          },
-          "collaboration_mode": {
-            "type": "string",
-            "enum": [
-              "single",
-              "multi"
-            ],
-            "title": "Collaboration Mode",
-            "default": "single"
           },
           "stage": {
             "type": "string",
@@ -83391,53 +81852,6 @@
         ],
         "title": "TestModelConfigRequest",
         "description": "Read-only connectivity probe for a model provider endpoint; never persisted in command journals."
-      },
-      "TransferPathRequest": {
-        "properties": {
-          "expected_version": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Version"
-          },
-          "expected_control_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Control Revision"
-          },
-          "expected_input_validity_revision": {
-            "type": "integer",
-            "maximum": 9007199254740991.0,
-            "minimum": 0.0,
-            "title": "Expected Input Validity Revision"
-          },
-          "from_key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
-            "title": "From Key"
-          },
-          "to_key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
-            "title": "To Key"
-          },
-          "path": {
-            "type": "string",
-            "title": "Path"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "expected_version",
-          "expected_control_revision",
-          "expected_input_validity_revision",
-          "from_key",
-          "to_key",
-          "path"
-        ],
-        "title": "TransferPathRequest"
       },
       "TriggerSampleRef": {
         "properties": {
@@ -83622,6 +82036,86 @@
           "automation"
         ],
         "title": "UpdateProjectAutomationRequest"
+      },
+      "UpdateSessionMessageRequest": {
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Version"
+          },
+          "expected_control_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Control Revision"
+          },
+          "expected_input_validity_revision": {
+            "type": "integer",
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Expected Input Validity Revision"
+          },
+          "content": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16384,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "steer",
+                  "queue"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          },
+          "interrupt_streaming": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interrupt Streaming"
+          },
+          "model_override": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionModelOverride"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_version",
+          "expected_control_revision",
+          "expected_input_validity_revision"
+        ],
+        "title": "UpdateSessionMessageRequest",
+        "description": "修改尚未消费的排队消息内容、切换为引导模式或调整模型覆盖。"
       },
       "UpsertModelConfigRequest": {
         "properties": {
@@ -84741,39 +83235,6 @@
         ],
         "title": "WorkItemCapability"
       },
-      "WorkItemChange": {
-        "properties": {
-          "key": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9_-]{0,31}$",
-            "title": "Key"
-          },
-          "action": {
-            "type": "string",
-            "enum": [
-              "modify",
-              "recheck",
-              "unchanged"
-            ],
-            "title": "Action"
-          },
-          "goal": {
-            "type": "string",
-            "maxLength": 4096,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Goal"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "key",
-          "action",
-          "goal"
-        ],
-        "title": "WorkItemChange"
-      },
       "WorkItemPrerequisite": {
         "properties": {
           "kind": {
@@ -84876,16 +83337,6 @@
             ],
             "title": "Owner Session Id"
           },
-          "assignment": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Assignment"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "waiting_for": {
             "items": {
               "type": "string",
@@ -84927,53 +83378,11 @@
           "required",
           "goal",
           "owner_session_id",
-          "assignment",
           "waiting_for",
           "submitted_candidate_id",
           "dependency_candidates"
         ],
         "title": "WorkItemView"
-      },
-      "WorkPlan": {
-        "properties": {
-          "reply_timeout_minutes": {
-            "type": "integer",
-            "maximum": 525600.0,
-            "minimum": 1.0,
-            "title": "Reply Timeout Minutes",
-            "default": 120
-          },
-          "rework_limit": {
-            "type": "integer",
-            "maximum": 128.0,
-            "minimum": 2.0,
-            "title": "Rework Limit",
-            "default": 3
-          },
-          "contract": {
-            "type": "string",
-            "maxLength": 8192,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Contract"
-          },
-          "developers": {
-            "items": {
-              "$ref": "#/components/schemas/DeveloperAssignment"
-            },
-            "type": "array",
-            "maxItems": 8,
-            "minItems": 2,
-            "title": "Developers"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "contract",
-          "developers"
-        ],
-        "title": "WorkPlan"
       },
       "WorkspaceBinding": {
         "properties": {
@@ -86797,5 +85206,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "hub-api-r39"
+  "x-cloudhelm-schema-revision": "hub-api-r40"
 }

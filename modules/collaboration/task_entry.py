@@ -148,6 +148,19 @@ class TaskAgentApplication:
             self.engine, self.client, actor, task_id, run_id, request, idempotency_key=idempotency_key,
         )
 
+    def stop_session(self, actor, task_id, session_id, request, *, idempotency_key):
+        from modules.collaboration.specialist_entry import stop_agent_session
+
+        return stop_agent_session(
+            self.control_engine,
+            self.client,
+            actor,
+            task_id,
+            session_id,
+            request,
+            idempotency_key=idempotency_key,
+        )
+
     def delete_session(self, actor, task_id, session_id, request, *, idempotency_key):
         from modules.agent_runtime.session_delete import delete_agent_session
 
@@ -255,6 +268,23 @@ class TaskAgentApplication:
         from modules.agent_runtime.stream_store import read_run_stream_batch
 
         return read_run_stream_batch(self.engine, actor, task_id, run_id, after=after)
+
+    def session_timeline(self, actor, task_id, session_id, *, after: int = 0, limit: int = 100):
+        from modules.agent_runtime.session_timeline import read_session_timeline
+
+        return read_session_timeline(
+            self.engine, actor, task_id, session_id, after=after, limit=limit,
+        )
+
+    def session_tool_io(self, actor, task_id, session_id, tool_call_id):
+        from modules.agent_runtime.session_timeline import read_session_tool_io
+
+        return read_session_tool_io(self.engine, actor, task_id, session_id, tool_call_id)
+
+    def session_stream_batch(self, actor, task_id, session_id, *, after: int = 0):
+        from modules.agent_runtime.session_timeline import read_session_stream_batch
+
+        return read_session_stream_batch(self.engine, actor, task_id, session_id, after=after)
 
     def capabilities(self, actor, task_id, work_item_id):
         validate_actor(actor)

@@ -47,21 +47,24 @@
 
 ## 任务启动、连续会话与动态子 Agent
 
-> 说明：本节按 `v4.14` 设计和现行契约描述连续会话、运行中插话与动态子 Agent 机制；具体 HTTP 接口目前仍对齐 `hub-api-r39`（见 [hub.json](../../packages/contracts/openapi/hub.json)），新会话级接口与步进循环按改造计划分步切换。
+本节 HTTP 接口对齐 `hub-api-r40`（完整定义见 [hub.json](../../packages/contracts/openapi/hub.json)）。
 
 ### 主要 HTTP 接口
 
 | 接口 | 说明 |
 | --- | --- |
-| `POST /api/tasks/{task_id}/agent-runs` | 启动或续接开发 Run（需 `task.command`，开发另需 `workspace.write`）。后续切换为会话级统一发消息入口，支持空闲续聊与运行中 `steer`/`queue` |
-| `POST /api/tasks/{task_id}/agent-runs/{run_id}/cancel` | 仅取消单条 Run：`queued` 直接转 `interrupted`（200）；`running` 写取消标记（202），待 Worker 停流保存已完成历史和请求记录后再转 `interrupted` 并暂停 Session |
+| `GET /api/tasks/{task_id}/agent-sessions/{session_id}/timeline` | 按 `after` 与 `limit`（1～256，默认 100）分页读取连续对话时间线（`agent_session_turns`），同时返回尚未消费的排队消息（`pending_inputs`） |
+| `GET /api/tasks/{task_id}/agent-sessions/{session_id}/stream` | 会话级实时 SSE 流（`agent-session-stream-r1`，支持 `after` 游标），由 PostgreSQL 频道 `cloudhelm_agent_stream` 与 `cloudhelm_agent_inputs` 唤醒，跨 Run 衔接并推送思考、正文、脱敏工具预览、排队状态、子 Agent 进度与上下文/TPS 指标，空闲期释放数据库连接并按退避复核，每次发新批次前重新检查读取权限 |
+| `POST /api/tasks/{task_id}/agent-sessions/{session_id}/messages` | 向会话发消息（可附 `model_override`）：会话空闲时立即续聊启动新 Run；运行中按 `mode`（`steer` 引导或 `queue` 排队，`steer` 可选 `interrupt_streaming=true`）写入输入队列 |
+| `PATCH / DELETE /api/tasks/{task_id}/agent-sessions/{session_id}/messages/{input_id}` | 修改尚未消费的排队消息内容、切换为 `steer` 或调整模型覆盖，或直接撤回该条排队消息 |
+| `GET /api/tasks/{task_id}/agent-sessions/{session_id}/tools/{tool_call_id}` | 按需查看单次工具调用脱敏后的完整入参、输出、展示类型（`display_kind`）与耗时 |
+| `POST /api/tasks/{task_id}/agent-sessions/{session_id}/stop` | 停止指定会话当前正在运行或排队的执行（不影响所属任务状态）；排队中的执行直接停下，运行中的执行写入停止标记待安全落盘后停下 |
 | `POST /api/tasks/{task_id}/agent-sessions/{session_id}/delete` | 无活跃 Run 和未完等待时软删除会话并解除工作项绑定，保留历史审计与已发生费用 |
 | `POST /api/tasks/{task_id}/review-runs` / `verification-runs` | 启动或续接只读审查（`named-review-r1`）或独立验证（`named-verify-r1`） |
 | `GET /api/tasks/{task_id}/rework` 与 `POST .../rework/{receive,resolve}` | 查看返工队列、接收或凭新候选验证证据关闭返工 |
 | `GET/POST /api/(projects/{project_id}/)model-configs` 等 | 管理模型配置、默认项、加密密钥、在线测试（`/test`）和删除（`/{config_id}/delete`） |
-| `GET /api/tasks/{task_id}/agent-summary` | 返回任务版本、工作项能力与预算、最近 8 个 Session（每 Session 8 个 Run）、8 个未完等待与费用汇总（需 `resource.read`、`operation.query`） |
+| `GET /api/tasks/{task_id}/agent-summary` | 返回任务版本、工作项能力与预算、最多 32 个 Session 会话树（每 Session 最多 8 个 Run）、8 个未完等待与费用汇总（需 `resource.read`、`operation.query`） |
 | `GET /api/tasks/{task_id}/agent-runs/{run_id}` | 返回单轮终止原因、结构化交接、最多 256 条工具事件、128 条请求摘要与 64 条等待/证据引用 |
-| 会话级实时流（`agent-session-stream-r1`） | 由 PostgreSQL 频道 `cloudhelm_agent_stream` 与 `cloudhelm_agent_inputs` 唤醒，跨 Run 自动衔接并推送思考、正文、脱敏工具预览、排队状态、子 Agent 进度与上下文/TPS 指标，空闲期释放数据库连接并按退避复核，每次发新批次前重新检查读取权限 |
 | `GET /api/tasks/{task_id}/agent-diff/{work_item_id}` | 查看工作区相对检出提交的当前差异（最多 16 文件、单文件 8 KiB、总计 32 KiB，脱敏敏感内容） |
 
 ### 续跑上下文衔接、实时指标与历史压缩

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 import json
 from pathlib import Path
@@ -52,12 +53,11 @@ def _merge_callbacks(
         merged_stop = lambda: cb_stop() or stop_reason()
     elif stop_reason is not None:
         merged_stop = stop_reason
-    return HarnessCallbacks(
-        stop_reason=merged_stop, cancel_event=callbacks.cancel_event or cancel_event,
-        interrupt_event=callbacks.interrupt_event, has_interrupt_steer=callbacks.has_interrupt_steer,
-        pull_steers=callbacks.pull_steers, pull_next_queue=callbacks.pull_next_queue,
+    return replace(
+        callbacks,
+        stop_reason=merged_stop,
+        cancel_event=callbacks.cancel_event or cancel_event,
         on_stream_event=callbacks.on_stream_event or on_stream_event,
-        on_turn_item=callbacks.on_turn_item, on_metrics=callbacks.on_metrics,
     )
 
 

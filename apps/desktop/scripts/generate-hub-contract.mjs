@@ -10,7 +10,7 @@ const REF_PREFIX = "#/components/schemas/";
 const EXCLUDED_PATHS = new Set([
   "/health/live",
   "/api/projects/{project_id}/events",
-  "/api/tasks/{task_id}/agent-runs/{run_id}/stream",
+  "/api/tasks/{task_id}/agent-sessions/{session_id}/stream",
   "/api/projects/{project_id}/deployment-plans/{plan_id}/application",
   "/api/projects/{project_id}/deployment-plans/{plan_id}/application/{proxy_path}",
 ]);
@@ -291,8 +291,16 @@ function buildPathSegmentRule(rawSegment, prefixKey, pathParamMap, staticSibling
     : "&[]";
 
   if (schema.type === "integer") {
-    const min = typeof schema.minimum === "number" ? schema.minimum : 0;
-    const max = typeof schema.maximum === "number" ? schema.maximum : 9007199254740991;
+    const min = typeof schema.minimum === "number"
+      ? Math.max(0, schema.minimum)
+      : typeof schema.exclusiveMinimum === "number"
+        ? Math.max(0, schema.exclusiveMinimum + 1)
+        : 0;
+    const max = typeof schema.maximum === "number"
+      ? schema.maximum
+      : typeof schema.exclusiveMaximum === "number"
+        ? schema.exclusiveMaximum - 1
+        : 9007199254740991;
     return `SegmentRule::IntRange { min: ${min}, max: ${max} }`;
   }
   if (schema.pattern === "^[a-z0-9][a-z0-9_-]{0,62}$") {
@@ -332,6 +340,15 @@ function buildQueryParamRule(path, param) {
     };
   }
 
+  if ("const" in schema) {
+    return {
+      name,
+      required,
+      multi: false,
+      kind: `QueryKind::Const(${rustStringLiteral(String(schema.const))})`,
+    };
+  }
+
   if (Array.isArray(schema.enum) && schema.enum.length > 0) {
     const values = schema.enum.map((v) => rustStringLiteral(String(v))).join(", ");
     return {
@@ -352,8 +369,16 @@ function buildQueryParamRule(path, param) {
   }
 
   if (schema.type === "integer") {
-    const min = typeof schema.minimum === "number" ? schema.minimum : 0;
-    const max = typeof schema.maximum === "number" ? schema.maximum : 1_000_000;
+    const min = typeof schema.minimum === "number"
+      ? Math.max(0, schema.minimum)
+      : typeof schema.exclusiveMinimum === "number"
+        ? Math.max(0, schema.exclusiveMinimum + 1)
+        : 0;
+    const max = typeof schema.maximum === "number"
+      ? schema.maximum
+      : typeof schema.exclusiveMaximum === "number"
+        ? schema.exclusiveMaximum - 1
+        : 1_000_000;
     return {
       name,
       required,
@@ -437,7 +462,7 @@ function generateRustRoutes(spec) {
       const requiresIdempotency = params.some(
         (p) => p.in === "header" && String(p.name).toLowerCase() === "idempotency-key" && Boolean(p.required),
       );
-      const hasRequestBody = Boolean(op?.requestBody);
+      const requiresRequestBody = Boolean(op?.requestBody?.required);
 
       const rawSegments = path.split("/");
       const normSegments = normalizePathPattern(path);
@@ -447,9 +472,7 @@ function generateRustRoutes(spec) {
         return buildPathSegmentRule(seg, prefixKey, pathParamMap, staticSiblingsMap);
       });
 
-      const queryRules = method === "GET"
-        ? queryParams.map((qp) => buildQueryParamRule(path, qp))
-        : [];
+      const queryRules = queryParams.map((qp) => buildQueryParamRule(path, qp));
 
       const maxQueryLen = queryRules.some((r) => r.kind.startsWith("QueryKind::Search"))
         ? 1280
@@ -466,7 +489,7 @@ function generateRustRoutes(spec) {
         queryRules,
         maxQueryLen,
         requiresIdempotency,
-        hasRequestBody,
+        requiresRequestBody,
       });
     }
   }
@@ -488,7 +511,7 @@ function generateRustRoutes(spec) {
       `        query: ${queries},`,
       `        max_query_len: ${entry.maxQueryLen},`,
       `        requires_idempotency: ${entry.requiresIdempotency},`,
-      `        allows_empty_body: ${!entry.hasRequestBody},`,
+      `        allows_empty_body: ${!entry.requiresRequestBody},`,
       "    },",
     ].join("\n");
   });
@@ -678,13 +701,10 @@ pub fn route_allowed(method: &str, route: &str) -> bool {
     }
     match route.split_once('?') {
         Some((path, query)) => {
-            if method != "GET" {
-                return false;
-            }
             let Some(rule) = find_route(method, path) else { return false; };
             match_query(rule, query)
         }
-        None => find_route(method, route).is_some(),
+        None => find_route(method, route).is_some_and(|rule| rule.query.iter().all(|q| !q.required)),
     }
 }
 

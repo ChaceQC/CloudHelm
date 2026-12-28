@@ -5,16 +5,18 @@ from __future__ import annotations
 from hashlib import sha256
 from uuid import uuid4
 
-from sqlalchemy import func, select, update
+from sqlalchemy import select
 
 from database.commands import lock_and_get, save_result
-from database.notifications import AGENT_STREAM_CHANNEL, notify_in_uow
+from database.notifications import AGENT_INPUTS_CHANNEL, AGENT_STREAM_CHANNEL, notify_in_uow
 from database.readiness import assert_runtime_ready
 from database.uow import UnitOfWork
 from modules.tasks.command_support import TaskCommandContext, lock_task_access, update_task
 from modules.common.errors import TaskBoundaryError
 from modules.tasks.guards import check_ordinary_progress, task_resource
 from modules.tasks.records import contract_digest
+from modules.tasks.store import close_waiting_conditions_in_uow
+from modules.tasks.tables import task_wait_conditions
 from modules.agent_runtime.work_item_run import build_work_item_run_spec, read_work_item_run_inputs
 from modules.identity.actors import validate_actor
 from modules.identity.authorization import authorize_current
@@ -30,6 +32,8 @@ from packages.contracts.agent.sessions import (
     CancelAgentRunResult,
     StartReviewAgentRequest,
     StartVerificationAgentRequest,
+    StopAgentSessionRequest,
+    StopAgentSessionResult,
     TaskAgentCommandResult,
 )
 from packages.contracts.agent.tool_protocol import (
@@ -39,6 +43,7 @@ from packages.contracts.agent.tool_protocol import (
 )
 from packages.contracts.agent.turns import RuntimeInput, TurnResult
 from packages.contracts.agent.verification_agent import VerificationContext
+from packages.contracts.common.primitives import Contract, Identifier
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
 from modules.agent_runtime.admission import check_new_run_budget
@@ -47,8 +52,12 @@ from modules.agent_runtime.model_config_store import (
     resolve_effective_run_options,
     resolve_selection_in_uow,
 )
+from modules.agent_runtime.operation_tables import agent_operation_waits
 from modules.agent_runtime.registration import enqueue_prepared_run_in_uow, lock_run_work_item
 from modules.agent_runtime.review import read_review_evidence_in_uow
+from modules.agent_runtime.session_inputs import cancel_pending_inputs_in_uow
+from modules.agent_runtime.session_timeline import pause_session_in_uow
+from modules.agent_runtime.subagents import release_cancelled_subagent_work_item_in_uow
 from modules.common.text_safety import safe_context_text
 from modules.agent_runtime.session_store import (
     interrupt_queued_run_in_uow,
@@ -56,6 +65,290 @@ from modules.agent_runtime.session_store import (
 )
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.agent_runtime.verification import load_verification_context_in_uow
+
+
+class _SessionStopDigestBody(Contract):
+    session_id: Identifier
+    request: StopAgentSessionRequest
+
+
+def _close_session_waits_in_uow(connection, *, task_id: str, session_id: str, control_revision: int) -> int:
+    waiting_ids = connection.scalars(
+        select(agent_operation_waits.c.wait_condition_id)
+        .join(
+            task_wait_conditions,
+            task_wait_conditions.c.wait_condition_id == agent_operation_waits.c.wait_condition_id,
+        )
+        .where(
+            agent_operation_waits.c.session_id == session_id,
+            task_wait_conditions.c.task_id == task_id,
+            task_wait_conditions.c.state == "waiting",
+        )
+    ).all()
+    if waiting_ids:
+        close_waiting_conditions_in_uow(
+            connection,
+            task_id=task_id,
+            wait_condition_ids=list(waiting_ids),
+            control_revision=control_revision,
+        )
+    return len(waiting_ids)
+
+
+def _interrupt_queued_session_stop_in_uow(
+    context: TaskCommandContext,
+    *,
+    session,
+    run_row,
+    cancel_reason: str,
+) -> tuple[StopAgentSessionResult, str]:
+    uow, task, envelope = context.uow, context.task, context.envelope
+    task_id, session_id, run_id = task["task_id"], session["session_id"], run_row["run_id"]
+    history_ref = EngineeringRef(
+        kind="history",
+        object_id=session_id,
+        revision=str(session["version"] + 1),
+        digest=session["history_key"] or ("sha256:" + sha256(b"[]").hexdigest()),
+        digest_algorithm="sha256",
+    )
+    turn = TurnResult(
+        run_id=run_id,
+        outcome="continue_required",
+        history_delta=history_ref,
+        request_records=(),
+        wait_condition_refs=(),
+        delivery_refs=(),
+        reason_code="agent_run_cancelled",
+    )
+    run_result = {
+        "state": "interrupted",
+        "turn": turn.model_dump(mode="json"),
+        "fenced_control_revision": task["control_revision"],
+        "handoff": {
+            "reason": "agent_run_cancelled",
+            "summary": f"本轮执行尚未启动即已停止：{cancel_reason}",
+            "next_action": "如需继续执行，可直接在会话中发送新消息。",
+            "candidate_operation_id": None,
+        },
+    }
+    interrupt_queued_run_in_uow(
+        uow.connection,
+        run_id=run_id,
+        session_id=session_id,
+        session_version=session["version"],
+        cancel_reason=cancel_reason,
+        run_result=run_result,
+    )
+    notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, run_id)
+    notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, session_id)
+    if session["session_kind"] == "subagent_write":
+        release_cancelled_subagent_work_item_in_uow(uow, task=task, session=session)
+    update_task(context)
+    result = StopAgentSessionResult(
+        command_id=envelope.command_id,
+        task_id=task_id,
+        session_id=session_id,
+        code="agent_session_stopped",
+        state="stopped",
+        run_id=run_id,
+    )
+    save_result(uow.connection, envelope, result, status_code=200, authorization=context.authorization.envelope)
+    append_event(
+        uow.connection,
+        command_id=envelope.command_id,
+        project_id=task["project_id"],
+        aggregate_kind="agent_run",
+        aggregate_id=run_id,
+        aggregate_version=run_row["request_count"] + 2,
+        event_id="agent-run-finished-" + run_id,
+        event_type="agent_run.finished",
+        schema_version=AGENT_RUN_EVENT_SCHEMA,
+        payload=AgentRunEventPayload(
+            run_id=run_id,
+            session_id=session_id,
+            task_id=task_id,
+            state="interrupted",
+            outcome="continue_required",
+            reason_code="agent_run_cancelled",
+        ),
+    )
+    return result, run_row["workflow_id"]
+
+
+def _stop_idle_session_in_uow(
+    context: TaskCommandContext,
+    *,
+    session,
+    had_pending_work: bool,
+) -> StopAgentSessionResult:
+    uow, task, envelope = context.uow, context.task, context.envelope
+    task_id, session_id = task["task_id"], session["session_id"]
+    if had_pending_work:
+        if session["state"] not in {"completed", "paused"}:
+            pause_session_in_uow(uow.connection, session_id=session_id)
+        notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, session_id)
+        if session["session_kind"] == "subagent_write":
+            release_cancelled_subagent_work_item_in_uow(uow, task=task, session=session)
+        update_task(context)
+        result = StopAgentSessionResult(
+            command_id=envelope.command_id,
+            task_id=task_id,
+            session_id=session_id,
+            code="agent_session_stopped",
+            state="stopped",
+            run_id=None,
+        )
+    else:
+        result = StopAgentSessionResult(
+            command_id=envelope.command_id,
+            task_id=task_id,
+            session_id=session_id,
+            code="agent_session_already_idle",
+            state="already_idle",
+            run_id=None,
+        )
+    save_result(uow.connection, envelope, result, status_code=200, authorization=context.authorization.envelope)
+    return result
+
+
+def stop_agent_session(
+    engine,
+    client,
+    actor,
+    task_id: str,
+    session_id: str,
+    request: StopAgentSessionRequest,
+    *,
+    idempotency_key: str,
+) -> tuple[int, StopAgentSessionResult]:
+    """停止指定会话当前正在排队或运行的执行，并清理待消费输入与未结束等待。"""
+    validate_actor(actor)
+    queued_workflow_to_cancel: str | None = None
+    with UnitOfWork(engine) as uow:
+        assert_runtime_ready(uow.connection, role="api")
+        task, authorization = lock_task_access(uow, actor, task_id, "task.command")
+        resource = task_resource(task)
+        intent = CommandIntent(
+            request_schema_revision="task-agent-session-stop-r1",
+            caller=actor.principal,
+            scope=resource.scope,
+            target=resource.target_scope,
+            action="task.command",
+            expected_resource_revision=request.expected_version,
+        )
+        envelope = CommandEnvelope(
+            **intent.model_dump(),
+            command_id=uuid4().hex,
+            idempotency_key=idempotency_key,
+            request_digest=request_digest(
+                intent,
+                _SessionStopDigestBody(session_id=session_id, request=request),
+            ),
+        )
+        previous = lock_and_get(uow.connection, envelope)
+        if previous is not None:
+            return previous.status_code, StopAgentSessionResult.model_validate(previous.result)
+        context = TaskCommandContext(uow, actor, task, authorization, envelope)
+        try:
+            with uow.connection.begin_nested():
+                check_ordinary_progress(
+                    task,
+                    expected_version=request.expected_version,
+                    expected_control_revision=request.expected_control_revision,
+                    expected_input_validity_revision=request.expected_input_validity_revision,
+                    allowed_states=("active", "paused"),
+                )
+                # 严格保持锁序：tasks -> agent_sessions -> agent_runs。
+                session = uow.connection.execute(
+                    select(agent_sessions).where(
+                        agent_sessions.c.session_id == session_id,
+                        agent_sessions.c.task_id == task_id,
+                        agent_sessions.c.deleted_at.is_(None),
+                    ).with_for_update()
+                ).mappings().one_or_none()
+                if session is None:
+                    raise TaskBoundaryError("agent_session_not_found", status_code=404)
+                active_run = uow.connection.execute(
+                    select(agent_runs)
+                    .where(
+                        agent_runs.c.session_id == session_id,
+                        agent_runs.c.state.in_(("queued", "running")),
+                    )
+                    .order_by(agent_runs.c.created_at.desc(), agent_runs.c.run_id.desc())
+                    .limit(1)
+                    .with_for_update()
+                ).mappings().one_or_none()
+                cancelled_inputs = cancel_pending_inputs_in_uow(uow.connection, session_id=session_id)
+                closed_waits = _close_session_waits_in_uow(
+                    uow.connection,
+                    task_id=task_id,
+                    session_id=session_id,
+                    control_revision=task["control_revision"],
+                )
+                cancel_reason = (
+                    safe_context_text(request.reason)[:256]
+                    if request.reason
+                    else "有权限的用户已停止该会话。"
+                )
+                if active_run is not None and active_run["state"] == "queued":
+                    result, queued_workflow_to_cancel = _interrupt_queued_session_stop_in_uow(
+                        context,
+                        session=session,
+                        run_row=active_run,
+                        cancel_reason=cancel_reason,
+                    )
+                    status_code = 200
+                elif active_run is not None:
+                    run_id = active_run["run_id"]
+                    request_active_run_cancel_in_uow(
+                        uow.connection,
+                        run_id=run_id,
+                        cancel_reason=cancel_reason,
+                    )
+                    notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, run_id)
+                    notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, session_id)
+                    notify_in_uow(uow.connection, AGENT_INPUTS_CHANNEL, session_id)
+                    update_task(context)
+                    result = StopAgentSessionResult(
+                        command_id=envelope.command_id,
+                        task_id=task_id,
+                        session_id=session_id,
+                        code="agent_session_stop_requested",
+                        state="stop_requested",
+                        run_id=run_id,
+                    )
+                    save_result(uow.connection, envelope, result, status_code=202, authorization=authorization.envelope)
+                    status_code = 202
+                else:
+                    result = _stop_idle_session_in_uow(
+                        context,
+                        session=session,
+                        had_pending_work=(cancelled_inputs > 0 or closed_waits > 0),
+                    )
+                    status_code = 200
+        except TaskBoundaryError as error:
+            result = StopAgentSessionResult(
+                command_id=envelope.command_id,
+                task_id=task_id,
+                session_id=session_id,
+                code=error.code,
+                state="rejected",
+            )
+            save_result(
+                uow.connection,
+                envelope,
+                result,
+                status_code=error.status_code,
+                authorization=authorization.envelope,
+            )
+            return error.status_code, result
+
+    if queued_workflow_to_cancel is not None and client is not None and hasattr(client, "cancel_workflow"):
+        try:
+            client.cancel_workflow(queued_workflow_to_cancel)
+        except Exception:
+            pass
+    return status_code, result
 
 
 def cancel_agent_run(engine, client, actor, task_id: str, run_id: str, request: CancelAgentRunRequest, *, idempotency_key: str):

@@ -1,6 +1,6 @@
 # CloudHelm 毕业答辩现场演示脚本
 
-> 对齐版本：软件 `0.35.0` · Hub 协议 `hub-api-r39` · 数据库迁移头 `0004_agent_harness_threads` · 单 Worker `10` 个 DBOS 队列与 `6` 项定时调度
+> 对齐版本：软件 `0.35.0` · Hub 协议 `hub-api-r40` · 数据库迁移头 `0004_agent_harness_threads` · 单 Worker `10` 个 DBOS 队列与 `6` 项定时调度
 > 配套资料：[答辩与交付范围](../design/06-implementation-validation.md#14-答辩与最终交付)、[支持矩阵](support-matrix.md#1-当前组件与协议基线)、[真实 LLM 对照实验报告](llm-experiment-report.md)、[双机半小时容量压测报告](capacity-soak-report.md)、[Desktop 说明](../development/desktop.md)、[Hub 开发与维护](../development/hub.md#2-数据库初始化增量迁移与-10-个-dbos-队列)、[三端首轮联调记录](real-world-three-tier-pilot.md#2-首轮全链路实测记录)、[跨机实测记录](cross-host-verification.md)
 
 本脚本面向毕业答辩现场操作，可直接照步骤讲完三条演示线（两条主线加一条附加应急线），同时附带演示前检查清单、高频追问应答要点和现场波动兜底方案。

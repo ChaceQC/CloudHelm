@@ -1,6 +1,6 @@
 // 由 apps/desktop/scripts/generate-hub-contract.mjs 根据 packages/contracts/openapi/hub.json 自动生成，请勿手工修改。
 
-export const HUB_API_SCHEMA_REVISION = "hub-api-r39" as const;
+export const HUB_API_SCHEMA_REVISION = "hub-api-r40" as const;
 
 export type AcceptVerificationRequest = {
   "expected_version": number;
@@ -99,6 +99,70 @@ export type AdvanceMergeRequest = {
   "action": "merge" | "retry" | "withdraw" | "reconcile";
   "verification_report_id"?: string | null;
   "build_operation_id"?: string | null;
+};
+
+export type AgentSessionInputView = {
+  "input_id": string;
+  "session_id": string;
+  "sender_kind": "human" | "agent" | "system";
+  "sender_id": string;
+  "mode": "steer" | "queue";
+  "interrupt_streaming": boolean;
+  "content": string;
+  "model_override": SessionModelOverride | null;
+  "state": "pending" | "injected" | "consumed" | "cancelled";
+  "consumed_by_run_id": string | null;
+  "created_at": string;
+  "updated_at": string;
+  "consumed_at": string | null;
+};
+
+export type AgentSessionMessageResult = {
+  "command_id": string;
+  "task_id": string;
+  "session_id": string;
+  "input_id": string | null;
+  "code": string;
+  "state": "queued" | "injected" | "updated" | "cancelled" | "started" | "rejected";
+  "run_id": string | null;
+  "input": AgentSessionInputView | null;
+};
+
+export type AgentSessionTimelinePage = {
+  "session_id": string;
+  "task_id": string;
+  "items": Array<AgentSessionTurnItem>;
+  "pending_inputs": Array<AgentSessionInputView>;
+  "next_cursor": number | null;
+  "has_more": boolean;
+};
+
+export type AgentSessionTurnItem = {
+  "session_id": string;
+  "turn_seq": number;
+  "run_id": string | null;
+  "kind": "user_message" | "steer_message" | "thinking" | "assistant_text" | "tool_call" | "subagent_event" | "system_notice" | "status_card";
+  "input_id": string | null;
+  "tool_call_id": string | null;
+  "child_session_id": string | null;
+  "payload": Record<string, JsonValue>;
+  "created_at": string;
+};
+
+export type AgentToolIoView = {
+  "session_id": string;
+  "run_id": string;
+  "tool_call_id": string;
+  "tool_name": string;
+  "action": string;
+  "display_kind": "diff" | "terminal" | "code" | "search" | "subagent" | "json";
+  "arguments": Record<string, JsonValue>;
+  "output": JsonValue | null;
+  "ok": boolean | null;
+  "duration_ms": number | null;
+  "truncated": boolean;
+  "created_at": string;
+  "finished_at": string | null;
 };
 
 export type AllocationIdentity = {
@@ -206,23 +270,6 @@ export type ArtifactDeliveryRoute = {
   "mode": "node_local" | "hub_pull";
   "archive_store_id": string | null;
   "runner_id": string | null;
-};
-
-export type Assignment = {
-  "reply_timeout_minutes": number;
-  "rework_limit": number;
-  "key": string;
-  "transferred_to": string | null;
-  "deliverable": string;
-  "writable_globs": Array<string>;
-  "depends_on": Array<string>;
-  "budget_limit": string | null;
-  "base_commit": string;
-  "plan_revision": number;
-  "contract": string;
-  "contract_revision": number;
-  "confirmed_by": string;
-  "command_id": string;
 };
 
 export type AttachDevelopmentPreviewRequest = {
@@ -440,22 +487,6 @@ export type BuildView = {
   "execution": BuildObservationRegistration | null;
 };
 
-export type CancelAgentRunRequest = {
-  "expected_version": number;
-  "expected_control_revision": number;
-  "expected_input_validity_revision": number;
-  "reason"?: string | null;
-};
-
-export type CancelAgentRunResult = {
-  "command_id": string;
-  "task_id": string;
-  "session_id": string | null;
-  "run_id": string;
-  "code": string;
-  "state": "interrupted" | "cancel_requested" | "rejected";
-};
-
 export type CancelDeploymentRequest = {
   "plan_digest": string;
   "expected_control_revision": number;
@@ -583,13 +614,6 @@ export type ComposeBuildSpec = {
   "dockerfile": string;
   "target": string | null;
   "args": Record<string, string>;
-};
-
-export type ComposeCandidatesRequest = {
-  "expected_version": number;
-  "expected_control_revision": number;
-  "expected_input_validity_revision": number;
-  "candidate_ids": Record<string, string>;
 };
 
 export type ComposeConfigMount = {
@@ -854,14 +878,6 @@ export type ConfigHint = {
   "message": string;
 };
 
-export type ConsolidatePlanRequest = {
-  "expected_version": number;
-  "expected_control_revision": number;
-  "expected_input_validity_revision": number;
-  "target_key": string;
-  "reason": string;
-};
-
 export type CreateBackupRequest = {
   "note"?: string | null;
   "include_volumes"?: boolean;
@@ -885,7 +901,6 @@ export type CreateDeploymentPlanRequest = {
 
 export type CreateDeploymentReworkRequest = {
   "reason"?: string | null;
-  "collaboration_mode"?: "single" | "multi";
 };
 
 export type CreateEnvironmentConfigFileRequest = {
@@ -963,7 +978,6 @@ export type CreateProjectTask = {
   "resource_policy": "project-development";
   "human_test": "required" | "disabled";
   "skip_allowed"?: boolean;
-  "collaboration_mode"?: "single" | "multi";
   "expected_project_revision": number;
   "source_ref": EngineeringRef;
   "follow_latest"?: boolean;
@@ -1010,7 +1024,6 @@ export type CreateRollbackPlanRequest = {
 export type CreateTaskRequest = {
   "expected_project_revision": number;
   "declaration": TaskDeclaration;
-  "collaboration_mode"?: "single" | "multi";
 };
 
 export type CreateWorkspaceRequest = {
@@ -1073,6 +1086,12 @@ export type DeleteBackupRequest = {
 
 export type DeleteModelConfigRequest = {
   "expected_revision"?: number | null;
+};
+
+export type DeleteSessionMessageRequest = {
+  "expected_version": number;
+  "expected_control_revision": number;
+  "expected_input_validity_revision": number;
 };
 
 export type DeleteTaskRequest = {
@@ -1530,15 +1549,6 @@ export type DeploymentView = {
   "latest_readiness": DeploymentReadiness | null;
 };
 
-export type DeveloperAssignment = {
-  "key": string;
-  "goal": string;
-  "deliverable": string;
-  "writable_globs": Array<string>;
-  "depends_on": Array<string>;
-  "budget_limit": string | null;
-};
-
 export type DevelopmentStorageRef = {
   "schema_revision": "development-storage-ref-r1";
   "storage_id": string;
@@ -1936,13 +1946,6 @@ export type EvidenceWindow = {
   "metrics": Array<EvidenceMetric>;
 };
 
-export type ExpandPlanRequest = {
-  "expected_version": number;
-  "expected_control_revision": number;
-  "expected_input_validity_revision": number;
-  "plan": WorkPlan;
-};
-
 export type FetchGitSourceRequest = {
   "expected_project_revision": number;
   "git_ref"?: string;
@@ -2285,7 +2288,6 @@ export type InboxPipelineItem = {
   "task_id": string;
   "delivery_id": string | null;
   "title": string;
-  "collaboration_mode": "single" | "multi";
   "state": "draft" | "active" | "paused" | "waiting_input" | "completed" | "failed" | "cancelled";
   "stage": "starting" | "planning" | "developing" | "composing" | "verifying" | "merging" | "completing" | "preparing_release" | "needs_attention" | "done";
   "step_index": number;
@@ -2304,7 +2306,6 @@ export type InboxTaskAttention = {
   "control_revision": number;
   "input_validity_revision": number;
   "input_status": "valid" | "needs_review" | "superseded";
-  "collaboration_mode": "single" | "multi";
   "attention": TaskAttention;
 };
 
@@ -2553,69 +2554,6 @@ export type IntegrationReview = {
   "reviewed_at": string;
 };
 
-export type InterfaceChangeDecision = {
-  "proposal_id": string;
-  "outcome": "approved" | "rejected" | "human_decision_required";
-  "updated_contract": string | null;
-  "path_grants": Array<InterfacePathGrant>;
-  "path_transfers": Array<InterfacePathTransfer>;
-  "work_item_effects": Array<InterfaceWorkItemEffect>;
-  "summary": string;
-  "next_action": string;
-};
-
-export type InterfaceChangeProposalView = {
-  "proposal_id": string;
-  "task_id": string;
-  "declaration_id": string;
-  "proposer_work_item_id": string;
-  "proposer_session_id": string;
-  "proposer_run_id": string;
-  "proposer_key": string;
-  "proposal_key": string;
-  "base_plan_revision": number;
-  "base_contract_revision": number;
-  "control_revision": number;
-  "input_validity_revision": number;
-  "title": string;
-  "rationale": string;
-  "proposed_contract_delta": string;
-  "requested_writable_globs": Array<string>;
-  "requested_path_transfers": Array<InterfacePathTransfer>;
-  "affected_keys": Array<string>;
-  "breaking_change": boolean;
-  "state": "open" | "reviewing" | "approved" | "rejected" | "escalated" | "superseded";
-  "coordinator_run_id": string | null;
-  "decision": InterfaceChangeDecision | null;
-  "applied_command_id": string | null;
-  "decided_at": string | null;
-  "created_at": string;
-  "updated_at": string;
-};
-
-export type InterfacePathGrant = {
-  "work_item_key": string;
-  "globs": Array<string>;
-};
-
-export type InterfacePathTransfer = {
-  "from_key": string;
-  "to_key": string;
-  "pattern": string;
-};
-
-export type InterfaceProposalListView = {
-  "task_id": string;
-  "proposals": Array<InterfaceChangeProposalView>;
-  "truncated": boolean;
-};
-
-export type InterfaceWorkItemEffect = {
-  "key": string;
-  "effect": "modify" | "recheck" | "unchanged";
-  "guidance": string;
-};
-
 export type InvestigationRequest = {
   "budget": TaskBudget;
   "model_config_id"?: string | null;
@@ -2760,27 +2698,6 @@ export type MergeQueueView = {
   "eligible_build_operation_ids": Array<string>;
   "queue_rank": number | null;
   "is_head": boolean;
-};
-
-export type MessageView = {
-  "message_id": string;
-  "task_id": string;
-  "sender_session_id": string;
-  "sender_key": string;
-  "recipient_key": string;
-  "recipient_session_id": string;
-  "from_run_id": string;
-  "kind": "question" | "answer";
-  "conversation_id": string;
-  "correlation_id": string;
-  "body": string;
-  "path": string | null;
-  "plan_revision": number;
-  "contract_revision": number;
-  "created_at": string;
-  "state": "queued" | "delivered" | "processed";
-  "delivered_at": string | null;
-  "processed_at": string | null;
 };
 
 export type MigrationRevision = {
@@ -3434,7 +3351,6 @@ export type ProjectAcceptanceConfig = {
 export type ProjectAutomationSettings = {
   "default_budget_amount": string;
   "default_budget_currency": "USD" | "CNY";
-  "default_collaboration_mode": "single" | "multi";
   "max_auto_continue_rounds": number;
   "max_auto_rework_attempts": number;
   "incident_investigation_budget_amount": string;
@@ -3499,7 +3415,6 @@ export type ProjectDevelopment = {
   "resource_policy": "project-development";
   "human_test": "required" | "disabled";
   "skip_allowed"?: boolean;
-  "collaboration_mode"?: "single" | "multi";
 };
 
 export type ProjectEnvironmentRef = {
@@ -3708,7 +3623,6 @@ export type QuickRepairRequest = {
   "acceptance_criteria"?: string | null;
   "target_services"?: Array<string>;
   "budget"?: TaskBudget | null;
-  "collaboration_mode"?: "single" | "multi" | null;
 };
 
 export type ReadonlyAgentRunDetail = {
@@ -3719,7 +3633,7 @@ export type ReadonlyAgentRunDetail = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "named-r6" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r3" | "operations-tools-r2" | "deployment-tools-r2";
+  "tool_protocol_revision": "named-r7" | "named-subagent-write-r1" | "named-subagent-readonly-r1" | "named-review-r1" | "named-verify-r1" | "operations-tools-r2" | "deployment-tools-r2";
   "reason_code": string | null;
   "handoff_summary": string | null;
   "session_id": string;
@@ -4130,20 +4044,6 @@ export type RequestRepair = {
   "target_services"?: Array<string>;
 };
 
-export type RequirementChange = {
-  "goal": string;
-  "contract": string;
-  "summary": string | null;
-  "affected_paths": Array<string>;
-  "changes": Array<WorkItemChange>;
-  "input_revision": number;
-  "previous_goal": string;
-  "confirmed_at": string;
-  "confirmed_by": string;
-  "previous_declaration_id": string;
-  "declaration_id": string;
-};
-
 export type ReservationResult = {
   "command_id": string;
   "operation_id": string;
@@ -4164,13 +4064,6 @@ export type ResetWorkspaceDevelopmentDataRequest = {
   "expected_environment_revision": number;
   "action"?: "reset_data";
   "target_data_revision": string;
-};
-
-export type ResolveInterfaceProposalRequest = {
-  "expected_version": number;
-  "expected_control_revision": number;
-  "expected_input_validity_revision": number;
-  "decision": InterfaceChangeDecision;
 };
 
 export type ResolveReworkRequest = {
@@ -4365,17 +4258,6 @@ export type ReviewMergeRequest = {
   "reason": string;
 };
 
-export type ReviseWorkPlanRequest = {
-  "goal": string;
-  "contract": string;
-  "summary"?: string | null;
-  "affected_paths"?: Array<string>;
-  "changes": Array<WorkItemChange>;
-  "expected_version": number;
-  "expected_control_revision": number;
-  "expected_input_validity_revision": number;
-};
-
 export type RevokeEvidenceRequest = {
   "reason"?: string;
 };
@@ -4472,6 +4354,16 @@ export type RollbackPlanResult = {
   "todo_id": string | null;
 };
 
+export type SendSessionMessageRequest = {
+  "expected_version": number;
+  "expected_control_revision": number;
+  "expected_input_validity_revision": number;
+  "content": string;
+  "mode"?: "steer" | "queue";
+  "interrupt_streaming"?: boolean;
+  "model_override"?: SessionModelOverride | null;
+};
+
 export type ServiceConfigPreviewItem = {
   "service": string;
   "scope": "runtime_parameter" | "runtime_secret_env" | "runtime_secret_file" | "runtime_config_file";
@@ -4531,6 +4423,14 @@ export type ServiceRuntimeOrigin = {
   "issue_codes": Array<string>;
 };
 
+export type SessionModelOverride = {
+  "model_config_id": string | null;
+  "model_name": string | null;
+  "reasoning_effort": "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null;
+  "service_tier": string | null;
+  "max_output_tokens": number | null;
+};
+
 export type SetDefaultModelConfigRequest = {
   "config_id"?: string | null;
 };
@@ -4538,13 +4438,6 @@ export type SetDefaultModelConfigRequest = {
 export type SetEnvironmentAuthorization = {
   "expected_revision": number;
   "scope": EnvironmentScope | null;
-};
-
-export type SetWorkPlanRequest = {
-  "expected_version": number;
-  "expected_control_revision": number;
-  "expected_input_validity_revision": number;
-  "plan": WorkPlan;
 };
 
 export type SourceAcceptanceRecord = {
@@ -4810,22 +4703,6 @@ export type StartReviewAgentRequest = {
   "human_message"?: string | null;
 };
 
-export type StartTaskAgentRequest = {
-  "expected_version": number;
-  "expected_control_revision": number;
-  "expected_input_validity_revision": number;
-  "work_item_id": string;
-  "role"?: "developer" | "coordinator";
-  "session_id"?: string | null;
-  "expected_session_version"?: number;
-  "model_config_id"?: string | null;
-  "model_name"?: string | null;
-  "reasoning_effort"?: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null;
-  "service_tier"?: string | null;
-  "max_output_tokens"?: number | null;
-  "human_message"?: string | null;
-};
-
 export type StartTaskRequest = {
   "expected_version": number;
   "expected_control_revision": number;
@@ -4848,6 +4725,22 @@ export type StartVerificationAgentRequest = {
   "service_tier"?: string | null;
   "max_output_tokens"?: number | null;
   "human_message"?: string | null;
+};
+
+export type StopAgentSessionRequest = {
+  "expected_version": number;
+  "expected_control_revision": number;
+  "expected_input_validity_revision": number;
+  "reason"?: string | null;
+};
+
+export type StopAgentSessionResult = {
+  "command_id": string;
+  "task_id": string;
+  "session_id": string;
+  "code": string;
+  "state": "stopped" | "stop_requested" | "already_idle" | "rejected";
+  "run_id": string | null;
 };
 
 export type SubmitWorkspaceCandidateRequest = {
@@ -4968,8 +4861,6 @@ export type TaskAgentHandoffFinding = {
 
 export type TaskAgentHandoffSummary = {
   "reason": string;
-  "plan": WorkPlan | null;
-  "proposal_decision": InterfaceChangeDecision | null;
   "summary": string;
   "next_action": string;
   "candidate_operation_id": string | null;
@@ -4982,7 +4873,7 @@ export type TaskAgentHandoffSummary = {
 };
 
 export type TaskAgentPolicySummary = {
-  "role": "developer" | "verifier" | "reviewer" | "coordinator" | "operator" | "deployment_planner";
+  "role": "developer" | "subagent_write" | "subagent_readonly" | "verifier" | "reviewer" | "operator" | "deployment_planner";
   "model_config_id": string;
   "model_config_revision": string;
   "model_name": string;
@@ -5020,7 +4911,7 @@ export type TaskAgentRunDetail = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "named-r6" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r3" | "operations-tools-r2" | "deployment-tools-r2";
+  "tool_protocol_revision": "named-r7" | "named-subagent-write-r1" | "named-subagent-readonly-r1" | "named-review-r1" | "named-verify-r1" | "operations-tools-r2" | "deployment-tools-r2";
   "reason_code": string | null;
   "handoff_summary": string | null;
   "work_item_id": string;
@@ -5048,7 +4939,7 @@ export type TaskAgentRunSummary = {
   "created_at": string;
   "started_at": string | null;
   "deadline_at": string | null;
-  "tool_protocol_revision": "named-r6" | "named-review-r1" | "named-verify-r1" | "named-coordinator-r3" | "operations-tools-r2" | "deployment-tools-r2";
+  "tool_protocol_revision": "named-r7" | "named-subagent-write-r1" | "named-subagent-readonly-r1" | "named-review-r1" | "named-verify-r1" | "operations-tools-r2" | "deployment-tools-r2";
   "reason_code": string | null;
   "handoff_summary": string | null;
   "work_item_id": string;
@@ -5058,9 +4949,16 @@ export type TaskAgentRunSummary = {
 export type TaskAgentSessionSummary = {
   "session_id": string;
   "version": number;
-  "state": "idle" | "queued" | "running" | "paused" | "failed" | "completed";
+  "state": "idle" | "queued" | "running" | "waiting_input" | "waiting_external" | "paused" | "failed" | "completed";
+  "parent_session_id": string | null;
+  "session_kind": "primary" | "subagent_write" | "subagent_readonly" | "specialist";
+  "title": string | null;
   "work_item_id": string | null;
   "policy": TaskAgentPolicySummary | null;
+  "last_activity_at": string | null;
+  "last_context_tokens": number | null;
+  "last_context_window_tokens": number | null;
+  "last_output_tps": number | null;
   "runs": Array<TaskAgentRunSummary>;
 };
 
@@ -5076,8 +4974,6 @@ export type TaskAgentSummary = {
   "work_items": Array<TaskAgentWorkItemSummary>;
   "sessions": Array<TaskAgentSessionSummary>;
   "waits": Array<TaskAgentWait>;
-  "messages": Array<MessageView>;
-  "interface_proposals": Array<InterfaceChangeProposalView>;
   "budget": TaskAgentBudgetSummary;
   "fees": TaskAgentFeeSummary;
   "truncated": boolean;
@@ -5147,7 +5043,7 @@ export type TaskBudget = {
 export type TaskCommandResult = {
   "command_id": string;
   "task_id": string;
-  "outcome": "created" | "started" | "paused" | "resumed" | "completed" | "cancellation_requested" | "cancelled" | "deleted" | "already_completed" | "already_cancelled" | "reconciled" | "rejected" | "blocked" | "input_invalidated" | "impact_archived" | "write_intent_registered" | "reconciliation_requested" | "input_bound" | "work_item_accepted" | "planned" | "ready" | "proposal_resolved";
+  "outcome": "created" | "started" | "paused" | "resumed" | "completed" | "cancellation_requested" | "cancelled" | "deleted" | "already_completed" | "already_cancelled" | "reconciled" | "rejected" | "blocked" | "input_invalidated" | "impact_archived" | "write_intent_registered" | "reconciliation_requested" | "input_bound" | "work_item_accepted" | "planned" | "ready";
   "code": string;
   "state": "draft" | "active" | "paused" | "waiting_input" | "completed" | "failed" | "cancelled";
   "version": number;
@@ -5242,6 +5138,11 @@ export type TaskSummaryItem = {
   "attention": TaskAttention | null;
   "cancellation": CancellationIntent | null;
   "work_item_count": number;
+  "subagent_count": number;
+  "active_subagent_count": number;
+  "changed_files_count": number;
+  "lines_added": number;
+  "lines_removed": number;
   "created_at": string;
   "updated_at": string;
 };
@@ -5255,13 +5156,11 @@ export type TaskView = {
   "control_revision": number;
   "input_validity_revision": number;
   "declaration": TaskDeclaration;
-  "latest_requirement_change": RequirementChange | null;
   "latest_composition": CompositionView | null;
   "cancellation": CancellationIntent | null;
   "completion_report_id": string | null;
   "input_status": "valid" | "needs_review" | "superseded";
   "ordinary_progress_closed": boolean;
-  "collaboration_mode": "single" | "multi";
   "stage": "starting" | "planning" | "developing" | "composing" | "verifying" | "merging" | "completing" | "preparing_release" | "needs_attention" | "done";
   "attention": TaskAttention | null;
   "work_items": Array<WorkItemView>;
@@ -5279,15 +5178,6 @@ export type TestModelConfigRequest = {
   "request_options"?: ModelRequestOptions;
   "verify_inference"?: boolean;
   "timeout_seconds"?: number;
-};
-
-export type TransferPathRequest = {
-  "expected_version": number;
-  "expected_control_revision": number;
-  "expected_input_validity_revision": number;
-  "from_key": string;
-  "to_key": string;
-  "path": string;
 };
 
 export type TriggerSampleRef = {
@@ -5312,6 +5202,16 @@ export type UpdateGitPushConfigRequest = {
 export type UpdateProjectAutomationRequest = {
   "expected_project_revision": number;
   "automation": ProjectAutomationSettings;
+};
+
+export type UpdateSessionMessageRequest = {
+  "expected_version": number;
+  "expected_control_revision": number;
+  "expected_input_validity_revision": number;
+  "content"?: string | null;
+  "mode"?: "steer" | "queue" | null;
+  "interrupt_streaming"?: boolean | null;
+  "model_override"?: SessionModelOverride | null;
 };
 
 export type UpsertModelConfigRequest = {
@@ -5483,12 +5383,6 @@ export type WorkItemCapability = {
   "policy_ref": EngineeringRef | null;
 };
 
-export type WorkItemChange = {
-  "key": string;
-  "action": "modify" | "recheck" | "unchanged";
-  "goal": string;
-};
-
 export type WorkItemPrerequisite = {
   "kind": "contract" | "artifact" | "integration" | "environment";
   "subject_ref": EngineeringRef;
@@ -5504,17 +5398,9 @@ export type WorkItemView = {
   "blocked_reason": string | null;
   "accepted_input_set_ref": EngineeringRef | null;
   "owner_session_id": string | null;
-  "assignment": Assignment | null;
   "waiting_for": Array<string>;
   "submitted_candidate_id": string | null;
   "dependency_candidates": Record<string, string>;
-};
-
-export type WorkPlan = {
-  "reply_timeout_minutes": number;
-  "rework_limit": number;
-  "contract": string;
-  "developers": Array<DeveloperAssignment>;
 };
 
 export type WorkspaceBinding = {
