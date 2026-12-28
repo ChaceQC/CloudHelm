@@ -474,12 +474,13 @@ def resolve_build_operation_in_uow(uow, operation_id: str):
     row, record = read_build_intent(uow.connection, operation_id)
     actor = actor_for_command(uow, row["command_id"])
     if record.source_kind == "source_revision":
-        uow.connection.execute(
-            select(projects.c.project_id).where(projects.c.project_id == row["project_id"]).with_for_update()
-        ).scalar_one()
         resource = AuthoritativeResource(row["project_id"], "project", row["project_id"])
         authorize_current(uow, actor, resource, "project.manage")
         authorize_current(uow, actor, resource, "resource.read")
+        # 严格遵守全局锁序（users -> project_policies -> projects），在鉴权后再锁项目行，避免与并发读死锁。
+        uow.connection.execute(
+            select(projects.c.project_id).where(projects.c.project_id == row["project_id"]).with_for_update()
+        ).scalar_one()
         resolved = read_source_revision(uow.connection, row["project_id"], record.source_revision_id)
         if (
             resolved.record.repository_id != record.source.repository_id

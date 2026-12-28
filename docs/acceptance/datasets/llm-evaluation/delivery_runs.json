@@ -1,0 +1,3345 @@
+{
+  "protocol_revision": "exp-r2",
+  "experiment_date": "2026-12-28",
+  "generated_at_utc": "2026-12-28T09:11:39.362306+00:00",
+  "model_id": "deepseek-flash",
+  "endpoint_origin": "https://s2a.chacewebsite.cn",
+  "api_protocol": "openai_responses",
+  "pricing_table": {
+    "basis": "custom",
+    "currency": "USD",
+    "token_unit": 1000000,
+    "uncached_input_rate": "0.27",
+    "cached_input_rate": "0.07",
+    "cache_write_rate": "0.27",
+    "output_rate": "1.10",
+    "missing_cache_policy": "flat_input_rate",
+    "decimal_precision": "1e-12",
+    "rounding": "ROUND_CEILING"
+  },
+  "summary": {
+    "total_started_runs": 6,
+    "total_calculated_cost_usd": "1.785134690000",
+    "by_mode": {
+      "single": {
+        "mode": "single",
+        "started_runs": 3,
+        "successful_runs": 3,
+        "completion_rate": 1.0,
+        "first_pass_acceptance_count": 3,
+        "first_pass_acceptance_rate": 1.0,
+        "total_duration_seconds": 508.47,
+        "mean_duration_seconds": 169.49,
+        "total_model_requests": 76,
+        "unknown_cost_request_count": 14,
+        "total_input_tokens": 5869064,
+        "total_cached_input_tokens": 2717824,
+        "total_output_tokens": 33443,
+        "overall_cache_hit_rate": 0.463076,
+        "total_calculated_cost_usd": "0.722250000000",
+        "cost_per_successful_delivery_usd": "0.240750000000",
+        "total_rework_count": 0,
+        "total_merge_conflict_count": 0,
+        "total_composition_conflict_count": 0,
+        "total_interface_proposal_count": 0,
+        "total_human_intervention_count": 0
+      },
+      "multi": {
+        "mode": "multi",
+        "started_runs": 3,
+        "successful_runs": 2,
+        "completion_rate": 0.666667,
+        "first_pass_acceptance_count": 2,
+        "first_pass_acceptance_rate": 0.666667,
+        "total_duration_seconds": 600.03,
+        "mean_duration_seconds": 200.01,
+        "total_model_requests": 114,
+        "unknown_cost_request_count": 0,
+        "total_input_tokens": 5368637,
+        "total_cached_input_tokens": 2231936,
+        "total_output_tokens": 54309,
+        "overall_cache_hit_rate": 0.415736,
+        "total_calculated_cost_usd": "1.062884690000",
+        "cost_per_successful_delivery_usd": "0.531442345000",
+        "total_rework_count": 0,
+        "total_merge_conflict_count": 0,
+        "total_composition_conflict_count": 0,
+        "total_interface_proposal_count": 0,
+        "total_human_intervention_count": 0
+      }
+    }
+  },
+  "runs": [
+    {
+      "run_key": "T1-single",
+      "task_key": "T1",
+      "task_category": "simple_single_page_app",
+      "mode": "single",
+      "model_id": "deepseek-flash",
+      "api_protocol": "openai_responses",
+      "started_at_utc": "2026-12-28T08:42:17.404353+00:00",
+      "finished_at_utc": "2026-12-28T08:43:21.099677+00:00",
+      "terminal_state": "completed",
+      "failure_category": null,
+      "blocking_reason": null,
+      "independent_acceptance_passed": true,
+      "first_round_acceptance_passed": true,
+      "verification_round_count": 1,
+      "verification_rounds": [
+        {
+          "round_index": 1,
+          "report_id": "verification-f1dfc85a7785462f8c7400bd40eebd70",
+          "commit": "c19e4587941a6be19d7f2e11ef3482c53ea672ca",
+          "result": "passed",
+          "passed_check_ids": [
+            "t1.app_logic",
+            "t1.build_and_http",
+            "t1.content_and_dom",
+            "t1.edition_module"
+          ],
+          "failed_check_ids": []
+        }
+      ],
+      "verifier_executions": [
+        {
+          "round": 1,
+          "candidate_commit": "c19e4587941a6be19d7f2e11ef3482c53ea672ca",
+          "passed": true,
+          "passed_check_ids": [
+            "t1.build_and_http",
+            "t1.content_and_dom",
+            "t1.edition_module",
+            "t1.app_logic"
+          ],
+          "failed_check_ids": [],
+          "checks": {
+            "t1.build_and_http": {
+              "passed": true,
+              "detail": "GET /=200, /help=200, /app.js=200(text/javascript), /edition.js=200"
+            },
+            "t1.content_and_dom": {
+              "passed": true,
+              "detail": "首页与帮助页结构完整"
+            },
+            "t1.edition_module": {
+              "passed": true,
+              "detail": "{\"passed\":true,\"errors\":[]}"
+            },
+            "t1.app_logic": {
+              "passed": true,
+              "detail": "{\"passed\":true,\"errors\":[]}"
+            }
+          },
+          "elapsed_ms": 1977,
+          "evaluated_at_utc": "2026-12-28T08:43:18.011599+00:00"
+        }
+      ],
+      "duration_seconds": 57.17,
+      "work_item_count": 1,
+      "session_count": 1,
+      "run_count": 2,
+      "runs_by_role": {
+        "developer": 2
+      },
+      "run_summaries": [
+        {
+          "run_id": "agent-run-auto-run-9826e31f62e1a186e75b874c500e8585568b8315d9a95047c53e4c0adfeacc23",
+          "session_id": "agent-session-auto-run-9826e31f62e1a186e75b874c500e8585568b8315d9a95047c53e4c0adfeacc23",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 0,
+          "reason_code": "agent_workspace_preparing"
+        },
+        {
+          "run_id": "agent-cont-2acf9fb39aecc2f686c87ab82a02357cdf412eb95dbe05feda5e7f6fd94c83aa",
+          "session_id": "agent-session-auto-run-9826e31f62e1a186e75b874c500e8585568b8315d9a95047c53e4c0adfeacc23",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 11,
+          "reason_code": "agent_candidate_ready"
+        }
+      ],
+      "model_request_count": 11,
+      "tool_call_total": 15,
+      "tool_calls_by_name": {
+        "workspace.read_file": 6,
+        "workspace.apply_patch": 3,
+        "workspace.status": 1,
+        "workspace.repo_map": 1,
+        "workspace.environment_status": 1,
+        "workspace.prepare_environment": 1,
+        "workspace.submit_candidate": 1,
+        "await_operation": 1
+      },
+      "readonly_concurrency_peak": 1,
+      "edit_success_count": 3,
+      "edit_failure_count": 0,
+      "error_recovery_count": 1,
+      "input_tokens": 287422,
+      "cached_input_tokens": 135424,
+      "cache_write_tokens": 0,
+      "output_tokens": 2896,
+      "cache_hit_rate": 0.471168,
+      "calculated_cost_usd": "0.053704740000",
+      "recalculated_cost_usd": "0.053704740000",
+      "cost_recalc_diff_usd": "0",
+      "unknown_cost_request_count": 0,
+      "unknown_cost_reasons": [],
+      "usage_coverage_rate": 1.0,
+      "cost_coverage_rate": 1.0,
+      "rework_count": 0,
+      "merge_queue_entries": 1,
+      "merge_conflict_count": 0,
+      "composition_conflict_count": 0,
+      "interface_proposal_count": 0,
+      "interface_proposals": [],
+      "agent_message_count": 0,
+      "human_intervention_count": 0,
+      "completion_report_id": "45d3fca044ab4909a4df5fe71e227ab6",
+      "integrated_commit": "c19e4587941a6be19d7f2e11ef3482c53ea672ca",
+      "changed_files": [
+        {
+          "path": "site/src/app.js",
+          "added": 37,
+          "deleted": 4
+        },
+        {
+          "path": "site/src/edition.js",
+          "added": 17,
+          "deleted": 2
+        },
+        {
+          "path": "site/src/index.html",
+          "added": 8,
+          "deleted": 0
+        }
+      ],
+      "model_requests": [
+        {
+          "request_record_id": "request-c4dadbcf08524afb9bacb904eb7fe6e8",
+          "run_id": "agent-cont-2acf9fb39aecc2f686c87ab82a02357cdf412eb95dbe05feda5e7f6fd94c83aa",
+          "role": "developer",
+          "request_sequence": 1,
+          "input_tokens": 8655,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 390,
+          "calculated_cost_usd": "0.002765850000",
+          "latency_ms": 2641
+        },
+        {
+          "request_record_id": "request-bb689ff26a0e4722aaf7a38432351e05",
+          "run_id": "agent-cont-2acf9fb39aecc2f686c87ab82a02357cdf412eb95dbe05feda5e7f6fd94c83aa",
+          "role": "developer",
+          "request_sequence": 2,
+          "input_tokens": 19818,
+          "cached_input_tokens": 8960,
+          "cache_write_tokens": 0,
+          "output_tokens": 407,
+          "calculated_cost_usd": "0.004006560000",
+          "latency_ms": 2254
+        },
+        {
+          "request_record_id": "request-0dc13f98e9b840f2805cde61480baad4",
+          "run_id": "agent-cont-2acf9fb39aecc2f686c87ab82a02357cdf412eb95dbe05feda5e7f6fd94c83aa",
+          "role": "developer",
+          "request_sequence": 3,
+          "input_tokens": 22770,
+          "cached_input_tokens": 11264,
+          "cache_write_tokens": 0,
+          "output_tokens": 300,
+          "calculated_cost_usd": "0.004225100000",
+          "latency_ms": 1851
+        },
+        {
+          "request_record_id": "request-8fb75e38833b468f82f10732dd7eef17",
+          "run_id": "agent-cont-2acf9fb39aecc2f686c87ab82a02357cdf412eb95dbe05feda5e7f6fd94c83aa",
+          "role": "developer",
+          "request_sequence": 4,
+          "input_tokens": 23828,
+          "cached_input_tokens": 11776,
+          "cache_write_tokens": 0,
+          "output_tokens": 543,
+          "calculated_cost_usd": "0.004675660000",
+          "latency_ms": 2876
+        },
+        {
+          "request_record_id": "request-0a80d6f61442404488fc7d26b5e0d22c",
+          "run_id": "agent-cont-2acf9fb39aecc2f686c87ab82a02357cdf412eb95dbe05feda5e7f6fd94c83aa",
+          "role": "developer",
+          "request_sequence": 5,
+          "input_tokens": 25382,
+          "cached_input_tokens": 12544,
+          "cache_write_tokens": 0,
+          "output_tokens": 182,
+          "calculated_cost_usd": "0.004544540000",
+          "latency_ms": 2426
+        },
+        {
+          "request_record_id": "request-83825790a05140bd9216e6e50f45312a",
+          "run_id": "agent-cont-2acf9fb39aecc2f686c87ab82a02357cdf412eb95dbe05feda5e7f6fd94c83aa",
+          "role": "developer",
+          "request_sequence": 6,
+          "input_tokens": 27604,
+          "cached_input_tokens": 12928,
+          "cache_write_tokens": 0,
+          "output_tokens": 84,
+          "calculated_cost_usd": "0.004959880000",
+          "latency_ms": 1895
+        },
+        {
+          "request_record_id": "request-a030b93387f2418ea9777d3f7c038ef1",
+          "run_id": "agent-cont-2acf9fb39aecc2f686c87ab82a02357cdf412eb95dbe05feda5e7f6fd94c83aa",
+          "role": "developer",
+          "request_sequence": 7,
+          "input_tokens": 29416,
+          "cached_input_tokens": 14592,
+          "cache_write_tokens": 0,
+          "output_tokens": 85,
+          "calculated_cost_usd": "0.005117420000",
+          "latency_ms": 2016
+        },
+        {
+          "request_record_id": "request-361e888a1e6a4cb7b2018cf1680dc2bd",
+          "run_id": "agent-cont-2acf9fb39aecc2f686c87ab82a02357cdf412eb95dbe05feda5e7f6fd94c83aa",
+          "role": "developer",
+          "request_sequence": 8,
+          "input_tokens": 29871,
+          "cached_input_tokens": 14848,
+          "cache_write_tokens": 0,
+          "output_tokens": 197,
+          "calculated_cost_usd": "0.005312270000",
+          "latency_ms": 2674
+        },
+        {
+          "request_record_id": "request-4090cd96ec644c57af0a94b881b8a844",
+          "run_id": "agent-cont-2acf9fb39aecc2f686c87ab82a02357cdf412eb95dbe05feda5e7f6fd94c83aa",
+          "role": "developer",
+          "request_sequence": 9,
+          "input_tokens": 31625,
+          "cached_input_tokens": 15104,
+          "cache_write_tokens": 0,
+          "output_tokens": 92,
+          "calculated_cost_usd": "0.005619150000",
+          "latency_ms": 4607
+        },
+        {
+          "request_record_id": "request-96968430eced45e0849536cf338ff08f",
+          "run_id": "agent-cont-2acf9fb39aecc2f686c87ab82a02357cdf412eb95dbe05feda5e7f6fd94c83aa",
+          "role": "developer",
+          "request_sequence": 10,
+          "input_tokens": 33425,
+          "cached_input_tokens": 16512,
+          "cache_write_tokens": 0,
+          "output_tokens": 61,
+          "calculated_cost_usd": "0.005789450000",
+          "latency_ms": 4985
+        },
+        {
+          "request_record_id": "request-cd438c0f28ba48488fc3b2f200e64d4b",
+          "run_id": "agent-cont-2acf9fb39aecc2f686c87ab82a02357cdf412eb95dbe05feda5e7f6fd94c83aa",
+          "role": "developer",
+          "request_sequence": 11,
+          "input_tokens": 35028,
+          "cached_input_tokens": 16896,
+          "cache_write_tokens": 0,
+          "output_tokens": 555,
+          "calculated_cost_usd": "0.006688860000",
+          "latency_ms": 6441
+        }
+      ]
+    },
+    {
+      "run_key": "T1-multi",
+      "task_key": "T1",
+      "task_category": "simple_single_page_app",
+      "mode": "multi",
+      "model_id": "deepseek-flash",
+      "api_protocol": "openai_responses",
+      "started_at_utc": "2026-12-28T08:43:54.012039+00:00",
+      "finished_at_utc": "2026-12-28T08:46:49.755940+00:00",
+      "terminal_state": "completed",
+      "failure_category": null,
+      "blocking_reason": null,
+      "independent_acceptance_passed": true,
+      "first_round_acceptance_passed": true,
+      "verification_round_count": 1,
+      "verification_rounds": [
+        {
+          "round_index": 1,
+          "report_id": "verification-7c47cb78b0564660be272eda42e8ef61",
+          "commit": "19efb6fd7879fa384783319b24e9b7c45ed306a6",
+          "result": "passed",
+          "passed_check_ids": [
+            "t1.app_logic",
+            "t1.build_and_http",
+            "t1.content_and_dom",
+            "t1.edition_module"
+          ],
+          "failed_check_ids": []
+        }
+      ],
+      "verifier_executions": [
+        {
+          "round": 1,
+          "candidate_commit": "19efb6fd7879fa384783319b24e9b7c45ed306a6",
+          "passed": true,
+          "passed_check_ids": [
+            "t1.build_and_http",
+            "t1.content_and_dom",
+            "t1.edition_module",
+            "t1.app_logic"
+          ],
+          "failed_check_ids": [],
+          "checks": {
+            "t1.build_and_http": {
+              "passed": true,
+              "detail": "GET /=200, /help=200, /app.js=200(text/javascript), /edition.js=200"
+            },
+            "t1.content_and_dom": {
+              "passed": true,
+              "detail": "首页与帮助页结构完整"
+            },
+            "t1.edition_module": {
+              "passed": true,
+              "detail": "{\"passed\":true,\"errors\":[]}"
+            },
+            "t1.app_logic": {
+              "passed": true,
+              "detail": "{\"passed\":true,\"errors\":[]}"
+            }
+          },
+          "elapsed_ms": 2063,
+          "evaluated_at_utc": "2026-12-28T08:46:45.960470+00:00"
+        }
+      ],
+      "duration_seconds": 162.92,
+      "work_item_count": 3,
+      "session_count": 3,
+      "run_count": 5,
+      "runs_by_role": {
+        "coordinator": 1,
+        "developer": 4
+      },
+      "run_summaries": [
+        {
+          "run_id": "agent-run-auto-run-4721549866e2d46116b0fcdc844595633eeece9b0a5f336d44303a353dcdaa0a",
+          "session_id": "agent-session-auto-run-4721549866e2d46116b0fcdc844595633eeece9b0a5f336d44303a353dcdaa0a",
+          "role": "coordinator",
+          "state": "succeeded",
+          "request_count": 3,
+          "reason_code": "agent_plan_ready"
+        },
+        {
+          "run_id": "agent-run-auto-run-ec57fc9887a5639485140c66d871f4be3e6d6fd3a6a8146c256adb5c5e99f5db",
+          "session_id": "agent-session-auto-run-ec57fc9887a5639485140c66d871f4be3e6d6fd3a6a8146c256adb5c5e99f5db",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 0,
+          "reason_code": "agent_workspace_preparing"
+        },
+        {
+          "run_id": "agent-cont-943bd6e399e2444c764c91e328fe339e1c60aae9cb4195e76922c0f773ed9eae",
+          "session_id": "agent-session-auto-run-ec57fc9887a5639485140c66d871f4be3e6d6fd3a6a8146c256adb5c5e99f5db",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 9,
+          "reason_code": "agent_candidate_ready"
+        },
+        {
+          "run_id": "agent-run-auto-run-7a8ad6d28938c565a206132806a4e120052f40c80d5acf2a03a29fdb038baa7a",
+          "session_id": "agent-session-auto-run-7a8ad6d28938c565a206132806a4e120052f40c80d5acf2a03a29fdb038baa7a",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 0,
+          "reason_code": "agent_workspace_preparing"
+        },
+        {
+          "run_id": "agent-cont-446d06246f09dfa08b3ba3f798273cc7a9704217914ab5f33c5179d261503708",
+          "session_id": "agent-session-auto-run-7a8ad6d28938c565a206132806a4e120052f40c80d5acf2a03a29fdb038baa7a",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 11,
+          "reason_code": "agent_candidate_ready"
+        }
+      ],
+      "model_request_count": 23,
+      "tool_call_total": 31,
+      "tool_calls_by_name": {
+        "task.read": 1,
+        "workspace.read_file": 8,
+        "peer.diff": 1,
+        "workspace.apply_patch": 3,
+        "workspace.status": 2,
+        "workspace.diff": 3,
+        "workspace.prepare_environment": 1,
+        "workspace.submit_candidate": 2,
+        "await_operation": 2,
+        "workspace.environment_status": 1,
+        "sandbox.exec": 1,
+        "code.read_file": 6
+      },
+      "readonly_concurrency_peak": 1,
+      "edit_success_count": 3,
+      "edit_failure_count": 0,
+      "error_recovery_count": 2,
+      "input_tokens": 639198,
+      "cached_input_tokens": 271744,
+      "cache_write_tokens": 0,
+      "output_tokens": 7806,
+      "cache_hit_rate": 0.425133,
+      "calculated_cost_usd": "0.126821260000",
+      "recalculated_cost_usd": "0.126821260000",
+      "cost_recalc_diff_usd": "0",
+      "unknown_cost_request_count": 0,
+      "unknown_cost_reasons": [],
+      "usage_coverage_rate": 1.0,
+      "cost_coverage_rate": 1.0,
+      "rework_count": 0,
+      "merge_queue_entries": 1,
+      "merge_conflict_count": 0,
+      "composition_conflict_count": 0,
+      "interface_proposal_count": 0,
+      "interface_proposals": [],
+      "agent_message_count": 0,
+      "human_intervention_count": 0,
+      "completion_report_id": "6586dcf1554a463aaea5d39a80d556bf",
+      "integrated_commit": "19efb6fd7879fa384783319b24e9b7c45ed306a6",
+      "changed_files": [
+        {
+          "path": "site/src/app.js",
+          "added": 59,
+          "deleted": 4
+        },
+        {
+          "path": "site/src/edition.js",
+          "added": 28,
+          "deleted": 2
+        },
+        {
+          "path": "site/src/index.html",
+          "added": 13,
+          "deleted": 0
+        }
+      ],
+      "model_requests": [
+        {
+          "request_record_id": "request-e9babc50b48646f4aa9e03ff91496b32",
+          "run_id": "agent-run-auto-run-4721549866e2d46116b0fcdc844595633eeece9b0a5f336d44303a353dcdaa0a",
+          "role": "coordinator",
+          "request_sequence": 1,
+          "input_tokens": 6702,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 152,
+          "calculated_cost_usd": "0.001976740000",
+          "latency_ms": 2121
+        },
+        {
+          "request_record_id": "request-14b69a9ee6a144c8822b6f63df81eeab",
+          "run_id": "agent-run-auto-run-4721549866e2d46116b0fcdc844595633eeece9b0a5f336d44303a353dcdaa0a",
+          "role": "coordinator",
+          "request_sequence": 2,
+          "input_tokens": 14691,
+          "cached_input_tokens": 6784,
+          "cache_write_tokens": 0,
+          "output_tokens": 73,
+          "calculated_cost_usd": "0.002690070000",
+          "latency_ms": 3076
+        },
+        {
+          "request_record_id": "request-2252ced018a2452fbcddd48ecd7aca1e",
+          "run_id": "agent-run-auto-run-4721549866e2d46116b0fcdc844595633eeece9b0a5f336d44303a353dcdaa0a",
+          "role": "coordinator",
+          "request_sequence": 3,
+          "input_tokens": 16864,
+          "cached_input_tokens": 7936,
+          "cache_write_tokens": 0,
+          "output_tokens": 1884,
+          "calculated_cost_usd": "0.005038480000",
+          "latency_ms": 8336
+        },
+        {
+          "request_record_id": "request-c245d1d3f9a1474eaeced04252143cf9",
+          "run_id": "agent-cont-943bd6e399e2444c764c91e328fe339e1c60aae9cb4195e76922c0f773ed9eae",
+          "role": "developer",
+          "request_sequence": 1,
+          "input_tokens": 11252,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 310,
+          "calculated_cost_usd": "0.003379040000",
+          "latency_ms": 5070
+        },
+        {
+          "request_record_id": "request-8ce8a604c5b84308a32eb0049ccc484d",
+          "run_id": "agent-cont-943bd6e399e2444c764c91e328fe339e1c60aae9cb4195e76922c0f773ed9eae",
+          "role": "developer",
+          "request_sequence": 2,
+          "input_tokens": 12974,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 621,
+          "calculated_cost_usd": "0.004186080000",
+          "latency_ms": 11478
+        },
+        {
+          "request_record_id": "request-eed483d5f8404ba08d81fbaa91c2a420",
+          "run_id": "agent-cont-943bd6e399e2444c764c91e328fe339e1c60aae9cb4195e76922c0f773ed9eae",
+          "role": "developer",
+          "request_sequence": 3,
+          "input_tokens": 26639,
+          "cached_input_tokens": 12800,
+          "cache_write_tokens": 0,
+          "output_tokens": 190,
+          "calculated_cost_usd": "0.004841530000",
+          "latency_ms": 4865
+        },
+        {
+          "request_record_id": "request-693e35312b8742738bc6753dfb58384d",
+          "run_id": "agent-cont-943bd6e399e2444c764c91e328fe339e1c60aae9cb4195e76922c0f773ed9eae",
+          "role": "developer",
+          "request_sequence": 4,
+          "input_tokens": 15469,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 87,
+          "calculated_cost_usd": "0.004272330000",
+          "latency_ms": 4398
+        },
+        {
+          "request_record_id": "request-d3ae875c80204ad3901166cbe7fdf202",
+          "run_id": "agent-cont-943bd6e399e2444c764c91e328fe339e1c60aae9cb4195e76922c0f773ed9eae",
+          "role": "developer",
+          "request_sequence": 5,
+          "input_tokens": 30981,
+          "cached_input_tokens": 15360,
+          "cache_write_tokens": 0,
+          "output_tokens": 318,
+          "calculated_cost_usd": "0.005642670000",
+          "latency_ms": 14523
+        },
+        {
+          "request_record_id": "request-600f02314bc8448ea7f9cd8731ddc714",
+          "run_id": "agent-cont-943bd6e399e2444c764c91e328fe339e1c60aae9cb4195e76922c0f773ed9eae",
+          "role": "developer",
+          "request_sequence": 6,
+          "input_tokens": 31656,
+          "cached_input_tokens": 15616,
+          "cache_write_tokens": 0,
+          "output_tokens": 143,
+          "calculated_cost_usd": "0.005581220000",
+          "latency_ms": 4403
+        },
+        {
+          "request_record_id": "request-058d1394e4c8460ebe443c4ddf8b4cb6",
+          "run_id": "agent-cont-943bd6e399e2444c764c91e328fe339e1c60aae9cb4195e76922c0f773ed9eae",
+          "role": "developer",
+          "request_sequence": 7,
+          "input_tokens": 30847,
+          "cached_input_tokens": 13824,
+          "cache_write_tokens": 0,
+          "output_tokens": 88,
+          "calculated_cost_usd": "0.005660690000",
+          "latency_ms": 3801
+        },
+        {
+          "request_record_id": "request-cfa42debf843473a9732fa65dc81a439",
+          "run_id": "agent-cont-943bd6e399e2444c764c91e328fe339e1c60aae9cb4195e76922c0f773ed9eae",
+          "role": "developer",
+          "request_sequence": 8,
+          "input_tokens": 34300,
+          "cached_input_tokens": 16896,
+          "cache_write_tokens": 0,
+          "output_tokens": 61,
+          "calculated_cost_usd": "0.005948900000",
+          "latency_ms": 5134
+        },
+        {
+          "request_record_id": "request-f07a2214d86c450b8c944a1a894fb335",
+          "run_id": "agent-cont-943bd6e399e2444c764c91e328fe339e1c60aae9cb4195e76922c0f773ed9eae",
+          "role": "developer",
+          "request_sequence": 9,
+          "input_tokens": 35503,
+          "cached_input_tokens": 16896,
+          "cache_write_tokens": 0,
+          "output_tokens": 898,
+          "calculated_cost_usd": "0.007194410000",
+          "latency_ms": 11046
+        },
+        {
+          "request_record_id": "request-01e5f17b12c1444d971839ad00f9dd93",
+          "run_id": "agent-cont-446d06246f09dfa08b3ba3f798273cc7a9704217914ab5f33c5179d261503708",
+          "role": "developer",
+          "request_sequence": 1,
+          "input_tokens": 11323,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 314,
+          "calculated_cost_usd": "0.003402610000",
+          "latency_ms": 3369
+        },
+        {
+          "request_record_id": "request-c99f28286c7442148dcbbc549c345e00",
+          "run_id": "agent-cont-446d06246f09dfa08b3ba3f798273cc7a9704217914ab5f33c5179d261503708",
+          "role": "developer",
+          "request_sequence": 2,
+          "input_tokens": 14883,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 193,
+          "calculated_cost_usd": "0.004230710000",
+          "latency_ms": 6208
+        },
+        {
+          "request_record_id": "request-4f1384b590bd4ab5a51e67517dcc9803",
+          "run_id": "agent-cont-446d06246f09dfa08b3ba3f798273cc7a9704217914ab5f33c5179d261503708",
+          "role": "developer",
+          "request_sequence": 3,
+          "input_tokens": 27802,
+          "cached_input_tokens": 11264,
+          "cache_write_tokens": 0,
+          "output_tokens": 3,
+          "calculated_cost_usd": "0.005257040000",
+          "latency_ms": 2985
+        },
+        {
+          "request_record_id": "request-37619ac4b5ba42c4a27bb75c67281f4d",
+          "run_id": "agent-cont-446d06246f09dfa08b3ba3f798273cc7a9704217914ab5f33c5179d261503708",
+          "role": "developer",
+          "request_sequence": 4,
+          "input_tokens": 32981,
+          "cached_input_tokens": 16384,
+          "cache_write_tokens": 0,
+          "output_tokens": 462,
+          "calculated_cost_usd": "0.006136270000",
+          "latency_ms": 5512
+        },
+        {
+          "request_record_id": "request-4c27f9696bb243408d36ef517b41cdc4",
+          "run_id": "agent-cont-446d06246f09dfa08b3ba3f798273cc7a9704217914ab5f33c5179d261503708",
+          "role": "developer",
+          "request_sequence": 5,
+          "input_tokens": 33696,
+          "cached_input_tokens": 16384,
+          "cache_write_tokens": 0,
+          "output_tokens": 723,
+          "calculated_cost_usd": "0.006616420000",
+          "latency_ms": 5108
+        },
+        {
+          "request_record_id": "request-4beff6499bdb4b56acf73f55b67a2f9a",
+          "run_id": "agent-cont-446d06246f09dfa08b3ba3f798273cc7a9704217914ab5f33c5179d261503708",
+          "role": "developer",
+          "request_sequence": 6,
+          "input_tokens": 35435,
+          "cached_input_tokens": 17152,
+          "cache_write_tokens": 0,
+          "output_tokens": 270,
+          "calculated_cost_usd": "0.006434050000",
+          "latency_ms": 6152
+        },
+        {
+          "request_record_id": "request-38c6367f0b734d47adf36493c314fbbe",
+          "run_id": "agent-cont-446d06246f09dfa08b3ba3f798273cc7a9704217914ab5f33c5179d261503708",
+          "role": "developer",
+          "request_sequence": 7,
+          "input_tokens": 39206,
+          "cached_input_tokens": 18176,
+          "cache_write_tokens": 0,
+          "output_tokens": 87,
+          "calculated_cost_usd": "0.007046120000",
+          "latency_ms": 2772
+        },
+        {
+          "request_record_id": "request-eec8b9ce96a945f3a353626fec1858b4",
+          "run_id": "agent-cont-446d06246f09dfa08b3ba3f798273cc7a9704217914ab5f33c5179d261503708",
+          "role": "developer",
+          "request_sequence": 8,
+          "input_tokens": 42223,
+          "cached_input_tokens": 20992,
+          "cache_write_tokens": 0,
+          "output_tokens": 101,
+          "calculated_cost_usd": "0.007312910000",
+          "latency_ms": 2592
+        },
+        {
+          "request_record_id": "request-d6f6641057d940999be3154a9f8352b6",
+          "run_id": "agent-cont-446d06246f09dfa08b3ba3f798273cc7a9704217914ab5f33c5179d261503708",
+          "role": "developer",
+          "request_sequence": 9,
+          "input_tokens": 42614,
+          "cached_input_tokens": 20992,
+          "cache_write_tokens": 0,
+          "output_tokens": 60,
+          "calculated_cost_usd": "0.007373380000",
+          "latency_ms": 2662
+        },
+        {
+          "request_record_id": "request-acddf88fe1e640b29de9623e0e725a4c",
+          "run_id": "agent-cont-446d06246f09dfa08b3ba3f798273cc7a9704217914ab5f33c5179d261503708",
+          "role": "developer",
+          "request_sequence": 10,
+          "input_tokens": 44314,
+          "cached_input_tokens": 21504,
+          "cache_write_tokens": 0,
+          "output_tokens": 60,
+          "calculated_cost_usd": "0.007729980000",
+          "latency_ms": 2433
+        },
+        {
+          "request_record_id": "request-56ad7f34183944eeafecea958a39bdb7",
+          "run_id": "agent-cont-446d06246f09dfa08b3ba3f798273cc7a9704217914ab5f33c5179d261503708",
+          "role": "developer",
+          "request_sequence": 11,
+          "input_tokens": 46843,
+          "cached_input_tokens": 22784,
+          "cache_write_tokens": 0,
+          "output_tokens": 708,
+          "calculated_cost_usd": "0.008869610000",
+          "latency_ms": 5472
+        }
+      ]
+    },
+    {
+      "run_key": "T2-single",
+      "task_key": "T2",
+      "task_category": "fullstack_web_app_with_auth_and_db",
+      "mode": "single",
+      "model_id": "deepseek-flash",
+      "api_protocol": "openai_responses",
+      "started_at_utc": "2026-12-28T08:53:48.420825+00:00",
+      "finished_at_utc": "2026-12-28T09:00:16.426060+00:00",
+      "terminal_state": "completed",
+      "failure_category": null,
+      "blocking_reason": null,
+      "independent_acceptance_passed": true,
+      "first_round_acceptance_passed": true,
+      "verification_round_count": 1,
+      "verification_rounds": [
+        {
+          "round_index": 1,
+          "report_id": "verification-1cd000327a274430bf73f9f619bbcb8b",
+          "commit": "6682c30224664fb84bac2c74ea1d769baf9d6f07",
+          "result": "passed",
+          "passed_check_ids": [
+            "t2.alembic_linear_migration",
+            "t2.auth_and_isolation",
+            "t2.frontend_build_and_contract",
+            "t2.notes_pinned_and_persistence"
+          ],
+          "failed_check_ids": []
+        }
+      ],
+      "verifier_executions": [
+        {
+          "round": 1,
+          "candidate_commit": "6682c30224664fb84bac2c74ea1d769baf9d6f07",
+          "passed": true,
+          "passed_check_ids": [
+            "t2.alembic_linear_migration",
+            "t2.auth_and_isolation",
+            "t2.notes_pinned_and_persistence",
+            "t2.frontend_build_and_contract"
+          ],
+          "failed_check_ids": [],
+          "checks": {
+            "t2.alembic_linear_migration": {
+              "passed": true,
+              "detail": "线性迁移与 users/notes 表结构核验通过"
+            },
+            "t2.auth_and_isolation": {
+              "passed": true,
+              "detail": "注册、登录、/me 与跨用户数据隔离通过"
+            },
+            "t2.notes_pinned_and_persistence": {
+              "passed": true,
+              "detail": "置顶排序、字段校验与重启持久化通过"
+            },
+            "t2.frontend_build_and_contract": {
+              "passed": true,
+              "detail": "前端 tsc --noEmit + vite build 及鉴权/置顶契约校验通过"
+            }
+          },
+          "elapsed_ms": 49042,
+          "evaluated_at_utc": "2026-12-28T09:00:13.287675+00:00"
+        }
+      ],
+      "duration_seconds": 354.92,
+      "work_item_count": 1,
+      "session_count": 1,
+      "run_count": 2,
+      "runs_by_role": {
+        "developer": 2
+      },
+      "run_summaries": [
+        {
+          "run_id": "agent-run-auto-run-0672bca9c7135d86a88be3f6b396396d2ca30040096f46f99fc6f8d75e5c01bb",
+          "session_id": "agent-session-auto-run-0672bca9c7135d86a88be3f6b396396d2ca30040096f46f99fc6f8d75e5c01bb",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 0,
+          "reason_code": "agent_workspace_preparing"
+        },
+        {
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "session_id": "agent-session-auto-run-0672bca9c7135d86a88be3f6b396396d2ca30040096f46f99fc6f8d75e5c01bb",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 49,
+          "reason_code": "agent_candidate_ready"
+        }
+      ],
+      "model_request_count": 49,
+      "tool_call_total": 70,
+      "tool_calls_by_name": {
+        "workspace.read_file": 39,
+        "workspace.apply_patch": 16,
+        "workspace.create_file": 4,
+        "workspace.environment_status": 1,
+        "workspace.status": 2,
+        "sandbox.exec": 1,
+        "workspace.prepare_environment": 1,
+        "workspace.search": 4,
+        "workspace.submit_candidate": 1,
+        "await_operation": 1
+      },
+      "readonly_concurrency_peak": 1,
+      "edit_success_count": 17,
+      "edit_failure_count": 3,
+      "error_recovery_count": 5,
+      "input_tokens": 4967982,
+      "cached_input_tokens": 2318720,
+      "cache_write_tokens": 0,
+      "output_tokens": 24086,
+      "cache_hit_rate": 0.466733,
+      "calculated_cost_usd": "0.548485960000",
+      "recalculated_cost_usd": "0.548485960000",
+      "cost_recalc_diff_usd": "0",
+      "unknown_cost_request_count": 14,
+      "unknown_cost_reasons": [
+        "usage_or_pricing_missing",
+        "usage_or_pricing_missing",
+        "usage_or_pricing_missing",
+        "usage_or_pricing_missing",
+        "usage_or_pricing_missing",
+        "usage_or_pricing_missing",
+        "usage_or_pricing_missing",
+        "usage_or_pricing_missing",
+        "usage_or_pricing_missing",
+        "usage_or_pricing_missing",
+        "usage_or_pricing_missing",
+        "usage_or_pricing_missing",
+        "usage_or_pricing_missing",
+        "usage_or_pricing_missing"
+      ],
+      "usage_coverage_rate": 1.0,
+      "cost_coverage_rate": 0.714286,
+      "rework_count": 0,
+      "merge_queue_entries": 1,
+      "merge_conflict_count": 0,
+      "composition_conflict_count": 0,
+      "interface_proposal_count": 0,
+      "interface_proposals": [],
+      "agent_message_count": 0,
+      "human_intervention_count": 0,
+      "completion_report_id": "abade00519ee4e5e9cdbfd861747d134",
+      "integrated_commit": "6682c30224664fb84bac2c74ea1d769baf9d6f07",
+      "changed_files": [
+        {
+          "path": "backend/app/auth.py",
+          "added": 116,
+          "deleted": 0
+        },
+        {
+          "path": "backend/app/auth_routes.py",
+          "added": 91,
+          "deleted": 0
+        },
+        {
+          "path": "backend/app/main.py",
+          "added": 2,
+          "deleted": 0
+        },
+        {
+          "path": "backend/app/models.py",
+          "added": 32,
+          "deleted": 2
+        },
+        {
+          "path": "backend/app/routes.py",
+          "added": 39,
+          "deleted": 18
+        },
+        {
+          "path": "backend/app/schemas.py",
+          "added": 37,
+          "deleted": 1
+        },
+        {
+          "path": "backend/migrations/versions/0003_add_users_and_note_owner.py",
+          "added": 58,
+          "deleted": 0
+        },
+        {
+          "path": "frontend/src/App.tsx",
+          "added": 309,
+          "deleted": 13
+        },
+        {
+          "path": "frontend/src/api.ts",
+          "added": 116,
+          "deleted": 25
+        },
+        {
+          "path": "frontend/src/styles.css",
+          "added": 7,
+          "deleted": 1
+        }
+      ],
+      "model_requests": [
+        {
+          "request_record_id": "request-a2a0b1468df749a0988dd814e2ebd31a",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 1,
+          "input_tokens": 11066,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 597,
+          "calculated_cost_usd": "0.003644520000",
+          "latency_ms": 5335
+        },
+        {
+          "request_record_id": "request-00d42d3e61154f278239a5d6e018d0ca",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 2,
+          "input_tokens": 27975,
+          "cached_input_tokens": 11648,
+          "cache_write_tokens": 0,
+          "output_tokens": 603,
+          "calculated_cost_usd": "0.005886950000",
+          "latency_ms": 2943
+        },
+        {
+          "request_record_id": "request-6834dc74ffbe4b29866f14ba8b4656ba",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 3,
+          "input_tokens": 40105,
+          "cached_input_tokens": 16896,
+          "cache_write_tokens": 0,
+          "output_tokens": 404,
+          "calculated_cost_usd": "0.007893550000",
+          "latency_ms": 2627
+        },
+        {
+          "request_record_id": "request-273b04542e054a5d80065ca5c9853ac6",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 4,
+          "input_tokens": 51472,
+          "cached_input_tokens": 23552,
+          "cache_write_tokens": 0,
+          "output_tokens": 298,
+          "calculated_cost_usd": "0.009514840000",
+          "latency_ms": 2428
+        },
+        {
+          "request_record_id": "request-f7871529ebaa4e7a923973179c0644ef",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 5,
+          "input_tokens": 58828,
+          "cached_input_tokens": 28160,
+          "cache_write_tokens": 0,
+          "output_tokens": 696,
+          "calculated_cost_usd": "0.011017160000",
+          "latency_ms": 3285
+        },
+        {
+          "request_record_id": "request-c9f0b8751be54f8a99084b305f11b98e",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 6,
+          "input_tokens": 62977,
+          "cached_input_tokens": 31360,
+          "cache_write_tokens": 0,
+          "output_tokens": 148,
+          "calculated_cost_usd": "0.010894590000",
+          "latency_ms": 3260
+        },
+        {
+          "request_record_id": "request-454e38babd7847bd9b0c938e573ee419",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 7,
+          "input_tokens": 63753,
+          "cached_input_tokens": 31744,
+          "cache_write_tokens": 0,
+          "output_tokens": 540,
+          "calculated_cost_usd": "0.011458510000",
+          "latency_ms": 2988
+        },
+        {
+          "request_record_id": "request-630531374c7b4b139b6f3e40e1ca0ae8",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 8,
+          "input_tokens": 65317,
+          "cached_input_tokens": 32512,
+          "cache_write_tokens": 0,
+          "output_tokens": 1063,
+          "calculated_cost_usd": "0.012302490000",
+          "latency_ms": 4105
+        },
+        {
+          "request_record_id": "request-d632eb2cc32f46858dd68b048f9ca228",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 9,
+          "input_tokens": 67909,
+          "cached_input_tokens": 33792,
+          "cache_write_tokens": 0,
+          "output_tokens": 877,
+          "calculated_cost_usd": "0.012541730000",
+          "latency_ms": 3545
+        },
+        {
+          "request_record_id": "request-b985076ed2314cc48dd09062729b9689",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 10,
+          "input_tokens": 70186,
+          "cached_input_tokens": 34944,
+          "cache_write_tokens": 0,
+          "output_tokens": 739,
+          "calculated_cost_usd": "0.012774320000",
+          "latency_ms": 3615
+        },
+        {
+          "request_record_id": "request-67e66356350748919c4963e997e84f7f",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 11,
+          "input_tokens": 72193,
+          "cached_input_tokens": 35968,
+          "cache_write_tokens": 0,
+          "output_tokens": 904,
+          "calculated_cost_usd": "0.013292910000",
+          "latency_ms": 3860
+        },
+        {
+          "request_record_id": "request-dd9040bee1d04e75ab20de6362f3428e",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 12,
+          "input_tokens": 74419,
+          "cached_input_tokens": 37120,
+          "cache_write_tokens": 0,
+          "output_tokens": 1648,
+          "calculated_cost_usd": "0.014481930000",
+          "latency_ms": 5023
+        },
+        {
+          "request_record_id": "request-9981d01cb81c4855a4d11fd71864313b",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 13,
+          "input_tokens": 78105,
+          "cached_input_tokens": 38912,
+          "cache_write_tokens": 0,
+          "output_tokens": 260,
+          "calculated_cost_usd": "0.013591950000",
+          "latency_ms": 2481
+        },
+        {
+          "request_record_id": "request-43e2bccde4844a68995d549a1b5f63c1",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 14,
+          "input_tokens": 79125,
+          "cached_input_tokens": 39424,
+          "cache_write_tokens": 0,
+          "output_tokens": 1994,
+          "calculated_cost_usd": "0.015672350000",
+          "latency_ms": 6509
+        },
+        {
+          "request_record_id": "request-54a5fb950bb24f8c9ce7fc5e87b3ee91",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 15,
+          "input_tokens": 41942,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 2183,
+          "calculated_cost_usd": "0.013725640000",
+          "latency_ms": 10283
+        },
+        {
+          "request_record_id": "request-fc0e1c92c9f542e2a49c4e78433709c6",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 16,
+          "input_tokens": 88403,
+          "cached_input_tokens": 44032,
+          "cache_write_tokens": 0,
+          "output_tokens": 141,
+          "calculated_cost_usd": "0.015217510000",
+          "latency_ms": 3434
+        },
+        {
+          "request_record_id": "request-b4084f69e16b48739ddd1f2debb5e493",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 17,
+          "input_tokens": 90050,
+          "cached_input_tokens": 44416,
+          "cache_write_tokens": 0,
+          "output_tokens": 1305,
+          "calculated_cost_usd": "0.016865800000",
+          "latency_ms": 5650
+        },
+        {
+          "request_record_id": "request-5a45b6dbeaca4f3c8c5d884128b8cce6",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 18,
+          "input_tokens": 94029,
+          "cached_input_tokens": 46848,
+          "cache_write_tokens": 0,
+          "output_tokens": 141,
+          "calculated_cost_usd": "0.016173330000",
+          "latency_ms": 3394
+        },
+        {
+          "request_record_id": "request-a4e08445f2934fdabef4c9fa1b772005",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 19,
+          "input_tokens": 96191,
+          "cached_input_tokens": 47232,
+          "cache_write_tokens": 0,
+          "output_tokens": 1795,
+          "calculated_cost_usd": "0.018499670000",
+          "latency_ms": 6080
+        },
+        {
+          "request_record_id": "request-3ea05b47131b4bd29c084c293957c20d",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 20,
+          "input_tokens": 101687,
+          "cached_input_tokens": 50688,
+          "cache_write_tokens": 0,
+          "output_tokens": 614,
+          "calculated_cost_usd": "0.017993290000",
+          "latency_ms": 3243
+        },
+        {
+          "request_record_id": "request-78d80da3521d4837a7709d85cb5434b4",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 21,
+          "input_tokens": 103443,
+          "cached_input_tokens": 51584,
+          "cache_write_tokens": 0,
+          "output_tokens": 490,
+          "calculated_cost_usd": "0.018151810000",
+          "latency_ms": 3881
+        },
+        {
+          "request_record_id": "request-24c90eac51dc4d6b8e63d25c17805b6a",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 22,
+          "input_tokens": 104819,
+          "cached_input_tokens": 52224,
+          "cache_write_tokens": 0,
+          "output_tokens": 171,
+          "calculated_cost_usd": "0.018044430000",
+          "latency_ms": 2974
+        },
+        {
+          "request_record_id": "request-67504a1bc6ad44f8ae972cbb166a663b",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 23,
+          "input_tokens": 107231,
+          "cached_input_tokens": 52736,
+          "cache_write_tokens": 0,
+          "output_tokens": 124,
+          "calculated_cost_usd": "0.018541570000",
+          "latency_ms": 3864
+        },
+        {
+          "request_record_id": "request-ecc6d76e36aa479c80c689fd6b7e1be5",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 24,
+          "input_tokens": 109998,
+          "cached_input_tokens": 54528,
+          "cache_write_tokens": 0,
+          "output_tokens": 258,
+          "calculated_cost_usd": "0.019077660000",
+          "latency_ms": 3341
+        },
+        {
+          "request_record_id": "request-ab73b9e3c76d4f32a3defd61ed7550d8",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 25,
+          "input_tokens": 111644,
+          "cached_input_tokens": 55680,
+          "cache_write_tokens": 0,
+          "output_tokens": 197,
+          "calculated_cost_usd": "0.019224580000",
+          "latency_ms": 3159
+        },
+        {
+          "request_record_id": "request-4281aa37fcc44fb49888d5dafccfe961",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 26,
+          "input_tokens": 112422,
+          "cached_input_tokens": 56064,
+          "cache_write_tokens": 0,
+          "output_tokens": 99,
+          "calculated_cost_usd": "0.019250040000",
+          "latency_ms": 3086
+        },
+        {
+          "request_record_id": "request-26d602c499194154bc75e7d95426f2f5",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 27,
+          "input_tokens": 112893,
+          "cached_input_tokens": 56320,
+          "cache_write_tokens": 0,
+          "output_tokens": 237,
+          "calculated_cost_usd": "0.019477810000",
+          "latency_ms": 6166
+        },
+        {
+          "request_record_id": "request-406429fdc7e24082bd86e254d0e2c708",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 28,
+          "input_tokens": 115379,
+          "cached_input_tokens": 56704,
+          "cache_write_tokens": 0,
+          "output_tokens": 156,
+          "calculated_cost_usd": "0.019983130000",
+          "latency_ms": 3631
+        },
+        {
+          "request_record_id": "request-8a8b3805404f458d8fccf4c8026120a5",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 29,
+          "input_tokens": 59485,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 253,
+          "calculated_cost_usd": "0.016339250000",
+          "latency_ms": 5621
+        },
+        {
+          "request_record_id": "request-46de6ced77a2463080c47547d683890d",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 30,
+          "input_tokens": 119381,
+          "cached_input_tokens": 59392,
+          "cache_write_tokens": 0,
+          "output_tokens": 163,
+          "calculated_cost_usd": "0.020533770000",
+          "latency_ms": 5158
+        },
+        {
+          "request_record_id": "request-5251bb741d5d4c62bd364bb7656dc5b4",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 31,
+          "input_tokens": 121780,
+          "cached_input_tokens": 59904,
+          "cache_write_tokens": 0,
+          "output_tokens": 154,
+          "calculated_cost_usd": "0.021069200000",
+          "latency_ms": 3915
+        },
+        {
+          "request_record_id": "request-b505131fc0364f12b90bcf6654ad124b",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 32,
+          "input_tokens": 123802,
+          "cached_input_tokens": 61696,
+          "cache_write_tokens": 0,
+          "output_tokens": 142,
+          "calculated_cost_usd": "0.021243540000",
+          "latency_ms": 3975
+        },
+        {
+          "request_record_id": "request-6047fa07f99c4ca396b7684743ec04c1",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 33,
+          "input_tokens": 126112,
+          "cached_input_tokens": 61952,
+          "cache_write_tokens": 0,
+          "output_tokens": 161,
+          "calculated_cost_usd": "0.021836940000",
+          "latency_ms": 3581
+        },
+        {
+          "request_record_id": "request-c6b504a4f988429d80afaaaafffa68e4",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 34,
+          "input_tokens": 130467,
+          "cached_input_tokens": 64000,
+          "cache_write_tokens": 0,
+          "output_tokens": 327,
+          "calculated_cost_usd": null,
+          "latency_ms": 5292
+        },
+        {
+          "request_record_id": "request-1def4bb2b75a4d169c871ffb4b8a7f4a",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 35,
+          "input_tokens": 134167,
+          "cached_input_tokens": 66304,
+          "cache_write_tokens": 0,
+          "output_tokens": 296,
+          "calculated_cost_usd": null,
+          "latency_ms": 4132
+        },
+        {
+          "request_record_id": "request-428bf444c885453abb103b4562318781",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 36,
+          "input_tokens": 136472,
+          "cached_input_tokens": 67840,
+          "cache_write_tokens": 0,
+          "output_tokens": 318,
+          "calculated_cost_usd": null,
+          "latency_ms": 3871
+        },
+        {
+          "request_record_id": "request-0911a4c473bd4dd983f97ba52cca7e53",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 37,
+          "input_tokens": 137851,
+          "cached_input_tokens": 68608,
+          "cache_write_tokens": 0,
+          "output_tokens": 293,
+          "calculated_cost_usd": null,
+          "latency_ms": 3828
+        },
+        {
+          "request_record_id": "request-5d7754a89d9247e59bda33883bedd66f",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 38,
+          "input_tokens": 138802,
+          "cached_input_tokens": 69120,
+          "cache_write_tokens": 0,
+          "output_tokens": 324,
+          "calculated_cost_usd": null,
+          "latency_ms": 3743
+        },
+        {
+          "request_record_id": "request-65d66636b8014b3bacd69540d1d652d3",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 39,
+          "input_tokens": 139889,
+          "cached_input_tokens": 69632,
+          "cache_write_tokens": 0,
+          "output_tokens": 299,
+          "calculated_cost_usd": null,
+          "latency_ms": 3981
+        },
+        {
+          "request_record_id": "request-6a90ce093fb34912bdd9ae7e24ec97e2",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 40,
+          "input_tokens": 141751,
+          "cached_input_tokens": 70144,
+          "cache_write_tokens": 0,
+          "output_tokens": 129,
+          "calculated_cost_usd": null,
+          "latency_ms": 4293
+        },
+        {
+          "request_record_id": "request-2d7e7a162e9747638ad0413af32441ab",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 41,
+          "input_tokens": 141111,
+          "cached_input_tokens": 68096,
+          "cache_write_tokens": 0,
+          "output_tokens": 177,
+          "calculated_cost_usd": null,
+          "latency_ms": 3833
+        },
+        {
+          "request_record_id": "request-b7986bee851f436eabfc7bcdde70ecca",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 42,
+          "input_tokens": 145338,
+          "cached_input_tokens": 71424,
+          "cache_write_tokens": 0,
+          "output_tokens": 327,
+          "calculated_cost_usd": null,
+          "latency_ms": 4231
+        },
+        {
+          "request_record_id": "request-2ebe253ca0d7488e882a87f73322a3b2",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 43,
+          "input_tokens": 76765,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 283,
+          "calculated_cost_usd": "0.021037850000",
+          "latency_ms": 10178
+        },
+        {
+          "request_record_id": "request-970cb1f3ccb44b879789c316fafc0c4e",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 44,
+          "input_tokens": 77942,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 170,
+          "calculated_cost_usd": "0.021231340000",
+          "latency_ms": 12329
+        },
+        {
+          "request_record_id": "request-f1e795f6200040cdb42285208944b5a2",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 45,
+          "input_tokens": 156715,
+          "cached_input_tokens": 77824,
+          "cache_write_tokens": 0,
+          "output_tokens": 343,
+          "calculated_cost_usd": null,
+          "latency_ms": 12332
+        },
+        {
+          "request_record_id": "request-6ae457276e2d4e7ebeac9d607b3fd8c5",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 46,
+          "input_tokens": 156940,
+          "cached_input_tokens": 76544,
+          "cache_write_tokens": 0,
+          "output_tokens": 104,
+          "calculated_cost_usd": null,
+          "latency_ms": 12491
+        },
+        {
+          "request_record_id": "request-7a43372333484c699c5eb716f742c070",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 47,
+          "input_tokens": 162547,
+          "cached_input_tokens": 80384,
+          "cache_write_tokens": 0,
+          "output_tokens": 110,
+          "calculated_cost_usd": null,
+          "latency_ms": 8004
+        },
+        {
+          "request_record_id": "request-3711a85d8b8b4d5b8ae9b847c53c4aa1",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 48,
+          "input_tokens": 161408,
+          "cached_input_tokens": 78848,
+          "cache_write_tokens": 0,
+          "output_tokens": 65,
+          "calculated_cost_usd": null,
+          "latency_ms": 11445
+        },
+        {
+          "request_record_id": "request-8fe10ffb532a47d5b7736d0c62a313ef",
+          "run_id": "agent-cont-4bc41a7e849924566cd9299473b5c03071fc09b783ded0e6fbba379f16a5fce9",
+          "role": "developer",
+          "request_sequence": 49,
+          "input_tokens": 165696,
+          "cached_input_tokens": 81920,
+          "cache_write_tokens": 0,
+          "output_tokens": 966,
+          "calculated_cost_usd": null,
+          "latency_ms": 14951
+        }
+      ]
+    },
+    {
+      "run_key": "T2-multi",
+      "task_key": "T2",
+      "task_category": "fullstack_web_app_with_auth_and_db",
+      "mode": "multi",
+      "model_id": "deepseek-flash",
+      "api_protocol": "openai_responses",
+      "started_at_utc": "2026-12-28T09:00:49.798189+00:00",
+      "finished_at_utc": "2026-12-28T09:05:51.535043+00:00",
+      "terminal_state": "budget_exhausted",
+      "failure_category": "budget_exhausted",
+      "blocking_reason": "model_budget_exhausted",
+      "independent_acceptance_passed": false,
+      "first_round_acceptance_passed": false,
+      "verification_round_count": 0,
+      "verification_rounds": [],
+      "verifier_executions": [],
+      "duration_seconds": 278.18,
+      "work_item_count": 4,
+      "session_count": 4,
+      "run_count": 7,
+      "runs_by_role": {
+        "coordinator": 1,
+        "developer": 6
+      },
+      "run_summaries": [
+        {
+          "run_id": "agent-run-auto-run-1fb1f8df0dd1e58954916cd43b09112cba5269c54905b2f24da20690b2beaba4",
+          "session_id": "agent-session-auto-run-1fb1f8df0dd1e58954916cd43b09112cba5269c54905b2f24da20690b2beaba4",
+          "role": "coordinator",
+          "state": "succeeded",
+          "request_count": 4,
+          "reason_code": "agent_plan_ready"
+        },
+        {
+          "run_id": "agent-run-auto-run-8cad7e36a95c01553d28b12362cc76f1f3448352d86ab8f022b7b2dad0a0ebbf",
+          "session_id": "agent-session-auto-run-8cad7e36a95c01553d28b12362cc76f1f3448352d86ab8f022b7b2dad0a0ebbf",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 0,
+          "reason_code": "agent_workspace_preparing"
+        },
+        {
+          "run_id": "agent-run-auto-run-441408dca3b5305e1d940989ff17bf0269a76ec410c771c2d44d9c8c6b088e15",
+          "session_id": "agent-session-auto-run-441408dca3b5305e1d940989ff17bf0269a76ec410c771c2d44d9c8c6b088e15",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 0,
+          "reason_code": "agent_workspace_preparing"
+        },
+        {
+          "run_id": "agent-run-auto-run-5d9fba127d9a5bc08854cb56b7058a29060dc96dc32908473fb0548683f203b6",
+          "session_id": "agent-session-auto-run-5d9fba127d9a5bc08854cb56b7058a29060dc96dc32908473fb0548683f203b6",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 0,
+          "reason_code": "agent_workspace_preparing"
+        },
+        {
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "session_id": "agent-session-auto-run-8cad7e36a95c01553d28b12362cc76f1f3448352d86ab8f022b7b2dad0a0ebbf",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 20,
+          "reason_code": "agent_candidate_ready"
+        },
+        {
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "session_id": "agent-session-auto-run-441408dca3b5305e1d940989ff17bf0269a76ec410c771c2d44d9c8c6b088e15",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 25,
+          "reason_code": "agent_candidate_ready"
+        },
+        {
+          "run_id": "agent-cont-6db40badf31c248d523912950861856f27a77c7c0ef3ab01bf28066a017d8ab2",
+          "session_id": "agent-session-auto-run-5d9fba127d9a5bc08854cb56b7058a29060dc96dc32908473fb0548683f203b6",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 14,
+          "reason_code": "model_budget_exhausted"
+        }
+      ],
+      "model_request_count": 63,
+      "tool_call_total": 117,
+      "tool_calls_by_name": {
+        "workspace.read_file": 48,
+        "task.read": 4,
+        "message.inbox": 4,
+        "workspace.status": 5,
+        "workspace.list_directory": 2,
+        "peer.diff": 1,
+        "workspace.create_file": 5,
+        "workspace.apply_patch": 11,
+        "workspace.environment_status": 4,
+        "message.process": 1,
+        "workspace.search": 5,
+        "workspace.prepare_environment": 2,
+        "message.send": 1,
+        "workspace.diff": 3,
+        "workspace.submit_candidate": 2,
+        "await_operation": 2,
+        "proposal.list": 2,
+        "code.repo_map": 1,
+        "code.read_file": 14
+      },
+      "readonly_concurrency_peak": 4,
+      "edit_success_count": 12,
+      "edit_failure_count": 4,
+      "error_recovery_count": 9,
+      "input_tokens": 3736703,
+      "cached_input_tokens": 1499136,
+      "cache_write_tokens": 0,
+      "output_tokens": 34229,
+      "cache_hit_rate": 0.401192,
+      "calculated_cost_usd": "0.746734510000",
+      "recalculated_cost_usd": "0.746734510000",
+      "cost_recalc_diff_usd": "0",
+      "unknown_cost_request_count": 0,
+      "unknown_cost_reasons": [],
+      "usage_coverage_rate": 1.0,
+      "cost_coverage_rate": 1.0,
+      "rework_count": 0,
+      "merge_queue_entries": 0,
+      "merge_conflict_count": 0,
+      "composition_conflict_count": 0,
+      "interface_proposal_count": 0,
+      "interface_proposals": [],
+      "agent_message_count": 1,
+      "human_intervention_count": 0,
+      "completion_report_id": null,
+      "integrated_commit": null,
+      "changed_files": [],
+      "model_requests": [
+        {
+          "request_record_id": "request-b32c9b3e57014bcb8a6c0de499b0d279",
+          "run_id": "agent-run-auto-run-1fb1f8df0dd1e58954916cd43b09112cba5269c54905b2f24da20690b2beaba4",
+          "role": "coordinator",
+          "request_sequence": 1,
+          "input_tokens": 9556,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 86,
+          "calculated_cost_usd": "0.002674720000",
+          "latency_ms": 3217
+        },
+        {
+          "request_record_id": "request-a07e40a58e35406a8594e50f3340d484",
+          "run_id": "agent-run-auto-run-1fb1f8df0dd1e58954916cd43b09112cba5269c54905b2f24da20690b2beaba4",
+          "role": "coordinator",
+          "request_sequence": 2,
+          "input_tokens": 23414,
+          "cached_input_tokens": 9472,
+          "cache_write_tokens": 0,
+          "output_tokens": 300,
+          "calculated_cost_usd": "0.004757380000",
+          "latency_ms": 2960
+        },
+        {
+          "request_record_id": "request-b72ae984066041868d7580ea229cd6d9",
+          "run_id": "agent-run-auto-run-1fb1f8df0dd1e58954916cd43b09112cba5269c54905b2f24da20690b2beaba4",
+          "role": "coordinator",
+          "request_sequence": 3,
+          "input_tokens": 33743,
+          "cached_input_tokens": 13824,
+          "cache_write_tokens": 0,
+          "output_tokens": 313,
+          "calculated_cost_usd": "0.006690110000",
+          "latency_ms": 3353
+        },
+        {
+          "request_record_id": "request-49c7c8d037cb4e26a804719278b59403",
+          "run_id": "agent-run-auto-run-1fb1f8df0dd1e58954916cd43b09112cba5269c54905b2f24da20690b2beaba4",
+          "role": "coordinator",
+          "request_sequence": 4,
+          "input_tokens": 44130,
+          "cached_input_tokens": 19712,
+          "cache_write_tokens": 0,
+          "output_tokens": 2934,
+          "calculated_cost_usd": "0.011200100000",
+          "latency_ms": 15507
+        },
+        {
+          "request_record_id": "request-564d0c45d8ce4312b836e098a250514d",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 1,
+          "input_tokens": 14064,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 104,
+          "calculated_cost_usd": "0.003911680000",
+          "latency_ms": 3857
+        },
+        {
+          "request_record_id": "request-7104f42ef464476295eebb9c6518578e",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 1,
+          "input_tokens": 14141,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 711,
+          "calculated_cost_usd": "0.004600170000",
+          "latency_ms": 13650
+        },
+        {
+          "request_record_id": "request-f4964a6be50f48d4b9e5095244fb1b96",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 2,
+          "input_tokens": 31357,
+          "cached_input_tokens": 14080,
+          "cache_write_tokens": 0,
+          "output_tokens": 388,
+          "calculated_cost_usd": "0.006077190000",
+          "latency_ms": 3996
+        },
+        {
+          "request_record_id": "request-ab5ab6b5999a4e438c7596a5288e0372",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 3,
+          "input_tokens": 40185,
+          "cached_input_tokens": 17664,
+          "cache_write_tokens": 0,
+          "output_tokens": 218,
+          "calculated_cost_usd": "0.007556950000",
+          "latency_ms": 3274
+        },
+        {
+          "request_record_id": "request-19b44caf418542afa13d44c140d58a2d",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 4,
+          "input_tokens": 47205,
+          "cached_input_tokens": 22528,
+          "cache_write_tokens": 0,
+          "output_tokens": 1692,
+          "calculated_cost_usd": "0.010100950000",
+          "latency_ms": 9428
+        },
+        {
+          "request_record_id": "request-9e2b720fff5e44808c92f879ec1fdbfc",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 2,
+          "input_tokens": 37065,
+          "cached_input_tokens": 14080,
+          "cache_write_tokens": 0,
+          "output_tokens": 468,
+          "calculated_cost_usd": "0.007706350000",
+          "latency_ms": 10342
+        },
+        {
+          "request_record_id": "request-34b57c31496d46c2bce76f39e2e1336d",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 5,
+          "input_tokens": 52901,
+          "cached_input_tokens": 26368,
+          "cache_write_tokens": 0,
+          "output_tokens": 2096,
+          "calculated_cost_usd": "0.011315270000",
+          "latency_ms": 10402
+        },
+        {
+          "request_record_id": "request-94cb49cad5d24ab3b90f259db0d29e29",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 3,
+          "input_tokens": 49493,
+          "cached_input_tokens": 22784,
+          "cache_write_tokens": 0,
+          "output_tokens": 287,
+          "calculated_cost_usd": "0.009122010000",
+          "latency_ms": 5258
+        },
+        {
+          "request_record_id": "request-77654dd28056434f8e4b3cc180ef9035",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 4,
+          "input_tokens": 29897,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 127,
+          "calculated_cost_usd": "0.008211890000",
+          "latency_ms": 7785
+        },
+        {
+          "request_record_id": "request-36ffdce6208448de89271304ee25fb98",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 6,
+          "input_tokens": 57287,
+          "cached_input_tokens": 28416,
+          "cache_write_tokens": 0,
+          "output_tokens": 5776,
+          "calculated_cost_usd": "0.016137890000",
+          "latency_ms": 21690
+        },
+        {
+          "request_record_id": "request-9adc90597e5241bbb20adcba2a71bf6a",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 5,
+          "input_tokens": 30004,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 22,
+          "calculated_cost_usd": "0.008125280000",
+          "latency_ms": 5994
+        },
+        {
+          "request_record_id": "request-09c78072799b4e0189e32ef863f4e350",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 6,
+          "input_tokens": 59890,
+          "cached_input_tokens": 29824,
+          "cache_write_tokens": 0,
+          "output_tokens": 22,
+          "calculated_cost_usd": "0.010229700000",
+          "latency_ms": 6105
+        },
+        {
+          "request_record_id": "request-caa359132e8d4fdf9cf231d5bcbb00f1",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 7,
+          "input_tokens": 60053,
+          "cached_input_tokens": 29952,
+          "cache_write_tokens": 0,
+          "output_tokens": 191,
+          "calculated_cost_usd": "0.010434010000",
+          "latency_ms": 6291
+        },
+        {
+          "request_record_id": "request-fe32f009cc4f45db9adfdce90b5bc960",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 7,
+          "input_tokens": 69452,
+          "cached_input_tokens": 34560,
+          "cache_write_tokens": 0,
+          "output_tokens": 106,
+          "calculated_cost_usd": "0.011956640000",
+          "latency_ms": 5505
+        },
+        {
+          "request_record_id": "request-770c0d38b92341c8a1dee5e8f2729dbb",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 8,
+          "input_tokens": 31233,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 603,
+          "calculated_cost_usd": "0.009096210000",
+          "latency_ms": 11083
+        },
+        {
+          "request_record_id": "request-a9b31a12459840f6a9cb61ead4c4ade0",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 8,
+          "input_tokens": 71467,
+          "cached_input_tokens": 34816,
+          "cache_write_tokens": 0,
+          "output_tokens": 123,
+          "calculated_cost_usd": "0.012468190000",
+          "latency_ms": 3336
+        },
+        {
+          "request_record_id": "request-b9f83b8223df464dace47fc1a6af32a2",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 9,
+          "input_tokens": 38205,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 122,
+          "calculated_cost_usd": "0.010449550000",
+          "latency_ms": 6603
+        },
+        {
+          "request_record_id": "request-4bf8ec1f441a45ccafa2c80528d863df",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 9,
+          "input_tokens": 63319,
+          "cached_input_tokens": 31232,
+          "cache_write_tokens": 0,
+          "output_tokens": 910,
+          "calculated_cost_usd": "0.011850730000",
+          "latency_ms": 14162
+        },
+        {
+          "request_record_id": "request-282e5306ed694a04ad4bf625abf08fdd",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 10,
+          "input_tokens": 39984,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 122,
+          "calculated_cost_usd": "0.010929880000",
+          "latency_ms": 6208
+        },
+        {
+          "request_record_id": "request-2162fe5b9a2949b5b133d4b29c4059e1",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 11,
+          "input_tokens": 41620,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 117,
+          "calculated_cost_usd": "0.011366100000",
+          "latency_ms": 6459
+        },
+        {
+          "request_record_id": "request-25bdd7ba55c24efd8444369e33767b75",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 10,
+          "input_tokens": 33753,
+          "cached_input_tokens": 512,
+          "cache_write_tokens": 0,
+          "output_tokens": 1227,
+          "calculated_cost_usd": "0.010360610000",
+          "latency_ms": 9845
+        },
+        {
+          "request_record_id": "request-21b754b5053c4bce962f06bcf6aaaea8",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 12,
+          "input_tokens": 79070,
+          "cached_input_tokens": 36608,
+          "cache_write_tokens": 0,
+          "output_tokens": 664,
+          "calculated_cost_usd": "0.014757700000",
+          "latency_ms": 4764
+        },
+        {
+          "request_record_id": "request-90acb3d852da4074b69c8d4fb1a6f856",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 13,
+          "input_tokens": 43361,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 158,
+          "calculated_cost_usd": "0.011881270000",
+          "latency_ms": 9329
+        },
+        {
+          "request_record_id": "request-4585a965e6d94a939f18d78674b5358b",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 11,
+          "input_tokens": 69025,
+          "cached_input_tokens": 34304,
+          "cache_write_tokens": 0,
+          "output_tokens": 1456,
+          "calculated_cost_usd": "0.013377550000",
+          "latency_ms": 12125
+        },
+        {
+          "request_record_id": "request-176e80113c324a118eed1aba473eb632",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 14,
+          "input_tokens": 44366,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 86,
+          "calculated_cost_usd": "0.012073420000",
+          "latency_ms": 11172
+        },
+        {
+          "request_record_id": "request-6d3833b53cbf4530b732d37c1330d664",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 12,
+          "input_tokens": 70980,
+          "cached_input_tokens": 34560,
+          "cache_write_tokens": 0,
+          "output_tokens": 179,
+          "calculated_cost_usd": "0.012449500000",
+          "latency_ms": 7012
+        },
+        {
+          "request_record_id": "request-2d2e798d4de84c298bdde38e7f1c7e76",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 15,
+          "input_tokens": 87573,
+          "cached_input_tokens": 43008,
+          "cache_write_tokens": 0,
+          "output_tokens": 143,
+          "calculated_cost_usd": "0.015200410000",
+          "latency_ms": 3445
+        },
+        {
+          "request_record_id": "request-49bef3cbde4743fb808aa199f8ae8382",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 16,
+          "input_tokens": 90969,
+          "cached_input_tokens": 44544,
+          "cache_write_tokens": 0,
+          "output_tokens": 214,
+          "calculated_cost_usd": "0.015888230000",
+          "latency_ms": 6520
+        },
+        {
+          "request_record_id": "request-b0c698e7d5d14668a669da74b92ebd6a",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 13,
+          "input_tokens": 65121,
+          "cached_input_tokens": 26624,
+          "cache_write_tokens": 0,
+          "output_tokens": 180,
+          "calculated_cost_usd": "0.012455870000",
+          "latency_ms": 5665
+        },
+        {
+          "request_record_id": "request-8dcc4e23904244f49140ad31d5c6602c",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 14,
+          "input_tokens": 76655,
+          "cached_input_tokens": 36352,
+          "cache_write_tokens": 0,
+          "output_tokens": 87,
+          "calculated_cost_usd": "0.013522150000",
+          "latency_ms": 6511
+        },
+        {
+          "request_record_id": "request-fea6a10c95954dd489e66c834e2117d6",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 17,
+          "input_tokens": 88525,
+          "cached_input_tokens": 41728,
+          "cache_write_tokens": 0,
+          "output_tokens": 233,
+          "calculated_cost_usd": "0.015812450000",
+          "latency_ms": 6974
+        },
+        {
+          "request_record_id": "request-8532a39f6ef74844a043cda55a02df82",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 15,
+          "input_tokens": 78904,
+          "cached_input_tokens": 38400,
+          "cache_write_tokens": 0,
+          "output_tokens": 210,
+          "calculated_cost_usd": "0.013855080000",
+          "latency_ms": 7413
+        },
+        {
+          "request_record_id": "request-6d800768dacf443bb27400668d73f8ab",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 18,
+          "input_tokens": 93656,
+          "cached_input_tokens": 46336,
+          "cache_write_tokens": 0,
+          "output_tokens": 130,
+          "calculated_cost_usd": "0.016162920000",
+          "latency_ms": 5761
+        },
+        {
+          "request_record_id": "request-582a3b08c15248f18e761051d5308b3e",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 19,
+          "input_tokens": 95903,
+          "cached_input_tokens": 47104,
+          "cache_write_tokens": 0,
+          "output_tokens": 121,
+          "calculated_cost_usd": "0.016606110000",
+          "latency_ms": 5943
+        },
+        {
+          "request_record_id": "request-94634003657940afb437f9742108f67c",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 16,
+          "input_tokens": 83004,
+          "cached_input_tokens": 40448,
+          "cache_write_tokens": 0,
+          "output_tokens": 302,
+          "calculated_cost_usd": "0.014653680000",
+          "latency_ms": 7433
+        },
+        {
+          "request_record_id": "request-e5f228959fed4df58ec44cea7ad316bc",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 20,
+          "input_tokens": 98714,
+          "cached_input_tokens": 48640,
+          "cache_write_tokens": 0,
+          "output_tokens": 248,
+          "calculated_cost_usd": "0.017197580000",
+          "latency_ms": 4071
+        },
+        {
+          "request_record_id": "request-181c3da992fa49b4a1bf77a7b99d4fe4",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 17,
+          "input_tokens": 85595,
+          "cached_input_tokens": 42496,
+          "cache_write_tokens": 0,
+          "output_tokens": 216,
+          "calculated_cost_usd": "0.014849050000",
+          "latency_ms": 8046
+        },
+        {
+          "request_record_id": "request-6780774d67a04e36afb95ea7cea42ee9",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 21,
+          "input_tokens": 50741,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 211,
+          "calculated_cost_usd": "0.013932170000",
+          "latency_ms": 3671
+        },
+        {
+          "request_record_id": "request-ac5cbadf00ad4a729eb7a17af9b7630f",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 22,
+          "input_tokens": 52393,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 103,
+          "calculated_cost_usd": "0.014259410000",
+          "latency_ms": 7764
+        },
+        {
+          "request_record_id": "request-b9d3ebd6b0e043958bea26a0d69faaa4",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 18,
+          "input_tokens": 44981,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 98,
+          "calculated_cost_usd": "0.012252670000",
+          "latency_ms": 6899
+        },
+        {
+          "request_record_id": "request-1cce4a0c72d7475392a2dd72ff37ed49",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 23,
+          "input_tokens": 104423,
+          "cached_input_tokens": 50944,
+          "cache_write_tokens": 0,
+          "output_tokens": 85,
+          "calculated_cost_usd": "0.018098910000",
+          "latency_ms": 2667
+        },
+        {
+          "request_record_id": "request-6d6560f930e640c0aa5f1183e27928d4",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 19,
+          "input_tokens": 45528,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 63,
+          "calculated_cost_usd": "0.012361860000",
+          "latency_ms": 7271
+        },
+        {
+          "request_record_id": "request-641c687c6689437790c931607d09dc93",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 24,
+          "input_tokens": 106338,
+          "cached_input_tokens": 52352,
+          "cache_write_tokens": 0,
+          "output_tokens": 60,
+          "calculated_cost_usd": "0.018306860000",
+          "latency_ms": 6216
+        },
+        {
+          "request_record_id": "request-1ae736018e614d9781061109381781cb",
+          "run_id": "agent-cont-9410b3c4ed5c5c909b5a9e3e37c7273a462b6dc7c72b6326d4fa889afb7505b3",
+          "role": "developer",
+          "request_sequence": 25,
+          "input_tokens": 109064,
+          "cached_input_tokens": 53888,
+          "cache_write_tokens": 0,
+          "output_tokens": 1058,
+          "calculated_cost_usd": "0.019833480000",
+          "latency_ms": 11043
+        },
+        {
+          "request_record_id": "request-53f82b58f6804923ad06d153341d0402",
+          "run_id": "agent-cont-dad7d755a30c0376da30fb0634c9ef70ba62c6e89a573e98a36e5919806d7091",
+          "role": "developer",
+          "request_sequence": 20,
+          "input_tokens": 46619,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 857,
+          "calculated_cost_usd": "0.013529830000",
+          "latency_ms": 8495
+        },
+        {
+          "request_record_id": "request-feefeac9c3ed4710813193f26a87d29b",
+          "run_id": "agent-cont-6db40badf31c248d523912950861856f27a77c7c0ef3ab01bf28066a017d8ab2",
+          "role": "developer",
+          "request_sequence": 1,
+          "input_tokens": 14025,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 488,
+          "calculated_cost_usd": "0.004323550000",
+          "latency_ms": 2546
+        },
+        {
+          "request_record_id": "request-b37b76e630c742018a205d1b62afc158",
+          "run_id": "agent-cont-6db40badf31c248d523912950861856f27a77c7c0ef3ab01bf28066a017d8ab2",
+          "role": "developer",
+          "request_sequence": 2,
+          "input_tokens": 35911,
+          "cached_input_tokens": 14464,
+          "cache_write_tokens": 0,
+          "output_tokens": 206,
+          "calculated_cost_usd": "0.007029770000",
+          "latency_ms": 2259
+        },
+        {
+          "request_record_id": "request-84041b0159864489b206e16a8f9d3787",
+          "run_id": "agent-cont-6db40badf31c248d523912950861856f27a77c7c0ef3ab01bf28066a017d8ab2",
+          "role": "developer",
+          "request_sequence": 3,
+          "input_tokens": 43406,
+          "cached_input_tokens": 21632,
+          "cache_write_tokens": 0,
+          "output_tokens": 22,
+          "calculated_cost_usd": "0.007417420000",
+          "latency_ms": 2379
+        },
+        {
+          "request_record_id": "request-4fbbc97fde6a437ea3fc130bed98de7a",
+          "run_id": "agent-cont-6db40badf31c248d523912950861856f27a77c7c0ef3ab01bf28066a017d8ab2",
+          "role": "developer",
+          "request_sequence": 4,
+          "input_tokens": 44132,
+          "cached_input_tokens": 21760,
+          "cache_write_tokens": 0,
+          "output_tokens": 369,
+          "calculated_cost_usd": "0.007969540000",
+          "latency_ms": 3582
+        },
+        {
+          "request_record_id": "request-27d586cc4c524ca4a3a9a8e98acc8ccf",
+          "run_id": "agent-cont-6db40badf31c248d523912950861856f27a77c7c0ef3ab01bf28066a017d8ab2",
+          "role": "developer",
+          "request_sequence": 5,
+          "input_tokens": 47768,
+          "cached_input_tokens": 22656,
+          "cache_write_tokens": 0,
+          "output_tokens": 340,
+          "calculated_cost_usd": "0.008740160000",
+          "latency_ms": 2666
+        },
+        {
+          "request_record_id": "request-0012f64e017e4f9db96f15ab28c7d900",
+          "run_id": "agent-cont-6db40badf31c248d523912950861856f27a77c7c0ef3ab01bf28066a017d8ab2",
+          "role": "developer",
+          "request_sequence": 6,
+          "input_tokens": 56039,
+          "cached_input_tokens": 25344,
+          "cache_write_tokens": 0,
+          "output_tokens": 188,
+          "calculated_cost_usd": "0.010268530000",
+          "latency_ms": 2918
+        },
+        {
+          "request_record_id": "request-1ca834cfbd63486d9727761fd89eb045",
+          "run_id": "agent-cont-6db40badf31c248d523912950861856f27a77c7c0ef3ab01bf28066a017d8ab2",
+          "role": "developer",
+          "request_sequence": 7,
+          "input_tokens": 62799,
+          "cached_input_tokens": 30848,
+          "cache_write_tokens": 0,
+          "output_tokens": 275,
+          "calculated_cost_usd": "0.011088630000",
+          "latency_ms": 2479
+        },
+        {
+          "request_record_id": "request-15f164e0419f4d6892bd55944d483269",
+          "run_id": "agent-cont-6db40badf31c248d523912950861856f27a77c7c0ef3ab01bf28066a017d8ab2",
+          "role": "developer",
+          "request_sequence": 8,
+          "input_tokens": 67100,
+          "cached_input_tokens": 32128,
+          "cache_write_tokens": 0,
+          "output_tokens": 1944,
+          "calculated_cost_usd": "0.013829800000",
+          "latency_ms": 6571
+        },
+        {
+          "request_record_id": "request-7576d6f197a2440eabf26625d18e96ad",
+          "run_id": "agent-cont-6db40badf31c248d523912950861856f27a77c7c0ef3ab01bf28066a017d8ab2",
+          "role": "developer",
+          "request_sequence": 9,
+          "input_tokens": 78073,
+          "cached_input_tokens": 36864,
+          "cache_write_tokens": 0,
+          "output_tokens": 1845,
+          "calculated_cost_usd": "0.015736410000",
+          "latency_ms": 5953
+        },
+        {
+          "request_record_id": "request-5244bb40b1724c45aba51a3189ab2277",
+          "run_id": "agent-cont-6db40badf31c248d523912950861856f27a77c7c0ef3ab01bf28066a017d8ab2",
+          "role": "developer",
+          "request_sequence": 10,
+          "input_tokens": 86306,
+          "cached_input_tokens": 43008,
+          "cache_write_tokens": 0,
+          "output_tokens": 1639,
+          "calculated_cost_usd": "0.016503920000",
+          "latency_ms": 4893
+        },
+        {
+          "request_record_id": "request-de0557f1a98141a7b778308537aeb437",
+          "run_id": "agent-cont-6db40badf31c248d523912950861856f27a77c7c0ef3ab01bf28066a017d8ab2",
+          "role": "developer",
+          "request_sequence": 11,
+          "input_tokens": 90114,
+          "cached_input_tokens": 44928,
+          "cache_write_tokens": 0,
+          "output_tokens": 230,
+          "calculated_cost_usd": "0.015598180000",
+          "latency_ms": 2440
+        },
+        {
+          "request_record_id": "request-a03b99ed8a8340f0ad70d5580bae14cf",
+          "run_id": "agent-cont-6db40badf31c248d523912950861856f27a77c7c0ef3ab01bf28066a017d8ab2",
+          "role": "developer",
+          "request_sequence": 12,
+          "input_tokens": 90972,
+          "cached_input_tokens": 45312,
+          "cache_write_tokens": 0,
+          "output_tokens": 164,
+          "calculated_cost_usd": "0.015680440000",
+          "latency_ms": 4447
+        },
+        {
+          "request_record_id": "request-a9d2b0442f444b6fbc8e23a66793fa51",
+          "run_id": "agent-cont-6db40badf31c248d523912950861856f27a77c7c0ef3ab01bf28066a017d8ab2",
+          "role": "developer",
+          "request_sequence": 13,
+          "input_tokens": 91892,
+          "cached_input_tokens": 45824,
+          "cache_write_tokens": 0,
+          "output_tokens": 179,
+          "calculated_cost_usd": "0.015842940000",
+          "latency_ms": 3267
+        },
+        {
+          "request_record_id": "request-77499977068e492bb4696b88a859fe23",
+          "run_id": "agent-cont-6db40badf31c248d523912950861856f27a77c7c0ef3ab01bf28066a017d8ab2",
+          "role": "developer",
+          "request_sequence": 14,
+          "input_tokens": 93240,
+          "cached_input_tokens": 46208,
+          "cache_write_tokens": 0,
+          "output_tokens": 113,
+          "calculated_cost_usd": "0.016057500000",
+          "latency_ms": 2612
+        }
+      ]
+    },
+    {
+      "run_key": "T3-single",
+      "task_key": "T3",
+      "task_category": "cross_module_multi_service_feature",
+      "mode": "single",
+      "model_id": "deepseek-flash",
+      "api_protocol": "openai_responses",
+      "started_at_utc": "2026-12-28T09:06:24.101858+00:00",
+      "finished_at_utc": "2026-12-28T09:08:09.981615+00:00",
+      "terminal_state": "completed",
+      "failure_category": null,
+      "blocking_reason": null,
+      "independent_acceptance_passed": true,
+      "first_round_acceptance_passed": true,
+      "verification_round_count": 1,
+      "verification_rounds": [
+        {
+          "round_index": 1,
+          "report_id": "verification-6bd71289fae14a91bc7eb9f9a44598a0",
+          "commit": "04cabe051acd74326b345a2494c7f6f00d7c4686",
+          "result": "passed",
+          "passed_check_ids": [
+            "t3.api_crud_and_validation",
+            "t3.cross_service_summary",
+            "t3.services_health",
+            "t3.web_proxy_and_trace"
+          ],
+          "failed_check_ids": []
+        }
+      ],
+      "verifier_executions": [
+        {
+          "round": 1,
+          "candidate_commit": "04cabe051acd74326b345a2494c7f6f00d7c4686",
+          "passed": true,
+          "passed_check_ids": [
+            "t3.services_health",
+            "t3.api_crud_and_validation",
+            "t3.web_proxy_and_trace",
+            "t3.cross_service_summary"
+          ],
+          "failed_check_ids": [],
+          "checks": {
+            "t3.services_health": {
+              "passed": true,
+              "detail": "api/web v2 状态与健康检查通过"
+            },
+            "t3.api_crud_and_validation": {
+              "passed": true,
+              "detail": "API CRUD、筛选、校验与请求头透传通过"
+            },
+            "t3.web_proxy_and_trace": {
+              "passed": true,
+              "detail": "Web 跨服务代理、状态码与 X-Request-Id 透传通过"
+            },
+            "t3.cross_service_summary": {
+              "passed": true,
+              "detail": "跨服务聚合 /api/summary 与实时回落通过"
+            }
+          },
+          "elapsed_ms": 3068,
+          "evaluated_at_utc": "2026-12-28T09:08:07.997363+00:00"
+        }
+      ],
+      "duration_seconds": 96.38,
+      "work_item_count": 1,
+      "session_count": 1,
+      "run_count": 2,
+      "runs_by_role": {
+        "developer": 2
+      },
+      "run_summaries": [
+        {
+          "run_id": "agent-run-auto-run-8eea85b47208e79d6614fcc86d2a88889570228ce4945eaa640a83fff2e69538",
+          "session_id": "agent-session-auto-run-8eea85b47208e79d6614fcc86d2a88889570228ce4945eaa640a83fff2e69538",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 0,
+          "reason_code": "agent_workspace_preparing"
+        },
+        {
+          "run_id": "agent-cont-4a20d7aac6cdd4f457f9e862236aefc06402ff6fc28e6d2e5d674895e7989170",
+          "session_id": "agent-session-auto-run-8eea85b47208e79d6614fcc86d2a88889570228ce4945eaa640a83fff2e69538",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 16,
+          "reason_code": "agent_candidate_ready"
+        }
+      ],
+      "model_request_count": 16,
+      "tool_call_total": 26,
+      "tool_calls_by_name": {
+        "workspace.repo_map": 1,
+        "workspace.read_file": 14,
+        "workspace.apply_patch": 6,
+        "workspace.environment_status": 1,
+        "workspace.status": 1,
+        "workspace.prepare_environment": 1,
+        "workspace.submit_candidate": 1,
+        "await_operation": 1
+      },
+      "readonly_concurrency_peak": 1,
+      "edit_success_count": 4,
+      "edit_failure_count": 2,
+      "error_recovery_count": 2,
+      "input_tokens": 613660,
+      "cached_input_tokens": 263680,
+      "cache_write_tokens": 0,
+      "output_tokens": 6461,
+      "cache_hit_rate": 0.429684,
+      "calculated_cost_usd": "0.120059300000",
+      "recalculated_cost_usd": "0.120059300000",
+      "cost_recalc_diff_usd": "0",
+      "unknown_cost_request_count": 0,
+      "unknown_cost_reasons": [],
+      "usage_coverage_rate": 1.0,
+      "cost_coverage_rate": 1.0,
+      "rework_count": 0,
+      "merge_queue_entries": 1,
+      "merge_conflict_count": 0,
+      "composition_conflict_count": 0,
+      "interface_proposal_count": 0,
+      "interface_proposals": [],
+      "agent_message_count": 0,
+      "human_intervention_count": 0,
+      "completion_report_id": "8d866ec9f3a243fbaff970187ced3172",
+      "integrated_commit": "04cabe051acd74326b345a2494c7f6f00d7c4686",
+      "changed_files": [
+        {
+          "path": "api/server.mjs",
+          "added": 152,
+          "deleted": 5
+        },
+        {
+          "path": "api/version.txt",
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "path": "web/server.mjs",
+          "added": 151,
+          "deleted": 15
+        },
+        {
+          "path": "web/version.txt",
+          "added": 1,
+          "deleted": 1
+        }
+      ],
+      "model_requests": [
+        {
+          "request_record_id": "request-c97c1fb54ad743bca1ca24e69e82c052",
+          "run_id": "agent-cont-4a20d7aac6cdd4f457f9e862236aefc06402ff6fc28e6d2e5d674895e7989170",
+          "role": "developer",
+          "request_sequence": 1,
+          "input_tokens": 9659,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 362,
+          "calculated_cost_usd": "0.003006130000",
+          "latency_ms": 3590
+        },
+        {
+          "request_record_id": "request-eeafa95deb60453ca6c63ad2eef9a335",
+          "run_id": "agent-cont-4a20d7aac6cdd4f457f9e862236aefc06402ff6fc28e6d2e5d674895e7989170",
+          "role": "developer",
+          "request_sequence": 2,
+          "input_tokens": 22319,
+          "cached_input_tokens": 9472,
+          "cache_write_tokens": 0,
+          "output_tokens": 548,
+          "calculated_cost_usd": "0.004734530000",
+          "latency_ms": 3920
+        },
+        {
+          "request_record_id": "request-ffc4aa3f1e13475e92b0d0bc3c31c2c4",
+          "run_id": "agent-cont-4a20d7aac6cdd4f457f9e862236aefc06402ff6fc28e6d2e5d674895e7989170",
+          "role": "developer",
+          "request_sequence": 3,
+          "input_tokens": 29810,
+          "cached_input_tokens": 12800,
+          "cache_write_tokens": 0,
+          "output_tokens": 190,
+          "calculated_cost_usd": "0.005697700000",
+          "latency_ms": 3054
+        },
+        {
+          "request_record_id": "request-f803aa5936124d46b5796d2f59681a80",
+          "run_id": "agent-cont-4a20d7aac6cdd4f457f9e862236aefc06402ff6fc28e6d2e5d674895e7989170",
+          "role": "developer",
+          "request_sequence": 4,
+          "input_tokens": 35420,
+          "cached_input_tokens": 16896,
+          "cache_write_tokens": 0,
+          "output_tokens": 282,
+          "calculated_cost_usd": "0.006494400000",
+          "latency_ms": 3885
+        },
+        {
+          "request_record_id": "request-b29b3d78b62e4425be6f773772c7f6e4",
+          "run_id": "agent-cont-4a20d7aac6cdd4f457f9e862236aefc06402ff6fc28e6d2e5d674895e7989170",
+          "role": "developer",
+          "request_sequence": 5,
+          "input_tokens": 37319,
+          "cached_input_tokens": 18432,
+          "cache_write_tokens": 0,
+          "output_tokens": 141,
+          "calculated_cost_usd": "0.006544830000",
+          "latency_ms": 3417
+        },
+        {
+          "request_record_id": "request-2eead144b2b14b0582aedfdbb1d899bf",
+          "run_id": "agent-cont-4a20d7aac6cdd4f457f9e862236aefc06402ff6fc28e6d2e5d674895e7989170",
+          "role": "developer",
+          "request_sequence": 6,
+          "input_tokens": 37955,
+          "cached_input_tokens": 18688,
+          "cache_write_tokens": 0,
+          "output_tokens": 140,
+          "calculated_cost_usd": "0.006664250000",
+          "latency_ms": 2756
+        },
+        {
+          "request_record_id": "request-95816c57f3b44b3bb21be6f1e03bd121",
+          "run_id": "agent-cont-4a20d7aac6cdd4f457f9e862236aefc06402ff6fc28e6d2e5d674895e7989170",
+          "role": "developer",
+          "request_sequence": 7,
+          "input_tokens": 38854,
+          "cached_input_tokens": 19200,
+          "cache_write_tokens": 0,
+          "output_tokens": 1542,
+          "calculated_cost_usd": "0.008346780000",
+          "latency_ms": 10648
+        },
+        {
+          "request_record_id": "request-47930f86b3aa42abae7d1e403b1e2c7e",
+          "run_id": "agent-cont-4a20d7aac6cdd4f457f9e862236aefc06402ff6fc28e6d2e5d674895e7989170",
+          "role": "developer",
+          "request_sequence": 8,
+          "input_tokens": 42428,
+          "cached_input_tokens": 20992,
+          "cache_write_tokens": 0,
+          "output_tokens": 1850,
+          "calculated_cost_usd": "0.009292160000",
+          "latency_ms": 8384
+        },
+        {
+          "request_record_id": "request-81eb91a6ee8c4986844597a8e6492da8",
+          "run_id": "agent-cont-4a20d7aac6cdd4f457f9e862236aefc06402ff6fc28e6d2e5d674895e7989170",
+          "role": "developer",
+          "request_sequence": 9,
+          "input_tokens": 46566,
+          "cached_input_tokens": 23040,
+          "cache_write_tokens": 0,
+          "output_tokens": 82,
+          "calculated_cost_usd": "0.008055020000",
+          "latency_ms": 2986
+        },
+        {
+          "request_record_id": "request-72a855e17dab4b65be8354a2b9f437bf",
+          "run_id": "agent-cont-4a20d7aac6cdd4f457f9e862236aefc06402ff6fc28e6d2e5d674895e7989170",
+          "role": "developer",
+          "request_sequence": 10,
+          "input_tokens": 46964,
+          "cached_input_tokens": 23296,
+          "cache_write_tokens": 0,
+          "output_tokens": 80,
+          "calculated_cost_usd": "0.008109080000",
+          "latency_ms": 2906
+        },
+        {
+          "request_record_id": "request-4b12156724de4f4eab0fc189ce0b8d02",
+          "run_id": "agent-cont-4a20d7aac6cdd4f457f9e862236aefc06402ff6fc28e6d2e5d674895e7989170",
+          "role": "developer",
+          "request_sequence": 11,
+          "input_tokens": 48223,
+          "cached_input_tokens": 23552,
+          "cache_write_tokens": 0,
+          "output_tokens": 83,
+          "calculated_cost_usd": "0.008401110000",
+          "latency_ms": 2937
+        },
+        {
+          "request_record_id": "request-e1ce4cb74346456d9f963ba06c167b7f",
+          "run_id": "agent-cont-4a20d7aac6cdd4f457f9e862236aefc06402ff6fc28e6d2e5d674895e7989170",
+          "role": "developer",
+          "request_sequence": 12,
+          "input_tokens": 49440,
+          "cached_input_tokens": 24576,
+          "cache_write_tokens": 0,
+          "output_tokens": 258,
+          "calculated_cost_usd": "0.008717400000",
+          "latency_ms": 3718
+        },
+        {
+          "request_record_id": "request-a8cd88efbe6a423fbdcfc70c30927b4d",
+          "run_id": "agent-cont-4a20d7aac6cdd4f457f9e862236aefc06402ff6fc28e6d2e5d674895e7989170",
+          "role": "developer",
+          "request_sequence": 13,
+          "input_tokens": 52803,
+          "cached_input_tokens": 25088,
+          "cache_write_tokens": 0,
+          "output_tokens": 134,
+          "calculated_cost_usd": "0.009386610000",
+          "latency_ms": 2601
+        },
+        {
+          "request_record_id": "request-14df4450c0144851957806af8718a87a",
+          "run_id": "agent-cont-4a20d7aac6cdd4f457f9e862236aefc06402ff6fc28e6d2e5d674895e7989170",
+          "role": "developer",
+          "request_sequence": 14,
+          "input_tokens": 56450,
+          "cached_input_tokens": 27648,
+          "cache_write_tokens": 0,
+          "output_tokens": 94,
+          "calculated_cost_usd": "0.009815300000",
+          "latency_ms": 2496
+        },
+        {
+          "request_record_id": "request-d91802a41d36447ebc9fd4da79f31ab2",
+          "run_id": "agent-cont-4a20d7aac6cdd4f457f9e862236aefc06402ff6fc28e6d2e5d674895e7989170",
+          "role": "developer",
+          "request_sequence": 15,
+          "input_tokens": 29081,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 61,
+          "calculated_cost_usd": "0.007918970000",
+          "latency_ms": 2668
+        },
+        {
+          "request_record_id": "request-c7f17e4e4b934de8b453d6c4d1b2701e",
+          "run_id": "agent-cont-4a20d7aac6cdd4f457f9e862236aefc06402ff6fc28e6d2e5d674895e7989170",
+          "role": "developer",
+          "request_sequence": 16,
+          "input_tokens": 30369,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 614,
+          "calculated_cost_usd": "0.008875030000",
+          "latency_ms": 12127
+        }
+      ]
+    },
+    {
+      "run_key": "T3-multi",
+      "task_key": "T3",
+      "task_category": "cross_module_multi_service_feature",
+      "mode": "multi",
+      "model_id": "deepseek-flash",
+      "api_protocol": "openai_responses",
+      "started_at_utc": "2026-12-28T09:08:43.289503+00:00",
+      "finished_at_utc": "2026-12-28T09:11:37.333928+00:00",
+      "terminal_state": "completed",
+      "failure_category": null,
+      "blocking_reason": null,
+      "independent_acceptance_passed": true,
+      "first_round_acceptance_passed": true,
+      "verification_round_count": 1,
+      "verification_rounds": [
+        {
+          "round_index": 1,
+          "report_id": "verification-d4abefcbf63043e694f796f6acab4d75",
+          "commit": "62ec592626e9f8a94e51495f036ce1afba49001c",
+          "result": "passed",
+          "passed_check_ids": [
+            "t3.api_crud_and_validation",
+            "t3.cross_service_summary",
+            "t3.services_health",
+            "t3.web_proxy_and_trace"
+          ],
+          "failed_check_ids": []
+        }
+      ],
+      "verifier_executions": [
+        {
+          "round": 1,
+          "candidate_commit": "62ec592626e9f8a94e51495f036ce1afba49001c",
+          "passed": true,
+          "passed_check_ids": [
+            "t3.services_health",
+            "t3.api_crud_and_validation",
+            "t3.web_proxy_and_trace",
+            "t3.cross_service_summary"
+          ],
+          "failed_check_ids": [],
+          "checks": {
+            "t3.services_health": {
+              "passed": true,
+              "detail": "api/web v2 状态与健康检查通过"
+            },
+            "t3.api_crud_and_validation": {
+              "passed": true,
+              "detail": "API CRUD、筛选、校验与请求头透传通过"
+            },
+            "t3.web_proxy_and_trace": {
+              "passed": true,
+              "detail": "Web 跨服务代理、状态码与 X-Request-Id 透传通过"
+            },
+            "t3.cross_service_summary": {
+              "passed": true,
+              "detail": "跨服务聚合 /api/summary 与实时回落通过"
+            }
+          },
+          "elapsed_ms": 3095,
+          "evaluated_at_utc": "2026-12-28T09:11:31.459657+00:00"
+        }
+      ],
+      "duration_seconds": 158.93,
+      "work_item_count": 3,
+      "session_count": 3,
+      "run_count": 5,
+      "runs_by_role": {
+        "coordinator": 1,
+        "developer": 4
+      },
+      "run_summaries": [
+        {
+          "run_id": "agent-run-auto-run-4ba09c228126dffa0db8170d5588680086cac5f81dbd72e75f9474547fc39cbd",
+          "session_id": "agent-session-auto-run-4ba09c228126dffa0db8170d5588680086cac5f81dbd72e75f9474547fc39cbd",
+          "role": "coordinator",
+          "state": "succeeded",
+          "request_count": 4,
+          "reason_code": "agent_plan_ready"
+        },
+        {
+          "run_id": "agent-run-auto-run-5628485a4f48e1d6782ac6feaddbe54822e1bb9b57cbcba8204dca280b89ef4d",
+          "session_id": "agent-session-auto-run-5628485a4f48e1d6782ac6feaddbe54822e1bb9b57cbcba8204dca280b89ef4d",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 0,
+          "reason_code": "agent_workspace_preparing"
+        },
+        {
+          "run_id": "agent-run-auto-run-5ab366d13d234065acdaf6e40454c762f8440e04c51a9ca3cf81ae7a760d4c74",
+          "session_id": "agent-session-auto-run-5ab366d13d234065acdaf6e40454c762f8440e04c51a9ca3cf81ae7a760d4c74",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 0,
+          "reason_code": "agent_workspace_preparing"
+        },
+        {
+          "run_id": "agent-cont-1e9a400013997dd0511c5fbc86259f89b92befac6d110702a1e801faba23d3b7",
+          "session_id": "agent-session-auto-run-5ab366d13d234065acdaf6e40454c762f8440e04c51a9ca3cf81ae7a760d4c74",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 12,
+          "reason_code": "agent_candidate_ready"
+        },
+        {
+          "run_id": "agent-cont-414f82a3048f9611d763fd7d85c868d21b8d77d26e0147cb4d8034a7fe44218f",
+          "session_id": "agent-session-auto-run-5628485a4f48e1d6782ac6feaddbe54822e1bb9b57cbcba8204dca280b89ef4d",
+          "role": "developer",
+          "state": "succeeded",
+          "request_count": 12,
+          "reason_code": "agent_candidate_ready"
+        }
+      ],
+      "model_request_count": 28,
+      "tool_call_total": 49,
+      "tool_calls_by_name": {
+        "workspace.read_file": 16,
+        "workspace.environment_status": 2,
+        "workspace.create_file": 4,
+        "workspace.apply_patch": 4,
+        "workspace.status": 2,
+        "workspace.diff": 1,
+        "workspace.search": 2,
+        "peer.diff": 1,
+        "workspace.submit_candidate": 2,
+        "await_operation": 2,
+        "workspace.prepare_environment": 1,
+        "code.read_file": 12
+      },
+      "readonly_concurrency_peak": 2,
+      "edit_success_count": 4,
+      "edit_failure_count": 4,
+      "error_recovery_count": 5,
+      "input_tokens": 992736,
+      "cached_input_tokens": 461056,
+      "cache_write_tokens": 0,
+      "output_tokens": 12274,
+      "cache_hit_rate": 0.46443,
+      "calculated_cost_usd": "0.189328920000",
+      "recalculated_cost_usd": "0.189328920000",
+      "cost_recalc_diff_usd": "0",
+      "unknown_cost_request_count": 0,
+      "unknown_cost_reasons": [],
+      "usage_coverage_rate": 1.0,
+      "cost_coverage_rate": 1.0,
+      "rework_count": 0,
+      "merge_queue_entries": 1,
+      "merge_conflict_count": 0,
+      "composition_conflict_count": 0,
+      "interface_proposal_count": 0,
+      "interface_proposals": [],
+      "agent_message_count": 0,
+      "human_intervention_count": 0,
+      "completion_report_id": "e6285bfae4214573b395f64e442acb85",
+      "integrated_commit": "62ec592626e9f8a94e51495f036ce1afba49001c",
+      "changed_files": [
+        {
+          "path": "api/server.mjs",
+          "added": 162,
+          "deleted": 6
+        },
+        {
+          "path": "api/version.txt",
+          "added": 1,
+          "deleted": 1
+        },
+        {
+          "path": "web/server.mjs",
+          "added": 166,
+          "deleted": 20
+        },
+        {
+          "path": "web/version.txt",
+          "added": 1,
+          "deleted": 1
+        }
+      ],
+      "model_requests": [
+        {
+          "request_record_id": "request-8b2fc56a88974a089f10c8af211826e5",
+          "run_id": "agent-run-auto-run-4ba09c228126dffa0db8170d5588680086cac5f81dbd72e75f9474547fc39cbd",
+          "role": "coordinator",
+          "request_sequence": 1,
+          "input_tokens": 7982,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 150,
+          "calculated_cost_usd": "0.002320140000",
+          "latency_ms": 2506
+        },
+        {
+          "request_record_id": "request-20895dd83386499e92086ac1c57c0542",
+          "run_id": "agent-run-auto-run-4ba09c228126dffa0db8170d5588680086cac5f81dbd72e75f9474547fc39cbd",
+          "role": "coordinator",
+          "request_sequence": 2,
+          "input_tokens": 17501,
+          "cached_input_tokens": 7936,
+          "cache_write_tokens": 0,
+          "output_tokens": 138,
+          "calculated_cost_usd": "0.003289870000",
+          "latency_ms": 2350
+        },
+        {
+          "request_record_id": "request-5b1cecc630274cdeb5df799c98c85236",
+          "run_id": "agent-run-auto-run-4ba09c228126dffa0db8170d5588680086cac5f81dbd72e75f9474547fc39cbd",
+          "role": "coordinator",
+          "request_sequence": 3,
+          "input_tokens": 21265,
+          "cached_input_tokens": 9472,
+          "cache_write_tokens": 0,
+          "output_tokens": 137,
+          "calculated_cost_usd": "0.003997850000",
+          "latency_ms": 2819
+        },
+        {
+          "request_record_id": "request-f58e13fd277940efb65d5f58b898ae4b",
+          "run_id": "agent-run-auto-run-4ba09c228126dffa0db8170d5588680086cac5f81dbd72e75f9474547fc39cbd",
+          "role": "coordinator",
+          "request_sequence": 4,
+          "input_tokens": 25011,
+          "cached_input_tokens": 11776,
+          "cache_write_tokens": 0,
+          "output_tokens": 1797,
+          "calculated_cost_usd": "0.006374470000",
+          "latency_ms": 8883
+        },
+        {
+          "request_record_id": "request-553d5b4a342b4919add88a3b882f2408",
+          "run_id": "agent-cont-414f82a3048f9611d763fd7d85c868d21b8d77d26e0147cb4d8034a7fe44218f",
+          "role": "developer",
+          "request_sequence": 1,
+          "input_tokens": 11966,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 572,
+          "calculated_cost_usd": "0.003860020000",
+          "latency_ms": 7057
+        },
+        {
+          "request_record_id": "request-ac40d12b82ee46bb9a16af35a00735e6",
+          "run_id": "agent-cont-1e9a400013997dd0511c5fbc86259f89b92befac6d110702a1e801faba23d3b7",
+          "role": "developer",
+          "request_sequence": 1,
+          "input_tokens": 11979,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 480,
+          "calculated_cost_usd": "0.003762330000",
+          "latency_ms": 6358
+        },
+        {
+          "request_record_id": "request-791f34b2953f47f7b65b7ff044cd2449",
+          "run_id": "agent-cont-1e9a400013997dd0511c5fbc86259f89b92befac6d110702a1e801faba23d3b7",
+          "role": "developer",
+          "request_sequence": 2,
+          "input_tokens": 27181,
+          "cached_input_tokens": 11776,
+          "cache_write_tokens": 0,
+          "output_tokens": 270,
+          "calculated_cost_usd": "0.005280670000",
+          "latency_ms": 7473
+        },
+        {
+          "request_record_id": "request-71026a45111a45d1ba63f7727ececca8",
+          "run_id": "agent-cont-414f82a3048f9611d763fd7d85c868d21b8d77d26e0147cb4d8034a7fe44218f",
+          "role": "developer",
+          "request_sequence": 2,
+          "input_tokens": 27785,
+          "cached_input_tokens": 11776,
+          "cache_write_tokens": 0,
+          "output_tokens": 128,
+          "calculated_cost_usd": "0.005287550000",
+          "latency_ms": 4252
+        },
+        {
+          "request_record_id": "request-56f018dd1a214d978d08d85bde466021",
+          "run_id": "agent-cont-414f82a3048f9611d763fd7d85c868d21b8d77d26e0147cb4d8034a7fe44218f",
+          "role": "developer",
+          "request_sequence": 3,
+          "input_tokens": 32190,
+          "cached_input_tokens": 15872,
+          "cache_write_tokens": 0,
+          "output_tokens": 124,
+          "calculated_cost_usd": "0.005653300000",
+          "latency_ms": 5206
+        },
+        {
+          "request_record_id": "request-8efbcfc5d0934438bc7ebddbf93bed01",
+          "run_id": "agent-cont-1e9a400013997dd0511c5fbc86259f89b92befac6d110702a1e801faba23d3b7",
+          "role": "developer",
+          "request_sequence": 3,
+          "input_tokens": 32786,
+          "cached_input_tokens": 15360,
+          "cache_write_tokens": 0,
+          "output_tokens": 131,
+          "calculated_cost_usd": "0.005924320000",
+          "latency_ms": 4230
+        },
+        {
+          "request_record_id": "request-97c4e0acd02b468f917e8fafea8c633f",
+          "run_id": "agent-cont-414f82a3048f9611d763fd7d85c868d21b8d77d26e0147cb4d8034a7fe44218f",
+          "role": "developer",
+          "request_sequence": 4,
+          "input_tokens": 32736,
+          "cached_input_tokens": 16128,
+          "cache_write_tokens": 0,
+          "output_tokens": 144,
+          "calculated_cost_usd": "0.005771520000",
+          "latency_ms": 4426
+        },
+        {
+          "request_record_id": "request-34456a231ec5478287afab718aff254f",
+          "run_id": "agent-cont-1e9a400013997dd0511c5fbc86259f89b92befac6d110702a1e801faba23d3b7",
+          "role": "developer",
+          "request_sequence": 4,
+          "input_tokens": 35132,
+          "cached_input_tokens": 17408,
+          "cache_write_tokens": 0,
+          "output_tokens": 141,
+          "calculated_cost_usd": "0.006159140000",
+          "latency_ms": 3916
+        },
+        {
+          "request_record_id": "request-e4cb013f641d426e9b7fc46f4d41c825",
+          "run_id": "agent-cont-414f82a3048f9611d763fd7d85c868d21b8d77d26e0147cb4d8034a7fe44218f",
+          "role": "developer",
+          "request_sequence": 5,
+          "input_tokens": 33381,
+          "cached_input_tokens": 16384,
+          "cache_write_tokens": 0,
+          "output_tokens": 1576,
+          "calculated_cost_usd": "0.007469670000",
+          "latency_ms": 16552
+        },
+        {
+          "request_record_id": "request-915de7035aa743dc8d541f9866d297af",
+          "run_id": "agent-cont-1e9a400013997dd0511c5fbc86259f89b92befac6d110702a1e801faba23d3b7",
+          "role": "developer",
+          "request_sequence": 5,
+          "input_tokens": 35776,
+          "cached_input_tokens": 17664,
+          "cache_write_tokens": 0,
+          "output_tokens": 1654,
+          "calculated_cost_usd": "0.007946120000",
+          "latency_ms": 24680
+        },
+        {
+          "request_record_id": "request-3ad0c46fd6cc4bb5a9b3e4fd99c2b9aa",
+          "run_id": "agent-cont-414f82a3048f9611d763fd7d85c868d21b8d77d26e0147cb4d8034a7fe44218f",
+          "role": "developer",
+          "request_sequence": 6,
+          "input_tokens": 35711,
+          "cached_input_tokens": 16896,
+          "cache_write_tokens": 0,
+          "output_tokens": 158,
+          "calculated_cost_usd": "0.006436570000",
+          "latency_ms": 4356
+        },
+        {
+          "request_record_id": "request-a53f62022b9544e38709ef21cced281c",
+          "run_id": "agent-cont-414f82a3048f9611d763fd7d85c868d21b8d77d26e0147cb4d8034a7fe44218f",
+          "role": "developer",
+          "request_sequence": 7,
+          "input_tokens": 38352,
+          "cached_input_tokens": 18688,
+          "cache_write_tokens": 0,
+          "output_tokens": 86,
+          "calculated_cost_usd": "0.006712040000",
+          "latency_ms": 5332
+        },
+        {
+          "request_record_id": "request-47087fd18015470b8ae8c3078df92b0f",
+          "run_id": "agent-cont-1e9a400013997dd0511c5fbc86259f89b92befac6d110702a1e801faba23d3b7",
+          "role": "developer",
+          "request_sequence": 6,
+          "input_tokens": 37860,
+          "cached_input_tokens": 17920,
+          "cache_write_tokens": 0,
+          "output_tokens": 1889,
+          "calculated_cost_usd": "0.008716100000",
+          "latency_ms": 18661
+        },
+        {
+          "request_record_id": "request-376f818939b84b63b80e95d372c71fc9",
+          "run_id": "agent-cont-414f82a3048f9611d763fd7d85c868d21b8d77d26e0147cb4d8034a7fe44218f",
+          "role": "developer",
+          "request_sequence": 8,
+          "input_tokens": 39319,
+          "cached_input_tokens": 19456,
+          "cache_write_tokens": 0,
+          "output_tokens": 143,
+          "calculated_cost_usd": "0.006882230000",
+          "latency_ms": 4842
+        },
+        {
+          "request_record_id": "request-96e6fd4abb9b4db987d2ae852870b0e7",
+          "run_id": "agent-cont-414f82a3048f9611d763fd7d85c868d21b8d77d26e0147cb4d8034a7fe44218f",
+          "role": "developer",
+          "request_sequence": 9,
+          "input_tokens": 41228,
+          "cached_input_tokens": 19712,
+          "cache_write_tokens": 0,
+          "output_tokens": 120,
+          "calculated_cost_usd": "0.007321160000",
+          "latency_ms": 5446
+        },
+        {
+          "request_record_id": "request-159e40e8fcad458aad2b94de80ec9f37",
+          "run_id": "agent-cont-414f82a3048f9611d763fd7d85c868d21b8d77d26e0147cb4d8034a7fe44218f",
+          "role": "developer",
+          "request_sequence": 10,
+          "input_tokens": 43974,
+          "cached_input_tokens": 21504,
+          "cache_write_tokens": 0,
+          "output_tokens": 666,
+          "calculated_cost_usd": "0.008304780000",
+          "latency_ms": 11053
+        },
+        {
+          "request_record_id": "request-68ec443a811445d8acaefc3955357c09",
+          "run_id": "agent-cont-1e9a400013997dd0511c5fbc86259f89b92befac6d110702a1e801faba23d3b7",
+          "role": "developer",
+          "request_sequence": 7,
+          "input_tokens": 41786,
+          "cached_input_tokens": 19712,
+          "cache_write_tokens": 0,
+          "output_tokens": 175,
+          "calculated_cost_usd": "0.007532320000",
+          "latency_ms": 4258
+        },
+        {
+          "request_record_id": "request-e793896719ce4895b1282f05fa6724c4",
+          "run_id": "agent-cont-414f82a3048f9611d763fd7d85c868d21b8d77d26e0147cb4d8034a7fe44218f",
+          "role": "developer",
+          "request_sequence": 11,
+          "input_tokens": 45695,
+          "cached_input_tokens": 22272,
+          "cache_write_tokens": 0,
+          "output_tokens": 61,
+          "calculated_cost_usd": "0.007950350000",
+          "latency_ms": 3596
+        },
+        {
+          "request_record_id": "request-98f51e9db4994cbe886ff91247efdd29",
+          "run_id": "agent-cont-1e9a400013997dd0511c5fbc86259f89b92befac6d110702a1e801faba23d3b7",
+          "role": "developer",
+          "request_sequence": 8,
+          "input_tokens": 47570,
+          "cached_input_tokens": 22016,
+          "cache_write_tokens": 0,
+          "output_tokens": 225,
+          "calculated_cost_usd": "0.008688200000",
+          "latency_ms": 6855
+        },
+        {
+          "request_record_id": "request-2356fe67deb54c808e4f492d6103264c",
+          "run_id": "agent-cont-414f82a3048f9611d763fd7d85c868d21b8d77d26e0147cb4d8034a7fe44218f",
+          "role": "developer",
+          "request_sequence": 12,
+          "input_tokens": 47904,
+          "cached_input_tokens": 23296,
+          "cache_write_tokens": 0,
+          "output_tokens": 491,
+          "calculated_cost_usd": "0.008814980000",
+          "latency_ms": 7324
+        },
+        {
+          "request_record_id": "request-fdf973fc677d4b08b184c9fff613379a",
+          "run_id": "agent-cont-1e9a400013997dd0511c5fbc86259f89b92befac6d110702a1e801faba23d3b7",
+          "role": "developer",
+          "request_sequence": 9,
+          "input_tokens": 51806,
+          "cached_input_tokens": 25344,
+          "cache_write_tokens": 0,
+          "output_tokens": 204,
+          "calculated_cost_usd": "0.009143220000",
+          "latency_ms": 11287
+        },
+        {
+          "request_record_id": "request-b9408f66169140fdaa1f01de51dd277b",
+          "run_id": "agent-cont-1e9a400013997dd0511c5fbc86259f89b92befac6d110702a1e801faba23d3b7",
+          "role": "developer",
+          "request_sequence": 10,
+          "input_tokens": 54372,
+          "cached_input_tokens": 26368,
+          "cache_write_tokens": 0,
+          "output_tokens": 157,
+          "calculated_cost_usd": "0.009579540000",
+          "latency_ms": 8814
+        },
+        {
+          "request_record_id": "request-57351900b99848dba9b9208346b668e6",
+          "run_id": "agent-cont-1e9a400013997dd0511c5fbc86259f89b92befac6d110702a1e801faba23d3b7",
+          "role": "developer",
+          "request_sequence": 11,
+          "input_tokens": 56376,
+          "cached_input_tokens": 27904,
+          "cache_write_tokens": 0,
+          "output_tokens": 62,
+          "calculated_cost_usd": "0.009708920000",
+          "latency_ms": 4041
+        },
+        {
+          "request_record_id": "request-6f4f42f5674249bfacda36996de61241",
+          "run_id": "agent-cont-1e9a400013997dd0511c5fbc86259f89b92befac6d110702a1e801faba23d3b7",
+          "role": "developer",
+          "request_sequence": 12,
+          "input_tokens": 58112,
+          "cached_input_tokens": 28416,
+          "cache_write_tokens": 0,
+          "output_tokens": 395,
+          "calculated_cost_usd": "0.010441540000",
+          "latency_ms": 7072
+        }
+      ]
+    }
+  ]
+}

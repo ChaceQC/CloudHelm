@@ -1,0 +1,145 @@
+{
+  "verified_at_utc": "2026-12-28T11:08:59.883964Z",
+  "verified_at_shanghai": "2026-12-28T19:08:59.883964+08:00",
+  "zero_leak_passed": true,
+  "hub_host_10_8_0_88": {
+    "containers_pre": [
+      "cloudhelm-rt-main-postgres-1|Up 25 hours (healthy)|postgres:16.13",
+      "cloudhelm-rt-main-searxng-1|Up 4 hours (healthy)|searxng/searxng:2026.12.22-3d7dbb6a3",
+      "cloudhelm-rt-prod-hub-searxng-1|Exited (0) 25 hours ago|searxng/searxng:2026.12.22-3d7dbb6a3",
+      "cloudhelm-rt-prod-hub-postgres-1|Exited (0) 25 hours ago|postgres:16.13"
+    ],
+    "containers_post": [
+      "cloudhelm-rt-main-postgres-1|Up 25 hours (healthy)|postgres:16.13",
+      "cloudhelm-rt-main-searxng-1|Up 5 hours (healthy)|searxng/searxng:2026.12.22-3d7dbb6a3",
+      "cloudhelm-rt-prod-hub-searxng-1|Exited (0) 25 hours ago|searxng/searxng:2026.12.22-3d7dbb6a3",
+      "cloudhelm-rt-prod-hub-postgres-1|Exited (0) 25 hours ago|postgres:16.13"
+    ],
+    "extra_containers_leaked": 0,
+    "networks_pre": [
+      "bridge|bridge",
+      "cloudhelm-rt-main_default|bridge",
+      "cloudhelm-rt-prod-hub_default|bridge",
+      "host|host",
+      "none|null"
+    ],
+    "networks_post": [
+      "bridge|bridge",
+      "cloudhelm-rt-main_default|bridge",
+      "cloudhelm-rt-prod-hub_default|bridge",
+      "host|host",
+      "none|null"
+    ],
+    "extra_networks_leaked": 0,
+    "volumes_pre": [
+      "2d7d3fbbd79258028233f8b0a7343022786954dd0e6e68bf05997743fe93421e",
+      "2fc2b83cbf15fdbbc9fe108a6f9f156d4366520d5d7b2f652b4a71e671089be5",
+      "cloudhelm-rt-main_postgres-data",
+      "cloudhelm-rt-prod-hub_postgres-data"
+    ],
+    "volumes_post": [
+      "2d7d3fbbd79258028233f8b0a7343022786954dd0e6e68bf05997743fe93421e",
+      "2fc2b83cbf15fdbbc9fe108a6f9f156d4366520d5d7b2f652b4a71e671089be5",
+      "cloudhelm-rt-main_postgres-data",
+      "cloudhelm-rt-prod-hub_postgres-data"
+    ],
+    "extra_volumes_leaked": 0,
+    "non_released_reservations_pre": [
+      "main-volume|main-pool|main-storage|active|running"
+    ],
+    "non_released_reservations_post": [
+      "main-volume|main-pool|main-storage|active|running"
+    ],
+    "soak_builder_reservations_total": 8,
+    "soak_builder_reservations_released": 8,
+    "soak_builder_disk_remaining_bytes_total": 0,
+    "dev_storage_used_bytes_pre": 269508608,
+    "dev_storage_used_bytes_peak": 518201344,
+    "dev_storage_used_bytes_post": 444866560,
+    "dev_storage_post_breakdown_bytes": {
+      "archive_immutable_releases": 260070114,
+      "build_cache": 165940995,
+      "workspace_residual": 68908,
+      "git_managed_bare": 41297
+    },
+    "pg_deadlocks_pre": 9,
+    "pg_deadlocks_post": 9,
+    "pg_deadlocks_delta": 0,
+    "pg_db_size_bytes_pre": 144858135,
+    "pg_db_size_bytes_soak_end": 179993623,
+    "pg_db_size_bytes_post_restore": 181099543,
+    "bare_repo_head_pre": "1c31f87badd42bd94177fe628a41e1f9ce24012e",
+    "bare_repo_head_post": "1c31f87badd42bd94177fe628a41e1f9ce24012e",
+    "db_repository_restored": true,
+    "api_config_restored": {
+      "notification_policy_channel_ids": [],
+      "remaining_notification_channels": [
+        "nch-6d0dffe3b30947ca9e36f12d"
+      ],
+      "soak_webhook_channel_deleted": true,
+      "preauthorization_scope": null,
+      "incident_actions": [
+        "investigate"
+      ],
+      "close_resolved_incidents_by_policy": false,
+      "default_human_test": "required",
+      "confirmed_release_id": "release-16e69a1b44f26d555d7a07b4c40561f823f3587a1cfad8f9396261ee17d2556d",
+      "confirmed_config_revision_id": "cfg-aebe9cfb-cb4a-4ef8-aef1-56380291b975",
+      "open_incidents_count": 0,
+      "restore_deployment_operation_id": "deployment-6a229ae994e24c6e54fc3881e30393aaa01c016e4c5267689d1a1d87e2889aa4",
+      "restore_deployment_status": "succeeded"
+    },
+    "temporary_sessions_revoked": true,
+    "tmp_soak_dir_removed": true
+  },
+  "remote_host_10_8_0_4": {
+    "isolated_containers_pre": [
+      "ch-c8558d25a3ba4ba7a8a40fd6fd2d4396-web|Up 2 hours (healthy)|44fd8ce33a00"
+    ],
+    "isolated_containers_post": [
+      "ch-c8558d25a3ba4ba7a8a40fd6fd2d4396-web|Up (healthy)|44fd8ce33a00"
+    ],
+    "extra_isolated_containers_leaked": 0,
+    "isolated_networks_pre": [
+      "ch-c8558d25a3ba4ba7a8a40fd6fd2d4396-application|bridge",
+      "host|host",
+      "none|null"
+    ],
+    "isolated_networks_post": [
+      "ch-c8558d25a3ba4ba7a8a40fd6fd2d4396-application|bridge",
+      "host|host",
+      "none|null"
+    ],
+    "isolated_volumes_pre": [],
+    "isolated_volumes_post": [],
+    "live_app_restored_health": {
+      "status": "ok",
+      "version": "v1.0.0"
+    },
+    "live_app_restored_info": {
+      "service": "status-demo",
+      "version": "v1.0.0",
+      "endpoints": [
+        "/",
+        "/health",
+        "/api/info"
+      ]
+    },
+    "remote_agent_generation": 5,
+    "remote_agent_restarted": false,
+    "remote_agent_pid_unchanged": 521963,
+    "remote_agent_active_since": "Mon 2026-12-28 09:00:39 UTC",
+    "colocated_host_containers_pre": 24,
+    "colocated_host_containers_post": 24,
+    "colocated_host_containers_untouched": true,
+    "mnt_used_bytes_pre": 87474176,
+    "mnt_used_bytes_post": 218337280,
+    "mnt_growth_explanation": "Includes two cached OCI image layers from Round 1 and Round 4 deployments managed by isolated dockerd.",
+    "upstream_git_head_pre": "89025d64f1e38194ecf1a437b932619c778f707c",
+    "upstream_git_head_post": "89025d64f1e38194ecf1a437b932619c778f707c",
+    "temporary_ufw_rules_removed": true,
+    "temporary_firewalld_rules_removed": true,
+    "webhook_receiver_stopped": true,
+    "tmp_soak_dir_removed": true
+  }
+}

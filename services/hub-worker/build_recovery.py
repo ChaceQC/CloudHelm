@@ -145,6 +145,9 @@ def main(argv=None):
                 or not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", arguments.expected_commit)
                 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,159}", arguments.runner_id)):
             raise BuildBoundaryError("build_recovery_request_invalid")
+        from modules.bootstrap_hooks import register_all_hooks
+
+        register_all_hooks()
         original = registry.load_registration()
         clean = registry.load_registration(arguments.runner_registry_file)
         engine = create_engine_from_settings(load_database_settings("worker"))

@@ -429,7 +429,12 @@ def _service(
     update = plan.step_inputs["service_update"]
     downtime = set(update.get("downtime_services") or ())
     if role not in downtime and role in plan.expected_state.services:
-        updated = service == plan.expected_state.services[role] and spec == plan.normalized_spec.services[role]
+        expected_service = plan.expected_state.services[role]
+        # 保留服务仅检查镜像、配置、来源与规格是否漂移；容器意外停止交由运行态与探针故障流程处理。
+        updated = (
+            service.model_copy(update={"state": expected_service.state}) == expected_service
+            and spec == plan.normalized_spec.services[role]
+        )
         if not updated:
             unknown.append("retained-service-drift-" + role)
     else:

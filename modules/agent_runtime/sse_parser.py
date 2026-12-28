@@ -87,7 +87,21 @@ def _extract_usage_fields(source: dict[str, Any]) -> dict[str, int | None]:
     if cache_write is None:
         cache_write = safe_token_count(usage.get("cache_creation_input_tokens"))
 
-    is_anthropic = (
+    total_tokens = safe_token_count(usage.get("total_tokens"))
+    has_openai_shape = (
+        isinstance(usage.get("input_tokens_details"), dict)
+        or isinstance(usage.get("prompt_tokens_details"), dict)
+        or "prompt_tokens" in usage
+        or "completion_tokens" in usage
+        or source.get("object") in {"response", "chat.completion", "chat.completion.chunk"}
+        or (
+            total_tokens is not None
+            and input_tokens is not None
+            and output_tokens is not None
+            and total_tokens == input_tokens + output_tokens
+        )
+    )
+    is_anthropic = not has_openai_shape and (
         source.get("type") == "message"
         or "cache_read_input_tokens" in usage
         or "cache_creation_input_tokens" in usage

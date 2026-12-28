@@ -206,13 +206,13 @@ def _archive_access(uow, operation_id, actor):
         actor = actor_for_command(uow, record.command_id)
 
     if record.source_kind == "source_revision":
-        # 用项目行锁串行化同项目直接构建的归档写入，不修改只读 build_runs 表。
-        uow.connection.execute(
-            select(projects.c.project_id).where(projects.c.project_id == record.project_id).with_for_update()
-        ).scalar_one()
         resource = AuthoritativeResource(record.project_id, "project", record.project_id)
         authorize_current(uow, actor, resource, "fact.archive")
         authorize_current(uow, actor, resource, "resource.read")
+        # 先鉴权锁用户与策略，再用项目行锁串行化同项目直接构建的归档写入，避免与并发读逆序加锁死锁。
+        uow.connection.execute(
+            select(projects.c.project_id).where(projects.c.project_id == record.project_id).with_for_update()
+        ).scalar_one()
         row, record = read_build_intent(uow.connection, operation_id)
         assert_schema_ready(uow.connection)
         try:

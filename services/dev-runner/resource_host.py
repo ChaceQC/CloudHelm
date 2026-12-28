@@ -114,6 +114,9 @@ def local_runners(configuration):
 
 
 def serve(configuration, application):
+    from modules.bootstrap_hooks import register_all_hooks
+
+    register_all_hooks()
     with _host_lock():
         runners = local_runners(configuration)
         reconcile_host(runners, application)
@@ -220,6 +223,9 @@ def main():
             serve_independent(configuration)
             return 0
         role = "migrator" if arguments.action in {"register", "enable-preview-slot", "add-build-storage"} else "worker"
+        from modules.bootstrap_hooks import register_all_hooks
+
+        register_all_hooks()
         engine = create_engine_from_settings(load_database_settings(role), purpose="maintenance" if role == "migrator" else "control")
         if arguments.action == "register":
             with UnitOfWork(engine) as uow:

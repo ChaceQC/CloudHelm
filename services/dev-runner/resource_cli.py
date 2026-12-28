@@ -72,8 +72,10 @@ def main():
         else:
             if not arguments.reservation_id:
                 raise ValueError("resource_reservation_id_required")
+            from modules.bootstrap_hooks import register_all_hooks
             from . import resource_host as host, resource_ledger as ledger, resource_runtime as runtime
 
+            register_all_hooks()
             local = ledger.ResourceLedger(configuration.pool, configuration.runner)
             runner = runtime.ResourceRunner(local, host.boundary_for(configuration, local))
             application = ResourceApplication(engine, engine)

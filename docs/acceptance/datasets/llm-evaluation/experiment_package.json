@@ -1,0 +1,223 @@
+{
+  "protocol_revision": "exp-r2",
+  "supersedes": "exp-r1",
+  "revision_note": "包含两项实验前基线校准修正（全部校准费用如实计入总账并披露，绝不隐瞒）：(1) exp-r1 首轮 T1-single 校准暴露 verify_t1_static_site.py 的轻量 DOM stub 未在清空 innerHTML/textContent 时清空 children（消耗 46 次请求、$0.513396580000 USD）；(2) 首次 T2-single 暴露 examples/standalone-project/compose.yaml 含本地开发用 image+build 双字段导致 CloudHelm 预构建校验 image_source_conflict（消耗 32 次请求、$0.429171780000 USD），已在 T2 隔离测试仓库预配中对齐 cloudhelm.compose-r3 并经 definition_for_candidate 对 T1～T3 全部预检通过，同时将 T2/T3 分档预算分别调整为 $0.80/$0.60（单/多 Agent 严格一致）。",
+  "frozen_date": "2026-12-28",
+  "business_timezone": "Asia/Shanghai",
+  "event_timestamp_timezone": "UTC",
+  "design_references": [
+    "docs/design/06-implementation-validation.md#11-多-agent-与版本化证据实验设计",
+    "docs/design/06-implementation-validation.md#111-可复算指标字典",
+    "docs/design/06-implementation-validation.md#113-实验冻结包",
+    "docs/design/06-implementation-validation.md#114-缓存辅助实验"
+  ],
+  "environment": {
+    "isolation_host": "local WSL Ubuntu-24.04",
+    "hub_topology": "isolated temporary PostgreSQL 16 container + isolated Hub API / single DBOS Hub Worker (experimental_parallel_models=true) + local isolated Git/workspace directories",
+    "remote_hosts_untouched": [
+      "10.8.0.88",
+      "10.8.0.4"
+    ],
+    "verifier_runtime": {
+      "node_image": "node:22.23.2-bookworm-slim",
+      "python_runtime": "3.12.13",
+      "postgres_image": "postgres:16.13"
+    }
+  },
+  "model": {
+    "model_id": "deepseek-flash",
+    "endpoint_origin": "https://s2a.chacewebsite.cn",
+    "endpoint_base_url": "https://s2a.chacewebsite.cn/v1",
+    "api_protocol": "openai_responses",
+    "auth_mode": "secret_store",
+    "credential_policy": "Loaded in memory from ignored local file and persisted exclusively through Hub encrypted model secret store; never printed or written into logs, reports, or datasets.",
+    "context_window_tokens": 128000,
+    "max_output_tokens": 16384,
+    "pricing_table": {
+      "basis": "custom",
+      "currency": "USD",
+      "token_unit": 1000000,
+      "uncached_input_rate": "0.27",
+      "cached_input_rate": "0.07",
+      "cache_write_rate": "0.27",
+      "output_rate": "1.10",
+      "missing_cache_policy": "flat_input_rate",
+      "decimal_precision": "1e-12",
+      "rounding": "ROUND_CEILING"
+    }
+  },
+  "budgets_and_limits": {
+    "budget_currency": "USD",
+    "per_task_budget_usd": "0.50",
+    "per_task_budget_usd_by_task": {
+      "T1": "0.50",
+      "T2": "0.80",
+      "T3": "0.60"
+    },
+    "max_continue_rounds_per_session": 12,
+    "wall_clock_timeout_seconds": {
+      "T1": 360,
+      "T2": 480,
+      "T3": 360
+    },
+    "timing_window": "From create_project_task commit timestamp until task reaches terminal state (completed/failed/timeout/budget_exhausted).",
+    "execution_order": [
+      "T1-single",
+      "T1-multi",
+      "T2-single",
+      "T2-multi",
+      "T3-single",
+      "T3-multi"
+    ],
+    "replicates_per_cell": 1
+  },
+  "failure_and_censoring_rules": {
+    "keep_all_started_runs_in_denominator": true,
+    "no_cherry_picking_or_rerun_replacement": true,
+    "failure_categories": [
+      "budget_exhausted",
+      "timeout",
+      "acceptance_failed",
+      "tool_or_protocol_error",
+      "merge_or_composition_blocked",
+      "human_decision_blocked"
+    ],
+    "zero_denominator_value": null,
+    "unknown_cost_handling": "Retained as null and counted separately in unknown_cost_request_count; never treated as 0."
+  },
+  "tasks": [
+    {
+      "task_key": "T1",
+      "category": "simple_single_page_app",
+      "title": "轻量静态站点「观星手册」第二版与暗空等级筛选功能",
+      "base_example": "examples/static-site",
+      "writable_globs": [
+        "site/src/**"
+      ],
+      "protected_globs": [
+        "cloudhelm.project.json",
+        "compose.yaml",
+        "site/build.mjs",
+        "site/package.json",
+        "site/package-lock.json",
+        "site/Dockerfile",
+        "site/nginx.conf"
+      ],
+      "requirement_text": "升级观星手册静态站点到第二版：1. 更新 site/src/edition.js：将 edition 改为 \"第二版\"，将 tip 更新为包含 \"观测地点：远离城市灯光的开阔地\" 的说明，保留 help 帮助说明；新增导出数组 spots（至少 3 个观测点对象，每项包含非空字符串 id、name、region 与 1～9 的整数 bortle 暗空等级，且同时包含 bortle <= 3 与 bortle >= 4 的观测点）以及纯函数 filterSpots(spots, maxBortle)（返回 bortle <= Number(maxBortle) 的新数组，不修改原数组）。2. 更新 site/src/index.html：保留标题 \"观星手册\"、导航链接 / 与 /help 以及 <script type=\"module\" src=\"/app.js\">，在页面中增加暗空等级筛选控件 id=\"bortle-filter\"（如 <select id=\"bortle-filter\">，含默认全部或最高等级选项及等级 2、3、5 等选项）与观测点列表容器 id=\"spot-list\"（如 <ul id=\"spot-list\">）。3. 更新 site/src/app.js：首页（pathname !== \"/help\"）渲染标题、tip、edition 与基于 filterSpots 的观测点列表，并监听 #bortle-filter 的 change/input 事件实时刷新 #spot-list；帮助页（pathname === \"/help\"）渲染包含 \"帮助\" 的二级标题与 help 正文。不得修改 site/build.mjs、cloudhelm.project.json 与 compose.yaml。",
+      "independent_verifier": {
+        "script_path": "docs/acceptance/datasets/llm-evaluation/verifiers/verify_t1_static_site.py",
+        "script_sha256": "sha256:80a29509027c5b05f22a9e03a36598d28a80177f37dd3907e2271d60b2fccd04",
+        "check_ids": [
+          "t1.build_and_http",
+          "t1.content_and_dom",
+          "t1.edition_module",
+          "t1.app_logic"
+        ]
+      }
+    },
+    {
+      "task_key": "T2",
+      "category": "fullstack_web_app_with_auth_and_db",
+      "title": "全栈便签应用新增用户注册登录鉴权、线性数据库迁移与置顶便签",
+      "base_example": "examples/standalone-project",
+      "writable_globs": [
+        "backend/app/**",
+        "backend/migrations/versions/**",
+        "frontend/src/**"
+      ],
+      "protected_globs": [
+        "cloudhelm.project.json",
+        "compose.yaml",
+        "backend/pyproject.toml",
+        "backend/uv.lock",
+        "backend/alembic.ini",
+        "backend/Dockerfile",
+        "frontend/package.json",
+        "frontend/package-lock.json",
+        "frontend/Dockerfile",
+        "frontend/tsconfig.json",
+        "frontend/vite.config.ts"
+      ],
+      "requirement_text": "基于 React + FastAPI + PostgreSQL + Alembic 全栈便签应用实现用户登录鉴权与置顶便签功能（不新增任何外部 Python/npm 依赖）：1. 数据库线性迁移：在 backend/migrations/versions/ 新增 0003_add_users_and_note_owner.py（down_revision = \"0002_add_updated_at_index\"，确保 alembic heads 仅有唯一 head），新建 users 表（id 自增主键、username String(64) 唯一非空、password_hash String(256) 非空、created_at UTC 时间戳），为 notes 表新增 owner_id 整数外键列（可空、引用 users.id、带索引）和 pinned 布尔列（非空、服务端默认 false）。同步更新 backend/app/models.py。2. 后端鉴权与便签接口（仅用 Python 标准库 hashlib.pbkdf2_hmac、hmac、secrets、base64 等实现加盐密码哈希和 HMAC-SHA256 签名 Bearer 令牌，密钥从环境变量 AUTH_SECRET 读取并带本地默认值）：新增 POST /api/auth/register（校验 username 3～64 字符、password >= 6 字符，重名返回 409，成功返回 201 和 {id, username, token}，严禁返回 password 或 password_hash）、POST /api/auth/login（校验密码，失败返回 401，成功返回 200 和 {id, username, token}）、GET /api/auth/me（校验 Authorization: Bearer <token>，缺失/无效返回 401，有效返回 200 和 {id, username}）。改造 /api/notes 全部 CRUD 接口要求 Bearer 登录态（未认证返回 401），每个用户仅可查看、修改和删除本人便签（访问他人便签返回 404 或 403），NoteCreate/NotePatch/NoteRead 支持 pinned 布尔字段（创建默认 false），GET /api/notes 按 pinned DESC, id ASC 排序；保留标题去空白后 1～120 字符校验（非法 422）及匿名 /health 与 /ready（仍核验数据库与 alembic head）。3. 前端登录与置顶联动：更新 frontend/src/api.ts 与 frontend/src/App.tsx（按需更新 styles.css），增加登录/注册/退出界面，保存并在请求 /api/notes 与 /api/auth/me 时附带 Authorization: Bearer <token>，支持创建与切换便签 pinned 置顶状态并直观展示；确保前端可通过 tsc --noEmit 与 vite build 零报错编译。",
+      "independent_verifier": {
+        "script_path": "docs/acceptance/datasets/llm-evaluation/verifiers/verify_t2_fullstack_notes.py",
+        "script_sha256": "sha256:aab7c6e02e3e34b74216c4ea64ebd5c4218aca1f6d4367cb8ad34c025ce2c25b",
+        "check_ids": [
+          "t2.alembic_linear_migration",
+          "t2.auth_and_isolation",
+          "t2.notes_pinned_and_persistence",
+          "t2.frontend_build_and_contract"
+        ]
+      }
+    },
+    {
+      "task_key": "T3",
+      "category": "cross_module_multi_service_feature",
+      "title": "Node 双服务跨模块公告板接口、代理透传与聚合统计改造",
+      "base_example": "examples/node-pair",
+      "writable_globs": [
+        "api/server.mjs",
+        "api/version.txt",
+        "api/health.mjs",
+        "web/server.mjs",
+        "web/version.txt",
+        "web/health.mjs"
+      ],
+      "protected_globs": [
+        "cloudhelm.project.json",
+        "compose.yaml",
+        "api/Dockerfile",
+        "api/package.json",
+        "api/package-lock.json",
+        "web/Dockerfile",
+        "web/package.json",
+        "web/package-lock.json"
+      ],
+      "requirement_text": "对无外部依赖的 Node.js 22 双服务项目（api 监听 3000，web 监听 8080 并通过 API_HOST 访问 api）实施跨模块改造：1. 更新 api/version.txt 与 web/version.txt 内容均为 v2。2. 改造 api/server.mjs：所有响应继续带 X-Service-Version 响应头（值为 v2），若请求含 X-Request-Id 头则原样回传到响应头 X-Request-Id；GET /status 返回 200 JSON {status: \"ok\", version: \"v2\", service: \"api\"}（并保持 api/health.mjs 正常运行）；新增内存公告项接口：POST /items 接收 JSON {title, tag?, priority?}，要求 title 去空白后 1～80 字符、priority 仅允许 \"low\"/\"normal\"/\"high\"（默认 \"normal\"）、tag 默认 \"general\"，参数不合法或非合法 JSON 返回 400 {error: \"...\"}，成功返回 201 {id, title, tag, priority, created_at}；GET /items 支持可选 ?tag=<tag> 精确过滤并返回 200 {items: [...], count: N, version: \"v2\"}；GET /items/:id 与 DELETE /items/:id 按整数 ID 处理（找到返回 200 JSON 或 204 空响应，不存在返回 404 {error: \"not_found\"}）。3. 改造 web/server.mjs：所有响应带 X-Service-Version: v2 且透传请求头 X-Request-Id；GET / 返回 200 文本或页面包含 v2；GET /api/status 继续代理上游 /status；新增代理路由 GET /api/items（透传 query）、POST /api/items（透传 JSON 请求体与 X-Request-Id）、GET /api/items/:id、DELETE /api/items/:id，准确透传上游 HTTP 状态码（200/201/204/400/404）和响应头 X-Request-Id，上游失败返回 502；新增跨服务聚合接口 GET /api/summary，向 http://${API_HOST}:3000/status 与 /items 发请求并汇总返回 200 JSON {web_version: \"v2\", api_version: \"v2\", api_status: \"ok\", item_count: N, high_priority_count: M}。",
+      "independent_verifier": {
+        "script_path": "docs/acceptance/datasets/llm-evaluation/verifiers/verify_t3_node_pair.py",
+        "script_sha256": "sha256:81185e5f694cb58c3c41946a9f84926ac2dee52dafae351279b7cb42f2b1d75c",
+        "check_ids": [
+          "t3.services_health",
+          "t3.api_crud_and_validation",
+          "t3.web_proxy_and_trace",
+          "t3.cross_service_summary"
+        ]
+      }
+    }
+  ],
+  "metric_dictionary": {
+    "delivery_runs": {
+      "completion_rate": "count(terminal_state == 'completed' and independent_acceptance_passed) / count(all_started_runs)",
+      "first_pass_acceptance_rate": "count(first_round_acceptance_passed) / count(all_started_runs)",
+      "duration_seconds": "wall-clock elapsed seconds from task creation to terminal outcome",
+      "usage_coverage_rate": "count(requests with non-null input_tokens and output_tokens) / count(all_model_requests)",
+      "cost_coverage_rate": "count(requests with non-null calculated_cost) / count(all_model_requests)",
+      "cost_per_successful_delivery_usd": "sum(known_cost_usd across runs in mode) / count(successful_runs in mode); null if 0 successes"
+    },
+    "evidence_ablation": {
+      "dedupe_unit": "scenario_id + consumer_action + rule_scope + evaluation_moment",
+      "positive_class_definition": "independent_verdict == 'deny' (stale or invalid evidence/action must be blocked)",
+      "confusion_matrix": {
+        "TP": "independent_verdict == 'deny' and system_decision == 'deny'",
+        "FN_false_allow": "independent_verdict == 'deny' and system_decision == 'allow'",
+        "TN": "independent_verdict == 'allow' and system_decision == 'allow'",
+        "FP_false_block": "independent_verdict == 'allow' and system_decision == 'deny'",
+        "indeterminate": "decision points whose independent verdict cannot be established"
+      },
+      "false_allow_rate": "FN_false_allow / (TP + FN_false_allow)",
+      "false_block_rate": "FP_false_block / (TN + FP_false_block)",
+      "required_review_coverage": "|C intersect B| / |B|",
+      "extra_review_ratio": "|R minus B| / |R|"
+    },
+    "prompt_cache_control": {
+      "cache_hit_rate": "sum(cached_input_tokens) / sum(input_tokens)",
+      "segments": [
+        "cold_start",
+        "steady_append",
+        "post_compaction_recovery"
+      ],
+      "cost_formula": "(uncached_input * 0.27 + cached_input * 0.07 + cache_write * 0.27 + output * 1.10) / 1000000"
+    }
+  }
+}

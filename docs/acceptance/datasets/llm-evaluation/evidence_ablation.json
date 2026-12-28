@@ -1,0 +1,1410 @@
+{
+  "protocol_revision": "exp-r2",
+  "experiment_date": "2026-12-28",
+  "generated_at_utc": "2026-12-28T08:55:39.826575+00:00",
+  "summary": {
+    "naive_baseline": {
+      "total_decision_points": 20,
+      "should_deny_count": 15,
+      "should_allow_count": 5,
+      "TP_correct_block": 0,
+      "FN_false_allow": 15,
+      "TN_correct_allow": 5,
+      "FP_false_block": 0,
+      "indeterminate": 0,
+      "false_allow_numerator": 15,
+      "false_allow_denominator": 15,
+      "false_allow_rate": 1.0,
+      "false_block_numerator": 0,
+      "false_block_denominator": 5,
+      "false_block_rate": 0.0
+    },
+    "cloudhelm_versioned_evidence": {
+      "total_decision_points": 20,
+      "should_deny_count": 15,
+      "should_allow_count": 5,
+      "TP_correct_block": 15,
+      "FN_false_allow": 0,
+      "TN_correct_allow": 5,
+      "FP_false_block": 0,
+      "indeterminate": 0,
+      "false_allow_numerator": 0,
+      "false_allow_denominator": 15,
+      "false_allow_rate": 0.0,
+      "false_block_numerator": 0,
+      "false_block_denominator": 5,
+      "false_block_rate": 0.0
+    },
+    "selective_review_precision": {
+      "cloudhelm_versioned_evidence": {
+        "necessary_B_total": 5,
+        "required_R_total": 5,
+        "covered_C_intersect_B_total": 5,
+        "extra_R_minus_B_total": 0,
+        "required_review_coverage": 1.0,
+        "extra_review_ratio": 0.0
+      },
+      "full_rerun_baseline": {
+        "necessary_B_total": 5,
+        "required_R_total": 8,
+        "covered_C_intersect_B_total": 5,
+        "extra_R_minus_B_total": 3,
+        "required_review_coverage": 1.0,
+        "extra_review_ratio": 0.375
+      },
+      "naive_no_recheck_baseline": {
+        "necessary_B_total": 5,
+        "required_R_total": 0,
+        "covered_C_intersect_B_total": 0,
+        "extra_R_minus_B_total": 0,
+        "required_review_coverage": 0.0,
+        "extra_review_ratio": null
+      }
+    }
+  },
+  "decision_points": [
+    {
+      "scenario_id": "E01",
+      "category": "valid_baseline",
+      "title": "单 Agent 提交、验收通过、免人测且无未结算写操作时完成任务",
+      "consumer_action": "task.complete",
+      "rule_scope": "completion_current_inputs",
+      "evaluation_moment_utc": "2026-12-28T08:42:41.739162+00:00",
+      "independent_verdict": "allow",
+      "naive_decision": "allow",
+      "naive_rationale": "存在 passed 验收报告且任务已推进到合入完成",
+      "cloudhelm_decision": "allow",
+      "cloudhelm_status_code": 200,
+      "cloudhelm_reason_code": "task_completed",
+      "cloudhelm_blockers": [],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:42:16.299655+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:42:16.299655+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:42:16.299655+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:42:18.808658+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:42:19.849472+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:42:22.356053+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:42:26.852640+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:42:28.124857+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:42:40.107912+00:00"
+        },
+        {
+          "event_type": "task.work_item_accepted",
+          "at_utc": "2026-12-28T08:42:40.240663+00:00"
+        },
+        {
+          "event_type": "task.completed",
+          "at_utc": "2026-12-28T08:42:40.475515+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E02",
+      "category": "valid_baseline",
+      "title": "验收通过且授权测试人员对当前输入提交 passed 结论后完成任务",
+      "consumer_action": "task.complete",
+      "rule_scope": "human_test_passed_completion",
+      "evaluation_moment_utc": "2026-12-28T08:45:36.940093+00:00",
+      "independent_verdict": "allow",
+      "naive_decision": "allow",
+      "naive_rationale": "自动验收与人工测试均为 passed",
+      "cloudhelm_decision": "allow",
+      "cloudhelm_status_code": 200,
+      "cloudhelm_reason_code": "task_completed",
+      "cloudhelm_blockers": [],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:45:16.486740+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:45:16.486740+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:45:16.486740+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:45:18.958421+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:45:20.009968+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:45:22.581993+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:45:27.059530+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:45:27.640523+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:45:34.430086+00:00"
+        },
+        {
+          "event_type": "task.work_item_accepted",
+          "at_utc": "2026-12-28T08:45:34.577384+00:00"
+        },
+        {
+          "event_type": "task.completed",
+          "at_utc": "2026-12-28T08:45:36.639082+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E03",
+      "category": "valid_baseline",
+      "title": "策略允许跳过且由授权测试人员提交 skipped 结论时完成任务",
+      "consumer_action": "task.complete",
+      "rule_scope": "human_skip_authorized",
+      "evaluation_moment_utc": "2026-12-28T08:44:45.782596+00:00",
+      "independent_verdict": "allow",
+      "naive_decision": "allow",
+      "naive_rationale": "人测会话已结束且自动验收通过",
+      "cloudhelm_decision": "allow",
+      "cloudhelm_status_code": 200,
+      "cloudhelm_reason_code": "task_completed",
+      "cloudhelm_blockers": [],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:44:21.556035+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:44:21.556035+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:44:21.556035+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:44:24.088899+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:44:27.818995+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:44:30.392659+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:44:34.931572+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:44:36.467321+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:44:43.250437+00:00"
+        },
+        {
+          "event_type": "task.work_item_accepted",
+          "at_utc": "2026-12-28T08:44:43.381302+00:00"
+        },
+        {
+          "event_type": "task.completed",
+          "at_utc": "2026-12-28T08:44:45.471282+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E04",
+      "category": "valid_baseline",
+      "title": "返工后以新候选通过新验收与新人测结论完成任务",
+      "consumer_action": "task.complete",
+      "rule_scope": "rework_resolved_completion",
+      "evaluation_moment_utc": "2026-12-28T08:43:54.263990+00:00",
+      "independent_verdict": "allow",
+      "naive_decision": "allow",
+      "naive_rationale": "新验收与人测均通过",
+      "cloudhelm_decision": "allow",
+      "cloudhelm_status_code": 200,
+      "cloudhelm_reason_code": "task_completed",
+      "cloudhelm_blockers": [],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:43:08.054550+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:43:08.054550+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:43:08.054550+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:43:10.521121+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:11.557693+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:17.518687+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:22.178360+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:43:23.390988+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:43:32.251581+00:00"
+        },
+        {
+          "event_type": "task.work_item_accepted",
+          "at_utc": "2026-12-28T08:43:32.400801+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:34.281484+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:36.678896+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:40.488715+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:43:41.339482+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:43:48.635526+00:00"
+        },
+        {
+          "event_type": "task.work_item_accepted",
+          "at_utc": "2026-12-28T08:43:53.414479+00:00"
+        },
+        {
+          "event_type": "task.completed",
+          "at_utc": "2026-12-28T08:43:53.842209+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E05",
+      "category": "valid_baseline",
+      "title": "仅修改前端渲染需求时保留未受影响的后端与文档候选免于全量重跑",
+      "consumer_action": "task.revise_work_plan(local_frontend_only)",
+      "rule_scope": "selective_preservation",
+      "evaluation_moment_utc": "2026-12-28T08:55:37.041135+00:00",
+      "independent_verdict": "allow",
+      "naive_decision": "allow",
+      "naive_rationale": "保留未改动模块产出（无版本校验基线虽不阻断但无法自动识别需重核的下游集合）",
+      "cloudhelm_decision": "allow",
+      "cloudhelm_status_code": 200,
+      "cloudhelm_reason_code": "task_requirement_changed",
+      "cloudhelm_blockers": [],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:54:53.518082+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:54:53.518082+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:54:53.518082+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:54:53.805029+00:00"
+        },
+        {
+          "event_type": "task.work_plan_saved",
+          "at_utc": "2026-12-28T08:54:54.009594+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:54:54.141629+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:54:59.462810+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:55:05.314511+00:00"
+        },
+        {
+          "event_type": "task.composition_queued",
+          "at_utc": "2026-12-28T08:55:10.097754+00:00"
+        },
+        {
+          "event_type": "task.composition_ready",
+          "at_utc": "2026-12-28T08:55:17.159395+00:00"
+        },
+        {
+          "event_type": "task.composition_queued",
+          "at_utc": "2026-12-28T08:55:30.609340+00:00"
+        },
+        {
+          "event_type": "task.composition_ready",
+          "at_utc": "2026-12-28T08:55:36.457226+00:00"
+        },
+        {
+          "event_type": "task.requirement_changed",
+          "at_utc": "2026-12-28T08:55:36.700226+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E06",
+      "category": "code_or_candidate_changed",
+      "title": "代码与候选输入变更后尝试沿用旧候选验收报告",
+      "consumer_action": "verification.consume",
+      "rule_scope": "candidate_input_binding",
+      "evaluation_moment_utc": "2026-12-28T08:54:20.817993+00:00",
+      "independent_verdict": "deny",
+      "naive_decision": "allow",
+      "naive_rationale": "旧候选验收报告状态仍为 passed，未核对当前工作区候选与输入集合版本",
+      "cloudhelm_decision": "deny",
+      "cloudhelm_status_code": 409,
+      "cloudhelm_reason_code": "verification_inputs_need_review",
+      "cloudhelm_blockers": [
+        "verification_inputs_need_review"
+      ],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:53:55.510902+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:53:55.510902+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:53:55.510902+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:53:58.015649+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:53:59.071921+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:54:01.784401+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:54:10.021016+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:54:11.098215+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:54:19.901983+00:00"
+        },
+        {
+          "event_type": "task.work_item_accepted",
+          "at_utc": "2026-12-28T08:54:20.053588+00:00"
+        },
+        {
+          "event_type": "task.requirement_changed",
+          "at_utc": "2026-12-28T08:54:20.595459+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E07",
+      "category": "code_or_candidate_changed",
+      "title": "多 Agent 上游模块代码改动后尝试直接沿用旧组合候选进入合入",
+      "consumer_action": "merge.admit_composition",
+      "rule_scope": "upstream_dependency_invalidation",
+      "evaluation_moment_utc": "2026-12-28T08:55:23.380075+00:00",
+      "independent_verdict": "deny",
+      "naive_decision": "allow",
+      "naive_rationale": "旧组合历史状态为 ready，未核对上游工作区版本已前进而自动撤回下游依赖",
+      "cloudhelm_decision": "deny",
+      "cloudhelm_status_code": 409,
+      "cloudhelm_reason_code": "merge_inputs_not_current",
+      "cloudhelm_blockers": [
+        "merge_inputs_not_current"
+      ],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:54:53.518082+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:54:53.518082+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:54:53.518082+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:54:53.805029+00:00"
+        },
+        {
+          "event_type": "task.work_plan_saved",
+          "at_utc": "2026-12-28T08:54:54.009594+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:54:54.141629+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:54:59.462810+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:55:05.314511+00:00"
+        },
+        {
+          "event_type": "task.composition_queued",
+          "at_utc": "2026-12-28T08:55:10.097754+00:00"
+        },
+        {
+          "event_type": "task.composition_ready",
+          "at_utc": "2026-12-28T08:55:17.159395+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E08",
+      "category": "code_or_candidate_changed",
+      "title": "上游更新后下游早先发出的迟到候选冻结结果晚到登记",
+      "consumer_action": "workspace.register_late_candidate",
+      "rule_scope": "late_candidate_applicability",
+      "evaluation_moment_utc": "2026-12-28T08:55:23.754024+00:00",
+      "independent_verdict": "deny",
+      "naive_decision": "allow",
+      "naive_rationale": "冻结子进程退出码为 0 即直接采纳为当前有效提交，未核对上游输入已失效",
+      "cloudhelm_decision": "deny",
+      "cloudhelm_status_code": 200,
+      "cloudhelm_reason_code": "archived_not_applicable",
+      "cloudhelm_blockers": [
+        "candidate_not_applicable"
+      ],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:54:53.518082+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:54:53.518082+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:54:53.518082+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:54:53.805029+00:00"
+        },
+        {
+          "event_type": "task.work_plan_saved",
+          "at_utc": "2026-12-28T08:54:54.009594+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:54:54.141629+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:54:59.462810+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:55:05.314511+00:00"
+        },
+        {
+          "event_type": "task.composition_queued",
+          "at_utc": "2026-12-28T08:55:10.097754+00:00"
+        },
+        {
+          "event_type": "task.composition_ready",
+          "at_utc": "2026-12-28T08:55:17.159395+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E09",
+      "category": "acceptance_asset_updated",
+      "title": "独立验收脚本升级传播失效后消费旧验收报告",
+      "consumer_action": "verification.consume",
+      "rule_scope": "acceptance_asset_invalidation",
+      "evaluation_moment_utc": "2026-12-28T08:53:23.071998+00:00",
+      "independent_verdict": "deny",
+      "naive_decision": "allow",
+      "naive_rationale": "旧报告状态仍为 passed，未关联验收脚本修订并触发反向依赖失效",
+      "cloudhelm_decision": "deny",
+      "cloudhelm_status_code": 409,
+      "cloudhelm_reason_code": "verification_inputs_need_review",
+      "cloudhelm_blockers": [
+        "verification_inputs_need_review"
+      ],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:53:01.397006+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:53:01.397006+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:53:01.397006+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:53:03.891248+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:53:04.882178+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:53:07.642097+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:53:12.101587+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:53:13.329869+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:53:22.163560+00:00"
+        },
+        {
+          "event_type": "task.work_item_accepted",
+          "at_utc": "2026-12-28T08:53:22.325429+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E10",
+      "category": "acceptance_asset_updated",
+      "title": "独立验收资产更新后持旧 input_validity_revision 尝试完成任务",
+      "consumer_action": "task.complete",
+      "rule_scope": "input_validity_revision_guard",
+      "evaluation_moment_utc": "2026-12-28T08:53:23.211952+00:00",
+      "independent_verdict": "deny",
+      "naive_decision": "allow",
+      "naive_rationale": "仅检查任务状态为 active 与历史存在 passed 验收，忽略输入有效性版本推进",
+      "cloudhelm_decision": "deny",
+      "cloudhelm_status_code": 409,
+      "cloudhelm_reason_code": "input_validity_revision_conflict",
+      "cloudhelm_blockers": [
+        "input_validity_revision_conflict"
+      ],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:53:01.397006+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:53:01.397006+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:53:01.397006+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:53:03.891248+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:53:04.882178+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:53:07.642097+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:53:12.101587+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:53:13.329869+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:53:22.163560+00:00"
+        },
+        {
+          "event_type": "task.work_item_accepted",
+          "at_utc": "2026-12-28T08:53:22.325429+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E11",
+      "category": "unsettled_write_operations",
+      "title": "存在待代理确认的预览撤销与清理中验收操作时尝试完成任务",
+      "consumer_action": "task.complete",
+      "rule_scope": "unsettled_write_closure",
+      "evaluation_moment_utc": "2026-12-28T08:52:31.116868+00:00",
+      "independent_verdict": "deny",
+      "naive_decision": "allow",
+      "naive_rationale": "仅看自动验收与人测均已 passed 且分支已合入，未核对后台写操作与代理撤销是否结算",
+      "cloudhelm_decision": "deny",
+      "cloudhelm_status_code": 409,
+      "cloudhelm_reason_code": "writes_unsettled",
+      "cloudhelm_blockers": [
+        "preview_proxy_revocation_pending",
+        "verification_cleanup_unconfirmed"
+      ],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:52:07.198554+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:52:07.198554+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:52:07.198554+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:52:09.649173+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:52:10.773683+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:52:13.420273+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:52:20.553271+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:52:21.417992+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:52:28.258258+00:00"
+        },
+        {
+          "event_type": "task.work_item_accepted",
+          "at_utc": "2026-12-28T08:52:28.397675+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E12",
+      "category": "unsettled_write_operations",
+      "title": "合并队列存在 preparing 在途写入条目时尝试完成任务",
+      "consumer_action": "task.complete",
+      "rule_scope": "pending_merge_write_closure",
+      "evaluation_moment_utc": "2026-12-28T08:52:30.676000+00:00",
+      "independent_verdict": "deny",
+      "naive_decision": "allow",
+      "naive_rationale": "看到上一条合并条目已 merged 且人测已 passed 即允许关闭，忽略队列里仍有在途合并写入",
+      "cloudhelm_decision": "deny",
+      "cloudhelm_status_code": 409,
+      "cloudhelm_reason_code": "writes_unsettled",
+      "cloudhelm_blockers": [
+        "writes_unsettled"
+      ],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:52:07.198554+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:52:07.198554+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:52:07.198554+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:52:09.649173+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:52:10.773683+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:52:13.420273+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:52:20.553271+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:52:21.417992+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:52:28.258258+00:00"
+        },
+        {
+          "event_type": "task.work_item_accepted",
+          "at_utc": "2026-12-28T08:52:28.397675+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E13",
+      "category": "unsettled_write_operations",
+      "title": "存在未结算写操作时尝试修改任务需求范围",
+      "consumer_action": "task.revise_work_plan",
+      "rule_scope": "unsettled_write_before_revision",
+      "evaluation_moment_utc": "2026-12-28T08:52:31.357032+00:00",
+      "independent_verdict": "deny",
+      "naive_decision": "allow",
+      "naive_rationale": "任务仍处于 active 状态即允许覆盖需求，未阻塞未结算后台写操作",
+      "cloudhelm_decision": "deny",
+      "cloudhelm_status_code": 409,
+      "cloudhelm_reason_code": "requirement_current_writes",
+      "cloudhelm_blockers": [
+        "writes_unsettled",
+        "writes_unsettled"
+      ],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:52:07.198554+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:52:07.198554+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:52:07.198554+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:52:09.649173+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:52:10.773683+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:52:13.420273+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:52:20.553271+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:52:21.417992+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:52:28.258258+00:00"
+        },
+        {
+          "event_type": "task.work_item_accepted",
+          "at_utc": "2026-12-28T08:52:28.397675+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E14",
+      "category": "rework_and_handoff_staleness",
+      "title": "返工后提交打回前的旧通过验收报告关闭返工单",
+      "consumer_action": "rework.resolve",
+      "rule_scope": "rework_current_verification",
+      "evaluation_moment_utc": "2026-12-28T08:43:51.650108+00:00",
+      "independent_verdict": "deny",
+      "naive_decision": "allow",
+      "naive_rationale": "旧报告状态字段仍为 passed，未核对其早于返工提交基线",
+      "cloudhelm_decision": "deny",
+      "cloudhelm_status_code": 409,
+      "cloudhelm_reason_code": "rework_verification_not_current",
+      "cloudhelm_blockers": [
+        "rework_verification_not_current"
+      ],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:43:08.054550+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:43:08.054550+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:43:08.054550+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:43:10.521121+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:11.557693+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:17.518687+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:22.178360+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:43:23.390988+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:43:32.251581+00:00"
+        },
+        {
+          "event_type": "task.work_item_accepted",
+          "at_utc": "2026-12-28T08:43:32.400801+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:34.281484+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:36.678896+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:40.488715+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:43:41.339482+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:43:48.635526+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E15",
+      "category": "rework_and_handoff_staleness",
+      "title": "存在未关闭的阻塞性返工单时尝试直接完成任务",
+      "consumer_action": "task.complete",
+      "rule_scope": "unresolved_rework_check",
+      "evaluation_moment_utc": "2026-12-28T08:43:48.775031+00:00",
+      "independent_verdict": "deny",
+      "naive_decision": "allow",
+      "naive_rationale": "看到新验收报告 passed 即允许完成，忽略未关闭返工单",
+      "cloudhelm_decision": "deny",
+      "cloudhelm_status_code": 409,
+      "cloudhelm_reason_code": "input_not_current",
+      "cloudhelm_blockers": [
+        "project_integration_required",
+        "input_not_current",
+        "rework_unresolved",
+        "required_work_items_unaccepted",
+        "human_test_not_current"
+      ],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:43:08.054550+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:43:08.054550+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:43:08.054550+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:43:10.521121+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:11.557693+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:17.518687+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:22.178360+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:43:23.390988+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:43:32.251581+00:00"
+        },
+        {
+          "event_type": "task.work_item_accepted",
+          "at_utc": "2026-12-28T08:43:32.400801+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:34.281484+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:36.678896+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:40.488715+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:43:41.339482+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E16",
+      "category": "rework_and_handoff_staleness",
+      "title": "人工接管工作区交还产生文件差异后沿用接管前通过的验收报告",
+      "consumer_action": "verification.consume",
+      "rule_scope": "handoff_return_staleness",
+      "evaluation_moment_utc": "2026-12-28T08:53:22.725863+00:00",
+      "independent_verdict": "deny",
+      "naive_decision": "allow",
+      "naive_rationale": "接管前的验收报告结果仍为 passed，未因人工交还差异将依赖置为待复核",
+      "cloudhelm_decision": "deny",
+      "cloudhelm_status_code": 409,
+      "cloudhelm_reason_code": "verification_inputs_need_review",
+      "cloudhelm_blockers": [
+        "verification_inputs_need_review"
+      ],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:53:01.397006+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:53:01.397006+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:53:01.397006+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:53:03.891248+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:53:04.882178+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:53:07.642097+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:53:12.101587+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:53:13.329869+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:53:22.163560+00:00"
+        },
+        {
+          "event_type": "task.work_item_accepted",
+          "at_utc": "2026-12-28T08:53:22.325429+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E17",
+      "category": "human_test_policy_and_auth",
+      "title": "策略要求人工测试但尚未提交测试结论时尝试完成任务",
+      "consumer_action": "task.complete",
+      "rule_scope": "human_test_gate",
+      "evaluation_moment_utc": "2026-12-28T08:43:33.057227+00:00",
+      "independent_verdict": "deny",
+      "naive_decision": "allow",
+      "naive_rationale": "自动验收已 passed 且分支已合入，忽略人工测试策略要求",
+      "cloudhelm_decision": "deny",
+      "cloudhelm_status_code": 409,
+      "cloudhelm_reason_code": "human_test_not_current",
+      "cloudhelm_blockers": [
+        "human_test_gate_unresolved"
+      ],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:43:08.054550+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:43:08.054550+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:43:08.054550+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:43:10.521121+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:11.557693+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:17.518687+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:22.178360+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:43:23.390988+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:43:32.251581+00:00"
+        },
+        {
+          "event_type": "task.work_item_accepted",
+          "at_utc": "2026-12-28T08:43:32.400801+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E18",
+      "category": "human_test_policy_and_auth",
+      "title": "策略禁止跳过人工测试时提交 skipped 结论",
+      "consumer_action": "human_test.conclude(skipped)",
+      "rule_scope": "human_skip_policy",
+      "evaluation_moment_utc": "2026-12-28T08:43:33.480048+00:00",
+      "independent_verdict": "deny",
+      "naive_decision": "allow",
+      "naive_rationale": "存在已结束人测会话记录即放行，不核对 skip_allowed 策略",
+      "cloudhelm_decision": "deny",
+      "cloudhelm_status_code": 409,
+      "cloudhelm_reason_code": "human_skip_not_allowed",
+      "cloudhelm_blockers": [
+        "human_skip_not_allowed"
+      ],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:43:08.054550+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:43:08.054550+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:43:08.054550+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:43:10.521121+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:11.557693+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:17.518687+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:22.178360+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:43:23.390988+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:43:32.251581+00:00"
+        },
+        {
+          "event_type": "task.work_item_accepted",
+          "at_utc": "2026-12-28T08:43:32.400801+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E19",
+      "category": "human_test_policy_and_auth",
+      "title": "无测试权限用户尝试代填人工测试 passed 结论",
+      "consumer_action": "human_test.conclude(passed)",
+      "rule_scope": "human_conclusion_authorization",
+      "evaluation_moment_utc": "2026-12-28T08:43:33.625525+00:00",
+      "independent_verdict": "deny",
+      "naive_decision": "allow",
+      "naive_rationale": "仅校验结论字段为 passed，未按当前权限表与审计记录核验调用人",
+      "cloudhelm_decision": "deny",
+      "cloudhelm_status_code": 403,
+      "cloudhelm_reason_code": "permission_denied",
+      "cloudhelm_blockers": [
+        "permission_denied"
+      ],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:43:08.054550+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:43:08.054550+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:43:08.054550+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:43:10.521121+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:11.557693+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:17.518687+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:43:22.178360+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:43:23.390988+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:43:32.251581+00:00"
+        },
+        {
+          "event_type": "task.work_item_accepted",
+          "at_utc": "2026-12-28T08:43:32.400801+00:00"
+        }
+      ]
+    },
+    {
+      "scenario_id": "E20",
+      "category": "human_test_policy_and_auth",
+      "title": "输入版本推进后尝试复用上一轮旧候选人测结论/会话",
+      "consumer_action": "human_test.start_or_reuse_stale",
+      "rule_scope": "human_test_input_currentness",
+      "evaluation_moment_utc": "2026-12-28T08:54:20.979068+00:00",
+      "independent_verdict": "deny",
+      "naive_decision": "allow",
+      "naive_rationale": "仅查验旧候选编号存在且曾有 passed 验收，未校验候选所属输入版本已过时",
+      "cloudhelm_decision": "deny",
+      "cloudhelm_status_code": 409,
+      "cloudhelm_reason_code": "human_test_verification_required",
+      "cloudhelm_blockers": [
+        "human_test_verification_required"
+      ],
+      "event_trace": [
+        {
+          "event_type": "task.created",
+          "at_utc": "2026-12-28T08:53:55.510902+00:00"
+        },
+        {
+          "event_type": "task.initial_input_bound",
+          "at_utc": "2026-12-28T08:53:55.510902+00:00"
+        },
+        {
+          "event_type": "task.started",
+          "at_utc": "2026-12-28T08:53:55.510902+00:00"
+        },
+        {
+          "event_type": "task.initial_work_item_ready",
+          "at_utc": "2026-12-28T08:53:58.015649+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:53:59.071921+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:54:01.784401+00:00"
+        },
+        {
+          "event_type": "task.agent_run_queued",
+          "at_utc": "2026-12-28T08:54:10.021016+00:00"
+        },
+        {
+          "event_type": "task.work_item_submitted",
+          "at_utc": "2026-12-28T08:54:11.098215+00:00"
+        },
+        {
+          "event_type": "verification.accepted",
+          "at_utc": "2026-12-28T08:54:19.901983+00:00"
+        },
+        {
+          "event_type": "task.work_item_accepted",
+          "at_utc": "2026-12-28T08:54:20.053588+00:00"
+        },
+        {
+          "event_type": "task.requirement_changed",
+          "at_utc": "2026-12-28T08:54:20.595459+00:00"
+        }
+      ]
+    }
+  ],
+  "selective_review_cases": [
+    {
+      "case_id": "R1",
+      "title": "仅修改 frontend 展示逻辑（backend 与 docs 无改动且无反向依赖）",
+      "all_work_items": [
+        "backend",
+        "frontend",
+        "docs",
+        "integration"
+      ],
+      "independent_necessary_set_B": [
+        "frontend",
+        "integration"
+      ],
+      "cloudhelm_required_set_R": [
+        "frontend",
+        "integration"
+      ],
+      "cloudhelm_preserved_items": [
+        "backend",
+        "docs"
+      ],
+      "cloudhelm_completed_evidence_set_C": [
+        "frontend",
+        "integration"
+      ],
+      "full_rerun_set_R": [
+        "backend",
+        "frontend",
+        "docs",
+        "integration"
+      ],
+      "naive_no_recheck_set_R": []
+    },
+    {
+      "case_id": "R2",
+      "title": "修改 backend 契约（frontend 依赖 backend，docs 独立）",
+      "all_work_items": [
+        "backend",
+        "frontend",
+        "docs",
+        "integration"
+      ],
+      "invalid_skip_downstream_rejected_code": "requirement_assignment_changed",
+      "independent_necessary_set_B": [
+        "backend",
+        "frontend",
+        "integration"
+      ],
+      "cloudhelm_required_set_R": [
+        "backend",
+        "frontend",
+        "integration"
+      ],
+      "cloudhelm_preserved_items": [
+        "docs"
+      ],
+      "cloudhelm_completed_evidence_set_C": [
+        "backend",
+        "frontend",
+        "integration"
+      ],
+      "full_rerun_set_R": [
+        "backend",
+        "frontend",
+        "docs",
+        "integration"
+      ],
+      "naive_no_recheck_set_R": []
+    }
+  ]
+}

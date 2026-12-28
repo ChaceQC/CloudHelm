@@ -51,6 +51,7 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | 研发协作 | `tests.integration.collaboration.task_source_branch` / `git_push` | 源分支切换、跟踪最新提交、托管仓库推送与自动推送核对 |
 | 研发协作 | `tests.integration.collaboration.work_item_dependencies` / `writable_paths_and_handoff` | 多 Agent 工作项依赖、可写路径隔离、人工接管交还与文件来源追踪 |
 | 研发协作 | `tests.integration.collaboration.rework_feedback` / `human_retest` / `merge_queue` | 返工闭环、人工测试打回复测与按分支合并队列 |
+| 研发协作 | `tests.integration.collaboration.sse_usage_parsing` | SSE 与 JSON 模型用量解析回归，覆盖 OpenAI Responses/Chat Completions 透传 `cache_creation_input_tokens: 0` 防重复计费、Anthropic 原生累加及 20 轮真实缓存原始用量零误差校验 |
 | 研发协作 | `tests.integration.collaboration.github_actions` | GitHub Actions 获批工作流只读关联、二次核对触发与原操作查询 |
 | 执行与资源 | `tests.integration.execution.host_capacity` / `resource_access` | 共享宿主机物理容量核算、跨项目占用隔离与资源查询权限 |
 | 执行与资源 | `tests.integration.execution.operation_isolation` / `runner_binding` / `runner_ledger` | 操作隔离、独立 Runner 绑定、资源预留账本与停止核对 |
@@ -63,6 +64,7 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | 应用预览 | `tests.integration.previews.preview_modes_and_review` / `preview_containers` | `web_http`/`api_http`/`none` 预览、产物核验与真实容器预览（容器测试需 WSL root 临时 systemd） |
 | 联网工具 | `tests.integration.tool_gateway.web_tools` | URL/SSRF 拦截、302 跳转校验、SearXNG 适配、HTML 提取、配额与防死循环 |
 | 运维与保留清理 | `tests.integration.operations.retention` | DBOS 终态工作流与高频业务表按保留窗口清理（含 `sync_streams.retained_from` 同步推进）、数据库服务禁重启降级链及通知摘要重试不丢失 |
+| 运维与宿主回归 | `tests.integration.operations.retained_service_and_host_hooks` | 独立资源宿主/构建恢复入口钩子装配、保留服务容器停机不误报配置漂移（真实漂移仍拦截），以及直接源码构建遵循先鉴权后锁 `projects` 全局锁序 |
 | 运维与自动处置 | `tests.integration.operations.monitoring_and_remediation` | 秒级探针调度与漏采隔离、事故按服务分组与复发新建、通知尝试留痕与不明状态回查/核对、多轮调查、多次修复及故障自动处置 |
 | 运维与备份 | `tests.integration.operations.incident_investigation` | 独立故障只读调查、自动启动、人工重试与费用对账 |
 | 运维与备份 | `tests.integration.operations.backup_restore` / `oci_backup` / `oci_selection_backup` | 控制库备份演练、OCI 归档选择性备份与恢复校验 |

@@ -1,0 +1,857 @@
+{
+  "protocol_revision": "exp-r2",
+  "experiment_date": "2026-12-28",
+  "generated_at_utc": "2026-12-28T09:20:16.593690+00:00",
+  "model_id": "deepseek-flash",
+  "endpoint_origin": "https://s2a.chacewebsite.cn",
+  "api_protocol": "openai_responses",
+  "pricing_table": {
+    "basis": "custom",
+    "currency": "USD",
+    "token_unit": 1000000,
+    "uncached_input_rate": "0.27",
+    "cached_input_rate": "0.07",
+    "cache_write_rate": "0.27",
+    "output_rate": "1.10",
+    "missing_cache_policy": "flat_input_rate",
+    "decimal_precision": "1e-12",
+    "rounding": "ROUND_CEILING"
+  },
+  "parser_anomaly_note": "实测发现供应商 openai_responses 原始 usage 同时返回 OpenAI 格式字段 input_tokens（已含缓存）、input_tokens_details.cached_tokens、total_tokens=input_tokens+output_tokens 以及兼容字段 cache_creation_input_tokens=0；当前 modules/agent_runtime/sse_parser.py:88-96 仅凭 'cache_creation_input_tokens' in usage 误判为 Anthropic 协议，导致将 cached_tokens 重复叠加到 input_tokens。本数据集同时保留原始供应商 usage 指标（主字段）与当前 SSEUsageAccumulator 解析值（cloudhelm_sse_parser_* 字段）供复算核验。",
+  "comparison": {
+    "full_rebuild_cost_usd": "0.028605310000",
+    "stable_prefix_append_cost_usd": "0.010273160000",
+    "cost_saving_usd": "0.018332150000",
+    "cost_saving_ratio": 0.640865,
+    "full_rebuild_cache_hit_rate": 0.0,
+    "stable_prefix_append_cache_hit_rate": 0.879261,
+    "steady_append_cache_hit_rate": 0.973854,
+    "compaction_switch_cache_hit_rate": 0.928354,
+    "post_compaction_recovery_cache_hit_rate": 0.981855,
+    "full_rebuild_mean_latency_ms": 3430.6,
+    "stable_prefix_append_mean_latency_ms": 5156.4,
+    "mean_latency_reduction_ratio": -0.503061,
+    "total_experiment_cost_usd": "0.038878470000",
+    "cloudhelm_sse_parser_full_rebuild_cost_usd": "0.028605310000",
+    "cloudhelm_sse_parser_stable_prefix_cost_usd": "0.034119560000",
+    "cloudhelm_sse_parser_cost_saving_usd": "-0.005514250000",
+    "cloudhelm_sse_parser_cost_saving_ratio": -0.19277,
+    "cloudhelm_sse_parser_stable_cache_hit_rate": 0.467876
+  },
+  "arms": {
+    "full_rebuild": {
+      "arm": "full_rebuild",
+      "totals": {
+        "round_count": 10,
+        "input_tokens": 103273,
+        "cached_input_tokens": 0,
+        "cache_write_tokens": 0,
+        "output_tokens": 656,
+        "cache_hit_rate": 0.0,
+        "calculated_cost_usd": "0.028605310000",
+        "unknown_cost_count": 0,
+        "mean_latency_ms": 3430.6,
+        "cloudhelm_sse_parser_input_tokens": 103273,
+        "cloudhelm_sse_parser_cache_hit_rate": 0.0,
+        "cloudhelm_sse_parser_cost_usd": "0.028605310000"
+      },
+      "by_segment": {
+        "cold_start": {
+          "round_count": 1,
+          "input_tokens": 9592,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 98,
+          "cache_hit_rate": 0.0,
+          "calculated_cost_usd": "0.002697640000",
+          "unknown_cost_count": 0,
+          "mean_latency_ms": 6006.0,
+          "cloudhelm_sse_parser_input_tokens": 9592,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.0,
+          "cloudhelm_sse_parser_cost_usd": "0.002697640000"
+        },
+        "steady_append": {
+          "round_count": 5,
+          "input_tokens": 49737,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 337,
+          "cache_hit_rate": 0.0,
+          "calculated_cost_usd": "0.013799690000",
+          "unknown_cost_count": 0,
+          "mean_latency_ms": 3153.6,
+          "cloudhelm_sse_parser_input_tokens": 49737,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.0,
+          "cloudhelm_sse_parser_cost_usd": "0.013799690000"
+        },
+        "compaction_switch": {
+          "round_count": 1,
+          "input_tokens": 10853,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 49,
+          "cache_hit_rate": 0.0,
+          "calculated_cost_usd": "0.002984210000",
+          "unknown_cost_count": 0,
+          "mean_latency_ms": 3042.0,
+          "cloudhelm_sse_parser_input_tokens": 10853,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.0,
+          "cloudhelm_sse_parser_cost_usd": "0.002984210000"
+        },
+        "post_compaction_recovery": {
+          "round_count": 3,
+          "input_tokens": 33091,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 172,
+          "cache_hit_rate": 0.0,
+          "calculated_cost_usd": "0.009123770000",
+          "unknown_cost_count": 0,
+          "mean_latency_ms": 3163.3,
+          "cloudhelm_sse_parser_input_tokens": 33091,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.0,
+          "cloudhelm_sse_parser_cost_usd": "0.009123770000"
+        }
+      },
+      "rounds": [
+        {
+          "round_index": 1,
+          "segment": "cold_start",
+          "epoch_id": "ep-cache-r1",
+          "compacted_this_round": false,
+          "prefix_sha256": "sha256:f4b4decf7dae8db1137990d7c5f2c98a1ec18125b90243346cfe9f266b8a513c",
+          "prefix_unchanged_vs_prev": false,
+          "response_model": "deepseek-flash",
+          "input_tokens": 9592,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 98,
+          "total_tokens": 9690,
+          "cache_hit_rate": 0.0,
+          "latency_ms": 6006,
+          "calculated_cost_usd": "0.002697640000",
+          "cloudhelm_sse_parser_input_tokens": 9592,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.0,
+          "cloudhelm_sse_parser_cost_usd": "0.002697640000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 9592,
+            "input_tokens_details": {
+              "cached_tokens": 0
+            },
+            "output_tokens": 98,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 9690
+          },
+          "answer_char_len": 202
+        },
+        {
+          "round_index": 2,
+          "segment": "steady_append",
+          "epoch_id": "ep-cache-r1",
+          "compacted_this_round": false,
+          "prefix_sha256": "sha256:d72bc60323f43f3631c138e006c49291d996d7e204ab6f6ba9cb22fe9f9e7f9a",
+          "prefix_unchanged_vs_prev": false,
+          "response_model": "deepseek-flash",
+          "input_tokens": 9744,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 58,
+          "total_tokens": 9802,
+          "cache_hit_rate": 0.0,
+          "latency_ms": 2729,
+          "calculated_cost_usd": "0.002694680000",
+          "cloudhelm_sse_parser_input_tokens": 9744,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.0,
+          "cloudhelm_sse_parser_cost_usd": "0.002694680000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 9744,
+            "input_tokens_details": {
+              "cached_tokens": 0
+            },
+            "output_tokens": 58,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 9802
+          },
+          "answer_char_len": 119
+        },
+        {
+          "round_index": 3,
+          "segment": "steady_append",
+          "epoch_id": "ep-cache-r1",
+          "compacted_this_round": false,
+          "prefix_sha256": "sha256:5ea3499df5bf4746ada91325cb4cd05207fd57a22f2c0ad9126cc011a3d138e7",
+          "prefix_unchanged_vs_prev": false,
+          "response_model": "deepseek-flash",
+          "input_tokens": 9830,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 74,
+          "total_tokens": 9904,
+          "cache_hit_rate": 0.0,
+          "latency_ms": 2800,
+          "calculated_cost_usd": "0.002735500000",
+          "cloudhelm_sse_parser_input_tokens": 9830,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.0,
+          "cloudhelm_sse_parser_cost_usd": "0.002735500000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 9830,
+            "input_tokens_details": {
+              "cached_tokens": 0
+            },
+            "output_tokens": 74,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 9904
+          },
+          "answer_char_len": 166
+        },
+        {
+          "round_index": 4,
+          "segment": "steady_append",
+          "epoch_id": "ep-cache-r1",
+          "compacted_this_round": false,
+          "prefix_sha256": "sha256:c3de359a8ee7c5a8d279a88b6113115491e313ade53a66e205d615b95e13ee53",
+          "prefix_unchanged_vs_prev": false,
+          "response_model": "deepseek-flash",
+          "input_tokens": 9943,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 89,
+          "total_tokens": 10032,
+          "cache_hit_rate": 0.0,
+          "latency_ms": 4822,
+          "calculated_cost_usd": "0.002782510000",
+          "cloudhelm_sse_parser_input_tokens": 9943,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.0,
+          "cloudhelm_sse_parser_cost_usd": "0.002782510000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 9943,
+            "input_tokens_details": {
+              "cached_tokens": 0
+            },
+            "output_tokens": 89,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 10032
+          },
+          "answer_char_len": 193
+        },
+        {
+          "round_index": 5,
+          "segment": "steady_append",
+          "epoch_id": "ep-cache-r1",
+          "compacted_this_round": false,
+          "prefix_sha256": "sha256:ff13fe5087a72782510281740532e89e40d82a3d2a3298e1f90955ff258dfe29",
+          "prefix_unchanged_vs_prev": false,
+          "response_model": "deepseek-flash",
+          "input_tokens": 10062,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 52,
+          "total_tokens": 10114,
+          "cache_hit_rate": 0.0,
+          "latency_ms": 2474,
+          "calculated_cost_usd": "0.002773940000",
+          "cloudhelm_sse_parser_input_tokens": 10062,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.0,
+          "cloudhelm_sse_parser_cost_usd": "0.002773940000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 10062,
+            "input_tokens_details": {
+              "cached_tokens": 0
+            },
+            "output_tokens": 52,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 10114
+          },
+          "answer_char_len": 95
+        },
+        {
+          "round_index": 6,
+          "segment": "steady_append",
+          "epoch_id": "ep-cache-r1",
+          "compacted_this_round": false,
+          "prefix_sha256": "sha256:c5b233a3b36b4842e72500a8f94bf010fc55a9229b25eac1a7c7619bcd61ff20",
+          "prefix_unchanged_vs_prev": false,
+          "response_model": "deepseek-flash",
+          "input_tokens": 10158,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 64,
+          "total_tokens": 10222,
+          "cache_hit_rate": 0.0,
+          "latency_ms": 2943,
+          "calculated_cost_usd": "0.002813060000",
+          "cloudhelm_sse_parser_input_tokens": 10158,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.0,
+          "cloudhelm_sse_parser_cost_usd": "0.002813060000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 10158,
+            "input_tokens_details": {
+              "cached_tokens": 0
+            },
+            "output_tokens": 64,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 10222
+          },
+          "answer_char_len": 127
+        },
+        {
+          "round_index": 7,
+          "segment": "compaction_switch",
+          "epoch_id": "ep-cache-r1:e1",
+          "compacted_this_round": true,
+          "prefix_sha256": "sha256:acc47a66bc56ce3b6e0fce2e272ee87490e08013e744a059365769f7e90c40e4",
+          "prefix_unchanged_vs_prev": false,
+          "response_model": "deepseek-flash",
+          "input_tokens": 10853,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 49,
+          "total_tokens": 10902,
+          "cache_hit_rate": 0.0,
+          "latency_ms": 3042,
+          "calculated_cost_usd": "0.002984210000",
+          "cloudhelm_sse_parser_input_tokens": 10853,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.0,
+          "cloudhelm_sse_parser_cost_usd": "0.002984210000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 10853,
+            "input_tokens_details": {
+              "cached_tokens": 0
+            },
+            "output_tokens": 49,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 10902
+          },
+          "answer_char_len": 84
+        },
+        {
+          "round_index": 8,
+          "segment": "post_compaction_recovery",
+          "epoch_id": "ep-cache-r1:e1",
+          "compacted_this_round": false,
+          "prefix_sha256": "sha256:8b1902bf4b5f42e5a66b9f20bbc2185591480636742b73cceed207d5e2e39e67",
+          "prefix_unchanged_vs_prev": false,
+          "response_model": "deepseek-flash",
+          "input_tokens": 10934,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 62,
+          "total_tokens": 10996,
+          "cache_hit_rate": 0.0,
+          "latency_ms": 2456,
+          "calculated_cost_usd": "0.003020380000",
+          "cloudhelm_sse_parser_input_tokens": 10934,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.0,
+          "cloudhelm_sse_parser_cost_usd": "0.003020380000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 10934,
+            "input_tokens_details": {
+              "cached_tokens": 0
+            },
+            "output_tokens": 62,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 10996
+          },
+          "answer_char_len": 117
+        },
+        {
+          "round_index": 9,
+          "segment": "post_compaction_recovery",
+          "epoch_id": "ep-cache-r1:e1",
+          "compacted_this_round": false,
+          "prefix_sha256": "sha256:4f3c2728ceaa11f401e07a3092408fe2b7481880ce0256bed540d7c78dbb153e",
+          "prefix_unchanged_vs_prev": false,
+          "response_model": "deepseek-flash",
+          "input_tokens": 11031,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 61,
+          "total_tokens": 11092,
+          "cache_hit_rate": 0.0,
+          "latency_ms": 4258,
+          "calculated_cost_usd": "0.003045470000",
+          "cloudhelm_sse_parser_input_tokens": 11031,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.0,
+          "cloudhelm_sse_parser_cost_usd": "0.003045470000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 11031,
+            "input_tokens_details": {
+              "cached_tokens": 0
+            },
+            "output_tokens": 61,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 11092
+          },
+          "answer_char_len": 132
+        },
+        {
+          "round_index": 10,
+          "segment": "post_compaction_recovery",
+          "epoch_id": "ep-cache-r1:e1",
+          "compacted_this_round": false,
+          "prefix_sha256": "sha256:ecbf490e4d3f2611129e5e2976786d6bfa39d2fe582b472bef7cf1f0937b6f1f",
+          "prefix_unchanged_vs_prev": false,
+          "response_model": "deepseek-flash",
+          "input_tokens": 11126,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 49,
+          "total_tokens": 11175,
+          "cache_hit_rate": 0.0,
+          "latency_ms": 2776,
+          "calculated_cost_usd": "0.003057920000",
+          "cloudhelm_sse_parser_input_tokens": 11126,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.0,
+          "cloudhelm_sse_parser_cost_usd": "0.003057920000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 11126,
+            "input_tokens_details": {
+              "cached_tokens": 0
+            },
+            "output_tokens": 49,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 11175
+          },
+          "answer_char_len": 80
+        }
+      ]
+    },
+    "stable_prefix_append": {
+      "arm": "stable_prefix_append",
+      "totals": {
+        "round_count": 10,
+        "input_tokens": 100448,
+        "cached_input_tokens": 88320,
+        "cache_write_tokens": 0,
+        "output_tokens": 742,
+        "cache_hit_rate": 0.879261,
+        "calculated_cost_usd": "0.010273160000",
+        "unknown_cost_count": 0,
+        "mean_latency_ms": 5156.4,
+        "cloudhelm_sse_parser_input_tokens": 188768,
+        "cloudhelm_sse_parser_cache_hit_rate": 0.467876,
+        "cloudhelm_sse_parser_cost_usd": "0.034119560000"
+      },
+      "by_segment": {
+        "cold_start": {
+          "round_count": 1,
+          "input_tokens": 9535,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 116,
+          "cache_hit_rate": 0.0,
+          "calculated_cost_usd": "0.002702050000",
+          "unknown_cost_count": 0,
+          "mean_latency_ms": 11136.0,
+          "cloudhelm_sse_parser_input_tokens": 9535,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.0,
+          "cloudhelm_sse_parser_cost_usd": "0.002702050000"
+        },
+        "steady_append": {
+          "round_count": 5,
+          "input_tokens": 49683,
+          "cached_input_tokens": 48384,
+          "cache_write_tokens": 0,
+          "output_tokens": 461,
+          "cache_hit_rate": 0.973854,
+          "calculated_cost_usd": "0.004244710000",
+          "unknown_cost_count": 0,
+          "mean_latency_ms": 4389.2,
+          "cloudhelm_sse_parser_input_tokens": 98067,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.493377,
+          "cloudhelm_sse_parser_cost_usd": "0.017308390000"
+        },
+        "compaction_switch": {
+          "round_count": 1,
+          "input_tokens": 10203,
+          "cached_input_tokens": 9472,
+          "cache_write_tokens": 0,
+          "output_tokens": 40,
+          "cache_hit_rate": 0.928354,
+          "calculated_cost_usd": "0.000904410000",
+          "unknown_cost_count": 0,
+          "mean_latency_ms": 4242.0,
+          "cloudhelm_sse_parser_input_tokens": 19675,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.481423,
+          "cloudhelm_sse_parser_cost_usd": "0.003461850000"
+        },
+        "post_compaction_recovery": {
+          "round_count": 3,
+          "input_tokens": 31027,
+          "cached_input_tokens": 30464,
+          "cache_write_tokens": 0,
+          "output_tokens": 125,
+          "cache_hit_rate": 0.981855,
+          "calculated_cost_usd": "0.002421990000",
+          "unknown_cost_count": 0,
+          "mean_latency_ms": 4746.7,
+          "cloudhelm_sse_parser_input_tokens": 61491,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.495422,
+          "cloudhelm_sse_parser_cost_usd": "0.010647270000"
+        }
+      },
+      "rounds": [
+        {
+          "round_index": 1,
+          "segment": "cold_start",
+          "epoch_id": "ep-cache-r1",
+          "compacted_this_round": false,
+          "prefix_sha256": "sha256:6e0688ecb255c5b9ad52d138e36920e4499d5bcf85f72ab4612f2b16d1125299",
+          "prefix_unchanged_vs_prev": false,
+          "response_model": "deepseek-flash",
+          "input_tokens": 9535,
+          "cached_input_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 116,
+          "total_tokens": 9651,
+          "cache_hit_rate": 0.0,
+          "latency_ms": 11136,
+          "calculated_cost_usd": "0.002702050000",
+          "cloudhelm_sse_parser_input_tokens": 9535,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.0,
+          "cloudhelm_sse_parser_cost_usd": "0.002702050000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 9535,
+            "input_tokens_details": {
+              "cached_tokens": 0
+            },
+            "output_tokens": 116,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 9651
+          },
+          "answer_char_len": 265
+        },
+        {
+          "round_index": 2,
+          "segment": "steady_append",
+          "epoch_id": "ep-cache-r1",
+          "compacted_this_round": false,
+          "prefix_sha256": "sha256:6e0688ecb255c5b9ad52d138e36920e4499d5bcf85f72ab4612f2b16d1125299",
+          "prefix_unchanged_vs_prev": true,
+          "response_model": "deepseek-flash",
+          "input_tokens": 9684,
+          "cached_input_tokens": 9472,
+          "cache_write_tokens": 0,
+          "output_tokens": 113,
+          "total_tokens": 9797,
+          "cache_hit_rate": 0.978108,
+          "latency_ms": 4592,
+          "calculated_cost_usd": "0.000844580000",
+          "cloudhelm_sse_parser_input_tokens": 19156,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.494466,
+          "cloudhelm_sse_parser_cost_usd": "0.003402020000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 9684,
+            "input_tokens_details": {
+              "cached_tokens": 9472
+            },
+            "output_tokens": 113,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 9797
+          },
+          "answer_char_len": 219
+        },
+        {
+          "round_index": 3,
+          "segment": "steady_append",
+          "epoch_id": "ep-cache-r1",
+          "compacted_this_round": false,
+          "prefix_sha256": "sha256:6e0688ecb255c5b9ad52d138e36920e4499d5bcf85f72ab4612f2b16d1125299",
+          "prefix_unchanged_vs_prev": true,
+          "response_model": "deepseek-flash",
+          "input_tokens": 9821,
+          "cached_input_tokens": 9472,
+          "cache_write_tokens": 0,
+          "output_tokens": 95,
+          "total_tokens": 9916,
+          "cache_hit_rate": 0.964464,
+          "latency_ms": 5372,
+          "calculated_cost_usd": "0.000861770000",
+          "cloudhelm_sse_parser_input_tokens": 19293,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.490955,
+          "cloudhelm_sse_parser_cost_usd": "0.003419210000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 9821,
+            "input_tokens_details": {
+              "cached_tokens": 9472
+            },
+            "output_tokens": 95,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 9916
+          },
+          "answer_char_len": 222
+        },
+        {
+          "round_index": 4,
+          "segment": "steady_append",
+          "epoch_id": "ep-cache-r1",
+          "compacted_this_round": false,
+          "prefix_sha256": "sha256:6e0688ecb255c5b9ad52d138e36920e4499d5bcf85f72ab4612f2b16d1125299",
+          "prefix_unchanged_vs_prev": true,
+          "response_model": "deepseek-flash",
+          "input_tokens": 9951,
+          "cached_input_tokens": 9728,
+          "cache_write_tokens": 0,
+          "output_tokens": 82,
+          "total_tokens": 10033,
+          "cache_hit_rate": 0.97759,
+          "latency_ms": 3990,
+          "calculated_cost_usd": "0.000831370000",
+          "cloudhelm_sse_parser_input_tokens": 19679,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.494334,
+          "cloudhelm_sse_parser_cost_usd": "0.003457930000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 9951,
+            "input_tokens_details": {
+              "cached_tokens": 9728
+            },
+            "output_tokens": 82,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 10033
+          },
+          "answer_char_len": 191
+        },
+        {
+          "round_index": 5,
+          "segment": "steady_append",
+          "epoch_id": "ep-cache-r1",
+          "compacted_this_round": false,
+          "prefix_sha256": "sha256:6e0688ecb255c5b9ad52d138e36920e4499d5bcf85f72ab4612f2b16d1125299",
+          "prefix_unchanged_vs_prev": true,
+          "response_model": "deepseek-flash",
+          "input_tokens": 10062,
+          "cached_input_tokens": 9728,
+          "cache_write_tokens": 0,
+          "output_tokens": 68,
+          "total_tokens": 10130,
+          "cache_hit_rate": 0.966806,
+          "latency_ms": 4440,
+          "calculated_cost_usd": "0.000845940000",
+          "cloudhelm_sse_parser_input_tokens": 19790,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.491561,
+          "cloudhelm_sse_parser_cost_usd": "0.003472500000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 10062,
+            "input_tokens_details": {
+              "cached_tokens": 9728
+            },
+            "output_tokens": 68,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 10130
+          },
+          "answer_char_len": 122
+        },
+        {
+          "round_index": 6,
+          "segment": "steady_append",
+          "epoch_id": "ep-cache-r1",
+          "compacted_this_round": false,
+          "prefix_sha256": "sha256:6e0688ecb255c5b9ad52d138e36920e4499d5bcf85f72ab4612f2b16d1125299",
+          "prefix_unchanged_vs_prev": true,
+          "response_model": "deepseek-flash",
+          "input_tokens": 10165,
+          "cached_input_tokens": 9984,
+          "cache_write_tokens": 0,
+          "output_tokens": 103,
+          "total_tokens": 10268,
+          "cache_hit_rate": 0.982194,
+          "latency_ms": 3552,
+          "calculated_cost_usd": "0.000861050000",
+          "cloudhelm_sse_parser_input_tokens": 20149,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.495508,
+          "cloudhelm_sse_parser_cost_usd": "0.003556730000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 10165,
+            "input_tokens_details": {
+              "cached_tokens": 9984
+            },
+            "output_tokens": 103,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 10268
+          },
+          "answer_char_len": 206
+        },
+        {
+          "round_index": 7,
+          "segment": "compaction_switch",
+          "epoch_id": "ep-cache-r1:e1",
+          "compacted_this_round": true,
+          "prefix_sha256": "sha256:f28fba3be185ab3c0b717041b9e5e9b88002d271f9718d299d7aa48f4b750bab",
+          "prefix_unchanged_vs_prev": false,
+          "response_model": "deepseek-flash",
+          "input_tokens": 10203,
+          "cached_input_tokens": 9472,
+          "cache_write_tokens": 0,
+          "output_tokens": 40,
+          "total_tokens": 10243,
+          "cache_hit_rate": 0.928354,
+          "latency_ms": 4242,
+          "calculated_cost_usd": "0.000904410000",
+          "cloudhelm_sse_parser_input_tokens": 19675,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.481423,
+          "cloudhelm_sse_parser_cost_usd": "0.003461850000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 10203,
+            "input_tokens_details": {
+              "cached_tokens": 9472
+            },
+            "output_tokens": 40,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 10243
+          },
+          "answer_char_len": 68
+        },
+        {
+          "round_index": 8,
+          "segment": "post_compaction_recovery",
+          "epoch_id": "ep-cache-r1:e1",
+          "compacted_this_round": false,
+          "prefix_sha256": "sha256:f28fba3be185ab3c0b717041b9e5e9b88002d271f9718d299d7aa48f4b750bab",
+          "prefix_unchanged_vs_prev": true,
+          "response_model": "deepseek-flash",
+          "input_tokens": 10276,
+          "cached_input_tokens": 9984,
+          "cache_write_tokens": 0,
+          "output_tokens": 32,
+          "total_tokens": 10308,
+          "cache_hit_rate": 0.971584,
+          "latency_ms": 4767,
+          "calculated_cost_usd": "0.000812920000",
+          "cloudhelm_sse_parser_input_tokens": 20260,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.492794,
+          "cloudhelm_sse_parser_cost_usd": "0.003508600000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 10276,
+            "input_tokens_details": {
+              "cached_tokens": 9984
+            },
+            "output_tokens": 32,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 10308
+          },
+          "answer_char_len": 64
+        },
+        {
+          "round_index": 9,
+          "segment": "post_compaction_recovery",
+          "epoch_id": "ep-cache-r1:e1",
+          "compacted_this_round": false,
+          "prefix_sha256": "sha256:f28fba3be185ab3c0b717041b9e5e9b88002d271f9718d299d7aa48f4b750bab",
+          "prefix_unchanged_vs_prev": true,
+          "response_model": "deepseek-flash",
+          "input_tokens": 10335,
+          "cached_input_tokens": 10240,
+          "cache_write_tokens": 0,
+          "output_tokens": 48,
+          "total_tokens": 10383,
+          "cache_hit_rate": 0.990808,
+          "latency_ms": 4659,
+          "calculated_cost_usd": "0.000795250000",
+          "cloudhelm_sse_parser_input_tokens": 20575,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.497691,
+          "cloudhelm_sse_parser_cost_usd": "0.003560050000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 10335,
+            "input_tokens_details": {
+              "cached_tokens": 10240
+            },
+            "output_tokens": 48,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 10383
+          },
+          "answer_char_len": 82
+        },
+        {
+          "round_index": 10,
+          "segment": "post_compaction_recovery",
+          "epoch_id": "ep-cache-r1:e1",
+          "compacted_this_round": false,
+          "prefix_sha256": "sha256:f28fba3be185ab3c0b717041b9e5e9b88002d271f9718d299d7aa48f4b750bab",
+          "prefix_unchanged_vs_prev": true,
+          "response_model": "deepseek-flash",
+          "input_tokens": 10416,
+          "cached_input_tokens": 10240,
+          "cache_write_tokens": 0,
+          "output_tokens": 45,
+          "total_tokens": 10461,
+          "cache_hit_rate": 0.983103,
+          "latency_ms": 4814,
+          "calculated_cost_usd": "0.000813820000",
+          "cloudhelm_sse_parser_input_tokens": 20656,
+          "cloudhelm_sse_parser_cache_hit_rate": 0.49574,
+          "cloudhelm_sse_parser_cost_usd": "0.003578620000",
+          "raw_usage_json": {
+            "cache_creation_input_tokens": 0,
+            "input_tokens": 10416,
+            "input_tokens_details": {
+              "cached_tokens": 10240
+            },
+            "output_tokens": 45,
+            "output_tokens_details": {
+              "reasoning_tokens": 0
+            },
+            "total_tokens": 10461
+          },
+          "answer_char_len": 76
+        }
+      ]
+    }
+  }
+}

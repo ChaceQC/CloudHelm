@@ -1,0 +1,851 @@
+{
+  "dataset_name": "capacity-soak-30m",
+  "dataset_version": "r1",
+  "business_date_asia_shanghai": "2026-12-28",
+  "window": {
+    "planned_min_sec": 1800,
+    "target_sec": 1860,
+    "actual_duration_sec": 1862.04,
+    "start_utc": "2026-12-28T10:25:27.182307Z",
+    "end_utc": "2026-12-28T10:56:29.219857Z",
+    "start_asia_shanghai": "2026-12-28T18:25:27.182307+08:00",
+    "end_asia_shanghai": "2026-12-28T18:56:29.219857+08:00",
+    "duration_note": "Adjusted from the 24-hour full-soak specification to a continuous 30-minute (>=1800s) dual-host mixed-load run."
+  },
+  "environment": {
+    "hub_host": {
+      "ip": "10.8.0.88",
+      "os": "Debian 13 (6.12.107+deb13-amd64)",
+      "cpu_model": "Intel Core i5-8400 @ 2.80GHz",
+      "cpu_cores": 6,
+      "memory_total_mib": 15881.79,
+      "swap_total_mib": 12596.0,
+      "root_disk_gib": 220.63,
+      "dev_storage_disk_gib": 15.58,
+      "services": [
+        "hub-api",
+        "hub-worker",
+        "l3-http",
+        "resource-host",
+        "managed-nginx",
+        "postgres:16.13",
+        "searxng"
+      ]
+    },
+    "remote_host": {
+      "ip": "10.8.0.4",
+      "os": "Ubuntu 24.04 (6.8.0-149-generic)",
+      "cpu_model": "Intel Xeon Bronze 3104 @ 1.70GHz",
+      "cpu_cores": 6,
+      "memory_total_mib": 47718.11,
+      "swap_total_mib": 8191.0,
+      "root_disk_gib": 3663.26,
+      "cloudhelm_mnt_disk_gib": 7.78,
+      "remote_node_id": "node-10-8-0-4-791c3941",
+      "remote_agent_generation": 5,
+      "colocated_business_containers": 24
+    },
+    "target_project": "node-pair-demo",
+    "target_binding_id": "binding-c8558d25a3ba4ba7a8a40fd6fd2d4396c7100ba9410108940a4c975dbace5ccc",
+    "tunnel_link": "awg0 (WireGuard private tunnel between 10.8.0.88 and 10.8.0.4)"
+  },
+  "files": {
+    "meta.json": "Run metadata, hardware topology, aggregate KPIs and budget comparison",
+    "host_metrics.jsonl": "368 records (10s interval: 183 hub + 185 remote)",
+    "postgres_metrics.jsonl": "183 records (10s interval)",
+    "table_row_counts.jsonl": "92 records (15s interval, 13 tables)",
+    "api_latency.jsonl": "124 15s latency buckets",
+    "workload_events.jsonl": "126 chronological workload and ledger events",
+    "cleanup_verification.json": "Pre vs post zero-leak and configuration restoration verification"
+  },
+  "pre_run_defects_verified_fixed": [
+    {
+      "id": "defect-1",
+      "component": "services/dev-runner/resource_host.py",
+      "issue": "Missing register_all_hooks() caused local build and resource cleanup hooks to fail.",
+      "soak_verification": "4/4 local builds and 4/4 release validations succeeded; 8/8 reservations released with disk_remaining_bytes=0."
+    },
+    {
+      "id": "defect-2",
+      "component": "services/remote-agent/observations.py",
+      "issue": "Retained service drift check treated stopped runtime state as drift.",
+      "soak_verification": "Stopping target container yielded observation_status='current', observation_issues=[], services.web.status='matched' with state='stopped' (zero retained-service-drift false positives)."
+    },
+    {
+      "id": "defect-3",
+      "component": "modules/builds/commands.py & modules/builds/receipts.py",
+      "issue": "AB-BA lock ordering inversion between concurrent API reads and direct source builds caused PostgreSQL deadlocks.",
+      "soak_verification": "pg_stat_database.deadlocks stayed at 9 (delta=0) across 76,730 concurrent HTTP reads, 4 persistent SSE streams and 4 direct source builds; 0 HTTP 500."
+    }
+  ],
+  "newly_observed_boundaries": [
+    {
+      "id": "boundary-1",
+      "component": "Hub worker manual hot-restart operational umask",
+      "detail": "Manual hot-restart without umask 0077 created 0664 Git refs rejected by safe_paths.check_trusted_stat; restarting with umask 0077 resolved immediately before the final 31-minute run."
+    },
+    {
+      "id": "boundary-2",
+      "component": "Recent-release rollback window vs stopped container top-level release_id",
+      "detail": "Within 30 minutes of a fresh deployment, investigation recommends request_rollback, while a stopped container clears top-level EnvironmentState.release_id, causing deployment_planning.check_baseline to return 409 replan_required for both new deploys and preauthorized rollback until restarted via restarts/quick-approve."
+    }
+  ],
+  "workload_kpis": {
+    "probes_and_observations": {
+      "probe_interval_sec": 15,
+      "probe_samples_total": 102,
+      "probe_samples_passed": 30,
+      "probe_samples_failed": 72,
+      "probe_samples_gap": 1,
+      "probe_avg_duration_ms": 1.75,
+      "probe_max_duration_ms": 6,
+      "target_observations_total": 294,
+      "remote_clock_samples_total": 18
+    },
+    "scheduled_retention": {
+      "schedule_id": "cloudhelm-data-retention-v1",
+      "interval_min": 15,
+      "executions_observed": 2,
+      "runs": [
+        {
+          "workflow_uuid": "sched-cloudhelm-data-retention-v1-2026-12-28T10:30:00+00:00",
+          "started_utc": "2026-12-28T10:30:07.83Z",
+          "duration_ms": 537,
+          "status": "SUCCESS",
+          "deleted": {
+            "outbox": 2,
+            "drift_records": 0,
+            "evidence_logs": 6,
+            "probe_samples": 0,
+            "evidence_metrics": 0,
+            "sync_dispatch_events": 0,
+            "notification_attempts": 0,
+            "agent_run_stream_chunks": 0,
+            "dbos_business_workflows": 0,
+            "delivery_remote_samples": 0,
+            "dbos_scheduled_workflows": 287,
+            "delivery_target_observations": 0
+          }
+        },
+        {
+          "workflow_uuid": "sched-cloudhelm-data-retention-v1-2026-12-28T10:45:00+00:00",
+          "started_utc": "2026-12-28T10:45:04.325Z",
+          "duration_ms": 238,
+          "status": "SUCCESS",
+          "deleted": {
+            "outbox": 53,
+            "drift_records": 0,
+            "evidence_logs": 0,
+            "probe_samples": 0,
+            "evidence_metrics": 0,
+            "sync_dispatch_events": 0,
+            "notification_attempts": 0,
+            "agent_run_stream_chunks": 0,
+            "dbos_business_workflows": 0,
+            "delivery_remote_samples": 0,
+            "dbos_scheduled_workflows": 278,
+            "delivery_target_observations": 0
+          }
+        }
+      ],
+      "table_growth_summary": {
+        "cloudhelm.agent_run_stream_chunks": {
+          "rows_start": 94,
+          "rows_min": 94,
+          "rows_max": 94,
+          "rows_end": 94,
+          "rows_net_delta": 0,
+          "est_rows_per_hour": 0.0,
+          "est_rows_per_24h": 0.0,
+          "bytes_start": 122880,
+          "bytes_end": 122880
+        },
+        "cloudhelm.delivery_remote_samples": {
+          "rows_start": 28,
+          "rows_min": 28,
+          "rows_max": 46,
+          "rows_end": 46,
+          "rows_net_delta": 18,
+          "est_rows_per_hour": 34.8,
+          "est_rows_per_24h": 835.2,
+          "bytes_start": 90112,
+          "bytes_end": 106496
+        },
+        "cloudhelm.delivery_target_observations": {
+          "rows_start": 15598,
+          "rows_min": 15598,
+          "rows_max": 15892,
+          "rows_end": 15892,
+          "rows_net_delta": 294,
+          "est_rows_per_hour": 568.41,
+          "est_rows_per_24h": 13641.8,
+          "bytes_start": 38141952,
+          "bytes_end": 38862848
+        },
+        "cloudhelm.event_log": {
+          "rows_start": 468,
+          "rows_min": 468,
+          "rows_max": 864,
+          "rows_end": 864,
+          "rows_net_delta": 396,
+          "est_rows_per_hour": 765.61,
+          "est_rows_per_24h": 18374.6,
+          "bytes_start": 1114112,
+          "bytes_end": 2072576
+        },
+        "cloudhelm.evidence_logs": {
+          "rows_start": 222,
+          "rows_min": 216,
+          "rows_max": 222,
+          "rows_end": 222,
+          "rows_net_delta": 0,
+          "est_rows_per_hour": 0.0,
+          "est_rows_per_24h": 0.0,
+          "bytes_start": 196608,
+          "bytes_end": 196608
+        },
+        "cloudhelm.notification_attempts": {
+          "rows_start": 45,
+          "rows_min": 45,
+          "rows_max": 55,
+          "rows_end": 55,
+          "rows_net_delta": 10,
+          "est_rows_per_hour": 19.33,
+          "est_rows_per_24h": 463.9,
+          "bytes_start": 122880,
+          "bytes_end": 122880
+        },
+        "cloudhelm.outbox": {
+          "rows_start": 462,
+          "rows_min": 462,
+          "rows_max": 803,
+          "rows_end": 803,
+          "rows_net_delta": 341,
+          "est_rows_per_hour": 659.28,
+          "est_rows_per_24h": 15822.7,
+          "bytes_start": 237568,
+          "bytes_end": 278528
+        },
+        "cloudhelm.probe_samples": {
+          "rows_start": 5132,
+          "rows_min": 5132,
+          "rows_max": 5234,
+          "rows_end": 5234,
+          "rows_net_delta": 102,
+          "est_rows_per_hour": 197.2,
+          "est_rows_per_24h": 4732.8,
+          "bytes_start": 2031616,
+          "bytes_end": 2080768
+        },
+        "cloudhelm.sync_dispatch_events": {
+          "rows_start": 370,
+          "rows_min": 370,
+          "rows_max": 766,
+          "rows_end": 766,
+          "rows_net_delta": 396,
+          "est_rows_per_hour": 765.61,
+          "est_rows_per_24h": 18374.6,
+          "bytes_start": 237568,
+          "bytes_end": 450560
+        },
+        "dbos.operation_outputs": {
+          "rows_start": 27468,
+          "rows_min": 27278,
+          "rows_max": 27567,
+          "rows_end": 27515,
+          "rows_net_delta": 47,
+          "est_rows_per_hour": 90.87,
+          "est_rows_per_24h": 2180.9,
+          "bytes_start": 13361152,
+          "bytes_end": 13697024
+        },
+        "dbos.streams": {
+          "rows_start": 0,
+          "rows_min": 0,
+          "rows_max": 0,
+          "rows_end": 0,
+          "rows_net_delta": 0,
+          "est_rows_per_hour": 0.0,
+          "est_rows_per_24h": 0.0,
+          "bytes_start": 16384,
+          "bytes_end": 16384
+        },
+        "dbos.workflow_events": {
+          "rows_start": 0,
+          "rows_min": 0,
+          "rows_max": 0,
+          "rows_end": 0,
+          "rows_net_delta": 0,
+          "est_rows_per_hour": 0.0,
+          "est_rows_per_24h": 0.0,
+          "bytes_start": 16384,
+          "bytes_end": 16384
+        },
+        "dbos.workflow_status": {
+          "rows_start": 27468,
+          "rows_min": 27278,
+          "rows_max": 27567,
+          "rows_end": 27515,
+          "rows_net_delta": 47,
+          "est_rows_per_hour": 90.87,
+          "est_rows_per_24h": 2180.9,
+          "bytes_start": 16687104,
+          "bytes_end": 17055744
+        }
+      }
+    },
+    "build_release_deploy_cycles": {
+      "rounds_attempted": 4,
+      "git_fetches_succeeded": 4,
+      "container_builds_succeeded": 4,
+      "release_validations_succeeded": 4,
+      "immutable_releases_created": 4,
+      "rolling_deployments_succeeded": 2,
+      "rolling_deployments_blocked_by_stopped_baseline": 2,
+      "dbos_business_workflows_total": 24,
+      "dbos_business_workflows_succeeded": 24,
+      "dbos_queue_wake_ms": {
+        "samples": 24,
+        "min": 38,
+        "mean": 530.88,
+        "p50": 550.5,
+        "p95": 977.0,
+        "p99": 1027.5,
+        "max": 1039,
+        "start": 317,
+        "end": 866
+      },
+      "reservations_released": "8/8 (disk_remaining_bytes=0)"
+    },
+    "fault_injection_and_recovery": {
+      "fault_injections_executed": 2,
+      "retained_service_drift_false_positives": 0,
+      "incidents_opened": 2,
+      "incidents_closed": 2,
+      "cross_host_hmac_webhooks_delivered": 10,
+      "cross_host_hmac_valid_count": 10,
+      "webhook_http_200_count": 10,
+      "restart_duration_sec": 7.54,
+      "observation_window_to_close_sec": 30.4
+    },
+    "concurrent_reads_and_sse": {
+      "duration_sec": 1862.04,
+      "overall_by_endpoint": {
+        "health_live": {
+          "count": 25578,
+          "ok_2xx": 25575,
+          "err_4xx": 0,
+          "err_5xx": 0,
+          "err_exc": 3,
+          "qps": 13.74,
+          "error_rate_pct": 0.0117,
+          "p50_ms": 27.724,
+          "p95_ms": 40.885,
+          "p99_ms": 67.209,
+          "max_ms": 19358.826,
+          "mean_ms": 41.345
+        },
+        "overview": {
+          "count": 25575,
+          "ok_2xx": 25568,
+          "err_4xx": 0,
+          "err_5xx": 3,
+          "err_exc": 4,
+          "qps": 13.73,
+          "error_rate_pct": 0.0274,
+          "p50_ms": 56.266,
+          "p95_ms": 101.53,
+          "p99_ms": 277.079,
+          "max_ms": 18353.091,
+          "mean_ms": 77.248
+        },
+        "inbox": {
+          "count": 25577,
+          "ok_2xx": 25572,
+          "err_4xx": 0,
+          "err_5xx": 2,
+          "err_exc": 3,
+          "qps": 13.74,
+          "error_rate_pct": 0.0195,
+          "p50_ms": 47.355,
+          "p95_ms": 82.835,
+          "p99_ms": 278.232,
+          "max_ms": 19602.049,
+          "mean_ms": 64.173
+        },
+        "overall": {
+          "count": 76730,
+          "ok_2xx": 76715,
+          "err_4xx": 0,
+          "err_5xx": 5,
+          "err_exc": 10,
+          "qps": 41.21,
+          "error_rate_pct": 0.0195,
+          "p50_ms": 47.45,
+          "p95_ms": 84.569,
+          "p99_ms": 236.609,
+          "max_ms": 19602.049,
+          "mean_ms": 60.92
+        }
+      },
+      "by_window_mode": {
+        "build_deploy": {
+          "health_live": {
+            "count": 6475,
+            "ok_2xx": 6472,
+            "err_4xx": 0,
+            "err_5xx": 0,
+            "err_exc": 3,
+            "qps": null,
+            "error_rate_pct": 0.0463,
+            "p50_ms": 27.661,
+            "p95_ms": 41.846,
+            "p99_ms": 296.112,
+            "max_ms": 17726.165,
+            "mean_ms": 61.7
+          },
+          "overview": {
+            "count": 6473,
+            "ok_2xx": 6466,
+            "err_4xx": 0,
+            "err_5xx": 3,
+            "err_exc": 4,
+            "qps": null,
+            "error_rate_pct": 0.1081,
+            "p50_ms": 61.246,
+            "p95_ms": 154.496,
+            "p99_ms": 1781.715,
+            "max_ms": 18353.091,
+            "mean_ms": 112.434
+          },
+          "inbox": {
+            "count": 6482,
+            "ok_2xx": 6478,
+            "err_4xx": 0,
+            "err_5xx": 2,
+            "err_exc": 2,
+            "qps": null,
+            "error_rate_pct": 0.0617,
+            "p50_ms": 48.198,
+            "p95_ms": 131.124,
+            "p99_ms": 640.739,
+            "max_ms": 17542.974,
+            "mean_ms": 89.494
+          },
+          "overall": {
+            "count": 19430,
+            "ok_2xx": 19416,
+            "err_4xx": 0,
+            "err_5xx": 5,
+            "err_exc": 9,
+            "qps": null,
+            "error_rate_pct": 0.0721,
+            "p50_ms": 48.298,
+            "p95_ms": 118.146,
+            "p99_ms": 1187.775,
+            "max_ms": 18353.091,
+            "mean_ms": 87.869
+          }
+        },
+        "fault_heal": {
+          "health_live": {
+            "count": 10928,
+            "ok_2xx": 10928,
+            "err_4xx": 0,
+            "err_5xx": 0,
+            "err_exc": 0,
+            "qps": null,
+            "error_rate_pct": 0.0,
+            "p50_ms": 27.823,
+            "p95_ms": 40.72,
+            "p99_ms": 55.501,
+            "max_ms": 340.071,
+            "mean_ms": 30.295
+          },
+          "overview": {
+            "count": 10927,
+            "ok_2xx": 10927,
+            "err_4xx": 0,
+            "err_5xx": 0,
+            "err_exc": 0,
+            "qps": null,
+            "error_rate_pct": 0.0,
+            "p50_ms": 54.41,
+            "p95_ms": 76.892,
+            "p99_ms": 187.19,
+            "max_ms": 602.883,
+            "mean_ms": 59.942
+          },
+          "inbox": {
+            "count": 10928,
+            "ok_2xx": 10928,
+            "err_4xx": 0,
+            "err_5xx": 0,
+            "err_exc": 0,
+            "qps": null,
+            "error_rate_pct": 0.0,
+            "p50_ms": 47.905,
+            "p95_ms": 70.384,
+            "p99_ms": 227.193,
+            "max_ms": 573.193,
+            "mean_ms": 53.422
+          },
+          "overall": {
+            "count": 32783,
+            "ok_2xx": 32783,
+            "err_4xx": 0,
+            "err_5xx": 0,
+            "err_exc": 0,
+            "qps": null,
+            "error_rate_pct": 0.0,
+            "p50_ms": 47.75,
+            "p95_ms": 70.531,
+            "p99_ms": 155.066,
+            "max_ms": 602.883,
+            "mean_ms": 47.886
+          }
+        },
+        "steady": {
+          "health_live": {
+            "count": 8175,
+            "ok_2xx": 8175,
+            "err_4xx": 0,
+            "err_5xx": 0,
+            "err_exc": 0,
+            "qps": null,
+            "error_rate_pct": 0.0,
+            "p50_ms": 27.646,
+            "p95_ms": 40.235,
+            "p99_ms": 57.586,
+            "max_ms": 19358.826,
+            "mean_ms": 40.001
+          },
+          "overview": {
+            "count": 8175,
+            "ok_2xx": 8175,
+            "err_4xx": 0,
+            "err_5xx": 0,
+            "err_exc": 0,
+            "qps": null,
+            "error_rate_pct": 0.0,
+            "p50_ms": 56.496,
+            "p95_ms": 91.338,
+            "p99_ms": 181.227,
+            "max_ms": 7767.917,
+            "mean_ms": 72.551
+          },
+          "inbox": {
+            "count": 8167,
+            "ok_2xx": 8166,
+            "err_4xx": 0,
+            "err_5xx": 0,
+            "err_exc": 1,
+            "qps": null,
+            "error_rate_pct": 0.0122,
+            "p50_ms": 46.01,
+            "p95_ms": 75.231,
+            "p99_ms": 168.447,
+            "max_ms": 19602.049,
+            "mean_ms": 58.475
+          },
+          "overall": {
+            "count": 24517,
+            "ok_2xx": 24516,
+            "err_4xx": 0,
+            "err_5xx": 0,
+            "err_exc": 1,
+            "qps": null,
+            "error_rate_pct": 0.0041,
+            "p50_ms": 46.338,
+            "p95_ms": 81.634,
+            "p99_ms": 155.299,
+            "max_ms": 19602.049,
+            "mean_ms": 57.008
+          }
+        }
+      },
+      "sse": {
+        "connects": 294,
+        "batches": 2860,
+        "events": 1608,
+        "resets": 0,
+        "err_5xx": 0,
+        "err_other": 0,
+        "connect_p50_ms": 41.187,
+        "connect_p95_ms": 156.699,
+        "connect_p99_ms": 372.578,
+        "connect_max_ms": 529.814
+      }
+    }
+  },
+  "resource_summary": {
+    "hub_10_8_0_88": {
+      "host_cpu_pct": {
+        "samples": 183,
+        "min": 14.44,
+        "mean": 26.97,
+        "p50": 28.03,
+        "p95": 30.25,
+        "p99": 34.91,
+        "max": 36.7,
+        "start": 14.44,
+        "end": 26.49
+      },
+      "resident_platform_cpu_pct": {
+        "samples": 183,
+        "min": 14.61,
+        "mean": 78.58,
+        "p50": 84.06,
+        "p95": 96.36,
+        "p99": 106.34,
+        "max": 112.51,
+        "start": 28.68,
+        "end": 83.31
+      },
+      "resident_platform_accurate_mib": {
+        "samples": 183,
+        "min": 1197.96,
+        "mean": 1340.68,
+        "p50": 1351.48,
+        "p95": 1379.26,
+        "p99": 1380.14,
+        "max": 1380.53,
+        "start": 1197.96,
+        "end": 1380.53
+      },
+      "resident_platform_naive_rss_mib": {
+        "samples": 183,
+        "min": 1787.88,
+        "mean": 2707.61,
+        "p50": 2750.2,
+        "p95": 2954.21,
+        "p99": 2967.5,
+        "max": 2968.49,
+        "start": 1787.88,
+        "end": 2968.49
+      },
+      "pg_cgroup_mem_mib": {
+        "samples": 183,
+        "min": 257.9,
+        "mean": 324.9,
+        "p50": 329.6,
+        "p95": 344.3,
+        "p99": 345.24,
+        "max": 346.8,
+        "start": 257.9,
+        "end": 345.4
+      },
+      "pg_naive_rss_mib": {
+        "samples": 183,
+        "min": 847.82,
+        "mean": 1691.83,
+        "p50": 1728.32,
+        "p95": 1919.29,
+        "p99": 1932.39,
+        "max": 1933.36,
+        "start": 847.82,
+        "end": 1933.36
+      },
+      "pg_shared_buffers_double_count_peak_mib": 1587.96,
+      "host_mem_used_mib": {
+        "samples": 183,
+        "min": 4693.88,
+        "mean": 4846.72,
+        "p50": 4848.25,
+        "p95": 4969.23,
+        "p99": 5007.92,
+        "max": 5112.36,
+        "start": 4701.36,
+        "end": 4879.09
+      },
+      "swap_used_mib": {
+        "samples": 183,
+        "min": 1.0,
+        "mean": 1.0,
+        "p50": 1.0,
+        "p95": 1.0,
+        "p99": 1.0,
+        "max": 1.0,
+        "start": 1.0,
+        "end": 1.0
+      },
+      "dev_storage_disk_mib": {
+        "samples": 183,
+        "min": 257.02,
+        "mean": 349.8,
+        "p50": 340.68,
+        "p95": 424.26,
+        "p99": 465.72,
+        "max": 494.2,
+        "start": 257.02,
+        "end": 424.26
+      },
+      "budget_4c8g_resident_limit_mib": 2048,
+      "budget_4c8g_resident_peak_pct": 67.41
+    },
+    "remote_10_8_0_4": {
+      "host_cpu_pct": {
+        "samples": 185,
+        "min": 6.89,
+        "mean": 9.98,
+        "p50": 9.59,
+        "p95": 12.32,
+        "p99": 14.79,
+        "max": 20.76,
+        "start": 20.76,
+        "end": 10.78
+      },
+      "cloudhelm_total_cpu_pct": {
+        "samples": 185,
+        "min": 0.42,
+        "mean": 7.82,
+        "p50": 1.98,
+        "p95": 56.37,
+        "p99": 63.24,
+        "max": 110.02,
+        "start": 110.02,
+        "end": 1.6
+      },
+      "cloudhelm_total_mem_mib": {
+        "samples": 185,
+        "min": 179.08,
+        "mean": 197.17,
+        "p50": 179.63,
+        "p95": 276.12,
+        "p99": 283.48,
+        "max": 291.47,
+        "start": 225.67,
+        "end": 213.73
+      },
+      "remote_agent_rss_mib": {
+        "samples": 185,
+        "min": 82.88,
+        "mean": 90.01,
+        "p50": 84.03,
+        "p95": 139.58,
+        "p99": 139.58,
+        "max": 140.17,
+        "start": 82.88,
+        "end": 84.9
+      },
+      "isolated_dockerd_rss_mib": {
+        "samples": 185,
+        "min": 95.06,
+        "mean": 96.63,
+        "p50": 95.56,
+        "p95": 108.91,
+        "p99": 112.41,
+        "max": 114.65,
+        "start": 96.05,
+        "end": 114.65
+      },
+      "app_containers_mem_mib": {
+        "samples": 185,
+        "min": 0,
+        "mean": 10.53,
+        "p50": 0,
+        "p95": 47.51,
+        "p99": 47.91,
+        "max": 48.01,
+        "start": 46.74,
+        "end": 14.18
+      },
+      "mnt_disk_mib": {
+        "samples": 185,
+        "min": 83.42,
+        "mean": 123.61,
+        "p50": 124.97,
+        "p95": 153.61,
+        "p99": 166.54,
+        "max": 166.54,
+        "start": 83.42,
+        "end": 166.54
+      }
+    },
+    "postgres": {
+      "max_connections_configured": 80,
+      "numbackends": {
+        "samples": 183,
+        "min": 25,
+        "mean": 25.89,
+        "p50": 26,
+        "p95": 26.0,
+        "p99": 26.0,
+        "max": 27,
+        "start": 25,
+        "end": 26
+      },
+      "cloudhelm_api_connections": {
+        "samples": 183,
+        "min": 10,
+        "mean": 10,
+        "p50": 10,
+        "p95": 10.0,
+        "p99": 10.0,
+        "max": 10,
+        "start": 10,
+        "end": 10
+      },
+      "cloudhelm_api_active": {
+        "samples": 183,
+        "min": 0,
+        "mean": 0.38,
+        "p50": 0,
+        "p95": 2.0,
+        "p99": 4.36,
+        "max": 7,
+        "start": 6,
+        "end": 0
+      },
+      "cloudhelm_worker_connections": {
+        "samples": 183,
+        "min": 14,
+        "mean": 14.89,
+        "p50": 15,
+        "p95": 15.0,
+        "p99": 15.0,
+        "max": 15,
+        "start": 14,
+        "end": 15
+      },
+      "cloudhelm_worker_active": {
+        "samples": 183,
+        "min": 0,
+        "mean": 0.04,
+        "p50": 0,
+        "p95": 0.0,
+        "p99": 1.0,
+        "max": 1,
+        "start": 0,
+        "end": 0
+      },
+      "deadlocks_start": 9,
+      "deadlocks_end": 9,
+      "deadlocks_delta": 0,
+      "db_size_mib": {
+        "samples": 183,
+        "min": 138.23,
+        "mean": 154.82,
+        "p50": 154.51,
+        "p95": 170.55,
+        "p99": 171.34,
+        "max": 171.66,
+        "start": 138.23,
+        "end": 171.66
+      },
+      "xact_commit_delta": 444170,
+      "cache_hit_ratio_pct": 100.0,
+      "temp_bytes_max": 0,
+      "slow_query_sightings_gt_500ms": [
+        {
+          "ts_utc": "2026-12-28T10:38:12.637806Z",
+          "active_gt_500ms": 2
+        },
+        {
+          "ts_utc": "2026-12-28T10:52:59.640433Z",
+          "active_gt_500ms": 7
+        }
+      ]
+    }
+  }
+}
