@@ -25,9 +25,22 @@
 
 ---
 
-## 二、Agent Harness 架构与核心设计
+## 二、真实部署环境与 LLM 凭据位置
 
-### 2.1 Harness 五层架构
+后续联调、真模型实测和三端部署验证统一使用以下环境：
+
+| 角色 | 部署位置 | 连接与运行说明 |
+| --- | --- | --- |
+| **Hub 服务端** | `root@10.8.0.88` | SSH 私钥路径：`E:\文件\id_ed25519`；运行 PostgreSQL 16、Hub API、Hub Worker、Dev Runner / ResourceHost、HTTPS 反向代理与 `/runner/v1`、`/remote/v1` 通道 |
+| **远端部署节点** | `root@10.8.0.4` | SSH 私钥路径：`E:\文件\id_ed25519_10_8_0_4`；运行 Remote Agent 及目标业务应用容器环境 |
+| **Desktop 客户端** | 本机 Windows | 本地编译运行原生 Tauri 桌面窗口，通过 HTTPS 连接 `10.8.0.88` 的 Hub API |
+| **真实 LLM 配置** | `school-docs/key.json` | 存放真实调用所需的 `url`、`key`、`model` 三个字段；`school-docs/` 已被 `.gitignore` 忽略，**严禁将明文密钥写入任何代码、文档、测试或 Git 提交**。联调时从该文件读取后通过 Hub 模型配置加密接口或 Desktop「模型配置」录入 |
+
+---
+
+## 三、Agent Harness 架构与核心设计
+
+### 3.1 Harness 五层架构
 
 整体拆成 5 层，职责单一，直接替换旧的 `agent.run()` 黑盒与静态分工流程：
 
@@ -87,14 +100,14 @@ flowchart TB
 5. **事件流与前端同步层（`session_timeline.py` + `routes_agent.py`）**：
    - 通过单一会话级 SSE（`agent-session-stream-r1`）推送 `thinking_delta`、`text_delta`、`tool_call`、`tool_result`、`user_message`、`input_queue`、`subagent`、`metrics` 与 `status` 帧；由 `cloudhelm_agent_stream` 与 `cloudhelm_agent_inputs` 两个 PostgreSQL 频道实时驱动，空闲不占数据库连接。
 
-### 2.2 持久连续会话（不再按 Run 拆碎）
+### 3.2 持久连续会话（不再按 Run 拆碎）
 
 - **对外只有会话（`AgentSession`）**：主会话 `parent_session_id = NULL`，子 Agent 会话指向派发它的会话。`AgentRun` 退回内部，只做单次 Worker 调度和账单记录，前端不再按 Run 切分「第 1 轮 / 第 2 轮」。
 - **自然停下等用户**：主 Agent 和子 Agent 都可以直接输出普通 Markdown 回复停在 `waiting_input` 状态，不需要每次停顿都硬凑一个 `DevelopmentHandoff` 结构体；等用户发下一句话时，直接在同一个 `session_id` 上带着已有 `committed_history` 继续执行。
 - **允许同会话切模型**：用户随时可以在底部输入框切换模型、推理强度或服务档位，每次请求按当下模型配置独立计费，不用另开新会话。
 - **完整历史不丢失**：新增 `agent_session_turns` 按会话顺序记录用户消息、Agent 正文、思考、工具引用和子 Agent 事件；同时提供会话级 SSE 流（`agent-session-stream-r1`），跨批次自动衔接，前端对打开的会话只需维护一条流订阅。
 
-### 2.3 运行时插话：引导（`steer`）与排队（`queue`）
+### 3.3 运行时插话：引导（`steer`）与排队（`queue`）
 
 - 新增 `cloudhelm.agent_session_inputs` 表，保存 `mode`（`steer` | `queue`）、`interrupt_streaming`、`content`、`model_override_json` 和 `state`（`pending` | `injected` | `consumed` | `cancelled`）。
 - 新增 PostgreSQL 频道 `cloudhelm_agent_inputs`，API 写入或修改输入时触发 `pg_notify`，Worker 实时感知。
@@ -102,7 +115,7 @@ flowchart TB
   - **引导（`steer`）**：每次工具返回、进入下一个模型请求前，取出待处理的 `steer` 消息作为新 `UserPromptPart` 注入历史并推给前端，下一次模型请求立刻看到。如果勾选了 `interrupt_streaming=true`，且当前没有正在执行的工具，直接中断当前流式输出，保留已完成的历史，马上带着新引导进入下一步。
   - **排队（`queue`）**：前端在输入框上方列出待发消息，支持编辑、删除、一键改成引导。当前执行自然停下前，直接取出排队消息在同一协程里继续跑；如果刚好在收尾后才写入，收尾事务直接再排一次延续执行。
 
-### 2.4 主会话动态子 Agent 与并行执行
+### 3.4 主会话动态子 Agent 与并行执行
 
 主会话工具集升级为 `named-r7`，保留现有读写、编辑、沙箱、候选与构建工具，直接加入 6 个子 Agent 工具（由 `modules/agent_runtime/subagents.py` 实现）：
 
@@ -118,7 +131,7 @@ flowchart TB
 Worker 并发改造：
 - 删掉 `--experimental-parallel-models`，新增 `CLOUDHELM_WORKER_MODEL_CONCURRENCY`（默认 `4`，范围 `1～16`），`DBOS.register_queue("models", ...)` 直接按该值并发，同步放大 `_executor_threads`。
 
-### 2.5 工具完整输入与输出展示
+### 3.5 工具完整输入与输出展示
 
 - `modules/agent_runtime/tool_summaries.py` 删掉对 `content`、`content_utf8`、`old_text`、`new_text`、`edits`、`stdout`、`stderr`、`message` 等业务字段的屏蔽和 6 行强截断；只保留凭据黑名单（API Key、Token、密码、Cookie、`Authorization`、私钥）和敏感路径过滤。
 - 新增 `cloudhelm.agent_tool_io` 表，保存每次工具调用脱敏后的 `arguments_json`、`output_json`（各上限 64 KiB）和 `display_kind`（`diff` | `terminal` | `code` | `search` | `subagent` | `json`）。
@@ -129,7 +142,7 @@ Worker 并发改造：
   - `workspace_read_file` / `workspace_search`：文件路径、行号与语法高亮代码/搜索命中；
   - `agent_*` 工具：内嵌可点击的子 Agent 实时进度卡。
 
-### 2.6 上下文长度、上下文占比与 TPS 指标
+### 3.6 上下文长度、上下文占比与 TPS 指标
 
 - **数据来源**：模型配置表里的 `CustomModelSpec.context_window_tokens` 已经记录了每个模型的上下文窗口上限。
 - **后端采集（`modules/agent_runtime/sdk_transport.py` & `stream_store.py`）**：
@@ -139,7 +152,7 @@ Worker 并发改造：
   - 底部输入框工具栏常驻紧凑指标（例如 `42.6k / 128k (33%) · 68.4 tok/s`），悬停显示输入/缓存/输出明细与首字耗时；
   - 右侧面板进度条区直观展示上下文占比条（高占用时换色提醒）与实时/本轮平均 TPS。
 
-### 2.7 优化系统提示词与上下文拼装
+### 3.7 优化系统提示词与上下文拼装
 
 彻底重写 `modules/agent_runtime/context.py` 里的提示词和上下文拼装逻辑（同时删除 `COORDINATOR_INSTRUCTIONS`）：
 
@@ -156,7 +169,7 @@ Worker 并发改造：
   - 首轮需求、后续追问、`steer` 引导和 `queue` 排队消息全部直接以纯文本 `UserPromptPart` 写入历史，不再包进 `{"continuation": true, "human_guidance": {"message": ...}}`；
   - 静态系统提示词 + 仓库 `AGENTS.md` + 初始仓库概览作为稳定前缀不放动态字段（保持高 Prompt Cache 命中率），只有人工改过代码、返工或子 Agent 返回时才在末尾追加一条简短系统变更提示。
 
-### 2.8 全对话 Markdown 与桌面端三栏工作台
+### 3.8 全对话 Markdown 与桌面端三栏工作台
 
 - **Markdown**：`apps/desktop` 引入 `react-markdown`、`remark-gfm`、`prism-react-renderer` 替换手写解析器，支持完整 GFM、代码块深浅色语法高亮、复制按钮、流式未闭合代码块容错和安全外链打开，应用到对话里所有文本块。
 - **三栏布局**：
@@ -169,9 +182,9 @@ Worker 并发改造：
 
 ---
 
-## 三、数据库与接口变更清单
+## 四、数据库与接口变更清单
 
-### 3.1 Alembic 迁移（`0004_agent_harness_threads.py`）
+### 4.1 Alembic 迁移（`0004_agent_harness_threads.py`）
 
 基于 `0003_user_login_and_pairing` 线性升级：
 
@@ -188,7 +201,7 @@ Worker 并发改造：
 
 同步更新 `database/permissions.py` 新表授权与 `database/tables.py` 的 `BUSINESS_REVISION`。
 
-### 3.2 公开接口变更（`hub-api-r39` → `hub-api-r40`）
+### 4.2 公开接口变更（`hub-api-r39` → `hub-api-r40`）
 
 **新增 / 替换接口**：
 - `GET /api/tasks/{task_id}/agent-sessions/{session_id}/timeline`：分页读取会话完整对话记录；
@@ -207,7 +220,7 @@ Worker 并发改造：
 
 ---
 
-## 四、具体执行步骤
+## 五、具体执行步骤
 
 分 6 步推进，每步改完就跑对应测试并提交到 `dev`。
 
@@ -241,7 +254,7 @@ Worker 并发改造：
 2. `database/notifications.py`：新增 `AGENT_INPUTS_CHANNEL`。
 3. 新建 `modules/agent_runtime/session_inputs.py`：实现发消息、编辑排队、撤回排队、排队转引导、步间拉取 `steer` 与结尾拉取 `queue` 的事务方法。
 4. 新建 `modules/agent_runtime/harness_loop.py` 并重写 `sdk.py` 与 `sdk_protocol.py`：
-   - 落地 §2.1 的两层 Harness 循环（外层 Turn Loop + 内层 PydanticAI `agent.iter()` 步进循环）；
+   - 落地 §3.1 的两层 Harness 循环（外层 Turn Loop + 内层 PydanticAI `agent.iter()` 步进循环）；
    - 模型直接输出自然文本结束一轮进入 `waiting_input`，不强求结构化交接；
    - 每次工具返回后立即注入待处理 `steer` 消息；`interrupt_streaming=true` 且无在途工具时直接中止当前流、保留已完成历史并转入新引导；
    - 历史接近模型 `context_window_tokens` 的 80% 或存储上限时在步间自动触发压缩（不动展示归档）；
@@ -268,7 +281,7 @@ Worker 并发改造：
    - `agent_integrate` 对子工作区改动执行 Git 三方合并回主工作区，冲突时返回冲突文件和片段；
    - 子会话完成阶段任务进入 `waiting_input` 时，自动唤醒 `agent_wait` 等待中的主会话；任务取消时递归取消全部子会话。
 2. 在 `modules/agent_runtime/application.py` 与 `modules/tool_gateway/gateway.py` 注册 `named-r7` 的 6 个子 Agent 工具；重写 `modules/agent_runtime/context.py`：
-   - 落地 §2.7 的四套精简提示词（主会话、写代码子 Agent、只读子 Agent 与专员提示词）；
+   - 落地 §3.7 的四套精简提示词（主会话、写代码子 Agent、只读子 Agent 与专员提示词）；
    - 改成自然文本 `UserPromptPart` 传用户消息和引导消息，删掉 `build_continuation_prompt` / `_merge_human_guidance` 那套 JSON 信封拼接逻辑，稳定前缀不掺入动态字段以维持 Prompt Cache 命中率。
 3. 清理 `modules/agent_runtime/agent_start.py`、`modules/orchestration/development_workflow.py`、`modules/collaboration/` 与 `modules/queries/` 中所有基于 `collaboration_mode` 和静态分工的路由，任务启动统一创建主会话起步。
 
@@ -287,7 +300,7 @@ Worker 并发改造：
 **做什么**：
 1. 重写 `modules/agent_runtime/tool_summaries.py` 并新建 `modules/agent_runtime/tool_io_store.py`：仅屏蔽密钥字段和敏感路径，把脱敏后的完整入参/输出与 `display_kind` 写入 `agent_tool_io`（每侧上限 64 KiB），接入 `modules/operations/retention.py` 定期清理。
 2. 新建 `modules/agent_runtime/session_timeline.py`：提供分页历史时间线查询、工具完整 IO 查询和会话级 SSE 批次读取（跨 Run 自动衔接、合并 `AGENT_STREAM_CHANNEL` 与 `AGENT_INPUTS_CHANNEL` 通知）。
-3. 重写 `services/hub-api/routes_agent.py`：落地 §3.2 全部新端点，删除旧单 Run 流、旧启动和旧取消路由；同步更新 `modules/sync/domains.py`、`services/hub-api/error_catalog.py` 与 `TaskSummaryItem` 轻量改动统计字段。
+3. 重写 `services/hub-api/routes_agent.py`：落地 §4.2 全部新端点，删除旧单 Run 流、旧启动和旧取消路由；同步更新 `modules/sync/domains.py`、`services/hub-api/error_catalog.py` 与 `TaskSummaryItem` 轻量改动统计字段。
 4. 升级 `services/hub-api/contracts.py` 至 `hub-api-r40`，刷新 `packages/contracts/openapi/hub.json`，在 Windows 运行 `node apps/desktop/scripts/generate-hub-contract.mjs` 更新 `hub-contract.generated.ts` 和 `routes_generated.rs`。
 
 **验收**：
@@ -327,21 +340,21 @@ Worker 并发改造：
 
 ---
 
-### 步骤六：真实 LLM 并行闭环实测与文档收口
+### 步骤六：三端真实部署、真实 LLM 并行闭环实测与文档收口
 
 **做什么**：
-1. 读取本地 `school-docs/key.json` 经加密通道配置模型，在 Windows 原生 Tauri 窗口跑通完整场景：
+1. 将新版本部署到 `root@10.8.0.88`（先备份再执行 `database.manage upgrade` 平滑升到 `0004_agent_harness_threads` 并重启 Hub API / Worker），核对与 `root@10.8.0.4` Remote Agent 在线连接；从本地 `school-docs/key.json` 经加密通道配置模型，在本机 Windows 原生 Tauri 窗口直连 `https://10.8.0.88` 跑通完整场景：
    - 空态一句话建任务自动启动主会话；
    - 查看流式 Markdown 高亮、工具红绿 Diff、命令完整输出，以及实时更新的上下文长度、上下文占比与 TPS；
    - 运行中发 `queue` 排队消息（测试编辑与自动续跑）和 `steer` 引导消息（测试步间生效与打断引导）；
    - 刷新窗口核对整条历史对话（含用户插话和工具 IO）完整回显；
-   - 提一个含双模块改动的任务，验证主会话自主 `agent_spawn` 并行跑起 2 个写代码子 Agent（隔离工作区）+ 1 个只读审查子 Agent，最终 `agent_integrate` 合并、自动验收并合入分支。
+   - 提一个含双模块改动的任务，验证主会话自主 `agent_spawn` 并行跑起 2 个写代码子 Agent（隔离工作区）+ 1 个只读审查子 Agent，最终 `agent_integrate` 合并、自动验收、合入分支并部署到 `10.8.0.4`。
 2. 同步刷新权威文档：`docs/acceptance/support-matrix.md`、`docs/development/agent-runtime.md`、`docs/development/desktop.md`、`apps/desktop/README.md`、`docs/development/hub.md`、`docs/development/checks.md`、`packages/contracts/README.md`、`PROJECT_PLAN.md`、`PROJECT_PROGRESS.md`。
 3. 清理测试残留与旧开发镜像，在 `dev` 提交推送并跑全套 CI 校验。
 
 ---
 
-## 五、全量回归命令
+## 六、全量回归命令
 
 WSL `Ubuntu-24.04`：
 

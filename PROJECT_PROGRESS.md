@@ -4,7 +4,7 @@
 
 ## 2026-12-28 制定 Agent Harness 与对话式工作台改造计划
 
-- **已完成**：新建改造计划文档 [agent-harness-conversational-ui-plan.md](docs/implementation/agent-harness-conversational-ui-plan.md)，并在 [PROJECT_PLAN.md](PROJECT_PLAN.md) 添加入口链接。方案涵盖五层 Agent Harness 架构、去掉单/多 Agent 静态模式并改为主会话动态派生并行子 Agent（写代码隔离工作区合并、只读共享视角）、运行中 `steer`/`queue` 插话、全对话 GFM Markdown 与语法高亮、工具脱敏完整入参/出参展示、上下文长度/上下文占比/TPS 实时指标、系统提示词重写以及三栏对话式桌面工作台重构的 6 步执行清单。
+- **已完成**：新建改造计划文档 [agent-harness-conversational-ui-plan.md](docs/implementation/agent-harness-conversational-ui-plan.md)，并在 [PROJECT_PLAN.md](PROJECT_PLAN.md) 添加入口链接。方案涵盖三端真实部署环境与 LLM 凭据约定、五层 Agent Harness 架构、去掉单/多 Agent 静态模式并改为主会话动态派生并行子 Agent（写代码隔离工作区合并、只读共享视角）、运行中 `steer`/`queue` 插话、全对话 GFM Markdown 与语法高亮、工具脱敏完整入参/出参展示、上下文长度/上下文占比/TPS 实时指标、系统提示词重写以及三栏对话式桌面工作台重构的 6 步执行清单。
 - **进行中**：无（待按计划从步骤一开始实施）。
 - **阻塞与风险**：无。
 - **涉及文件**：[docs/implementation/agent-harness-conversational-ui-plan.md](docs/implementation/agent-harness-conversational-ui-plan.md)、[PROJECT_PLAN.md](PROJECT_PLAN.md)、[PROJECT_PROGRESS.md](PROJECT_PROGRESS.md)。
