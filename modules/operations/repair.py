@@ -207,7 +207,6 @@ def _create(
     *,
     origin: Literal["manual", "automatic"] = "manual",
     budget_override: TaskBudget | None = None,
-    collaboration_mode: str | None = None,
     rework_limit: int | None = None,
     source_deployment_id: str | None = None,
     parent_delivery_id: str | None = None,
@@ -257,11 +256,9 @@ def _create(
         writable_globs=writable_globs,
         protected_globs=protected_globs,
     )
-    effective_mode = collaboration_mode or project.get("default_collaboration_mode") or "single"
     create_request = CreateTaskRequest(
         expected_project_revision=project["revision"],
         declaration=declaration,
-        collaboration_mode=effective_mode,
     )
     if auto_start and dbos_client is not None:
         created_http = create_task(
@@ -448,7 +445,6 @@ def create_incident_repair(
     target_services: Sequence[str] = (),
     origin: Literal["manual", "automatic"] = "automatic",
     budget_override: TaskBudget | None = None,
-    collaboration_mode: str | None = None,
     rework_limit: int | None = None,
     source_deployment_id: str | None = None,
     parent_delivery_id: str | None = None,
@@ -477,7 +473,6 @@ def create_incident_repair(
             "acceptance_criteria": acceptance_criteria,
             "target_services": list(target_services),
             "budget_override": budget_override.model_dump(mode="json") if budget_override is not None else None,
-            "collaboration_mode": collaboration_mode,
             "rework_limit": rework_limit,
             "source_deployment_id": source_deployment_id,
             "parent_delivery_id": parent_delivery_id,
@@ -549,7 +544,6 @@ def create_incident_repair(
                 criteria,
                 origin=origin,
                 budget_override=budget_override,
-                collaboration_mode=collaboration_mode,
                 rework_limit=rework_limit,
                 source_deployment_id=source_deployment_id,
                 parent_delivery_id=parent_delivery_id,
@@ -577,7 +571,6 @@ def quick_start_repair(engine, registration, actor, project_id, incident_id, bod
         target_services=body.target_services,
         origin="manual",
         budget_override=body.budget,
-        collaboration_mode=body.collaboration_mode,
         dbos_client=dbos_client,
         auto_start=True,
         claim_and_acknowledge=True,

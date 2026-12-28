@@ -50,7 +50,7 @@ def _return_work_item(connection, task, previous, blocking, human_session):
         work_items.c.work_item_id == blocking[0].work_item_id,
     ).with_for_update()).mappings().one()
     requirements = WorkItemRequirements.model_validate(item["run_requirements_json"])
-    assignment = requirements.assignment
+    assignment = getattr(requirements, "assignment", None)
     stalled = assignment is not None and rework_needs_decision(
         connection, task, previous, blocking, assignment.rework_limit)
     updated = requirements.model_copy(update={"submitted_candidate_id": None})

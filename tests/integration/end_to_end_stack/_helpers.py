@@ -313,4 +313,4 @@ def start_mock_dev_worker(fixture, hub, router: StreamingPauseRouter, stack: Exi
     stack.enter_context(patch.object(final_verification, "_instance", _serve_site))
     stack.enter_context(patch.multiple(runtime_mod, WORKER_QUEUES=QUEUES, MAINTENANCE_SCHEDULES={}))
     stack.callback(DBOS.destroy, destroy_registry=True, workflow_completion_timeout_sec=5)
-    runtime_mod._start_dbos(tasks_app, system, fixture.baseline.installation_id, executor, agents, experimental_parallel_models=False)
+    runtime_mod._start_dbos(tasks_app, system, fixture.baseline.installation_id, executor, agents)

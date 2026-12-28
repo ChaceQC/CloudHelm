@@ -140,7 +140,7 @@ def _worker_subproc_main(cfg: dict, ready_evt, stop_evt, err_q) -> None:
             stack.enter_context(patch.object(ENG_REG_MOD, "load_registration", return_value=executor.registry.registration))
             stack.enter_context(patch.multiple(WORKER_RT, WORKER_QUEUES=QUEUES, MAINTENANCE_SCHEDULES={}))
             stack.callback(DBOS.destroy, destroy_registry=True, workflow_completion_timeout_sec=5)
-            WORKER_RT._start_dbos(tasks_app, system, cfg["installation_id"], executor, agents_app, experimental_parallel_models=False)
+            WORKER_RT._start_dbos(tasks_app, system, cfg["installation_id"], executor, agents_app)
             ready_evt.set()
             while not stop_evt.is_set():
                 stop_evt.wait(0.1)

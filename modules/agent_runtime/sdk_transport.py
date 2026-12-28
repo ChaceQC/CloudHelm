@@ -27,8 +27,10 @@ from .sse_parser import (
 
 RequestAdmission = Callable[[str, int], Awaitable[str]]
 ResponseRecorder = Callable[[str, dict[str, Any]], Awaitable[None]]
+MetricsCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
+_LIVE_METRICS_INTERVAL_SECONDS = 0.5
 _RETRY_AFTER_CAP_SECONDS = 30.0
 _PRE_DELIVERY_EXCEPTIONS = (
     httpx.ConnectError,
@@ -162,6 +164,8 @@ class ObservedSSEStream(httpx.AsyncByteStream):
         stop_reason: Callable[[], str | None] | None,
         api_protocol: ApiProtocol,
         started: float | None = None,
+        context_window_tokens: int | None = None,
+        on_metrics: MetricsCallback | None = None,
     ) -> None:
         self._response = response
         self._headers = response.headers
@@ -170,10 +174,19 @@ class ObservedSSEStream(httpx.AsyncByteStream):
         self._stop_reason = stop_reason
         self._api_protocol = api_protocol
         self._started = started
+        self._context_window_tokens = (
+            context_window_tokens
+            if type(context_window_tokens) is int and context_window_tokens >= 1
+            else None
+        )
+        self._on_metrics = on_metrics
         self._accumulator = SSEUsageAccumulator()
         self._normalizer = SSEFrameNormalizer()
         self._saw_chat_finish_reason = False
         self._finalized = False
+        self._first_token_at: float | None = None
+        self._last_metrics_emit: float = 0.0
+        self.last_metrics: dict[str, Any] | None = None
 
     def diagnostic_summary(self) -> dict[str, Any]:
         return {
@@ -191,13 +204,108 @@ class ObservedSSEStream(httpx.AsyncByteStream):
         ):
             self._saw_chat_finish_reason = True
 
+    async def _emit_metrics_safe(self, metrics: dict[str, Any]) -> None:
+        if self._on_metrics is None:
+            return
+        try:
+            await self._on_metrics(metrics)
+        except Exception:
+            pass
+
+    def _build_live_metrics(self, now: float) -> dict[str, Any]:
+        ttft_ms = (
+            min(86_400_000, max(0, int((self._first_token_at - self._started) * 1000)))
+            if self._first_token_at is not None and self._started is not None
+            else None
+        )
+        generation_ms = (
+            min(86_400_000, max(0, int((now - self._first_token_at) * 1000)))
+            if self._first_token_at is not None
+            else None
+        )
+        estimated_tokens = max(1, self._accumulator.estimated_output_chars // 4)
+        output_tps = (
+            round(estimated_tokens / (generation_ms / 1000.0), 2)
+            if generation_ms is not None and generation_ms > 0
+            else None
+        )
+        return {
+            "live": True,
+            "ttft_ms": ttft_ms,
+            "generation_ms": generation_ms,
+            "context_window_tokens": self._context_window_tokens,
+            "output_tps": output_tps,
+        }
+
+    def _build_final_metrics(
+        self,
+        *,
+        usage: dict[str, int | None],
+        latency_ms: int | None,
+        finished: float,
+    ) -> dict[str, Any]:
+        ttft_ms = (
+            min(86_400_000, max(0, int((self._first_token_at - self._started) * 1000)))
+            if self._first_token_at is not None and self._started is not None
+            else None
+        )
+        generation_ms = (
+            min(86_400_000, max(0, int((finished - self._first_token_at) * 1000)))
+            if self._first_token_at is not None
+            else None
+        )
+        input_tokens = usage.get("input_tokens")
+        cached_input_tokens = usage.get("cached_input_tokens")
+        output_tokens = usage.get("output_tokens")
+        context_tokens = input_tokens + (output_tokens or 0) if input_tokens is not None else None
+        context_window_tokens = self._context_window_tokens
+        context_usage_ratio = (
+            round(context_tokens / context_window_tokens, 6)
+            if context_tokens is not None and context_window_tokens is not None and context_window_tokens > 0
+            else None
+        )
+        output_tps: float | None = None
+        if output_tokens is not None:
+            denom_ms = (
+                generation_ms
+                if generation_ms is not None and generation_ms > 0
+                else (latency_ms if latency_ms is not None and latency_ms > 0 else None)
+            )
+            if denom_ms is not None:
+                output_tps = round(output_tokens / (denom_ms / 1000.0), 2)
+        return {
+            "live": False,
+            "ttft_ms": ttft_ms,
+            "generation_ms": generation_ms,
+            "input_tokens": input_tokens,
+            "cached_input_tokens": cached_input_tokens,
+            "output_tokens": output_tokens,
+            "context_tokens": context_tokens,
+            "context_window_tokens": context_window_tokens,
+            "context_usage_ratio": context_usage_ratio,
+            "output_tps": output_tps,
+        }
+
     async def __aiter__(self) -> AsyncIterator[bytes]:
         async for chunk in self._response.aiter_bytes():
             if self._stop_reason is not None and (reason := self._stop_reason()):
                 raise RuntimeStop(reason)
             self._accumulator.feed(chunk)
+            if self._accumulator.saw_first_content and self._first_token_at is None:
+                self._first_token_at = time.perf_counter()
             if self._accumulator.saw_terminal and not self._finalized:
                 await self._finalize(strict=True)
+            elif (
+                not self._finalized
+                and self._first_token_at is not None
+                and self._on_metrics is not None
+            ):
+                now = time.perf_counter()
+                if self._last_metrics_emit == 0.0 or (now - self._last_metrics_emit) >= _LIVE_METRICS_INTERVAL_SECONDS:
+                    self._last_metrics_emit = now
+                    live_metrics = self._build_live_metrics(now)
+                    self.last_metrics = live_metrics
+                    await self._emit_metrics_safe(live_metrics)
             normalized = self._normalizer.feed(chunk)
             if normalized:
                 self._observe_chat_chunk(normalized)
@@ -228,18 +336,28 @@ class ObservedSSEStream(httpx.AsyncByteStream):
             return
         self._finalized = True
         self._accumulator.finish()
+        finished = time.perf_counter()
+        if self._accumulator.saw_first_content and self._first_token_at is None:
+            self._first_token_at = finished
         if not strict and not self._accumulator.has_observation(self._headers):
             return
         payload = self._accumulator.extract_payload(self._headers)
+        latency_ms: int | None = None
         if self._started is not None:
-            payload["latency_ms"] = min(86_400_000, max(0, int((time.perf_counter() - self._started) * 1000)))
+            latency_ms = min(86_400_000, max(0, int((finished - self._started) * 1000)))
+            payload["latency_ms"] = latency_ms
+        usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+        metrics = self._build_final_metrics(usage=usage, latency_ms=latency_ms, finished=finished)
+        self.last_metrics = metrics
         if strict:
             try:
                 await self._record_response(self._record_id, payload)
             except Exception:
                 raise RuntimeFailure("response_record_failed") from None
+            await self._emit_metrics_safe(metrics)
             return
         await _record_response_shielded(self._record_response, self._record_id, payload, timeout=5.0)
+        await self._emit_metrics_safe(metrics)
 
 
 class AdmittedTransport(httpx.AsyncBaseTransport):
@@ -252,13 +370,19 @@ class AdmittedTransport(httpx.AsyncBaseTransport):
         record_response: ResponseRecorder,
         stop_reason: Callable[[], str | None] | None,
         api_protocol: ApiProtocol = "openai_responses",
+        *,
+        context_window_tokens: int | None = None,
+        on_metrics: MetricsCallback | None = None,
     ):
         self._inner = inner
         self._admit_request = admit_request
         self._record_response = record_response
         self._stop_reason = stop_reason
         self._api_protocol = api_protocol
+        self._context_window_tokens = context_window_tokens
+        self._on_metrics = on_metrics
         self._last_stream: ObservedSSEStream | None = None
+        self._last_metrics_cache: dict[str, Any] | None = None
         self._last_http_status: int | None = None
         self._last_retry_after: float | None = None
         self._turn_state: str | None = None
@@ -271,6 +395,11 @@ class AdmittedTransport(httpx.AsyncBaseTransport):
         if self._last_stream is not None:
             summary.update(self._last_stream.diagnostic_summary())
         return summary
+
+    def last_metrics(self) -> dict[str, Any] | None:
+        if self._last_stream is not None and self._last_stream.last_metrics is not None:
+            return dict(self._last_stream.last_metrics)
+        return dict(self._last_metrics_cache) if self._last_metrics_cache is not None else None
 
     async def _validate_and_admit_request(self, request: httpx.Request) -> str:
         if self._stop_reason is not None and (reason := self._stop_reason()):
@@ -348,6 +477,8 @@ class AdmittedTransport(httpx.AsyncBaseTransport):
             stop_reason=self._stop_reason,
             api_protocol=self._api_protocol,
             started=started,
+            context_window_tokens=self._context_window_tokens,
+            on_metrics=self._on_metrics,
         )
         self._last_stream = wrapped
         headers = response.headers.copy()
@@ -362,6 +493,8 @@ class AdmittedTransport(httpx.AsyncBaseTransport):
         )
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if self._last_stream is not None and self._last_stream.last_metrics is not None:
+            self._last_metrics_cache = dict(self._last_stream.last_metrics)
         record_id = await self._validate_and_admit_request(request)
         self._last_http_status = None
         self._last_stream = None

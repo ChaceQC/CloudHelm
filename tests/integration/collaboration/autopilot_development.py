@@ -150,8 +150,7 @@ def _worker(fixture, hub):
         stack.enter_context(patch.object(final_verification, "_instance", _serve_site))
         stack.enter_context(patch.multiple(runtime, WORKER_QUEUES=QUEUES, MAINTENANCE_SCHEDULES={}))
         stack.callback(DBOS.destroy, destroy_registry=True, workflow_completion_timeout_sec=5)
-        runtime._start_dbos(tasks_app, system, fixture.baseline.installation_id, executor, agents,
-                            experimental_parallel_models=False)
+        runtime._start_dbos(tasks_app, system, fixture.baseline.installation_id, executor, agents)
         yield
 
 

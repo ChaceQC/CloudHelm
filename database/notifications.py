@@ -16,9 +16,10 @@ from sqlalchemy.engine import Connection, make_url
 from database.uow import require_transaction
 
 AGENT_STREAM_CHANNEL = "cloudhelm_agent_stream"
+AGENT_INPUTS_CHANNEL = "cloudhelm_agent_inputs"
 SYNC_EVENTS_CHANNEL = "cloudhelm_sync_events"
 
-_LISTEN_CHANNELS = (AGENT_STREAM_CHANNEL, SYNC_EVENTS_CHANNEL)
+_LISTEN_CHANNELS = (AGENT_STREAM_CHANNEL, AGENT_INPUTS_CHANNEL, SYNC_EVENTS_CHANNEL)
 _NOTIFY_TIMEOUT_SECONDS = 1.0
 _PING_INTERVAL_SECONDS = 30.0
 _RECONNECT_BACKOFFS = (0.5, 1.0, 2.0, 5.0)
@@ -159,8 +160,15 @@ class NotificationSubscription:
 class PostgresNotificationHub:
     """进程内单连接 LISTEN 监听中心，将数据库通知分发给所有在线协程订阅者。"""
 
-    def __init__(self, database_url: str, *, auto_start: bool = True) -> None:
+    def __init__(
+        self,
+        database_url: str,
+        *,
+        auto_start: bool = True,
+        application_name: str = "cloudhelm_api_notify",
+    ) -> None:
         self._dsn = _to_psycopg_dsn(database_url)
+        self._application_name = application_name
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._channel_subs: dict[str, set[NotificationSubscription]] = {}
@@ -256,7 +264,7 @@ class PostgresNotificationHub:
         with psycopg.connect(
             self._dsn,
             autocommit=True,
-            application_name="cloudhelm_api_notify",
+            application_name=self._application_name,
             connect_timeout=5,
         ) as conn:
             for channel in _LISTEN_CHANNELS:

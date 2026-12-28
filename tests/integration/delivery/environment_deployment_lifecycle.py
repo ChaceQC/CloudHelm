@@ -3687,7 +3687,6 @@ def _auto_worker(fixture, hub):
         stack.callback(DBOS.destroy, destroy_registry=True, workflow_completion_timeout_sec=5)
         runtime._start_dbos(
             tasks, system, fixture.baseline.installation_id, executor, agents,
-            experimental_parallel_models=False,
         )
         yield
 

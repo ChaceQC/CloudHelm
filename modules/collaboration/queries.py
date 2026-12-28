@@ -14,7 +14,6 @@ from modules.tasks.guards import read_control_head, read_declaration
 from modules.tasks.records import reference_key
 from modules.tasks.tables import work_items
 from modules.tasks.work_dependencies import current_submissions, waiting_for
-from modules.sync.tables import event_log
 from modules.workflow.hooks import require_hook
 from packages.contracts.tasks.control import cancellation_readiness
 from packages.contracts.tasks.results import TaskView, WorkItemView
@@ -58,7 +57,7 @@ def task_view(context, delivery_id: str | None) -> TaskView:
             accepted_ref = record.reference if record else None
         items.append(WorkItemView(
             work_item_id=row["work_item_id"], revision=row["revision"], state=row["state"],
-            owner_session_id=row["owner_session_id"], assignment=requirements.assignment,
+            owner_session_id=row["owner_session_id"],
             waiting_for=waiting_for(requirements, submitted),
             submitted_candidate_id=requirements.submitted_candidate_id,
             dependency_candidates=requirements.dependency_candidates,
@@ -68,10 +67,6 @@ def task_view(context, delivery_id: str | None) -> TaskView:
     blockers = tuple(dict.fromkeys((*_control_blockers(context, declaration, head), *reader.blockers)))
     if len(blockers) > 128:
         raise TaskBoundaryError("task_fact_projection_scope_too_large")
-    last_change = context.uow.connection.scalar(select(event_log.c.payload).where(
-        event_log.c.project_id == task["project_id"], event_log.c.aggregate_id == task["task_id"],
-        event_log.c.event_type == "task.requirement_changed",
-    ).order_by(event_log.c.aggregate_version.desc()).limit(1))
     composition = latest_composition(context.uow.connection, task)
     visible = visible_blockers(context, blockers)
     stage, attention = require_hook("queries.derive_task_stage")(context.uow.connection, task, items, visible, composition)
@@ -79,11 +74,10 @@ def task_view(context, delivery_id: str | None) -> TaskView:
         delivery_id=delivery_id,
         task_id=task["task_id"], project_id=task["project_id"], state=task["state"], version=task["version"],
         control_revision=task["control_revision"], input_validity_revision=task["input_validity_revision"],
-        declaration=declaration, latest_requirement_change=last_change,
+        declaration=declaration,
         latest_composition=composition,
         cancellation=head.cancellation, completion_report_id=task["completion_report_id"],
         input_status=task["input_status"], ordinary_progress_closed=task["ordinary_progress_closed"],
-        collaboration_mode=task["collaboration_mode"],
         stage=stage, attention=attention,
         work_items=tuple(items), blockers=visible,
     )

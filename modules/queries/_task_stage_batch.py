@@ -89,7 +89,7 @@ def _load_work_items(connection: Connection, task_ids: tuple[str, ...]) -> dict[
                 state=row["state"],
                 required=bool(row["required"]),
                 blocked_reason=row["blocked_reason"],
-                assignment=req.assignment,
+                assignment=getattr(req, "assignment", None),
             )
         )
     return grouped

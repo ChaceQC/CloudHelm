@@ -26,6 +26,7 @@ from modules.common.text_safety import safe_context_text
 HISTORY_SOFT_LIMIT_BYTES = 196 * 1024
 HISTORY_HARD_LIMIT_BYTES = 262_144
 HISTORY_JSONB_SAFE_MARGIN_BYTES = 6_144
+CONTEXT_WINDOW_COMPACT_RATIO = 0.80
 COMPACTION_MARKER = "cloudhelm_history_compaction_v1"
 
 _EPOCH_SUFFIX = re.compile(r":e([0-9]+)$")
@@ -892,3 +893,38 @@ def compact_history_if_needed(
                 return candidate_raw, new_epoch, True
 
     return best_raw, new_epoch, True
+
+
+def compact_messages_if_needed(
+    messages: Sequence[ModelMessage],
+    *,
+    epoch_id: str,
+    last_context_tokens: int | None = None,
+    context_window_tokens: int | None = None,
+    soft_limit: int = HISTORY_SOFT_LIMIT_BYTES,
+    hard_limit: int = HISTORY_HARD_LIMIT_BYTES,
+) -> tuple[list[ModelMessage], str, bool]:
+    """按上下文窗口占用比例或字节上限压缩消息列表，保留待决工具调用不被拆散。"""
+    if not messages:
+        return [], epoch_id, False
+
+    target_soft = soft_limit
+    if (
+        last_context_tokens is not None
+        and context_window_tokens
+        and context_window_tokens > 0
+        and last_context_tokens >= int(context_window_tokens * CONTEXT_WINDOW_COMPACT_RATIO)
+    ):
+        current_raw, _ = _measure_history(messages)
+        target_soft = max(4096, min(soft_limit, len(current_raw) // 2))
+
+    raw, new_epoch, compacted = compact_history_if_needed(
+        messages,
+        (),
+        epoch_id=epoch_id,
+        soft_limit=target_soft,
+        hard_limit=hard_limit,
+    )
+    if not compacted:
+        return list(messages), epoch_id, False
+    return list(ModelMessagesTypeAdapter.validate_json(raw)), new_epoch, True

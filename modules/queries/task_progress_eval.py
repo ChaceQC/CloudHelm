@@ -220,7 +220,7 @@ def _work_item_attention(work_items: Sequence[Any]) -> TaskAttention | None:
 
 def _attention_from_run(latest_runs: Sequence[Mapping[str, Any]], work_items: Sequence[Any]) -> TaskAttention | None:
     by_item = {item.work_item_id: item for item in work_items}
-    has_work_plan = any(item.assignment is not None for item in work_items)
+    has_work_plan = any(getattr(item, "assignment", None) is not None for item in work_items)
     for row in latest_runs:
         if row["state"] in {"queued", "running"}:
             continue
@@ -581,12 +581,14 @@ def evaluate_task_progress(inputs: TaskStageInputs) -> tuple[TaskStage, TaskAtte
         attention = initial_permission_attention_from_reason(inputs.initial_permission_denied_reason)
         return ("needs_attention", attention) if attention is not None else ("starting", None)
 
-    assigned = [item for item in work_items if item.assignment is not None]
-    if task.get("collaboration_mode") == "multi" and not assigned:
-        return "planning", None
-    integration_item = next((item for item in assigned if item.assignment.key == "integration"), None)
+    assigned = [item for item in work_items if getattr(item, "assignment", None) is not None]
+    integration_item = next((item for item in assigned if getattr(item, "assignment", None).key == "integration"), None)
     if integration_item is not None and integration_item.state not in {"submitted", "accepted"}:
-        dev_items = [item for item in assigned if item.assignment.key != "integration" and not item.assignment.transferred_to]
+        dev_items = [
+            item for item in assigned
+            if getattr(item, "assignment", None).key != "integration"
+            and not getattr(item, "assignment", None).transferred_to
+        ]
         if dev_items and all(item.state in {"submitted", "accepted"} for item in dev_items):
             return "composing", None
     return "developing", None

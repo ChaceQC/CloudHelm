@@ -680,7 +680,6 @@ def _worker_subprocess_main(config: dict, ready_evt, stop_evt, err_queue) -> Non
                 config["installation_id"],
                 executor,
                 agents_app,
-                experimental_parallel_models=False,
             )
             ready_evt.set()
             while not stop_evt.is_set():

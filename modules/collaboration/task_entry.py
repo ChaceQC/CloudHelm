@@ -41,6 +41,7 @@ from packages.contracts.agent.turns import RuntimeInput
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.workspaces.requests import CreateWorkspaceRequest
 from modules.agent_runtime.admission import check_new_run_budget, check_readonly_budget
+from modules.agent_runtime.compaction import next_epoch_id
 from modules.agent_runtime.model_config_store import (
     load_binding_for_policy,
     resolve_effective_run_options,
@@ -152,6 +153,50 @@ class TaskAgentApplication:
 
         return delete_agent_session(
             self.control_engine, actor, task_id, session_id, request, idempotency_key=idempotency_key,
+        )
+
+    def send_message(self, actor, task_id, session_id, request, *, idempotency_key):
+        from modules.agent_runtime.session_inputs import send_session_message
+
+        return send_session_message(
+            self.engine,
+            self.client,
+            actor,
+            task_id,
+            session_id,
+            request,
+            idempotency_key=idempotency_key,
+            runtime_role=self.runtime_role,
+            engineering_registration=self.engineering_registration,
+            preview_installation=self.preview_installation,
+        )
+
+    def update_message(self, actor, task_id, session_id, input_id, request, *, idempotency_key):
+        from modules.agent_runtime.session_inputs import update_session_message
+
+        return update_session_message(
+            self.engine,
+            actor,
+            task_id,
+            session_id,
+            input_id,
+            request,
+            idempotency_key=idempotency_key,
+            runtime_role=self.runtime_role,
+        )
+
+    def delete_message(self, actor, task_id, session_id, input_id, request, *, idempotency_key):
+        from modules.agent_runtime.session_inputs import delete_session_message
+
+        return delete_session_message(
+            self.engine,
+            actor,
+            task_id,
+            session_id,
+            input_id,
+            request,
+            idempotency_key=idempotency_key,
+            runtime_role=self.runtime_role,
         )
 
     def start_review(self, actor, task_id, request, *, idempotency_key):
@@ -273,7 +318,7 @@ def _prepare_runtime(context, request, *, engineering_registration, preview_inst
     )
     input_ref, declaration = inputs.input_set_ref, inputs.declaration
     check_new_run_budget(uow.connection, task, declaration.budget, policy,
-                         item=item, assignment=inputs.requirements.assignment, binding=binding)
+                         item=item, assignment=None, binding=binding)
     if write_access is None:
         permission_scopes = ("task.command", "resource.read", "operation.query")
         workspace = None
@@ -319,6 +364,107 @@ def _prepare_runtime(context, request, *, engineering_registration, preview_inst
     return RuntimeStartRequest(runtime_input=incoming, context=package, policy=policy)
 
 
+def _secret_ref_for_binding(binding) -> EngineeringRef | None:
+    if binding.auth_mode == "secret_store" and binding.secret_version_id is not None:
+        return EngineeringRef(
+            kind="secret_version",
+            object_id=binding.config_id,
+            revision=binding.secret_version_id,
+            authority="model-configs",
+        )
+    return None
+
+
+def _select_override_binding(
+    connection, project_id, old_policy, request, *, config_changed: bool, model_changed: bool,
+):
+    if config_changed:
+        return resolve_selection_in_uow(
+            connection, project_id, model_config_id=request.model_config_id, model_name=request.model_name,
+        )
+    if model_changed:
+        if request.model_config_id is not None:
+            return resolve_selection_in_uow(
+                connection, project_id, model_config_id=request.model_config_id, model_name=request.model_name,
+            )
+        try:
+            return resolve_selection_in_uow(
+                connection, project_id, model_config_id=old_policy.model_config_id, model_name=request.model_name,
+            )
+        except TaskBoundaryError as err:
+            if err.code not in {
+                "agent_model_configuration_unsupported",
+                "agent_model_configuration_disabled",
+                "agent_model_configuration_not_found",
+            }:
+                raise
+            return resolve_selection_in_uow(
+                connection, project_id, model_config_id=None, model_name=request.model_name,
+            )
+    return resolve_selection_in_uow(
+        connection, project_id, model_config_id=old_policy.model_config_id, model_name=old_policy.model_name,
+    )
+
+
+def _resolve_session_policy(connection, project_id, session, old_policy, request):
+    config_changed = request.model_config_id is not None and request.model_config_id != old_policy.model_config_id
+    model_changed = request.model_name is not None and request.model_name != old_policy.model_name
+    effort_changed = request.reasoning_effort is not None and request.reasoning_effort != old_policy.reasoning_effort
+    tier_changed = request.service_tier is not None and request.service_tier != old_policy.service_tier
+    max_output_changed = (
+        request.max_output_tokens is not None and request.max_output_tokens != old_policy.max_output_tokens
+    )
+    if not (config_changed or model_changed or effort_changed or tier_changed or max_output_changed):
+        policy = old_policy.model_copy(update={"epoch_id": session["epoch_id"]})
+        binding = load_binding_for_policy(connection, policy, project_id=project_id)
+        return policy, binding
+
+    binding = _select_override_binding(
+        connection, project_id, old_policy, request,
+        config_changed=config_changed, model_changed=model_changed,
+    )
+    model_switched = (
+        binding.config_id != old_policy.model_config_id or binding.model.model_id != old_policy.model_name
+    )
+    effective_effort, effective_tier = resolve_effective_run_options(
+        binding,
+        reasoning_effort=(
+            request.reasoning_effort if request.reasoning_effort is not None
+            else (None if model_switched else old_policy.reasoning_effort)
+        ),
+        service_tier=(
+            request.service_tier if request.service_tier is not None
+            else (None if model_switched else old_policy.service_tier)
+        ),
+    )
+    if request.max_output_tokens is not None:
+        resolved_max_output = request.max_output_tokens
+    elif model_switched:
+        resolved_max_output = binding.model.max_output_tokens
+    else:
+        resolved_max_output = old_policy.max_output_tokens
+    if resolved_max_output > binding.model.max_output_tokens:
+        raise TaskBoundaryError("agent_model_output_limit_exceeded", status_code=422)
+
+    policy = RunPolicy(
+        model_config_id=binding.config_id,
+        model_config_revision=binding.config_revision,
+        model_name=binding.model.model_id,
+        secret_version_ref=_secret_ref_for_binding(binding),
+        reasoning_effort=effective_effort,
+        service_tier=effective_tier,
+        epoch_id=next_epoch_id(session["epoch_id"]),
+        role=old_policy.role,
+        instruction_revision=old_policy.instruction_revision,
+        tool_protocol_revision=old_policy.tool_protocol_revision,
+        max_duration_seconds=old_policy.max_duration_seconds,
+        max_no_progress_calls=old_policy.max_no_progress_calls,
+        max_output_tokens=resolved_max_output,
+        per_request_cost_upper_bound=old_policy.per_request_cost_upper_bound,
+    )
+    return policy, binding
+
+
 def _session_for_run(context, request, *, declaration):
     uow, task = context.uow, context.task
     if request.session_id is not None:
@@ -335,18 +481,7 @@ def _session_for_run(context, request, *, declaration):
         old = RuntimeStartRequest.model_validate(previous)
         if old.context.work_item_id != request.work_item_id or old.policy.role != request.role:
             raise TaskBoundaryError("agent_session_work_item_mismatch")
-        if (request.model_config_id is not None and request.model_config_id != old.policy.model_config_id) or (
-            request.model_name is not None and request.model_name != old.policy.model_name
-        ) or (
-            request.reasoning_effort is not None and request.reasoning_effort != old.policy.reasoning_effort
-        ) or (
-            request.service_tier is not None and request.service_tier != old.policy.service_tier
-        ):
-            raise TaskBoundaryError("agent_epoch_policy_change_requires_new_session")
-        if {"max_output_tokens"} & request.model_fields_set and request.max_output_tokens is not None:
-            raise TaskBoundaryError("agent_session_policy_change_requires_new_session")
-        policy = old.policy.model_copy(update={"epoch_id": session["epoch_id"]})
-        binding = load_binding_for_policy(uow.connection, policy, project_id=task["project_id"])
+        policy, binding = _resolve_session_policy(uow.connection, task["project_id"], session, old.policy, request)
         tools = filter_protocol_tools_in_uow(
             uow.connection, task, policy.tool_protocol_revision, declaration=declaration,
         )
@@ -368,16 +503,7 @@ def _new_policy(connection, project_id, request, role):
     resolved_max_output = request.max_output_tokens or binding.model.max_output_tokens
     if resolved_max_output > binding.model.max_output_tokens:
         raise TaskBoundaryError("agent_model_output_limit_exceeded", status_code=422)
-    secret_ref = (
-        EngineeringRef(
-            kind="secret_version",
-            object_id=binding.config_id,
-            revision=binding.secret_version_id,
-            authority="model-configs",
-        )
-        if binding.auth_mode == "secret_store" and binding.secret_version_id is not None
-        else None
-    )
+    secret_ref = _secret_ref_for_binding(binding)
     effective_effort, effective_tier = resolve_effective_run_options(
         binding,
         reasoning_effort=getattr(request, "reasoning_effort", None),

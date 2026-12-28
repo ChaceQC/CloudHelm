@@ -138,8 +138,7 @@ def _worker(fixture, hub):
         runtime, WORKER_QUEUES=("orchestration", "autopilot"), MAINTENANCE_SCHEDULES={},
     ):
         try:
-            runtime._start_dbos(tasks_app, system, fixture.baseline.installation_id, executor, agents,
-                                experimental_parallel_models=False)
+            runtime._start_dbos(tasks_app, system, fixture.baseline.installation_id, executor, agents)
             yield tasks_app, agents
         finally:
             DBOS.destroy(destroy_registry=True, workflow_completion_timeout_sec=5)

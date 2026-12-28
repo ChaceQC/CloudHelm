@@ -369,11 +369,13 @@ def _pick_delivery_owner(
     )
     for target_file in check_files:
         for row, req in dev_items:
-            if req.assignment and path_matches_any(target_file, req.assignment.writable_globs):
+            assignment = getattr(req, "assignment", None)
+            if assignment and path_matches_any(target_file, assignment.writable_globs):
                 return row, req
     for keyword in _DELIVERY_OWNER_KEYWORDS:
         for row, req in dev_items:
-            if req.assignment and keyword in req.assignment.key.casefold():
+            assignment = getattr(req, "assignment", None)
+            if assignment and keyword in assignment.key.casefold():
                 return row, req
     by_id = {row["work_item_id"]: (row, req) for row, req in dev_items}
     for src in reversed(sources):
@@ -399,7 +401,7 @@ def _delivery_config_target(
     dev_items: list[tuple[Mapping[str, Any], WorkItemRequirements]] = []
     for row in rows:
         req = WorkItemRequirements.model_validate(row["run_requirements_json"])
-        assignment = req.assignment
+        assignment = getattr(req, "assignment", None)
         if (
             assignment is None
             or assignment.key == "integration"
@@ -426,10 +428,13 @@ def _delivery_config_target(
     other_globs = tuple(
         pattern
         for row, req in dev_items
-        if row["work_item_id"] != target_id and req.assignment is not None
-        for pattern in req.assignment.writable_globs
+        if row["work_item_id"] != target_id and getattr(req, "assignment", None) is not None
+        for pattern in getattr(req, "assignment").writable_globs
     )
-    current_globs = target_req.assignment.writable_globs
+    target_assignment = getattr(target_req, "assignment", None)
+    if target_assignment is None:
+        return (target_id,), ()
+    current_globs = target_assignment.writable_globs
     to_add: list[str] = []
     for pattern in _DELIVERY_CONFIG_GLOBS:
         if glob_covered_by(pattern, current_globs):

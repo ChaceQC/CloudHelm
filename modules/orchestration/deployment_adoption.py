@@ -184,7 +184,7 @@ def _start_development(
         title=development.title, goal=development.goal, budget=development.budget,
         paths=globs, protected_globs=protected_globs,
         target_branch=target_branch, human_test=development.human_test,
-        skip_allowed=development.skip_allowed, mode=development.collaboration_mode,
+        skip_allowed=development.skip_allowed,
         client=agents.client,
     )
     delivery_id = record_delivery(

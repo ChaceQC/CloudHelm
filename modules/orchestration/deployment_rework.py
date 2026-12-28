@@ -838,7 +838,6 @@ def create_deployment_rework(
             checks=checks,
             human_mode=human_mode,
             skip_allowed=skip_allowed,
-            collaboration_mode=request.collaboration_mode,
             client=agents.client,
         )
         rework_result = DeploymentReworkResult(

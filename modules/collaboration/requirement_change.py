@@ -57,13 +57,14 @@ def _review_scope(connection, task, request: ReviseWorkPlanRequest):
         spec = WorkItemRequirements.model_validate(row["run_requirements_json"])
         if row["revision"] == MAX_REVISION:
             raise TaskBoundaryError("revision_exhausted")
-        if spec.assignment is None:
+        assignment = getattr(spec, "assignment", None)
+        if assignment is None:
             if len(rows) != 1:
                 raise TaskBoundaryError("requirement_plan_required")
             solo = True
             items["solo"] = row, spec
         else:
-            items[spec.assignment.key] = row, spec
+            items[assignment.key] = row, spec
     if not solo and "integration" not in items:
         raise TaskBoundaryError("requirement_plan_required")
 
@@ -101,7 +102,7 @@ def _review_scope(connection, task, request: ReviseWorkPlanRequest):
 
 def _update_items(context, items, changes, new_input: RequirementChange):
     connection, task = context.uow.connection, context.task
-    integration = items["integration"][1].assignment if "integration" in items else None
+    integration = getattr(items["integration"][1], "assignment", None) if "integration" in items else None
     affected = []
     for key, (row, spec) in items.items():
         change = changes.get(key)
@@ -120,8 +121,14 @@ def _update_items(context, items, changes, new_input: RequirementChange):
                 values["state"] = "submitted" if spec.submitted_candidate_id else "ready"
         else:
             affected.append(row["work_item_id"])
-            assignment = spec.assignment
-            if integration:
+            assignment = getattr(spec, "assignment", None)
+            updates: dict[str, object] = {
+                "submitted_candidate_id": None,
+                "dependency_candidates": {},
+                "continued_from": None,
+                "continued_through": None,
+            }
+            if integration and assignment is not None:
                 assignment = assignment.model_copy(update={
                     "plan_revision": task["version"],
                     "contract_revision": integration.contract_revision + 1,
@@ -129,13 +136,8 @@ def _update_items(context, items, changes, new_input: RequirementChange):
                     "confirmed_by": new_input.confirmed_by,
                     "command_id": context.envelope.command_id,
                 })
-            spec = spec.model_copy(update={
-                "assignment": assignment,
-                "submitted_candidate_id": None,
-                "dependency_candidates": {},
-                "continued_from": None,
-                "continued_through": None,
-            })
+                updates["assignment"] = assignment
+            spec = spec.model_copy(update=updates)
             pending = assignment is not None and bool(assignment.depends_on)
             values.update(
                 goal=change.goal if change else new_input.goal,

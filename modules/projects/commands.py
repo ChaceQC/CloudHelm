@@ -53,7 +53,6 @@ def _automation_columns(settings: ProjectAutomationSettings) -> dict[str, object
     return {
         "default_budget_amount": settings.default_budget_amount,
         "default_budget_currency": settings.default_budget_currency,
-        "default_collaboration_mode": settings.default_collaboration_mode,
         "max_auto_continue_rounds": settings.max_auto_continue_rounds,
         "max_auto_rework_attempts": settings.max_auto_rework_attempts,
         "incident_investigation_budget_amount": settings.incident_investigation_budget_amount,

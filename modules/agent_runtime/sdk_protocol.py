@@ -26,8 +26,12 @@ from modules.tool_gateway.gateway import GatewayFailure
 from packages.contracts.agent.deployment_agent import DeploymentHandoff
 from packages.contracts.agent.model_configs import ApiProtocol, AuthMode, ModelRequestOptions
 from packages.contracts.agent.review_agent import ReviewHandoff
-from packages.contracts.agent.runtime import CoordinatorHandoff, DevelopmentHandoff
-from packages.contracts.agent.tool_protocol import AgentRunRole, NAMED_TOOL_ACTIONS
+from packages.contracts.agent.tool_protocol import (
+    AgentRunRole,
+    NAMED_TOOL_ACTIONS,
+    NAMED_TOOL_PROTOCOLS,
+    ToolDisplayKind,
+)
 from packages.contracts.agent.verification_agent import VerificationHandoff
 from packages.contracts.operations.investigation import OperatorHandoff
 from .anthropic_model import AnthropicMessagesModel
@@ -47,34 +51,66 @@ NON_RETRYABLE_API_ERROR_MARKERS = (
     "context_length_exceeded", "insufficient_quota", "not_found_error",
     "request_too_large", "billing_error", "model_not_found", "invalid_api_key",
 )
+CONTINUOUS_CHAT_ROLES: frozenset[AgentRunRole] = frozenset({
+    "developer",
+    "subagent_write",
+    "subagent_readonly",
+})
 ROLE_HANDOFF_TYPES: dict[AgentRunRole, type[Any]] = {
-    "developer": DevelopmentHandoff,
     "verifier": VerificationHandoff,
     "reviewer": ReviewHandoff,
-    "coordinator": CoordinatorHandoff,
     "operator": OperatorHandoff,
     "deployment_planner": DeploymentHandoff,
 }
+NAMED_TOOL_DISPLAY_KINDS: dict[str, ToolDisplayKind] = {}
+for _protocol_tools in NAMED_TOOL_PROTOCOLS.values():
+    for _tool in _protocol_tools:
+        NAMED_TOOL_DISPLAY_KINDS.setdefault(_tool.model_name, _tool.display_kind)
+        NAMED_TOOL_DISPLAY_KINDS.setdefault(_tool.action, _tool.display_kind)
+
+
+def output_type_for_role(role: AgentRunRole) -> list[Any]:
+    """按角色返回输出类型：连续对话角色返回纯文本，专员角色返回结构化结果。"""
+    if role in CONTINUOUS_CHAT_ROLES:
+        return [str, DeferredToolRequests]
+    return [ROLE_HANDOFF_TYPES[role], DeferredToolRequests]
 
 
 @dataclass(frozen=True)
 class TurnOutput:
     messages: tuple[ModelMessage, ...]
     deferred: DeferredToolRequests | None
-    handoff: DevelopmentHandoff | None = None
+    assistant_text: str | None = None
     stop_reason: str | None = None
+    candidate_operation_id: str | None = None
+    epoch_id: str | None = None
+    full_history_replaced: bool = False
+    consumed_input_ids: tuple[str, ...] = ()
+    has_pending_model_switch: bool = False
+    tool_calls: int = 0
+    repeated_feedback_calls: int = 0
+    max_no_progress_calls: int | None = None
+    recent_feedback: tuple[dict[str, Any], ...] = ()
     verification: VerificationHandoff | None = None
     review: ReviewHandoff | None = None
-    coordination: CoordinatorHandoff | None = None
     investigation: OperatorHandoff | None = None
     deployment: DeploymentHandoff | None = None
 
 
 class RuntimeFailure(Exception):
-    def __init__(self, code: str, messages: Sequence[ModelMessage] = ()):
+    def __init__(
+        self,
+        code: str,
+        messages: Sequence[ModelMessage] = (),
+        *,
+        epoch_id: str | None = None,
+        full_history_replaced: bool = False,
+    ):
         super().__init__(code)
         self.code = code
         self.messages = tuple(messages)
+        self.epoch_id = epoch_id
+        self.full_history_replaced = full_history_replaced
 
 
 class RuntimeStop(Exception):
@@ -173,17 +209,45 @@ def extract_retry_committed(
     return committed
 
 
-def build_turn_output(result: Any, initial_history_len: int) -> TurnOutput:
+def build_turn_output(
+    result: Any,
+    initial_history_len: int,
+    *,
+    messages_override: Sequence[ModelMessage] | None = None,
+    epoch_id: str | None = None,
+    full_history_replaced: bool = False,
+    candidate_operation_id: str | None = None,
+    consumed_input_ids: Sequence[str] = (),
+    has_pending_model_switch: bool = False,
+    tool_calls: int = 0,
+    repeated_feedback_calls: int = 0,
+    max_no_progress_calls: int | None = None,
+    recent_feedback: Sequence[dict[str, Any]] = (),
+) -> TurnOutput:
     """将 PydanticAI 执行结果封装为统一的 TurnOutput。"""
+    output = result.output
+    messages = (
+        tuple(messages_override)
+        if messages_override is not None
+        else tuple(result.all_messages()[initial_history_len:])
+    )
     return TurnOutput(
-        tuple(result.all_messages()[initial_history_len:]),
-        result.output if isinstance(result.output, DeferredToolRequests) else None,
-        handoff=result.output if isinstance(result.output, DevelopmentHandoff) else None,
-        verification=result.output if isinstance(result.output, VerificationHandoff) else None,
-        review=result.output if isinstance(result.output, ReviewHandoff) else None,
-        investigation=result.output if isinstance(result.output, OperatorHandoff) else None,
-        deployment=result.output if isinstance(result.output, DeploymentHandoff) else None,
-        coordination=result.output if isinstance(result.output, CoordinatorHandoff) else None,
+        messages,
+        output if isinstance(output, DeferredToolRequests) else None,
+        assistant_text=output if isinstance(output, str) else None,
+        candidate_operation_id=candidate_operation_id,
+        epoch_id=epoch_id,
+        full_history_replaced=full_history_replaced,
+        consumed_input_ids=tuple(consumed_input_ids),
+        has_pending_model_switch=has_pending_model_switch,
+        tool_calls=tool_calls,
+        repeated_feedback_calls=repeated_feedback_calls,
+        max_no_progress_calls=max_no_progress_calls,
+        recent_feedback=tuple(recent_feedback),
+        verification=output if isinstance(output, VerificationHandoff) else None,
+        review=output if isinstance(output, ReviewHandoff) else None,
+        investigation=output if isinstance(output, OperatorHandoff) else None,
+        deployment=output if isinstance(output, DeploymentHandoff) else None,
     )
 
 
@@ -200,6 +264,10 @@ def resolve_stream_tool_action(tool_name: str) -> str:
     return NAMED_TOOL_ACTIONS.get(tool_name, tool_name)
 
 
+def resolve_stream_tool_display_kind(tool_name: str) -> ToolDisplayKind:
+    return NAMED_TOOL_DISPLAY_KINDS.get(tool_name, "json")
+
+
 def _translate_part_start(part: Any) -> dict[str, Any] | None:
     if isinstance(part, ThinkingPart) and part.content:
         return {"kind": "thinking_delta", "text": part.content}
@@ -208,9 +276,14 @@ def _translate_part_start(part: Any) -> dict[str, Any] | None:
     if isinstance(part, ToolCallPart):
         if part.tool_name == "final_result":
             return {"kind": "handoff_started"}
+        action = resolve_stream_tool_action(part.tool_name)
         return {
-            "kind": "tool_call", "tool_call_id": part.tool_call_id,
-            "tool_name": resolve_stream_tool_action(part.tool_name), "tool_status": "streaming",
+            "kind": "tool_call",
+            "tool_call_id": part.tool_call_id,
+            "tool_name": action,
+            "action": action,
+            "display_kind": resolve_stream_tool_display_kind(part.tool_name),
+            "tool_status": "streaming",
         }
     return None
 
@@ -223,17 +296,33 @@ def _translate_tool_result(result: Any, tool_started_at: dict[str, float] | None
         summary, operation_id = _tool_return_summary(action, result.content)
         output_summary, ok = summarize_tool_output(action, result.content, is_retry=False)
         return {
-            "kind": "tool_result", "tool_call_id": result.tool_call_id, "tool_name": action,
-            "tool_status": "returned", "operation_id": operation_id, "summary": summary,
-            "output_summary": output_summary, "duration_ms": duration_ms, "ok": ok,
+            "kind": "tool_result",
+            "tool_call_id": result.tool_call_id,
+            "tool_name": action,
+            "action": action,
+            "display_kind": resolve_stream_tool_display_kind(result.tool_name),
+            "tool_status": "returned",
+            "operation_id": operation_id,
+            "summary": summary,
+            "output_summary": output_summary,
+            "duration_ms": duration_ms,
+            "ok": ok,
         }
     if isinstance(result, RetryPromptPart):
-        action = resolve_stream_tool_action(result.tool_name)
-        output_summary, ok = summarize_tool_output(action, result.content, is_retry=True)
+        raw_name = result.tool_name or ""
+        action = resolve_stream_tool_action(raw_name) if raw_name else None
+        output_summary, ok = summarize_tool_output(action or "", result.content, is_retry=True)
         return {
-            "kind": "tool_result", "tool_call_id": result.tool_call_id, "tool_name": action,
-            "tool_status": "retry", "summary": "tool_arguments_retry",
-            "output_summary": output_summary, "duration_ms": duration_ms, "ok": ok,
+            "kind": "tool_result",
+            "tool_call_id": result.tool_call_id,
+            "tool_name": action,
+            "action": action,
+            "display_kind": resolve_stream_tool_display_kind(raw_name),
+            "tool_status": "retry",
+            "summary": "tool_arguments_retry",
+            "output_summary": output_summary,
+            "duration_ms": duration_ms,
+            "ok": ok,
         }
     return None
 
@@ -257,8 +346,13 @@ def translate_stream_event(event: Any, tool_started_at: dict[str, float] | None 
         if tool_started_at is not None and part.tool_call_id:
             tool_started_at[part.tool_call_id] = time.perf_counter()
         return {
-            "kind": "tool_call", "tool_call_id": part.tool_call_id, "tool_name": action,
-            "tool_status": "executing", "arguments_summary": summarize_tool_arguments(action, part.args),
+            "kind": "tool_call",
+            "tool_call_id": part.tool_call_id,
+            "tool_name": action,
+            "action": action,
+            "display_kind": resolve_stream_tool_display_kind(part.tool_name),
+            "tool_status": "executing",
+            "arguments_summary": summarize_tool_arguments(action, part.args),
         }
     if isinstance(event, FunctionToolResultEvent):
         return _translate_tool_result(event.part, tool_started_at)

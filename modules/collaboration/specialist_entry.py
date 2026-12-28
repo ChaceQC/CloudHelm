@@ -288,7 +288,7 @@ def start_specialist_run(
                     uow, task, envelope.command_id, request, role=role, protocol=protocol, declaration=declaration,
                 )
                 check_new_run_budget(uow.connection, task, declaration.budget, policy,
-                                     item=item, assignment=inputs.requirements.assignment, binding=binding)
+                                     item=item, assignment=None, binding=binding)
                 update_task(context)
 
                 history = EngineeringRef(

@@ -15,7 +15,7 @@ from packages.contracts.workspaces.git import CandidateSnapshot
 
 
 def waiting_for(requirements: WorkItemRequirements, submitted: Mapping[str, str]) -> tuple[str, ...]:
-    assignment = requirements.assignment
+    assignment = getattr(requirements, "assignment", None)
     if assignment is None:
         return ()
     selected = requirements.dependency_candidates
@@ -25,13 +25,21 @@ def waiting_for(requirements: WorkItemRequirements, submitted: Mapping[str, str]
 
 def current_submissions(requirements: Iterable[WorkItemRequirements]) -> dict[str, str]:
     """按拓扑顺序检查来源，任何一层过期都不能解锁下游。"""
-    plan = {item.assignment.key: item for item in requirements
-            if item.assignment and item.assignment.transferred_to is None}
-    graph = TopologicalSorter({key: item.assignment.depends_on for key, item in plan.items()})
+    plan = {
+        assignment.key: (item, assignment)
+        for item in requirements
+        if (assignment := getattr(item, "assignment", None)) is not None and assignment.transferred_to is None
+    }
+    if not plan:
+        return {}
+    graph = TopologicalSorter({key: assignment.depends_on for key, (_, assignment) in plan.items()})
     submitted = {}
     for key in graph.static_order():
-        item = plan.get(key)
-        if item and item.submitted_candidate_id and not waiting_for(item, submitted):
+        pair = plan.get(key)
+        if pair is None:
+            continue
+        item, _ = pair
+        if item.submitted_candidate_id and not waiting_for(item, submitted):
             submitted[key] = item.submitted_candidate_id
     return submitted
 
@@ -46,7 +54,8 @@ def _current_items(connection, task):
 
 
 def require_current_dependencies(connection: Connection, task_id: str, requirements: WorkItemRequirements) -> None:
-    if not requirements.assignment or not requirements.assignment.depends_on:
+    assignment = getattr(requirements, "assignment", None)
+    if not assignment or not assignment.depends_on:
         return
     items = _current_items(connection, read_task(connection, task_id))
     submitted = current_submissions(item for _, item in items.values())
@@ -59,7 +68,7 @@ def _update_waiters(connection, task, items):
     # 先算出整条依赖链上仍有效的候选，再修改各行。不能把旧提交重新绑定到新来源。
     submitted = current_submissions(item for _, item in items.values())
     for row, item in items.values():
-        assignment = item.assignment
+        assignment = getattr(item, "assignment", None)
         if not assignment or not assignment.depends_on or row["state"] in {"failed", "pending"}:
             continue
         available = {key: submitted[key] for key in assignment.depends_on if key in submitted}
@@ -99,16 +108,17 @@ def submit_work_item_candidate(connection: Connection, snapshot: CandidateSnapsh
     row, item = items[binding.work_item_id]
     if row["state"] not in {"ready", "running", "submitted"}:
         return False
+    assignment = getattr(item, "assignment", None)
     values = {}
-    if item.assignment:
+    if assignment is not None:
         submitted = current_submissions(other for _, other in items.values())
-        if item.assignment.base_commit != binding.base_commit or waiting_for(item, submitted):
+        if assignment.base_commit != binding.base_commit or waiting_for(item, submitted):
             return False
         item = item.model_copy(update={"submitted_candidate_id": snapshot.candidate_id})
         items[binding.work_item_id] = row, item
         values["run_requirements_json"] = item.model_dump(mode="json")
     update_work_item(connection, task, row, state="submitted", **values)
-    if item.assignment:
+    if assignment is not None:
         _update_waiters(connection, task, items)
     return True
 

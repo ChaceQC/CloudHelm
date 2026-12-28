@@ -168,7 +168,7 @@ def project_work_items_capabilities_in_uow(
         # 工作区描述可说明自测工具。编辑权限始终取自任务登记时选定的文件。
         descriptor = (descriptors or {}).get(item["work_item_id"])
         artifact_review_only = bool(descriptor and descriptor.preview.mode == "none")
-        mutable_paths = assigned_paths(policy.writable_globs, requirements.assignment) if managed_source.available else ()
+        mutable_paths = assigned_paths(policy.writable_globs, None) if managed_source.available else ()
         preview_phase = ("start" if requirements.formal_preview_required else
                          "completion" if human_required and not skip_allowed and not artifact_review_only else "none")
         item_preview = preview.model_copy(update={"gate_phase": preview_phase,

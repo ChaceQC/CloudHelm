@@ -13,7 +13,8 @@ def continued_work_item(connection, task, request: RuntimeStartRequest, *, item=
     """轮询只核对连续保留的分工，真正使用新输入时再查登记记录。"""
     incoming, context = request.runtime_input, request.context
     spec = context.work_item_spec
-    if (request.policy.role != "developer" or spec is None or spec.assignment is None
+    assignment = getattr(spec, "assignment", None)
+    if (request.policy.role != "developer" or spec is None or assignment is None
             or task["control_revision"] != incoming.expected_task_control_revision):
         raise TaskBoundaryError("input_validity_revision_conflict")
     if item is None:

@@ -1017,7 +1017,6 @@ def _autopilot_worker(fixture, hub):
             fixture.baseline.installation_id,
             executor,
             agents_app,
-            experimental_parallel_models=False,
         )
         yield
 

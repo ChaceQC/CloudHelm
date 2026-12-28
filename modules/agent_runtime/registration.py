@@ -4,7 +4,7 @@ from hashlib import sha256
 from decimal import Decimal
 
 from dbos import WorkflowSerializationFormat
-from sqlalchemy import insert, or_, select, update
+from sqlalchemy import func, insert, or_, select, update
 
 from database.readiness import assert_runtime_ready
 from database.uow import UnitOfWork
@@ -49,19 +49,6 @@ def lock_run_work_item(connection, task_id, work_item_id, *, starting=False, rol
     ).with_for_update()).mappings().one_or_none()
     if item is None:
         raise TaskBoundaryError("agent_work_item_not_found", status_code=404)
-    if role == "coordinator":
-        assignment = item["run_requirements_json"].get("assignment")
-        if assignment and assignment["key"] == "integration" and item["state"] in {"blocked", "ready"}:
-            from modules.tasks.guards import read_task
-            from modules.integration.composition import latest_composition
-
-            composition = latest_composition(connection, read_task(connection, task_id))
-            if composition is not None and composition.state == "queued":
-                raise TaskBoundaryError("composition_pending")
-            return item
-        if assignment or item["state"] not in {"pending", "ready", "running", "submitted"}:
-            raise TaskBoundaryError("agent_coordinator_item_invalid")
-        return item
     if item["state"] == "blocked" and item["blocked_reason"] == "rework_needs_decision":
         if decision_session_id and item["owner_session_id"] == decision_session_id:
             return item
@@ -133,11 +120,10 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
         authorize_current(uow, actor, task_resource(task), "operation.query")
     if request.context.work_item_spec != build_work_item_run_spec(uow.connection, item, inputs, workspace):
         raise TaskBoundaryError("agent_work_item_spec_not_current")
-    if policy.role != "coordinator":
-        require_formal_preview_in_uow(uow, inputs.requirements, engineering_registration=engineering_registration,
-                                      preview_installation=preview_installation)
+    require_formal_preview_in_uow(uow, inputs.requirements, engineering_registration=engineering_registration,
+                                  preview_installation=preview_installation)
     check_new_run_budget(uow.connection, task, inputs.declaration.budget, policy,
-                         item=item, assignment=inputs.requirements.assignment, context_limit=request.context.budget_limit)
+                         item=item, assignment=None, context_limit=request.context.budget_limit)
     session = uow.connection.execute(select(agent_sessions).where(
         agent_sessions.c.session_id == incoming.session_id).with_for_update()).mappings().one_or_none()
     if session is None:
@@ -157,13 +143,9 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
             agent_runs.c.session_id == incoming.session_id).order_by(agent_runs.c.created_at.desc()).limit(1))
         if previous is not None:
             old = RuntimeStartRequest.model_validate(previous)
-            if (epoch_family(old.policy.epoch_id), old.policy.model_config_id, old.policy.model_config_revision,
-                old.policy.model_name, old.policy.reasoning_effort, old.policy.service_tier,
-                old.policy.role, old.policy.instruction_revision,
+            if (epoch_family(old.policy.epoch_id), old.policy.role, old.policy.instruction_revision,
                 old.policy.tool_protocol_revision, old.context.tool_names) != (
-                epoch_family(policy.epoch_id), policy.model_config_id, policy.model_config_revision,
-                policy.model_name, policy.reasoning_effort, policy.service_tier,
-                policy.role, policy.instruction_revision,
+                epoch_family(policy.epoch_id), policy.role, policy.instruction_revision,
                 policy.tool_protocol_revision, request.context.tool_names):
                 raise TaskBoundaryError("agent_epoch_policy_change_requires_new_session")
             old_verification, new_verification = old.context.verification, request.context.verification
@@ -180,6 +162,14 @@ def start_run_in_uow(uow, client, source_command_id, request: RuntimeStartReques
     return {"run_id": incoming.run_id, "workflow_id": workflow_id, "state": "queued"}
 
 
+def _session_kind_for_role(role: str) -> str:
+    if role == "developer":
+        return "primary"
+    if role in {"subagent_write", "subagent_readonly"}:
+        return role
+    return "specialist"
+
+
 def enqueue_prepared_run_in_uow(uow, client, source_command_id, request, *, new_session=False):
     """在业务对象的锁内保存会话和 Run，并按原 Run ID 登记工作流。"""
     incoming = request.runtime_input
@@ -187,16 +177,24 @@ def enqueue_prepared_run_in_uow(uow, client, source_command_id, request, *, new_
         owner = request.owner_ids
         if not isinstance(incoming, ReadonlyRuntimeInput):
             owner["work_item_id"] = request.context.work_item_id
-        uow.connection.execute(insert(agent_sessions).values(session_id=incoming.session_id,
-            **owner, source_command_id=source_command_id, epoch_id=request.policy.epoch_id,
-            version=0, history_key=incoming.committed_history.digest, state="idle"))
+        uow.connection.execute(insert(agent_sessions).values(
+            session_id=incoming.session_id,
+            session_kind=_session_kind_for_role(request.policy.role),
+            **owner,
+            source_command_id=source_command_id,
+            epoch_id=request.policy.epoch_id,
+            version=0,
+            history_key=incoming.committed_history.digest,
+            state="idle",
+        ))
     digest = contract_digest(request)
     workflow_id = "agent-" + sha256(incoming.run_id.encode("utf-8")).hexdigest()
     uow.connection.execute(insert(agent_runs).values(run_id=incoming.run_id, session_id=incoming.session_id,
         source_command_id=source_command_id, workflow_id=workflow_id, request_digest=digest,
         start_json=request.model_dump(mode="json"), state="queued"))
     uow.connection.execute(update(agent_sessions).where(
-        agent_sessions.c.session_id == incoming.session_id).values(state="queued"))
+        agent_sessions.c.session_id == incoming.session_id,
+    ).values(state="queued", epoch_id=request.policy.epoch_id, last_activity_at=func.clock_timestamp()))
     insert_workflow_binding_in_uow(
         uow.connection,
         workflow_id=workflow_id,
@@ -232,7 +230,7 @@ def enqueue_wait_continuation_in_uow(uow, client, wait, previous, old, result_di
     item = lock_run_work_item(uow.connection, task["task_id"], work_item_id, role=old.policy.role)
     session = uow.connection.execute(select(agent_sessions).where(
         agent_sessions.c.session_id == wait["session_id"]).with_for_update()).mappings().one()
-    if session.get("deleted_at") is not None or session["state"] != "idle" or active_work_item_run(
+    if session.get("deleted_at") is not None or session["state"] not in {"idle", "waiting_external"} or active_work_item_run(
         uow.connection, task["task_id"], work_item_id, session["session_id"]
     ) is not None:
         return None
@@ -254,7 +252,7 @@ def enqueue_wait_continuation_in_uow(uow, client, wait, previous, old, result_di
     require_formal_preview_in_uow(uow, inputs.requirements, engineering_registration=engineering_registration,
                                   preview_installation=preview_installation)
     check_new_run_budget(uow.connection, task, declaration.budget, old.policy,
-                         item=item, assignment=inputs.requirements.assignment, context_limit=old.context.budget_limit)
+                         item=item, assignment=None, context_limit=old.context.budget_limit)
     workspace = None
     if old.policy.role == "developer":
         authorize_current(uow, actor, task_resource(task), "workspace.write")

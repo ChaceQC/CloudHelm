@@ -467,7 +467,7 @@ def assemble_context(
     request = spec.request
     context, incoming = request.context, request.runtime_input
     work_item = context.work_item_spec
-    assignment = work_item.assignment if work_item is not None else None
+    assignment = None
     verifier, reviewer = spec.verification is not None, spec.review is not None
     named_tools = NAMED_TOOL_PROTOCOLS[request.policy.tool_protocol_revision]
     if request.policy.role == "developer" and spec.contacts is None:

@@ -85,8 +85,8 @@ def continue_agent_run(
         session = uow.connection.execute(
             select(agent_sessions).where(agent_sessions.c.session_id == session_id, agent_sessions.c.task_id == ctx.subject_id)
         ).mappings().one_or_none()
-        expected_state = "paused" if resuming else "idle"
-        if session is None or session["deleted_at"] is not None or session["state"] != expected_state:
+        allowed_states = {"paused"} if resuming else {"idle", "waiting_input"}
+        if session is None or session["deleted_at"] is not None or session["state"] not in allowed_states:
             return AutopilotOutcome("waiting_external", "agent_session_not_idle")
         if session["version"] != start_req.runtime_input.expected_session_version + 1:
             return AutopilotOutcome("completed", "agent_run_not_current")
@@ -162,11 +162,18 @@ def _lookup_session_for_single_resume(
         ).mappings().one_or_none()
         if session is None or session["deleted_at"] is not None:
             return (None, None) if only_recoverable_paused else (AutopilotOutcome("waiting_user", "agent_session_not_found"), None)
-        is_recoverable_paused = session["state"] == "paused" and session_recoverable_for_resume(uow.connection, session_id)
+        is_recoverable = (
+            session["state"] in {"paused", "failed"}
+            and session_recoverable_for_resume(uow.connection, session_id)
+        )
         if only_recoverable_paused:
-            return (None, session["version"]) if is_recoverable_paused else (None, None)
-        if session["state"] == "idle" or is_recoverable_paused:
+            return (None, session["version"]) if is_recoverable else (None, None)
+        if session["state"] == "idle" or is_recoverable:
             return None, session["version"]
+        if session["state"] == "waiting_external":
+            return AutopilotOutcome("waiting_external", "agent_operation_waiting"), None
+        if session["state"] == "waiting_input":
+            return AutopilotOutcome("waiting_user", "agent_waiting_input"), None
         if session["state"] in {"queued", "running"}:
             return AutopilotOutcome("waiting_external", "agent_session_not_idle"), None
         return AutopilotOutcome("waiting_user", "agent_work_item_not_continuable"), None

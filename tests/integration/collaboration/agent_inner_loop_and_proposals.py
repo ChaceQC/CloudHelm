@@ -980,7 +980,6 @@ def _proposal_worker(fixture, hub, router: ProposalFlowRouter):
         stack.callback(DBOS.destroy, destroy_registry=True, workflow_completion_timeout_sec=5)
         runtime_mod._start_dbos(
             tasks_app, system, fixture.baseline.installation_id, executor, agents,
-            experimental_parallel_models=True,
         )
         # 组 3 聚焦提案复核、唤醒适配与组合，组合就绪后不再推进合并与构建阶段
         from modules.tasks.autopilot import admit_task

@@ -21,6 +21,12 @@ _ANTHROPIC_EVENT_TYPES = frozenset({
     "content_block_delta",
     "content_block_stop",
 })
+_OPENAI_RESPONSES_CONTENT_DELTA_TYPES = frozenset({
+    "response.output_text.delta",
+    "response.reasoning_summary_text.delta",
+    "response.reasoning_text.delta",
+    "response.refusal.delta",
+})
 
 
 def is_sse_content_type(headers: httpx.Headers) -> bool:
@@ -145,6 +151,8 @@ class SSEUsageAccumulator:
         self._is_anthropic = False
         self._anthropic_raw_input: int | None = None
         self.saw_event = False
+        self.saw_first_content: bool = False
+        self.estimated_output_chars: int = 0
         self.saw_terminal = False
         self.saw_error = False
         self.error_code: str | None = None
@@ -243,12 +251,45 @@ class SSEUsageAccumulator:
             delta = parsed.get("delta")
             if isinstance(delta, dict) and (stop_reason := safe_identifier(delta.get("stop_reason"))) is not None:
                 self.stop_reason = stop_reason
+        self._observe_content_delta(event_type, parsed)
         nested = parsed.get("response")
         if not isinstance(nested, dict) and event_type == "message_start":
             nested = parsed.get("message")
         source = nested if isinstance(nested, dict) else parsed
         self._observe_error(event_name, event_type, parsed, source)
         self._observe_source(source)
+
+    def _record_content_piece(self, piece: Any) -> None:
+        if isinstance(piece, str) and piece:
+            self.saw_first_content = True
+            self.estimated_output_chars += len(piece)
+
+    def _observe_content_delta(self, event_type: Any, parsed: dict[str, Any]) -> None:
+        choices = parsed.get("choices")
+        if isinstance(choices, list):
+            for choice in choices:
+                delta = choice.get("delta") if isinstance(choice, dict) else None
+                if isinstance(delta, dict):
+                    for key in ("content", "reasoning_content", "reasoning"):
+                        self._record_content_piece(delta.get(key))
+        if event_type in _OPENAI_RESPONSES_CONTENT_DELTA_TYPES:
+            self._record_content_piece(parsed.get("delta"))
+        elif event_type == "content_block_delta":
+            delta = parsed.get("delta")
+            if isinstance(delta, dict):
+                delta_type = delta.get("type")
+                if delta_type == "text_delta":
+                    self._record_content_piece(delta.get("text"))
+                elif delta_type == "thinking_delta":
+                    self._record_content_piece(delta.get("thinking"))
+        elif event_type == "content_block_start":
+            block = parsed.get("content_block")
+            if isinstance(block, dict):
+                block_type = block.get("type")
+                if block_type == "text":
+                    self._record_content_piece(block.get("text"))
+                elif block_type == "thinking":
+                    self._record_content_piece(block.get("thinking"))
 
     def _observe_error(
         self,

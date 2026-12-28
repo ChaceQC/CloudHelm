@@ -196,7 +196,7 @@ class RuntimeAdmission:
                     raise TaskBoundaryError("agent_budget_currency_unsupported")
                 reserved, budget_id = _request_budget(
                     uow.connection, owner, declaration.budget, policy, context.work_item_id,
-                    context.work_item_spec.assignment if context.work_item_spec else None,
+                    None,
                     context_limit=context.budget_limit, run_id=self.run_id, body_bytes=body_bytes,
                 )
             record_id = "request-" + uuid4().hex

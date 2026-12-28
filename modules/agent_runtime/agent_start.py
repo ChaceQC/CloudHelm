@@ -122,9 +122,14 @@ def recover_work_item_run(connection, ctx, key, queued_code) -> AutopilotOutcome
         return AutopilotOutcome("waiting_external", queued_code)
     if run.state != "succeeded":
         return AutopilotOutcome("failed", run.reason or "agent_run_not_succeeded")
-    if run.reason in {"agent_human_decision_required", "agent_no_progress", "agent_rework_suggested"}:
+    if run.reason in {
+        "agent_human_decision_required",
+        "agent_waiting_input",
+        "agent_no_progress",
+        "agent_rework_suggested",
+    }:
         return AutopilotOutcome("waiting_user", run.reason)
-    if run.reason in AUTO_CONTINUE_REASONS or run.reason in {"agent_plan_ready", "agent_candidate_ready"}:
+    if run.reason in AUTO_CONTINUE_REASONS or run.reason == "agent_candidate_ready":
         return AutopilotOutcome("ready", run.reason)
     waiting = connection.scalar(select(agent_operation_waits.c.wait_condition_id).join(task_wait_conditions).where(
         agent_operation_waits.c.from_run_id == result.run_id,
@@ -151,8 +156,8 @@ def start_work_item_run(
             return blocked
         initial = work_item_id is None
         if initial:
-            role = "coordinator" if task["collaboration_mode"] == "multi" else "developer"
-            queued_code = f"initial_{role}_queued"
+            role = "developer"
+            queued_code = "initial_developer_queued"
         previous = recover_work_item_run(uow.connection, ctx, idempotency_key, queued_code)
         if previous is not None:
             return previous

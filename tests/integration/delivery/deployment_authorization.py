@@ -87,8 +87,7 @@ def _worker(fixture, hub):
         # 开发任务留在队列中，只消费自动部署准备和部署登记。
         stack.enter_context(patch.multiple(runtime, WORKER_QUEUES=("autopilot", "control"), MAINTENANCE_SCHEDULES={}))
         stack.callback(DBOS.destroy, destroy_registry=True, workflow_completion_timeout_sec=5)
-        runtime._start_dbos(tasks, system, fixture.baseline.installation_id, executor, agents,
-                            experimental_parallel_models=False)
+        runtime._start_dbos(tasks, system, fixture.baseline.installation_id, executor, agents)
         yield
 
 

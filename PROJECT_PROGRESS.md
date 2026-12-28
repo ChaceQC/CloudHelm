@@ -2,6 +2,28 @@
 
 本文件记录实际开发、验证与交付状态（按 `Asia/Shanghai` 日期记录，运行时间戳采用带时区的 UTC）。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；当前任务拆解与入口见[项目计划](PROJECT_PLAN.md)，已验证能力范围见[支持矩阵](docs/acceptance/support-matrix.md)。
 
+## 2026-12-28 完成 Agent Harness 改造步骤二（Worker 并发、步进执行循环、连续会话与引导/排队）
+
+- **已完成**：
+  - **Worker `models` 队列并发与实时输入频道**：在 [notifications.py](database/notifications.py) 新增 `AGENT_INPUTS_CHANNEL = "cloudhelm_agent_inputs"` 频道，并支持按角色设置通知连接 `application_name`。改造 [services/hub-worker/runtime.py](services/hub-worker/runtime.py) 与 [services/hub-worker/__main__.py](services/hub-worker/__main__.py)：删除废弃的 `--experimental-parallel-models`，新增环境变量 `CLOUDHELM_WORKER_MODEL_CONCURRENCY`（默认 `4`，范围 `1～16`）并发注册 `models` 队列（`polling_interval_sec=0.2`）并同步扩大 DBOS 线程池；Worker 启动时创建共享 `PostgresNotificationHub` 注入 `AgentRuntimeApplication`，退出时关闭连接。
+  - **会话消息队列与连续对话落盘**：新建 [session_inputs.py](modules/agent_runtime/session_inputs.py)、[session_input_commands.py](modules/agent_runtime/session_input_commands.py) 与 [session_input_continuation.py](modules/agent_runtime/session_input_continuation.py)，落地发送消息（活跃时入队 `pending`，空闲时直接启动新 Run 续聊）、编辑排队消息、撤回排队消息、排队转 `steer`、步间认领 `steer`、自然结尾原地消费 `queue` 以及 Run 收尾兜底续跑；当待消费消息包含不同的模型配置/推理强度覆写时退出当前 Run 并由收尾事务按新策略续跑，确保每轮计费策略准确。在 [session_store.py](modules/agent_runtime/session_store.py) 新增 `append_session_turn_in_uow` 与 `update_session_metrics_in_uow`，并在 [database/permissions.py](database/permissions.py) 为 `cloudhelm_api` 补齐同会话切换模型所需的 `agent_sessions.epoch_id` 更新权限。
+  - **两层步进循环与实时流式指标**：扩展 [sse_parser.py](modules/agent_runtime/sse_parser.py) 与 [sdk_transport.py](modules/agent_runtime/sdk_transport.py)，在 SSE 传输层实时统计首字耗时 `ttft_ms`、生成耗时 `generation_ms`、上下文 token、上下文窗口占比与输出速度 `output_tps`，每 0.5 秒节流推送 `metrics` 并在请求结束回写 `agent_sessions`。在 [compaction.py](modules/agent_runtime/compaction.py) 新增按上下文窗口 `80%` 或 `256 KiB` 触发的原地压缩（不改动 `agent_session_turns` 展示历史）。扩展 [stream_store.py](modules/agent_runtime/stream_store.py) 支持 `user_message`、`input_queue`、`metrics`、`status`、`subagent` 帧并按 `run_id` 与 `session_id` 双路通知。新建 [harness_loop.py](modules/agent_runtime/harness_loop.py) 与 [turn_finish.py](modules/agent_runtime/turn_finish.py)，重写 [sdk.py](modules/agent_runtime/sdk.py)、[sdk_protocol.py](modules/agent_runtime/sdk_protocol.py) 与 [application.py](modules/agent_runtime/application.py)：使用 PydanticAI `agent.iter()` 实现外层回合 + 内层步进循环，连续对话角色以自然文本结束并进入 `waiting_input`（自动识别已提交候选版本），支持步间 `steer` 注入、`interrupt_streaming=true` 流式即时打断（工具执行期不打断）、结尾原地消费 `queue` 续跑与 `agent_session_turns` 落盘。
+  - **清理旧协作残链与适配调用方**：移除旧 `DevelopmentLoop`、同会话切模型阻断、`coordinator` 分支与已删除的 `messages`/`proposals`/`inbox`/`collaboration_mode`/静态 `assignment` 在主链路上的残留引用；在 [task_entry.py](modules/collaboration/task_entry.py) 暴露 `send_message`、`update_message`、`delete_message` 入口；更新 [development_workflow_steps.py](modules/orchestration/development_workflow_steps.py)、[tests/fixtures/agent_mock.py](tests/fixtures/agent_mock.py) 与 9 个集成测试中已废弃的 `experimental_parallel_models` 参数。
+  - **验收测试**：新建 [session_steer_and_queue.py](tests/integration/collaboration/session_steer_and_queue.py)，覆盖 6 个完整场景：自然文本回复与指标/对话落盘 + 空闲续聊切模型、运行中 `steer` 步间注入、`interrupt_streaming` 流式打断并切入新引导、`queue` 编辑/撤回/转引导/原地续跑、带模型覆写的 `queue` 收尾换模型续跑，以及 `CLOUDHELM_WORKER_MODEL_CONCURRENCY=4` 下 3 路会话并行推理耗时验证。
+- **进行中**：无（步骤二已完成，步骤三～六按计划依次推进）。
+- **阻塞与风险**：无。说明：旧静态协作路由与测试（如 `routes_tasks.py`、`consolidate_plan.py`、`work_plan.py`、`proposal_decision.py` 及 `openapi/hub.json`）将在步骤三和步骤四中统一替换清理，本次不提前修改。
+- **涉及文件**：`database/{notifications,permissions}.py`、`services/hub-worker/{__main__,runtime}.py`、`modules/agent_runtime/`（新建 `harness_loop.py`、`session_inputs.py`、`session_input_commands.py`、`session_input_continuation.py`、`turn_finish.py`，修改 `application.py`、`sdk.py`、`sdk_protocol.py`、`sdk_transport.py`、`sse_parser.py`、`compaction.py`、`stream_store.py`、`session_store.py`、`registration.py`、`development.py`、`operations.py`、`wait_timeout.py`、`agent_start.py`、`task_run_detail.py` 等 19 个文件）、`modules/{collaboration,orchestration,projects,queries,tasks,operations}/` 清理适配 19 个文件、`tests/fixtures/{hub,agent_mock}.py`、新建 `tests/integration/collaboration/session_steer_and_queue.py` 与 9 个集成测试清理、`PROJECT_PROGRESS.md`。
+- **验证**：在 WSL `Ubuntu-24.04` 全部真实运行通过：
+  - `uv run --locked --offline --no-sync python -B -m tests.integration.collaboration.session_steer_and_queue`：通过（全部 6 个场景全绿，3 路并发实测 `max_in_flight=3`，总耗时 1m19s）。
+  - `uv run --locked --offline --no-sync python -B -m tests.integration.collaboration.autopilot_development`：通过（自然回复自动识别候选提交、验收失败自动返工复测通过、合并队列一次合入与完成报告全流程，耗时 1m07s）。
+  - `uv run --locked --offline --no-sync python -B -m tests.integration.collaboration.task_start`：通过（启动、中断重放、取消归档、撤权恢复全场景，耗时 1m31s）。
+  - `uv run --locked --offline --no-sync python -B -m tests.integration.database.init_and_roles`：通过（真实 PostgreSQL 16 空库 125 表，`api` 32 条与 `worker` 26 条越权探测全部拒绝，`2026-12-28T13:45:22Z`～`13:45:31Z`）。
+  - `uv run --locked --offline --no-sync python -B -m tests.integration.collaboration.sse_usage_parsing`：通过（4/4）。
+  - `uv run --locked --offline --no-sync python -B -m tests.contracts.{rules,architecture_boundaries,database_migrations,docs_consistency,node_scripts,stack_runtime}`：全部通过（25 域 / 474 模块文件 / 0 违规；125 表 / 106 索引；53 份文档 / 0 违规；`node_scripts` 14 项；`stack_runtime` 34 项）。
+  - `git diff --check`：通过（0 告警）。
+  - 未执行：`tests.contracts.public_openapi`、步骤三动态子 Agent 工具测试与 Desktop 构建（按计划在步骤三～五落地对应模块与路由后运行）。
+- **下一步**：按 [agent-harness-conversational-ui-plan.md](docs/implementation/agent-harness-conversational-ui-plan.md) 推进步骤三：落地动态子 Agent 工具（写代码隔离工作区合并、只读共享视角）、`agent_tool_io` 全量脱敏持久化、重写系统提示词并清理剩余旧协作模块。
+
 ## 2026-12-28 完成 Agent Harness 改造步骤一（设计文档、数据库迁移 0004 与契约清理）
 
 - **已完成**：

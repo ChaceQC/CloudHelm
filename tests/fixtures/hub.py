@@ -15,7 +15,6 @@ from database.commands import save_result
 from database.connection import create_business_pools, create_engine_from_settings
 from database.uow import UnitOfWork
 from modules.bootstrap_hooks import register_all_hooks
-from modules.agent_runtime.inbox import InboxGateway
 
 register_all_hooks()
 from modules.collaboration.task_entry import TaskAgentApplication
@@ -146,7 +145,6 @@ def services(fixture, session_id):
             actor=_authenticated_actor("owner", session_id, 1),
             tasks=TaskApplication(api.normal, api.control, client),
             agents=TaskAgentApplication(api.normal, api.control, client),
-            inbox=InboxGateway(worker.normal, client),
         )
 
 

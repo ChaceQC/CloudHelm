@@ -11,6 +11,7 @@ from threading import Event
 from dbos import DBOS, DBOSClient, DBOSConfig, DBOSPortableJSONSerializer
 
 from database.connection import create_business_pools, create_engine_from_settings
+from database.notifications import PostgresNotificationHub
 from database.readiness import assert_runtime_ready
 from database.settings import load_database_settings
 from database.uow import UnitOfWork
@@ -42,6 +43,9 @@ MAX_ENGINEERING_CONCURRENCY = 16
 PROBE_CONCURRENCY_ENV = "CLOUDHELM_WORKER_PROBE_CONCURRENCY"
 DEFAULT_PROBE_CONCURRENCY = 4
 MAX_PROBE_CONCURRENCY = 16
+MODEL_CONCURRENCY_ENV = "CLOUDHELM_WORKER_MODEL_CONCURRENCY"
+DEFAULT_MODEL_CONCURRENCY = 4
+MAX_MODEL_CONCURRENCY = 16
 MAX_EXECUTOR_THREADS = 4
 
 
@@ -67,15 +71,25 @@ def _probe_concurrency() -> int:
     return max(1, min(MAX_PROBE_CONCURRENCY, value))
 
 
+def _model_concurrency() -> int:
+    raw = os.environ.get(MODEL_CONCURRENCY_ENV)
+    if raw is None or not raw.strip():
+        return DEFAULT_MODEL_CONCURRENCY
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return DEFAULT_MODEL_CONCURRENCY
+    return max(1, min(MAX_MODEL_CONCURRENCY, value))
+
+
 def _executor_threads(
     engineering_concurrency: int,
     probe_concurrency: int = DEFAULT_PROBE_CONCURRENCY,
-    *,
-    experimental_parallel_models: bool,
+    model_concurrency: int = DEFAULT_MODEL_CONCURRENCY,
 ) -> int:
     return max(
         MAX_EXECUTOR_THREADS,
-        4 + engineering_concurrency * 2 + probe_concurrency + 2 + (1 if experimental_parallel_models else 0),
+        4 + engineering_concurrency * 2 + probe_concurrency + model_concurrency * 2 + 2,
     )
 
 
@@ -95,7 +109,7 @@ def _local_environment() -> None:
 
 
 def _start_dbos(application, engine, installation_id: str, engineering, agent_runtime, *,
-                experimental_parallel_models: bool, enable_autopilot: bool = True) -> None:
+                enable_autopilot: bool = True) -> None:
     from modules.builds.workflows import register_build_workflows
     from modules.orchestration.development_workflow import register_development_autopilot_handlers
     from modules.collaboration.workflows import register_task_workflows
@@ -127,10 +141,11 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
 
     engineering_concurrency = _engineering_concurrency()
     probe_concurrency = _probe_concurrency()
+    model_concurrency = _model_concurrency()
     executor_threads = _executor_threads(
         engineering_concurrency,
         probe_concurrency,
-        experimental_parallel_models=experimental_parallel_models,
+        model_concurrency,
     )
     DBOS(config=DBOSConfig(
         name=APPLICATION_NAME, application_version=APPLICATION_VERSION,
@@ -202,10 +217,16 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
             DBOS.register_queue(queue, worker_concurrency=2, global_concurrency=2,
                                 polling_interval_sec=0.5)
             continue
+        if queue == "models":
+            DBOS.register_queue(
+                queue,
+                worker_concurrency=model_concurrency,
+                global_concurrency=model_concurrency,
+                polling_interval_sec=0.2,
+            )
+            continue
         if queue in {"engineering", "validation"}:
             limit = engineering_concurrency
-        elif queue == "models" and experimental_parallel_models:
-            limit = 2
         else:
             limit = 1
         DBOS.register_queue(queue, worker_concurrency=limit, global_concurrency=limit,
@@ -224,8 +245,7 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
                                  schedule=cron_expr, queue_name=queue_name)
 
 
-def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10,
-               experimental_parallel_models: bool = False) -> None:
+def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10) -> None:
     """Process entry only. No API imports, schema migration, lease or forced takeover."""
     if not 0 <= shutdown_grace_seconds <= 30:
         raise WorkerRuntimeError("worker_shutdown_grace_invalid")
@@ -238,6 +258,7 @@ def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10,
     dbos_client_engine = None
     system_engine = None
     engineering = None
+    notifier = None
     dbos_attempted = False
     try:
         with UnitOfWork(pools.control) as uow:
@@ -267,6 +288,10 @@ def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10,
         engineering = create_engineering_runtime(pools, client=client)
         application = TaskApplication(pools.normal, pools.control, client, build_control=engineering)
         from modules.agent_runtime.application import AgentRuntimeApplication
+        notifier = PostgresNotificationHub(
+            settings.url.get_secret_value(),
+            application_name="cloudhelm_worker_notify",
+        )
         agent_runtime = AgentRuntimeApplication(pools.normal, client,
                                                control_engine=pools.control,
                                                source_loader=engineering.load_source_context,
@@ -285,10 +310,10 @@ def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10,
                                                sync_workspace_environment=engineering._development.sync_workspace_development_source,
                                                candidate_reader=engineering.read_candidate_code,
                                                engineering_registration=engineering.registry.registration,
-                                               preview_installation=engineering.preview_installation)
+                                               preview_installation=engineering.preview_installation,
+                                               notification_hub=notifier)
         dbos_attempted = True
-        _start_dbos(application, system_engine, baseline.installation_id, engineering, agent_runtime,
-                    experimental_parallel_models=experimental_parallel_models)
+        _start_dbos(application, system_engine, baseline.installation_id, engineering, agent_runtime)
         if not stop.is_set():
             emit_status("ready", installation_id=baseline.installation_id,
                         application_name=APPLICATION_NAME, application_version=APPLICATION_VERSION,
@@ -301,17 +326,21 @@ def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10,
                 DBOS.destroy(destroy_registry=True, workflow_completion_timeout_sec=shutdown_grace_seconds)
         finally:
             try:
-                if engineering is not None:
-                    engineering.close()
+                if notifier is not None:
+                    notifier.close()
             finally:
                 try:
-                    if client is not None:
-                        client.destroy()
+                    if engineering is not None:
+                        engineering.close()
                 finally:
                     try:
-                        if dbos_client_engine is not None:
-                            dbos_client_engine.dispose()
+                        if client is not None:
+                            client.destroy()
                     finally:
-                        if system_engine is not None:
-                            system_engine.dispose()
-                        pools.dispose()
+                        try:
+                            if dbos_client_engine is not None:
+                                dbos_client_engine.dispose()
+                        finally:
+                            if system_engine is not None:
+                                system_engine.dispose()
+                            pools.dispose()

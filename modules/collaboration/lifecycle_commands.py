@@ -84,7 +84,6 @@ def insert_task_in_uow(uow, envelope, project, request):
         "task_id": task_id, "project_id": project["project_id"], "declaration_id": declaration_id,
         "state": "draft", "version": 1, "control_revision": 0, "input_validity_revision": 0,
         "input_status": "valid", "operation_set_revision": 0, "ordinary_progress_closed": False,
-        "collaboration_mode": request.collaboration_mode,
     })
     result = TaskCommandResult(command_id=envelope.command_id, task_id=task_id, outcome="created",
                                code="task_created", state="draft", version=1, control_revision=0,

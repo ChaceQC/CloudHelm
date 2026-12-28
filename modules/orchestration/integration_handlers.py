@@ -149,10 +149,11 @@ def _candidate_selection(connection, task, rows) -> tuple[str | None, dict[str, 
     items = []
     for row in rows:
         req = WorkItemRequirements.model_validate(row["run_requirements_json"])
-        if not req.assignment or req.assignment.transferred_to is not None:
+        assignment = getattr(req, "assignment", None)
+        if not assignment or assignment.transferred_to is not None:
             continue
-        if req.assignment.key == "integration":
-            needed = req.assignment.depends_on
+        if assignment.key == "integration":
+            needed = assignment.depends_on
         if row["state"] in {"submitted", "accepted"}:
             items.append(req)
     submitted = current_submissions(items)

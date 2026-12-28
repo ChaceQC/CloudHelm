@@ -24,7 +24,6 @@ def project_automation_from_row(row: Mapping[str, Any]) -> ProjectAutomationSett
     return ProjectAutomationSettings(
         default_budget_amount=row["default_budget_amount"],
         default_budget_currency=row["default_budget_currency"],
-        default_collaboration_mode=row["default_collaboration_mode"],
         max_auto_continue_rounds=row["max_auto_continue_rounds"],
         max_auto_rework_attempts=row["max_auto_rework_attempts"],
         incident_investigation_budget_amount=row["incident_investigation_budget_amount"],

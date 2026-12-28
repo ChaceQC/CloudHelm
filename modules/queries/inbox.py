@@ -87,7 +87,7 @@ def _collect_task_sections(
                 summary = f"{summary}（已完成 {info.required_done}/{info.required_total} 项）"
             pipelines.append(InboxPipelineItem(
                 task_id=tid, delivery_id=info.delivery_id, title=title,
-                collaboration_mode=row["collaboration_mode"], state=row["state"],
+                state=row["state"],
                 stage=info.stage, step_index=step_index, progress_summary=summary,
                 work_item_total=min(info.required_total, 128), work_item_done=min(info.required_done, 128),
             ))
@@ -103,7 +103,7 @@ def _collect_task_sections(
                     task_id=tid, delivery_id=info.delivery_id, title=title, state=row["state"],
                     version=int(row["version"]), control_revision=int(row["control_revision"]),
                     input_validity_revision=int(row["input_validity_revision"]),
-                    input_status=row["input_status"], collaboration_mode=row["collaboration_mode"],
+                    input_status=row["input_status"],
                     attention=info.attention,
                 ))
         if row["state"] == "active" and info.active_human_test is not None and tid not in seen_ht_tasks:

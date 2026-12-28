@@ -195,7 +195,7 @@ def create_bound_task(
     uow, actor, project_id, project_revision, command_id, source_ref, checks: ProjectChecks,
     *, title, goal, budget, paths=(), protected_globs=DEFAULT_PROTECTED_GLOBS,
     target_branch: str | None = None,
-    human_test="disabled", skip_allowed=False, mode="single", client=None,
+    human_test="disabled", skip_allowed=False, client=None,
 ):
     input_ref, refs = register_project_inputs(
         uow, actor, project_id, command_id, source_ref, checks, goal,
@@ -206,7 +206,7 @@ def create_bound_task(
     result = create_task(
         uow, actor, project_id, CreateTaskRequest(
             expected_project_revision=project_revision,
-            declaration=declaration, collaboration_mode=mode,
+            declaration=declaration,
         ), "project-task-" + command_id,
     )
     if result.status_code != 201:

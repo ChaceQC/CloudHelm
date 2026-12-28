@@ -23,6 +23,56 @@ from packages.contracts.workspaces.git import RegisteredGitSource
 QUEUES = ("orchestration", "control", "engineering", "validation", "models", "autopilot")
 
 
+def _sse_text_response(
+    model: str,
+    text: str,
+    *,
+    thinking: str | None = None,
+    prompt_tokens: int = 120,
+    completion_tokens: int = 30,
+) -> httpx.Response:
+    chunk = {
+        "id": f"mock-text-{int(time.time() * 1000)}",
+        "object": "chat.completion.chunk",
+        "created": int(time.time()),
+        "model": model,
+    }
+    frames: list[dict] = []
+    role_sent = False
+    if thinking:
+        frames.append({
+            **chunk,
+            "choices": [{
+                "index": 0,
+                "delta": {"role": "assistant", "reasoning_content": thinking},
+                "finish_reason": None,
+            }],
+        })
+        role_sent = True
+    text_delta: dict[str, object] = {"content": text}
+    if not role_sent:
+        text_delta["role"] = "assistant"
+    frames.append({
+        **chunk,
+        "choices": [{"index": 0, "delta": text_delta, "finish_reason": None}],
+    })
+    frames.append({
+        **chunk,
+        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+    })
+    frames.append({
+        **chunk,
+        "choices": [],
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens,
+        },
+    })
+    data = "".join("data: " + json.dumps(frame, ensure_ascii=False) + "\n\n" for frame in frames) + "data: [DONE]\n\n"
+    return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=data)
+
+
 def _sse_tool_call(model: str, call_id: str, name: str, arguments: dict) -> httpx.Response:
     call = {
         "index": 0,
@@ -134,45 +184,15 @@ class FastDevRouter:
         body = json.loads(request.content)
         model = body["model"]
         ctx, returns = _extract_round_state(body["messages"])
-        goal = str(ctx.get("task_goal") or ctx.get("work_item_goal") or "")
-        tool_names = {tool["function"]["name"] for tool in body.get("tools", ())}
-        is_coordinator = "workspace_submit_candidate" not in tool_names
-
-        if is_coordinator:
-            return _sse_tool_call(model, self._next_id("plan"), "final_result", {
-                "reason": "plan_ready",
-                "summary": "拆分为后端、前端两个并行开发工作项。",
-                "next_action": "自动保存分工并同时启动前后端开发。",
-                "plan": {
-                    "contract": "前后端分离并行开发并自动合入完成。",
-                    "developers": [
-                        {
-                            "key": "backend", "goal": f"后端改动：{goal}", "deliverable": "后端接口",
-                            "writable_globs": ["backend/app/routes.py"], "depends_on": [],
-                        },
-                        {
-                            "key": "frontend", "goal": f"前端改动：{goal}", "deliverable": "前端页面",
-                            "writable_globs": ["frontend/src/App.tsx"], "depends_on": [],
-                        },
-                    ],
-                },
-            })
 
         workspace_id = (ctx.get("workspace") or {}).get("workspace_id")
         if not workspace_id:
-            return _sse_tool_call(model, self._next_id("done-no-ws"), "final_result", {
-                "reason": "continue_required", "summary": "等待工作区就绪", "next_action": "继续",
-            })
+            return _sse_text_response(model, "等待工作区就绪。")
 
         last_submit = next((c for n, c in reversed(returns) if n == "workspace_submit_candidate"), None)
         last_await = next((c for n, c in reversed(returns) if n == "await_operation"), None)
         if last_submit is not None and last_await is not None and last_await.get("operation_id") == last_submit["operation_id"]:
-            return _sse_tool_call(model, self._next_id("cand-ready"), "final_result", {
-                "reason": "candidate_ready",
-                "summary": "已修改代码并提交候选版本。",
-                "next_action": "自动入合并队列并验收合入。",
-                "candidate_operation_id": last_submit["operation_id"],
-            })
+            return _sse_text_response(model, "已修改代码并提交候选版本。")
         if last_submit is not None:
             return _sse_tool_call(model, self._next_id("await-cand"), "await_operation", {
                 "operation_id": last_submit["operation_id"],
