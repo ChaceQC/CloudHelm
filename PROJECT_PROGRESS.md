@@ -9,12 +9,11 @@
   - 在 [useHubSync.ts](apps/desktop/src/hub/useHubSync.ts) 新增 `pruneDeletedTasksFromInbox` 并接入 `recordDeleted`，同时在 [InboxPanel.tsx](apps/desktop/src/InboxPanel.tsx) 兜底过滤已删除任务的 `task_attentions`、`running_pipelines` 与 `human_tests` 并修正待处理计数，删除任务后工作台立即移除残留卡片（如旧的「正在取消」）。
   - 在 [hubStreamAndError.test.tsx](apps/desktop/src/__tests__/hubStreamAndError.test.tsx) 补齐 `shouldRefreshInboxAfterOverview` 与 `pruneDeletedTasksFromInbox` 单元测试。
 - **进行中**：无。
-- **阻塞与风险**：本机当前打开的 `cloudhelm-desktop.exe` 占用发布输出文件，待关闭窗口后重新执行 `desktop:package` 即可更新可执行文件与安装包（本次仅涉及桌面端前端，远端 Hub 后端已正确过滤已取消与已删除任务，无需重部署）。
+- **阻塞与风险**：无（本次仅涉及桌面端前端，远端 Hub 后端已正确过滤已取消与已删除任务，无需重部署）。
 - **涉及文件**：`apps/desktop/src/hub/useHubSync.ts`、`apps/desktop/src/InboxPanel.tsx`、`apps/desktop/src/__tests__/hubStreamAndError.test.tsx`、`PROJECT_PROGRESS.md`。
 - **验证**：
-  - Windows 本机：`npm.cmd --prefix apps/desktop run test`（13 个测试文件 / 109 条用例全部通过）、`npm.cmd --prefix apps/desktop run build`（`tsc --noEmit` + `vite build` 成功）、`git diff --check` 通过。
-  - `desktop:package`：未执行（避免强行关闭用户正在使用的 `cloudhelm-desktop.exe`）。
-- **下一步**：用户关闭旧版桌面端窗口后重新打包替换客户端。
+  - Windows 本机：`npm.cmd --prefix apps/desktop run test`（13 个测试文件 / 109 条用例全部通过）、`npm.cmd --prefix apps/desktop run build`（`tsc --noEmit` + `vite build` 成功）、`npm.cmd --prefix apps/desktop run desktop:package`（重新产出 `cloudhelm-desktop.exe` 与 `CloudHelm_0.35.0_x64-setup.exe`，`6.10 MiB`）、`git diff --check` 通过。
+- **下一步**：无。
 
 ## 2026-12-29 修复 ResourceHost 升级漏重启、开发环境操作挂死、异步操作黑盒与 Agent 工具配置高频报错
 
