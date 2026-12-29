@@ -116,7 +116,10 @@ function getFocusableElements(container: HTMLElement): HTMLElement[] {
   });
 }
 
-function useFocusTrap(active: boolean, containerRef: React.RefObject<HTMLElement | null>, layerId: symbol) {
+/**
+ * 将 Tab / Shift+Tab 键盘焦点限制在当前栈顶弹层内，并在关闭后把焦点归还给原触发元素。
+ */
+export function useFocusTrap(active: boolean, containerRef: React.RefObject<HTMLElement | null>, layerId: symbol) {
   useEffect(() => {
     if (!active) return;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;

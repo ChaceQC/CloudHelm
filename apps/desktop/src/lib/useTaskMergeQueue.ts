@@ -37,8 +37,7 @@ export function useTaskMergeQueue(hub: Hub, task?: Task) {
     && Boolean(entry.verification_report_id || entry.build_operation_id)
     && view.candidates.some(candidate => candidate.candidate_id === entry.candidate.candidate_id),
   ) ?? [];
-  const submitted = task?.work_items.filter(item => item.state === "submitted" && item.required
-    && !item.assignment?.transferred_to) ?? [];
+  const submitted = task?.work_items.filter(item => item.state === "submitted" && item.required) ?? [];
   const composition = task?.latest_composition;
   const acceptances = merged.flatMap(entry => {
     const { candidate } = entry;
@@ -47,7 +46,7 @@ export function useTaskMergeQueue(hub: Hub, task?: Task) {
     return submitted.flatMap(item => {
       const source = item.work_item_id === candidate.binding.work_item_id ? candidate
         : matches ? composition.sources.find(s => s.work_item_id === item.work_item_id) : undefined;
-      if (!source || (item.assignment && (!matches || item.submitted_candidate_id !== source.candidate_id))) return [];
+      if (!source) return [];
       return [{ entry, item, source }];
     });
   });

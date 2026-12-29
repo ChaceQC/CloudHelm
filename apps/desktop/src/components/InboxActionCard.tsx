@@ -397,7 +397,6 @@ export function AttentionInboxCard({
             {TASK_ATTENTION_LABELS[attention.kind] ?? "需要处理"}
           </span>
           <h3 className="ch-inbox-card-title">{item.title}</h3>
-          <span className="ch-code-tag">{item.collaboration_mode === "multi" ? "多 Agent" : "单开发"}</span>
         </div>
         <div className="ch-action-with-hint">
           {workerOffline && canResume && (

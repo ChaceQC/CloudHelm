@@ -30,7 +30,7 @@ export function useCommandAction(hub: Hub) {
   const run = useCallback(async (
     route: string,
     body: Record<string, unknown>,
-    method: "POST" | "PATCH" = "POST",
+    method: "POST" | "PATCH" | "DELETE" = "POST",
     options?: RunActionOptions,
   ): Promise<CommandOutcome> => {
     const key = options?.actionKey ?? options?.lockKey ?? `${method}:${route}`;

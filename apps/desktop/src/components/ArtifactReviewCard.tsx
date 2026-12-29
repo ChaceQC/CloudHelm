@@ -97,7 +97,7 @@ export function ArtifactReviewCard({
       if (ownerSource?.work_item_id) return ownerSource.work_item_id;
     }
     return merge?.entry.candidate.binding.work_item_id
-      ?? task.work_items.find(w => w.assignment?.key === "integration")?.work_item_id
+      ?? task.work_items.find(w => w.required)?.work_item_id
       ?? task.work_items[0]?.work_item_id;
   };
 

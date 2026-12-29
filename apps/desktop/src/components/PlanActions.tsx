@@ -193,7 +193,7 @@ function ReworkPlanCard({ hub, deployment, nav }: Pick<PlanActionProps, "hub" | 
   const startRework = async () => {
     if (disabledReason || busy) return;
     const route = objectPath(plan.value.project_id, "deployment-plans", plan.object_id) + "/rework";
-    const body: Record<string, unknown> = { collaboration_mode: "single" };
+    const body: Record<string, unknown> = {};
     if (reason.trim()) body.reason = reason.trim();
     const outcome = await reworkAction.run(route, body, "POST", {
       lockKey: reworkLockKey,

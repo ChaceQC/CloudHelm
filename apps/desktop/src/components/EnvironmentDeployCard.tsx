@@ -352,7 +352,7 @@ export function EnvironmentDeployCard({
     setReworkNotice(null);
     const outcome = await reworkAction.run(
       `${objectPath(projectId, "deployment-plans", planId)}/rework`,
-      { collaboration_mode: "single" },
+      {},
       "POST",
       { lockKey, actionKey: lockKey },
     );

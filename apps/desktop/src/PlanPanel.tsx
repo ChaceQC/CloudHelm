@@ -166,7 +166,7 @@ export function PlanPanel({ hub, planId, nav }: { hub: Hub; planId: string; nav:
   const startRework = async () => {
     if (reworkDisabledReason || reworking) return;
     const route = objectPath(plan.project_id, "deployment-plans", value.plan.object_id) + "/rework";
-    const body: Record<string, unknown> = { collaboration_mode: "single" };
+    const body: Record<string, unknown> = {};
     if (reworkReason.trim()) body.reason = reworkReason.trim();
     const outcome = await reworkAction.run(route, body, "POST", {
       lockKey: reworkLockKey,

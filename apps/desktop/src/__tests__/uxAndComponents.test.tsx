@@ -18,6 +18,14 @@ import type { AppNavigation } from "../lib/navigation";
 import { describeRouteResult } from "../lib/routeLabels";
 import { INITIAL_DOMAIN_REVS } from "../lib/syncDomains";
 import { UxModeProvider } from "../lib/uxMode";
+import {
+  DARK_MEDIA_QUERY,
+  readThemePreference,
+  resolveTheme,
+  saveThemePreference,
+  syncWindowTheme,
+  THEME_STORAGE_KEY,
+} from "../lib/windowTheme";
 import { ModelConfigPanel } from "../ModelConfigPanel";
 import { ProjectMembersPanel } from "../ProjectMembersPanel";
 import type {
@@ -81,7 +89,6 @@ function createSampleProject(): Project {
     automation: {
       default_budget_amount: "20.00",
       default_budget_currency: "USD",
-      default_collaboration_mode: "single",
       max_auto_continue_rounds: 3,
       max_auto_rework_attempts: 2,
       incident_investigation_budget_amount: "5.00",
@@ -413,8 +420,8 @@ describe("核心表单校验、双层交互模式与实测防回归", () => {
         <UxModeProvider>
           <ShellHeader
             hub={hub}
-            theme="light"
-            onToggleTheme={vi.fn()}
+            themePreference="light"
+            onCycleTheme={vi.fn()}
             onOpenPalette={vi.fn()}
             onOpenConnection={vi.fn()}
             onCreateProject={vi.fn()}
@@ -1348,5 +1355,74 @@ describe("核心表单校验、双层交互模式与实测防回归", () => {
     );
     expect(screen.getAllByRole("radio")).toHaveLength(3);
     expect(screen.getByRole("radio", { name: /跳过/ })).toBeInTheDocument();
+  });
+
+  it("三态 windowTheme 正确解析 system/light/dark 主题，且 syncWindowTheme 清除内联 colorScheme 与背景色", () => {
+    const originalMatchMedia = window.matchMedia;
+    const root = document.documentElement;
+    const prevTheme = root.dataset.theme;
+    const prevBg = root.style.backgroundColor;
+    const prevColorScheme = root.style.colorScheme;
+    invokeMock.mockResolvedValue(undefined);
+
+    try {
+      // 默认回退 system，非法存储值同样回退 system
+      expect(readThemePreference()).toBe("system");
+      localStorage.setItem(THEME_STORAGE_KEY, "invalid-value");
+      expect(readThemePreference()).toBe("system");
+
+      saveThemePreference("dark");
+      expect(readThemePreference()).toBe("dark");
+      saveThemePreference("light");
+      expect(readThemePreference()).toBe("light");
+      saveThemePreference("system");
+      expect(readThemePreference()).toBe("system");
+
+      // resolveTheme 显式值与跟随系统暗/亮偏好
+      expect(resolveTheme("light")).toBe("light");
+      expect(resolveTheme("dark")).toBe("dark");
+
+      const mockMedia = (matchesDark: boolean) => {
+        Object.defineProperty(window, "matchMedia", {
+          writable: true,
+          configurable: true,
+          value: (query: string): MediaQueryList => ({
+            matches: query === DARK_MEDIA_QUERY ? matchesDark : false,
+            media: query,
+            onchange: null,
+            addListener: () => {},
+            removeListener: () => {},
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            dispatchEvent: () => false,
+          }),
+        });
+      };
+
+      mockMedia(true);
+      expect(resolveTheme("system")).toBe("dark");
+      mockMedia(false);
+      expect(resolveTheme("system")).toBe("light");
+
+      // syncWindowTheme 写入 data-theme、清除内联 backgroundColor / colorScheme 并同步原生窗口
+      root.style.backgroundColor = "rgb(255, 255, 255)";
+      root.style.colorScheme = "light";
+      syncWindowTheme("dark");
+
+      expect(root.dataset.theme).toBe("dark");
+      expect(root.style.backgroundColor).toBe("");
+      expect(root.style.colorScheme).toBe("");
+      expect(invokeMock).toHaveBeenCalledWith("set_window_theme", { theme: "dark" });
+    } finally {
+      Object.defineProperty(window, "matchMedia", {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      });
+      if (prevTheme === undefined) delete root.dataset.theme;
+      else root.dataset.theme = prevTheme;
+      root.style.backgroundColor = prevBg;
+      root.style.colorScheme = prevColorScheme;
+    }
   });
 });

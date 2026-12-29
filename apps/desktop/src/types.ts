@@ -1,7 +1,9 @@
 import type {
   ActionsOverview,
   ActionsResult,
-  Assignment,
+  AgentSessionInputView,
+  AgentSessionTurnItem,
+  AgentToolIoView,
   BackupOperationView,
   ComposeDeploymentPlan,
   ComposeEnvironmentConfig,
@@ -53,6 +55,7 @@ import type {
   ServiceConfigRequirement,
   ServiceLogTailResponse,
   TaskAgentDiff,
+  TaskAgentSessionSummary,
   TaskView,
   TriggerSampleRef,
   WorkItemView,
@@ -148,12 +151,14 @@ export interface SyncEvent {
   affected_binding_ids?: string[];
 }
 
-export interface Batch {
+export interface SyncBatch {
   schema_revision: "sync-r1";
   stream_id: string;
   cursor: number;
   events: SyncEvent[];
 }
+
+export type Batch = SyncBatch;
 
 export interface SyncNotice {
   subscription_id: string;
@@ -161,24 +166,44 @@ export interface SyncNotice {
   data: Batch | { code?: string } | null;
 }
 
-export type AgentRunStreamChunkKind =
+export type AgentSessionState = TaskAgentSessionSummary["state"];
+export type AgentSessionKind = TaskAgentSessionSummary["session_kind"];
+export type AgentSessionTurnKind = AgentSessionTurnItem["kind"];
+export type AgentSessionInputMode = AgentSessionInputView["mode"];
+export type AgentSessionInputState = AgentSessionInputView["state"];
+export type ToolDisplayKind = AgentToolIoView["display_kind"];
+
+export interface AgentSessionMetrics {
+  context_tokens?: number | null;
+  context_window_tokens?: number | null;
+  context_usage_ratio?: number | null;
+  input_tokens?: number | null;
+  cached_input_tokens?: number | null;
+  output_tokens?: number | null;
+  ttft_ms?: number | null;
+  generation_ms?: number | null;
+  output_tps?: number | null;
+}
+
+export type AgentSessionStreamFrameKind =
   | "request_started"
   | "thinking_delta"
-  | "reasoning_delta"
   | "text_delta"
   | "tool_call"
   | "tool_result"
-  | "tool_deferred"
-  | "handoff_started"
-  | "truncated"
-  | "request_completed"
-  | "run_finished";
+  | "user_message"
+  | "input_queue"
+  | "subagent"
+  | "metrics"
+  | "status"
+  | "truncated";
 
-export interface AgentRunStreamChunk {
-  schema_revision: "agent-stream-r1";
-  run_id: string;
+export interface AgentSessionStreamFrame {
+  schema_revision: "agent-session-stream-r1";
+  session_id: string;
+  run_id?: string | null;
   seq: number;
-  kind: AgentRunStreamChunkKind;
+  kind: AgentSessionStreamFrameKind;
   created_at: string;
   request_sequence?: number | null;
   request_record_id?: string | null;
@@ -187,35 +212,42 @@ export interface AgentRunStreamChunk {
   reasoning_effort?: ReasoningEffort | null;
   service_tier?: string | null;
   text?: string | null;
+  input_id?: string | null;
+  input_mode?: AgentSessionInputMode | null;
+  input_state?: AgentSessionInputState | null;
+  pending_inputs?: AgentSessionInputView[] | null;
   tool_call_id?: string | null;
   tool_name?: string | null;
+  action?: string | null;
+  display_kind?: ToolDisplayKind | null;
   tool_status?: "streaming" | "executing" | "returned" | "retry" | "deferred" | null;
   operation_id?: string | null;
   summary?: string | null;
   arguments_summary?: string | null;
   output_summary?: string | null;
+  has_full_io?: boolean | null;
   duration_ms?: number | null;
   ok?: boolean | null;
-  error_code?: string | null;
-  input_tokens?: number | null;
-  output_tokens?: number | null;
-  cached_input_tokens?: number | null;
-  reasoning_tokens?: number | null;
-  cost_amount?: string | null;
-  cost_currency?: string | null;
-  cost_status?: string | null;
-  outcome?: string | null;
+  child_session_id?: string | null;
+  child_title?: string | null;
+  child_state?: AgentSessionState | null;
+  session_state?: AgentSessionState | null;
+  metrics?: AgentSessionMetrics | null;
 }
 
-export interface AgentRunStreamStatus {
-  schema_revision: "agent-stream-r1";
-  run_id: string;
-  state: "queued" | "running" | "succeeded" | "failed" | "interrupted";
+export interface AgentSessionStreamStatus {
+  schema_revision: "agent-session-stream-r1";
+  session_id: string;
+  run_id?: string | null;
+  state: AgentSessionState;
   request_count: number;
   cursor: number;
+  pending_input_count: number;
+  pending_inputs: AgentSessionInputView[];
+  metrics?: AgentSessionMetrics | null;
 }
 
-export interface AgentRunStreamNotice {
+export interface AgentSessionStreamNotice {
   subscription_id: string;
   kind:
     | "chunk"
@@ -322,9 +354,7 @@ export type ProjectDeliveryPolicy = DeliveryPolicy;
 export type ProjectAutomationInput = NonNullable<ProjectView["automation"]>;
 export type Task = TaskView;
 export type WorkItem = WorkItemView;
-export type WorkAssignment = Assignment;
 export type MemberRole = RoleBindingView["role"];
-export type CollaborationMode = NonNullable<TaskView["collaboration_mode"]>;
 export type AcceptanceMode = MergeQueueEntry["acceptance_mode"];
 export type BuildPlatform = NonNullable<DeploymentPlan["platform"]>;
 export type ConfigRequirementScope = ServiceConfigRequirement["scope"];

@@ -1,5 +1,5 @@
 import type { AgentSummary } from "../../hub-contract.generated";
-import { shortenId, workItemName } from "../../lib/format";
+import { shortenId } from "../../lib/format";
 import { statusInfo } from "../../lib/status";
 import type {
   HumanTestSession,
@@ -33,7 +33,7 @@ export function buildCandidateOptions(
   for (const item of task.work_items) {
     workItemLabelById.set(
       item.work_item_id,
-      item.assignment ? workItemName(item.assignment.key) : shortenId(item.work_item_id, 6, 4),
+      item.required ? "主工作项" : `子工作项 · ${shortenId(item.work_item_id, 6, 4)}`,
     );
   }
   const seen = new Set<string>();

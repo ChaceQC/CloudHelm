@@ -136,6 +136,8 @@ fn clear_named_stream(
     Ok(())
 }
 
+// Agent 会话流单槽管理（对应 hub_subscribe_agent_session / hub_unsubscribe_agent_session）：
+// 切换主/子会话轨道时中止上一条订阅，登出或切换连接时由 close_session_locally 统一中止。
 pub fn replace_agent_stream(
     state: &HubState,
     generation: &str,
@@ -1333,6 +1335,80 @@ mod tests {
             validate_authorized_request(&delete_with_json_body, true, false),
             Ok(ValidatedRequest::Command("del-key-2", Some(_)))
         ));
+    }
+
+    #[test]
+    fn agent_session_commands_require_json_body_and_idempotency_while_stream_uses_dedicated_channel() {
+        for route in [
+            "/api/tasks/t1/agent-sessions/s1/timeline",
+            "/api/tasks/t1/agent-sessions/s1/tools/tc1",
+        ] {
+            let get_req = HubRequest {
+                method: "GET".into(),
+                route: route.into(),
+                body: None,
+                idempotency_key: None,
+            };
+            assert!(matches!(validate(&get_req), Ok(ValidatedRequest::Get)));
+        }
+
+        let stream_req = HubRequest {
+            method: "GET".into(),
+            route: "/api/tasks/t1/agent-sessions/s1/stream?after=0".into(),
+            body: None,
+            idempotency_key: None,
+        };
+        assert_eq!(validate(&stream_req).err().as_deref(), Some("route_not_allowed"));
+
+        for (method, route) in [
+            ("POST", "/api/tasks/t1/agent-sessions/s1/messages"),
+            ("PATCH", "/api/tasks/t1/agent-sessions/s1/messages/m1"),
+            ("DELETE", "/api/tasks/t1/agent-sessions/s1/messages/m1"),
+            ("POST", "/api/tasks/t1/agent-sessions/s1/stop"),
+        ] {
+            let empty_body = HubRequest {
+                method: method.into(),
+                route: route.into(),
+                body: None,
+                idempotency_key: Some("sess-cmd-key".into()),
+            };
+            assert_eq!(
+                validate(&empty_body).err().as_deref(),
+                Some("command_body_required"),
+                "会话写命令必须拒绝空体: {method} {route}"
+            );
+
+            let missing_key = HubRequest {
+                method: method.into(),
+                route: route.into(),
+                body: Some(json!({
+                    "expected_version": 1,
+                    "expected_control_revision": 1,
+                    "expected_input_validity_revision": 1,
+                })),
+                idempotency_key: None,
+            };
+            assert_eq!(
+                validate(&missing_key).err().as_deref(),
+                Some("idempotency_key_required"),
+                "会话写命令必须校验幂等键: {method} {route}"
+            );
+
+            let valid = HubRequest {
+                method: method.into(),
+                route: route.into(),
+                body: Some(json!({
+                    "expected_version": 1,
+                    "expected_control_revision": 1,
+                    "expected_input_validity_revision": 1,
+                })),
+                idempotency_key: Some("sess-cmd-key".into()),
+            };
+            assert!(
+                matches!(validate(&valid), Ok(ValidatedRequest::Command("sess-cmd-key", Some(_)))),
+                "合法会话写命令应放行: {method} {route}"
+            );
+        }
     }
 
     #[test]

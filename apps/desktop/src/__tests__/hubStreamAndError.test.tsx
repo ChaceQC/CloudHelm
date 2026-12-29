@@ -2,16 +2,18 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
+  applyStreamFrame,
+  applyStreamStatus,
+  applyTimelineItems,
+  buildInitialThreadState,
+  mergeMetrics,
   parseRetrySummary,
-  reduceAgentStreamChunks,
-} from "../components/AgentRunLiveStream";
-import {
-  appendChunk,
-  createAccumulator,
-  mergeLiveAndPersistedSegments,
-  snapshotLive,
-  type ToolFeedSegment,
-} from "../components/agent-stream/streamReducer";
+  syncSessionSummary,
+  type AssistantTextFeedItem,
+  type SubagentEventFeedItem,
+  type ThinkingFeedItem,
+  type ToolCallFeedItem,
+} from "../components/agent-conversation";
 import { IncidentHeaderAndStatus } from "../components/incident-detail/IncidentHeaderAndStatus";
 import {
   areIncidentsCorrelated,
@@ -28,22 +30,94 @@ import { IncidentRestarts } from "../components/IncidentRestarts";
 import type { AppNavigation } from "../lib/navigation";
 import { INITIAL_DOMAIN_REVS } from "../lib/syncDomains";
 import type {
-  AgentRunDetail,
-  AgentRunStreamChunk,
+  AgentSessionInputView,
+  AgentSessionStreamFrame,
+  AgentSessionStreamStatus,
+  AgentSessionTimelinePage,
   IncidentDetailView,
   IncidentResponseItemView,
   IncidentView,
   RestartListView,
   RestartOperationView,
+  TaskAgentSessionSummary,
 } from "../types";
 import type { Hub } from "../useHub";
 
-function createChunk(partial: Partial<AgentRunStreamChunk> & Pick<AgentRunStreamChunk, "seq" | "kind">): AgentRunStreamChunk {
+function createStreamFrame(
+  partial: Partial<AgentSessionStreamFrame> & Pick<AgentSessionStreamFrame, "seq" | "kind">,
+): AgentSessionStreamFrame {
   return {
-    schema_revision: "agent-stream-r1",
+    schema_revision: "agent-session-stream-r1",
+    session_id: "sess-agent-01",
     run_id: "run-001",
     created_at: "2026-12-28T02:00:00Z",
     ...partial,
+  };
+}
+
+function createPendingInput(overrides: Partial<AgentSessionInputView> = {}): AgentSessionInputView {
+  return {
+    input_id: "inp-01",
+    session_id: "sess-agent-01",
+    sender_kind: "human",
+    sender_id: "user-linqing",
+    mode: "queue",
+    interrupt_streaming: false,
+    content: "补充异常分支单测",
+    model_override: null,
+    state: "pending",
+    consumed_by_run_id: null,
+    created_at: "2026-12-28T02:00:00Z",
+    updated_at: "2026-12-28T02:00:00Z",
+    consumed_at: null,
+    ...overrides,
+  };
+}
+
+function createSessionSummary(
+  overrides: Partial<TaskAgentSessionSummary> = {},
+): TaskAgentSessionSummary {
+  return {
+    session_id: "sess-agent-01",
+    version: 3,
+    state: "running",
+    parent_session_id: null,
+    session_kind: "primary",
+    title: "主开发会话",
+    work_item_id: "wi-01",
+    policy: {
+      role: "developer",
+      model_config_id: "cfg-main",
+      model_config_revision: "1",
+      model_name: "gpt-5.4",
+      api_protocol: "openai_responses",
+      pricing_basis: "free",
+      pricing_currency: "USD",
+      reasoning_effort: "medium",
+      service_tier: null,
+      max_output_tokens: 16384,
+    },
+    last_activity_at: "2026-12-28T02:00:00Z",
+    last_context_tokens: 40000,
+    last_context_window_tokens: 200000,
+    last_output_tps: 35.5,
+    runs: [
+      {
+        run_id: "run-001",
+        state: "running",
+        request_count: 1,
+        reserved_cost: "0.02",
+        created_at: "2026-12-28T02:00:00Z",
+        started_at: "2026-12-28T02:00:01Z",
+        deadline_at: null,
+        tool_protocol_revision: "named-r7",
+        reason_code: null,
+        handoff_summary: null,
+        work_item_id: "wi-01",
+        work_item_revision: 1,
+      },
+    ],
+    ...overrides,
   };
 }
 
@@ -240,246 +314,382 @@ function createRestartOp(overrides: Partial<RestartOperationView> = {}): Restart
 }
 
 describe("Agent 实时流归并、重启终态一致性与关联故障识别", () => {
-  describe("Agent 流增量归并工具调用与结果去重", () => {
-    it("增量归并工具调用与返回结果、忽略重复 seq 并纠正乱序分片", () => {
-      const acc = createAccumulator();
+  describe("agent-session-stream-r1 会话流状态机、时间线衔接与指标归并", () => {
+    it("applyStreamFrame 实现 seq 去重、跨 Run 单调游标、工具调用合并、待发队列同步与流式草稿归档衔接", () => {
+      let state = buildInitialThreadState(createSessionSummary());
+      expect(state.sessionId).toBe("sess-agent-01");
+      expect(state.metrics.context_tokens).toBe(40000);
+      expect(state.metrics.context_usage_ratio).toBeCloseTo(0.2);
 
-      // 第 1 次模型请求启动与思维链/正文分片
-      expect(
-        appendChunk(
-          acc,
-          createChunk({
-            seq: 1,
-            kind: "request_started",
-            request_sequence: 1,
-            model_name: "gpt-5.4",
-            api_protocol: "openai_responses",
-          }),
-        ),
-      ).toBe(true);
+      // 忽略其他 session_id 的帧
+      const ignoredWrongSession = applyStreamFrame(
+        state,
+        createStreamFrame({ session_id: "sess-other", seq: 1, kind: "text_delta", text: "忽略" }),
+      );
+      expect(ignoredWrongSession).toBe(state);
 
-      // 故意乱序：seq 4 先于 seq 2、3 到达
-      expect(
-        appendChunk(
-          acc,
-          createChunk({
-            seq: 4,
-            kind: "tool_result",
-            tool_call_id: "call-read-01",
-            tool_name: "read_workspace_file",
-            tool_status: "returned",
-            output_summary: "已读取 128 行配置",
-            summary: "读取工作区文件",
-            duration_ms: 85,
-            ok: true,
-          }),
-        ),
-      ).toBe(true);
-
-      expect(
-        appendChunk(
-          acc,
-          createChunk({
-            seq: 2,
-            kind: "thinking_delta",
-            text: "先检查环境配置。",
-          }),
-        ),
-      ).toBe(true);
-
-      expect(
-        appendChunk(
-          acc,
-          createChunk({
-            seq: 3,
-            kind: "tool_call",
-            tool_call_id: "call-read-01",
-            tool_name: "read_workspace_file",
-            tool_status: "executing",
-            arguments_summary: "{\"path\":\"compose.yaml\"}",
-            summary: "读取工作区文件",
-          }),
-        ),
-      ).toBe(true);
-
-      // 重复到达的 seq 3 必须被去重丢弃
-      expect(
-        appendChunk(
-          acc,
-          createChunk({
-            seq: 3,
-            kind: "tool_call",
-            tool_call_id: "call-read-01",
-            tool_name: "read_workspace_file",
-            summary: "读取工作区文件",
-          }),
-        ),
-      ).toBe(false);
-
-      expect(
-        appendChunk(
-          acc,
-          createChunk({
-            seq: 5,
-            kind: "request_completed",
-            input_tokens: 1200,
-            output_tokens: 300,
-            cached_input_tokens: 400,
-          }),
-        ),
-      ).toBe(true);
-
-      const live = snapshotLive(acc);
-      expect(live.chunkCount).toBe(5);
-      expect(live.thinkingText).toBe("先检查环境配置。");
-      expect(live.tokens).toEqual({
-        inputTokens: 1200,
-        outputTokens: 300,
-        cachedInputTokens: 400,
-        requestCount: 1,
+      // seq 1: 请求启动
+      state = applyStreamFrame(
+        state,
+        createStreamFrame({
+          seq: 1,
+          kind: "request_started",
+          request_sequence: 1,
+          request_record_id: "req-01",
+          model_name: "gpt-5.4",
+          api_protocol: "openai_responses",
+          reasoning_effort: "high",
+          service_tier: "priority",
+        }),
+      );
+      expect(state.currentRequest).toMatchObject({
+        requestSequence: 1,
+        requestRecordId: "req-01",
+        modelName: "gpt-5.4",
+        reasoningEffort: "high",
+        serviceTier: "priority",
       });
 
-      // 工具调用与工具返回归并为单条 ToolFeedSegment，且相同摘要只保留一条
-      const toolSegments = live.segments.filter(
-        (seg): seg is ToolFeedSegment => seg.kind === "tool",
+      // seq 2-3: 思考分片连续拼接；重复 seq 3 被去重丢弃
+      state = applyStreamFrame(state, createStreamFrame({ seq: 2, kind: "thinking_delta", text: "先检查配置，" }));
+      state = applyStreamFrame(state, createStreamFrame({ seq: 3, kind: "thinking_delta", text: "再补单测。" }));
+      const dupSeqState = applyStreamFrame(
+        state,
+        createStreamFrame({ seq: 3, kind: "thinking_delta", text: "重复分片" }),
       );
-      expect(toolSegments).toHaveLength(1);
-      expect(toolSegments[0]).toMatchObject({
+      expect(dupSeqState).toBe(state);
+
+      // seq 4: 工具调用 + seq 5: 工具返回归并为同一条 ToolCallFeedItem，且自动固化前序思考草稿
+      state = applyStreamFrame(
+        state,
+        createStreamFrame({
+          seq: 4,
+          kind: "tool_call",
+          tool_call_id: "call-read-01",
+          tool_name: "workspace_read_file",
+          action: "workspace.read_file",
+          display_kind: "code",
+          tool_status: "executing",
+          arguments_summary: "path=compose.yaml",
+          summary: "读取工作区文件",
+        }),
+      );
+      state = applyStreamFrame(
+        state,
+        createStreamFrame({
+          seq: 5,
+          kind: "tool_result",
+          tool_call_id: "call-read-01",
+          tool_status: "returned",
+          operation_id: "op-read-01",
+          output_summary: "已读取 128 行配置",
+          has_full_io: true,
+          duration_ms: 85,
+          ok: true,
+        }),
+      );
+
+      // seq 6: 流式正文分片
+      state = applyStreamFrame(state, createStreamFrame({ seq: 6, kind: "text_delta", text: "配置核对完毕。" }));
+
+      const thinkingItems = state.items.filter((item): item is ThinkingFeedItem => item.kind === "thinking");
+      expect(thinkingItems).toHaveLength(1);
+      expect(thinkingItems[0]).toMatchObject({
+        text: "先检查配置，再补单测。",
+        streaming: false,
+        source: "stream",
+      });
+
+      const toolItems = state.items.filter((item): item is ToolCallFeedItem => item.kind === "tool_call");
+      expect(toolItems).toHaveLength(1);
+      expect(toolItems[0]).toMatchObject({
         toolCallId: "call-read-01",
-        toolName: "read_workspace_file",
+        displayKind: "code",
         toolStatus: "returned",
-        argumentsSummary: "{\"path\":\"compose.yaml\"}",
+        argumentsSummary: "path=compose.yaml",
         outputSummary: "已读取 128 行配置",
+        operationId: "op-read-01",
+        hasFullIo: true,
         durationMs: 85,
         ok: true,
-        completed: true,
-        summaries: ["读取工作区文件"],
       });
 
-      // 结合持久化 tool_timeline 合并：同 tool_call_id 去重，仅持久化的工具项补充追加
-      const runDetail: AgentRunDetail = {
-        run_id: "run-001",
-        state: "succeeded",
-        request_count: 1,
-        reserved_cost: "0.02",
-        created_at: "2026-12-28T02:00:00Z",
-        started_at: "2026-12-28T02:00:01Z",
-        deadline_at: null,
-        tool_protocol_revision: "named-r6",
-        reason_code: null,
-        handoff_summary: null,
-        work_item_id: "wi-01",
-        work_item_revision: 1,
+      // 归档时间线回放：流式草稿平滑替换为持久化 timeline 项且不重复
+      const timelinePage: AgentSessionTimelinePage = {
         session_id: "sess-agent-01",
-        outcome: "submitted",
-        tool_timeline: [
+        task_id: "task-demo-01",
+        next_cursor: 3,
+        has_more: false,
+        pending_inputs: [createPendingInput({ input_id: "inp-q-1", mode: "queue", content: "顺便检查端口" })],
+        items: [
           {
-            kind: "call",
-            tool_call_id: "call-read-01",
-            tool_name: "read_workspace_file",
-            call_run_id: "run-001",
-            operation_id: null,
-            summary: "读取工作区文件",
-            arguments_summary: "{\"path\":\"compose.yaml\"}",
-            output_summary: null,
-            duration_ms: null,
-            ok: null,
+            session_id: "sess-agent-01",
+            turn_seq: 1,
+            run_id: "run-001",
+            kind: "thinking",
+            input_id: null,
+            tool_call_id: null,
+            child_session_id: null,
+            payload: { text: "先检查配置，再补单测。" },
+            created_at: "2026-12-28T02:00:02Z",
           },
           {
-            kind: "return",
+            session_id: "sess-agent-01",
+            turn_seq: 2,
+            run_id: "run-001",
+            kind: "tool_call",
+            input_id: null,
             tool_call_id: "call-read-01",
-            tool_name: "read_workspace_file",
-            call_run_id: "run-001",
-            operation_id: "op-file-01",
-            summary: "持久化校验完成",
-            arguments_summary: null,
-            output_summary: "已读取 128 行配置",
-            duration_ms: 85,
-            ok: true,
+            child_session_id: null,
+            payload: {
+              tool_name: "workspace_read_file",
+              action: "workspace.read_file",
+              display_kind: "code",
+              tool_status: "returned",
+              operation_id: "op-read-01",
+              output_summary: "已读取 128 行配置",
+              has_full_io: true,
+              duration_ms: 85,
+              ok: true,
+            },
+            created_at: "2026-12-28T02:00:04Z",
           },
           {
-            kind: "return",
-            tool_call_id: "call-check-02",
-            tool_name: "run_unit_tests",
-            call_run_id: "run-001",
-            operation_id: "op-test-02",
-            summary: "全部 12 项单测通过",
-            arguments_summary: "{\"suite\":\"unit\"}",
-            output_summary: "12 passed",
-            duration_ms: 1450,
-            ok: true,
+            session_id: "sess-agent-01",
+            turn_seq: 3,
+            run_id: "run-001",
+            kind: "assistant_text",
+            input_id: null,
+            tool_call_id: null,
+            child_session_id: null,
+            payload: { text: "配置核对完毕。" },
+            created_at: "2026-12-28T02:00:06Z",
           },
         ],
-        requests: [],
-        evidence_refs: [],
-        handoff: null,
-        truncated: false,
-        task_id: "task-demo-01",
-        workspace_id: "ws-01",
-        input_set_ref: {
-          kind: "input_set",
-          object_id: "input-01",
-          revision: "1",
-          authority: "hub",
-          digest: "sha256:input01",
-          digest_algorithm: "sha256",
-        },
-        waits: [],
-        operation_ids: [],
-        verification_report_id: null,
       };
 
-      const merged = mergeLiveAndPersistedSegments(live.segments, runDetail);
-      const mergedTools = merged.filter((seg): seg is ToolFeedSegment => seg.kind === "tool");
-      expect(mergedTools).toHaveLength(2);
-      expect(mergedTools[0]).toMatchObject({
-        toolCallId: "call-read-01",
-        operationId: "op-file-01",
-        summaries: ["读取工作区文件", "持久化校验完成"],
-        completed: true,
+      state = applyTimelineItems(state, timelinePage);
+      expect(state.lastTurnSeq).toBe(3);
+      expect(state.timelineRunIds).toContain("run-001");
+      expect(state.pendingInputs).toHaveLength(1);
+      expect(state.items).toHaveLength(3);
+      expect(state.items.every(item => item.source === "timeline")).toBe(true);
+      const archivedAssistant = state.items.find(
+        (item): item is AssistantTextFeedItem => item.kind === "assistant_text",
+      );
+      expect(archivedAssistant?.streaming).toBe(false);
+
+      // 同步 run-001 进入终态后，迟到的 run-001 历史文本增量被忽略，避免历史回放污染
+      state = syncSessionSummary(
+        state,
+        createSessionSummary({
+          runs: [
+            {
+              ...createSessionSummary().runs[0],
+              run_id: "run-001",
+              state: "succeeded",
+            },
+          ],
+        }),
+      );
+      const afterStaleHistorical = applyStreamFrame(
+        state,
+        createStreamFrame({ seq: 7, run_id: "run-001", kind: "text_delta", text: "迟到的历史分片" }),
+      );
+      expect(afterStaleHistorical.items).toHaveLength(3);
+      expect(afterStaleHistorical.cursor).toBe(7);
+
+      // 跨 Run 单调游标：run-002 消费排队消息并继续递增 seq
+      state = applyStreamFrame(
+        afterStaleHistorical,
+        createStreamFrame({
+          seq: 8,
+          run_id: "run-002",
+          kind: "user_message",
+          input_id: "inp-q-1",
+          input_mode: "steer",
+          text: "顺便检查端口",
+        }),
+      );
+      expect(state.activeRunId).toBe("run-002");
+      expect(state.cursor).toBe(8);
+      expect(state.pendingInputs).toHaveLength(0);
+      expect(state.items.some(item => item.kind === "steer_message" && item.inputId === "inp-q-1")).toBe(true);
+
+      // subagent 增量帧合并与持久化时间线补全（状态、合并文件、冲突）
+      state = applyStreamFrame(
+        state,
+        createStreamFrame({
+          seq: 9,
+          run_id: "run-002",
+          kind: "subagent",
+          child_session_id: "child-01",
+          child_title: "排查端口冲突",
+          child_state: "running",
+          summary: "正在扫描 compose 端口映射",
+        }),
+      );
+      state = applyTimelineItems(state, {
+        session_id: "sess-agent-01",
+        task_id: "task-demo-01",
+        next_cursor: 4,
+        has_more: false,
+        pending_inputs: [],
+        items: [
+          {
+            session_id: "sess-agent-01",
+            turn_seq: 4,
+            run_id: "run-002",
+            kind: "subagent_event",
+            input_id: null,
+            tool_call_id: "call-sub-01",
+            child_session_id: "child-01",
+            payload: {
+              event: "integrated",
+              access_mode: "write_isolated",
+              state: "completed",
+              branch: "feat/port-fix",
+              changed_files: ["compose.yaml"],
+              integrated_commit: "1234567890abcdef",
+              conflicts: [{ path: "compose.yaml" }],
+            },
+            created_at: "2026-12-28T02:01:00Z",
+          },
+        ],
       });
-      expect(mergedTools[1]).toMatchObject({
-        toolCallId: "call-check-02",
-        toolName: "run_unit_tests",
-        outputSummary: "12 passed",
-        completed: true,
+      const subItem = state.items.find(
+        (item): item is SubagentEventFeedItem => item.kind === "subagent_event",
+      );
+      expect(subItem).toMatchObject({
+        childSessionId: "child-01",
+        title: "排查端口冲突",
+        state: "completed",
+        accessMode: "write_isolated",
+        branch: "feat/port-fix",
+        changedFiles: ["compose.yaml"],
+        integratedCommit: "1234567890abcdef",
+        conflicts: [{ path: "compose.yaml" }],
       });
     });
 
-    it("AgentRunLiveStream 导出的 reduceAgentStreamChunks 与 parseRetrySummary 正确解析重试与交接标记", () => {
-      const retry429 = parseRetrySummary("model_request_retry:http_429:2/5:3000");
-      expect(retry429).toEqual({
+    it("正确处理重试摘要、status 提示、truncated 截断、applyStreamStatus 终态收敛与 mergeMetrics 精确用量保护", () => {
+      // parseRetrySummary 覆盖常见错误码与非重试文本
+      expect(parseRetrySummary("model_request_retry:http_429:2/5:3000")).toEqual({
         reason: "http_429",
         reasonLabel: "模型接口限流 (429)",
         attempt: 2,
         maxAttempts: 5,
         delayMs: 3000,
       });
-
-      const retryTimeout = parseRetrySummary("model_request_retry:read_timeout:1/3:1500");
-      expect(retryTimeout?.reasonLabel).toBe("等待模型响应超时");
+      expect(parseRetrySummary("model_request_retry:http_503:1/4:2000")?.reasonLabel).toBe(
+        "模型服务暂时繁忙 (503)",
+      );
+      expect(parseRetrySummary("model_request_retry:http_522:1/3:1500")?.reasonLabel).toBe(
+        "模型网关暂时异常 (522)",
+      );
+      expect(parseRetrySummary("model_request_retry:read_timeout:1/3:1500")?.reasonLabel).toBe(
+        "等待模型响应超时",
+      );
+      expect(parseRetrySummary("model_request_retry:stream_incomplete:2/3:1000")?.reasonLabel).toBe(
+        "输出流中途断开",
+      );
       expect(parseRetrySummary("普通请求说明")).toBeNull();
 
-      const reduced = reduceAgentStreamChunks([
-        createChunk({ seq: 1, kind: "request_started", request_sequence: 1, model_name: "gpt-5.4" }),
-        createChunk({ seq: 2, kind: "text_delta", text: "第一段输出" }),
-        createChunk({
-          seq: 3,
+      // mergeMetrics：保护已落盘的精确 context_tokens 不被不含精确用量的流估算覆盖
+      const exactMetrics = mergeMetrics(
+        {},
+        {
+          context_tokens: 60000,
+          context_window_tokens: 200000,
+          input_tokens: 58000,
+          output_tokens: 2000,
+          output_tps: 40.2,
+        },
+      );
+      expect(exactMetrics.context_usage_ratio).toBeCloseTo(0.3);
+
+      const protectedMetrics = mergeMetrics(exactMetrics, {
+        context_tokens: 45000,
+        context_usage_ratio: 0.225,
+        output_tps: 48.0,
+      });
+      expect(protectedMetrics.context_tokens).toBe(60000);
+      expect(protectedMetrics.context_usage_ratio).toBeCloseTo(0.3);
+      expect(protectedMetrics.output_tps).toBe(48.0);
+
+      // 含有精确 input_tokens/output_tokens 时正常刷新 context_tokens
+      const updatedExact = mergeMetrics(protectedMetrics, {
+        context_tokens: 80000,
+        input_tokens: 76000,
+        output_tokens: 4000,
+      });
+      expect(updatedExact.context_tokens).toBe(80000);
+      expect(updatedExact.context_usage_ratio).toBeCloseTo(0.4);
+
+      // 重试帧、空 status 兜底、truncated 标记与 applyStreamStatus 退出活跃态收敛
+      let state = buildInitialThreadState(null, "sess-agent-01");
+      state = applyStreamFrame(state, createStreamFrame({ seq: 1, kind: "text_delta", text: "正在生成" }));
+      state = applyStreamFrame(
+        state,
+        createStreamFrame({
+          seq: 2,
           kind: "request_started",
           summary: "model_request_retry:http_503:1/4:2000",
         }),
-        createChunk({ seq: 4, kind: "request_started", request_sequence: 2, model_name: "gpt-5.4" }),
-        createChunk({ seq: 5, kind: "text_delta", text: "第二段输出" }),
-        createChunk({ seq: 6, kind: "handoff_started" }),
-        createChunk({ seq: 7, kind: "truncated" }),
-      ]);
+      );
+      expect(state.retryNotice).toMatchObject({
+        reason: "http_503",
+        reasonLabel: "模型服务暂时繁忙 (503)",
+        attempt: 1,
+        maxAttempts: 4,
+        delayMs: 2000,
+      });
 
-      expect(reduced.outputText).toContain("第一段输出");
-      expect(reduced.outputText).toContain("第 2 次流式请求");
-      expect(reduced.outputText).toContain("第二段输出");
-      expect(reduced.latestRequest?.request_sequence).toBe(2);
-      expect(reduced.handoffStarted).toBe(true);
-      expect(reduced.truncated).toBe(true);
+      // 三者均空时的 status 兜底提示
+      state = applyStreamFrame(state, createStreamFrame({ seq: 3, kind: "status" }));
+      expect(state.statusHint).toBe("正在整理本轮结论");
+
+      // truncated 标记与 input_queue 更新
+      state = applyStreamFrame(
+        state,
+        createStreamFrame({
+          seq: 4,
+          kind: "input_queue",
+          pending_inputs: [createPendingInput({ input_id: "inp-99" })],
+        }),
+      );
+      state = applyStreamFrame(state, createStreamFrame({ seq: 5, kind: "truncated" }));
+      expect(state.streamTruncated).toBe(true);
+      expect(state.pendingInputs.map(item => item.input_id)).toEqual(["inp-99"]);
+
+      // applyStreamStatus 切至 idle 后固化草稿并清除 retryNotice / statusHint
+      const finalStatus: AgentSessionStreamStatus = {
+        schema_revision: "agent-session-stream-r1",
+        session_id: "sess-agent-01",
+        run_id: "run-001",
+        state: "idle",
+        request_count: 3,
+        cursor: 12,
+        pending_input_count: 0,
+        pending_inputs: [],
+        metrics: {
+          context_tokens: 50000,
+          context_window_tokens: 200000,
+          input_tokens: 48000,
+          output_tokens: 2000,
+          output_tps: 44.5,
+        },
+      };
+      state = applyStreamStatus(state, finalStatus);
+      expect(state.sessionState).toBe("idle");
+      expect(state.requestCount).toBe(3);
+      expect(state.cursor).toBe(12);
+      expect(state.pendingInputs).toHaveLength(0);
+      expect(state.retryNotice).toBeNull();
+      expect(state.statusHint).toBeNull();
+      expect((state.items[0] as AssistantTextFeedItem).streaming).toBe(false);
+      expect(state.metrics.context_tokens).toBe(50000);
+      expect(state.metrics.output_tps).toBe(44.5);
     });
   });
 

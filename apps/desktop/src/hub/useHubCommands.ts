@@ -247,7 +247,7 @@ export function useHubCommands({
   const command = (
     route: string,
     body: Record<string, unknown>,
-    method: "POST" | "PATCH" = "POST",
+    method: "POST" | "PATCH" | "DELETE" = "POST",
     options?: CommandOptions,
   ): Promise<CommandOutcome> => {
     const generation = refs.renderedGenRef.current;

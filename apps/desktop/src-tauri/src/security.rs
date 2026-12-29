@@ -275,7 +275,7 @@ mod tests {
     use super::{
         deployed_app_route_allowed, is_markdown_route, is_readonly_post, is_safe_cursor,
         is_safe_filter_token, is_safe_search_query, is_secret_route, route_allowed,
-        secret_route_limits, API_SCHEMA,
+        route_allows_empty_body, route_requires_idempotency, secret_route_limits, API_SCHEMA,
     };
     use crate::routes_generated::GENERATED_ROUTE_COUNT;
     use std::time::Duration;
@@ -291,8 +291,8 @@ mod tests {
             ("GET", "/preview/start/env-1"),
             ("POST", "/api/preview-environments/env-1/access"),
             ("GET", "/api/projects/p1/events?stream_id=s1&after=0&permission_revision=1"),
-            ("GET", "/api/tasks/t1/agent-sessions/sess-1/stream"),
-            ("GET", "/api/tasks/t1/agent-sessions/sess-1/stream?after=0"),
+            ("GET", "/api/tasks/t1/agent-sessions/s1/stream"),
+            ("GET", "/api/tasks/t1/agent-sessions/s1/stream?after=0"),
             ("GET", "/api/tasks/t1/agent-runs/r1/stream?after=0"),
             ("GET", "/api/projects/p1/deployment-plans/pl1/application"),
             ("POST", "/api/projects/p1/deployment-plans/pl1/application/api/x"),
@@ -842,35 +842,52 @@ mod tests {
 
     #[test]
     fn agent_session_routes_and_retired_task_routes() {
-        for (method, route) in [
-            ("GET", "/api/tasks/t1/agent-sessions/sess-1/timeline"),
-            ("GET", "/api/tasks/t1/agent-sessions/sess-1/timeline?after=0&limit=100"),
-            ("GET", "/api/tasks/t1/agent-sessions/sess-1/timeline?after=42&limit=256"),
-            ("GET", "/api/tasks/t1/agent-sessions/sess-1/tools/call-1"),
-            ("POST", "/api/tasks/t1/agent-sessions/sess-1/messages"),
-            ("PATCH", "/api/tasks/t1/agent-sessions/sess-1/messages/inp-1"),
-            ("DELETE", "/api/tasks/t1/agent-sessions/sess-1/messages/inp-1"),
-            ("POST", "/api/tasks/t1/agent-sessions/sess-1/stop"),
-            ("POST", "/api/tasks/t1/agent-sessions/sess-1/delete"),
+        // 会话时间线与工具完整 IO 读取接口走通用 HTTP 白名单
+        for route in [
+            "/api/tasks/t1/agent-sessions/s1/timeline",
+            "/api/tasks/t1/agent-sessions/s1/timeline?after=0&limit=100",
+            "/api/tasks/t1/agent-sessions/s1/timeline?after=9007199254740991&limit=256",
+            "/api/tasks/t1/agent-sessions/s1/tools/tc1",
         ] {
-            assert!(route_allowed(method, route), "应放行会话级路由: {method} {route}");
-            if method != "GET" {
-                assert!(!is_readonly_post(method, route));
-                assert!(!is_secret_route(method, route));
-            }
+            assert!(route_allowed("GET", route), "应放行会话只读路由: GET {route}");
+            assert!(!route_requires_idempotency("GET", route));
+            assert!(route_allows_empty_body("GET", route));
         }
 
+        // 会话消息与停止命令走通用白名单，且必须带非空 JSON 请求体和幂等键
         for (method, route) in [
-            ("GET", "/api/tasks/t1/agent-sessions/sess-1/timeline?limit=0"),
-            ("GET", "/api/tasks/t1/agent-sessions/sess-1/timeline?limit=257"),
-            ("GET", "/api/tasks/t1/agent-sessions/sess-1/timeline?"),
-            ("GET", "/api/tasks/t1/agent-sessions/sess-1/timeline?after=-1"),
-            ("GET", "/api/tasks/t1/agent-sessions/sess-1/timeline?foo=bar"),
-            ("GET", "/api/tasks/t1/agent-sessions/sess-1/stream"),
-            ("GET", "/api/tasks/t1/agent-sessions/sess-1/stream?after=0"),
+            ("POST", "/api/tasks/t1/agent-sessions/s1/messages"),
+            ("PATCH", "/api/tasks/t1/agent-sessions/s1/messages/m1"),
+            ("DELETE", "/api/tasks/t1/agent-sessions/s1/messages/m1"),
+            ("POST", "/api/tasks/t1/agent-sessions/s1/stop"),
+            ("POST", "/api/tasks/t1/agent-sessions/s1/delete"),
+        ] {
+            assert!(route_allowed(method, route), "应放行会话写路由: {method} {route}");
+            assert!(route_requires_idempotency(method, route), "会话写路由需带幂等键: {method} {route}");
+            assert!(!route_allows_empty_body(method, route), "会话写路由必须拒绝空体: {method} {route}");
+            assert!(!is_readonly_post(method, route));
+            assert!(!is_secret_route(method, route));
+        }
+
+        // SSE 流走专用通道，非法查询、缺少消息 ID 与已下线旧接口均被通用白名单拒绝
+        for (method, route) in [
+            ("GET", "/api/tasks/t1/agent-sessions/s1/stream"),
+            ("GET", "/api/tasks/t1/agent-sessions/s1/stream?after=0"),
+            ("GET", "/api/tasks/t1/agent-runs/r1/stream?after=0"),
+            ("GET", "/api/tasks/t1/agent-sessions/s1/timeline?limit=0"),
+            ("GET", "/api/tasks/t1/agent-sessions/s1/timeline?limit=257"),
+            ("GET", "/api/tasks/t1/agent-sessions/s1/timeline?"),
+            ("GET", "/api/tasks/t1/agent-sessions/s1/timeline?after=-1"),
+            ("GET", "/api/tasks/t1/agent-sessions/s1/timeline?after=9007199254740992"),
+            ("GET", "/api/tasks/t1/agent-sessions/s1/timeline?foo=bar"),
+            ("PATCH", "/api/tasks/t1/agent-sessions/s1/messages"),
+            ("DELETE", "/api/tasks/t1/agent-sessions/s1/messages"),
+            ("POST", "/api/tasks/t1/agent-sessions"),
+            ("POST", "/api/tasks/t1/agent-sessions/s1/reply"),
+            ("POST", "/api/tasks/t1/agent-sessions/s1/runs"),
             ("POST", "/api/tasks/t1/agent-runs"),
             ("POST", "/api/tasks/t1/agent-runs/r1/cancel"),
-            ("POST", "/api/tasks/t1/agent-runs/run-1/cancel"),
+            ("GET", "/api/tasks/t1/work-plan"),
             ("POST", "/api/tasks/t1/work-plan"),
             ("POST", "/api/tasks/t1/work-plan/transfer"),
             ("POST", "/api/tasks/t1/work-plan/revise"),
@@ -881,7 +898,7 @@ mod tests {
             ("GET", "/api/tasks/t1/interface-proposals?state=open&limit=32"),
             ("POST", "/api/tasks/t1/interface-proposals/prop-1/resolve"),
         ] {
-            assert!(!route_allowed(method, route), "应拒绝非法或已下线路由: {method} {route}");
+            assert!(!route_allowed(method, route), "应拒绝专用通道、非法或已下线路由: {method} {route}");
         }
     }
 }

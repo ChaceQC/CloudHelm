@@ -1,0 +1,621 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { HubError } from "../api";
+import {
+  SubagentCard,
+  ToolCallCard,
+  type SubagentEventFeedItem,
+  type ToolCallFeedItem,
+} from "../components/agent-conversation";
+import { UxModeProvider } from "../lib/uxMode";
+import type { AgentToolIoView, TaskAgentSessionSummary } from "../types";
+
+const invokeMock = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined);
+const isTauriMock = vi.fn(() => false);
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+  isTauri: () => isTauriMock(),
+}));
+
+function createToolItem(overrides: Partial<ToolCallFeedItem> = {}): ToolCallFeedItem {
+  return {
+    kind: "tool_call",
+    key: "tool:call-01",
+    source: "timeline",
+    turnSeq: 1,
+    runId: "run-01",
+    toolCallId: "call-01",
+    toolName: "workspace_apply_patch",
+    action: "workspace.apply_patch",
+    displayKind: "diff",
+    toolStatus: "returned",
+    operationId: "op-tool-01",
+    summary: "更新路由配置",
+    argumentsSummary: "path=apps/hub/router.py",
+    outputSummary: null,
+    hasFullIo: false,
+    durationMs: 1250,
+    ok: true,
+    createdAt: "2026-12-29T02:00:00Z",
+    ...overrides,
+  };
+}
+
+function createToolIo(overrides: Partial<AgentToolIoView> = {}): AgentToolIoView {
+  return {
+    session_id: "sess-01",
+    run_id: "run-01",
+    tool_call_id: "call-01",
+    tool_name: "workspace_apply_patch",
+    action: "workspace.apply_patch",
+    display_kind: "diff",
+    arguments: {},
+    output: {},
+    ok: true,
+    duration_ms: 1250,
+    truncated: false,
+    created_at: "2026-12-29T02:00:00Z",
+    finished_at: "2026-12-29T02:00:01Z",
+    ...overrides,
+  };
+}
+
+function createSubagentItem(overrides: Partial<SubagentEventFeedItem> = {}): SubagentEventFeedItem {
+  return {
+    kind: "subagent_event",
+    key: "subagent:child-01",
+    source: "timeline",
+    turnSeq: 5,
+    runId: "run-01",
+    toolCallId: "call-sub-01",
+    childSessionId: "child-01",
+    event: "spawned",
+    title: "重构鉴权中间件",
+    accessMode: "write_isolated",
+    state: "queued",
+    branch: "feat/auth-sub",
+    summary: "已完成 **JWT 校验** 并补齐 `refresh` 测试。",
+    changedFiles: ["apps/hub/auth.py", "tests/test_auth.py"],
+    integratedCommit: "a1b2c3d4e5f67890",
+    conflicts: [],
+    reason: null,
+    createdAt: "2026-12-29T02:00:00Z",
+    ...overrides,
+  };
+}
+
+function createChildSummary(overrides: Partial<TaskAgentSessionSummary> = {}): TaskAgentSessionSummary {
+  return {
+    session_id: "child-01",
+    version: 2,
+    state: "running",
+    parent_session_id: "sess-01",
+    session_kind: "subagent_write",
+    title: "重构鉴权中间件",
+    work_item_id: null,
+    policy: null,
+    last_activity_at: "2026-12-29T02:01:00Z",
+    last_context_tokens: 18000,
+    last_context_window_tokens: 200000,
+    last_output_tps: 38.4,
+    runs: [],
+    ...overrides,
+  };
+}
+
+describe("ToolCallCard 与 SubagentCard", () => {
+  let windowOpenSpy: MockInstance;
+
+  beforeEach(() => {
+    localStorage.clear();
+    invokeMock.mockReset();
+    invokeMock.mockResolvedValue(undefined);
+    isTauriMock.mockReset();
+    isTauriMock.mockReturnValue(false);
+    windowOpenSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+    windowOpenSpy.mockRestore();
+  });
+
+  it("ToolCallCard 折叠态单行展示中文动作名、关键参数摘要、执行状态与耗时", () => {
+    const { container, rerender } = render(
+      <UxModeProvider>
+        <ToolCallCard
+          item={createToolItem({
+            action: "workspace.apply_patch",
+            argumentsSummary: "path=apps/hub/router.py edits=2",
+            toolStatus: "returned",
+            ok: true,
+            durationMs: 1250,
+          })}
+        />
+      </UxModeProvider>,
+    );
+
+    const headBtn = screen.getByRole("button");
+    expect(headBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("编辑文件")).toBeInTheDocument();
+    expect(screen.getByText("apps/hub/router.py")).toBeInTheDocument();
+    expect(screen.getByLabelText("已完成")).toBeInTheDocument();
+    expect(screen.getByText("1.3s")).toBeInTheDocument();
+    expect(container.querySelector(".ch-tool-body")).toBeNull();
+
+    // 运行中状态
+    rerender(
+      <UxModeProvider>
+        <ToolCallCard
+          item={createToolItem({
+            action: "sandbox.exec",
+            argumentsSummary: "argv=pytest -q tests/test_api.py",
+            displayKind: "terminal",
+            toolStatus: "executing",
+            ok: null,
+            durationMs: null,
+          })}
+        />
+      </UxModeProvider>,
+    );
+    expect(screen.getByText("执行命令")).toBeInTheDocument();
+    expect(screen.getByText("pytest -q tests/test_api.py")).toBeInTheDocument();
+    expect(screen.getByText("执行中")).toBeInTheDocument();
+
+    // 失败状态展示 .is-failed 与「失败」标记
+    rerender(
+      <UxModeProvider>
+        <ToolCallCard
+          item={createToolItem({
+            action: "workspace.run_test",
+            argumentsSummary: "query=auth_flow",
+            displayKind: "terminal",
+            toolStatus: "returned",
+            ok: false,
+            durationMs: 340,
+          })}
+        />
+      </UxModeProvider>,
+    );
+    expect(container.querySelector(".ch-tool-card")).toHaveClass("is-failed");
+    expect(screen.getByText("运行测试")).toBeInTheDocument();
+    expect(screen.getByText("auth_flow")).toBeInTheDocument();
+    expect(screen.getByText("失败")).toBeInTheDocument();
+    expect(screen.getByText("340ms")).toBeInTheDocument();
+  });
+
+  it("按 6 种 display_kind（diff、terminal、code、search、subagent、json）分别渲染对应视图", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const onSelectSubagent = vi.fn();
+
+    // 1. diff 视图
+    const diffIo = createToolIo({
+      display_kind: "diff",
+      arguments: {
+        path: "apps/hub/router.py",
+        edits: [{ old_text: "timeout = 5", new_text: "timeout = 15\nretries = 3" }],
+      },
+      output: { lines_added: 2, lines_removed: 1 },
+    });
+    const { container, unmount: unmountDiff } = render(
+      <UxModeProvider>
+        <ToolCallCard item={createToolItem({ displayKind: "diff" })} cachedIo={diffIo} defaultExpanded />
+      </UxModeProvider>,
+    );
+    expect(container.querySelector(".ch-tool-card")).toHaveClass("is-wide");
+    expect(screen.getByText("修改")).toBeInTheDocument();
+    expect(container.querySelector(".ch-tool-diff-add")?.textContent).toBe("+2");
+    expect(container.querySelector(".ch-tool-diff-del")?.textContent).toBe("-1");
+    expect(container.querySelectorAll(".ch-tool-diff-row.del")).toHaveLength(1);
+    expect(container.querySelectorAll(".ch-tool-diff-row.add")).toHaveLength(2);
+    unmountDiff();
+
+    // 2. terminal 视图
+    const termIo = createToolIo({
+      display_kind: "terminal",
+      action: "sandbox.exec",
+      tool_name: "sandbox_exec",
+      arguments: { argv: ["pytest", "-q"], working_dir: "apps/hub" },
+      output: { exit_code: 1, stdout: "1 passed", stderr: "AssertionError: status 500" },
+      ok: false,
+      duration_ms: 820,
+    });
+    const { container: termContainer, unmount: unmountTerm } = render(
+      <UxModeProvider>
+        <ToolCallCard
+          item={createToolItem({
+            action: "sandbox.exec",
+            toolName: "sandbox_exec",
+            displayKind: "terminal",
+            ok: false,
+            durationMs: 820,
+          })}
+          cachedIo={termIo}
+          defaultExpanded
+        />
+      </UxModeProvider>,
+    );
+    expect(termContainer.querySelector(".ch-tool-term")).not.toBeNull();
+    expect(screen.getByText("$ pytest -q (apps/hub)")).toBeInTheDocument();
+    expect(termContainer.querySelector(".ch-tool-term-exit.err")?.textContent).toBe("exit 1");
+    expect(screen.getByText("1 passed")).toBeInTheDocument();
+    expect(termContainer.querySelector(".ch-tool-term-stderr")?.textContent).toBe("AssertionError: status 500");
+    unmountTerm();
+
+    // 3. code 视图（文件路径、起始行号、Prism 语法高亮）
+    const codeIo = createToolIo({
+      display_kind: "code",
+      action: "workspace.read_file",
+      tool_name: "workspace_read_file",
+      arguments: { path: "apps/hub/service.py", start_line: 10 },
+      output: {
+        path: "apps/hub/service.py",
+        start_line: 10,
+        end_line: 12,
+        total_lines: 80,
+        content: "def handle():\n    return 200\n# done",
+      },
+    });
+    const { container: codeContainer, unmount: unmountCode } = render(
+      <UxModeProvider>
+        <ToolCallCard
+          item={createToolItem({
+            action: "workspace.read_file",
+            toolName: "workspace_read_file",
+            displayKind: "code",
+          })}
+          cachedIo={codeIo}
+          defaultExpanded
+        />
+      </UxModeProvider>,
+    );
+    expect(screen.getByText("apps/hub/service.py")).toBeInTheDocument();
+    expect(screen.getByText("L10–L12 / 80")).toBeInTheDocument();
+    expect(Array.from(codeContainer.querySelectorAll(".ch-tool-code-ln")).map(el => el.textContent)).toEqual([
+      "10",
+      "11",
+      "12",
+    ]);
+    const codeTokenStyles = Array.from(codeContainer.querySelectorAll("pre.ch-tool-code-pre span[style]"))
+      .map(el => el.getAttribute("style") ?? "")
+      .join(";");
+    expect(codeTokenStyles).toContain("--syntax-keyword");
+    unmountCode();
+
+    // 4a. search 视图 - 代码按文件分组命中
+    const codeSearchIo = createToolIo({
+      display_kind: "search",
+      action: "workspace.search",
+      tool_name: "workspace_search",
+      arguments: { query: "verify_token", glob: "*.py" },
+      output: {
+        matches: [
+          { path: "apps/hub/auth.py", line: 12, snippet: "def verify_token(raw):" },
+          { path: "apps/hub/auth.py", line: 45, snippet: "return verify_token(header)" },
+          { path: "tests/test_auth.py", line: 8, snippet: "assert verify_token('ok')" },
+        ],
+      },
+    });
+    const { container: searchContainer, unmount: unmountCodeSearch } = render(
+      <UxModeProvider>
+        <ToolCallCard
+          item={createToolItem({
+            action: "workspace.search",
+            toolName: "workspace_search",
+            displayKind: "search",
+          })}
+          cachedIo={codeSearchIo}
+          defaultExpanded
+        />
+      </UxModeProvider>,
+    );
+    expect(screen.getByText("3 处命中")).toBeInTheDocument();
+    const fileGroups = searchContainer.querySelectorAll(".ch-tool-search-file");
+    expect(fileGroups).toHaveLength(2);
+    expect(within(fileGroups[0] as HTMLElement).getByText("apps/hub/auth.py")).toBeInTheDocument();
+    expect(within(fileGroups[0] as HTMLElement).getByText("2")).toBeInTheDocument();
+    expect(within(fileGroups[1] as HTMLElement).getByText("tests/test_auth.py")).toBeInTheDocument();
+    unmountCodeSearch();
+
+    // 4b. search 视图 - 网页搜索外链与安全协议校验
+    const webSearchIo = createToolIo({
+      display_kind: "search",
+      action: "web.search",
+      tool_name: "web_search",
+      arguments: { query: "pydantic-ai stream" },
+      output: {
+        results: [
+          { title: "官方文档", url: "https://ai.pydantic.dev/docs", snippet: "Streaming guide" },
+          { title: "恶意链接", url: "javascript:alert(1)", snippet: "blocked" },
+        ],
+      },
+    });
+    const { unmount: unmountWebSearch } = render(
+      <UxModeProvider>
+        <ToolCallCard
+          item={createToolItem({
+            action: "web.search",
+            toolName: "web_search",
+            displayKind: "search",
+          })}
+          cachedIo={webSearchIo}
+          defaultExpanded
+        />
+      </UxModeProvider>,
+    );
+    expect(screen.getByText("2 条结果")).toBeInTheDocument();
+    const safeWebLink = screen.getByRole("link", { name: "官方文档" });
+    await user.click(safeWebLink);
+    expect(windowOpenSpy).toHaveBeenCalledWith(
+      "https://ai.pydantic.dev/docs",
+      "_blank",
+      "noopener,noreferrer",
+    );
+    expect(screen.getByText("恶意链接").closest("a")).toBeNull();
+    unmountWebSearch();
+
+    // 5. subagent 视图
+    const subagentIo = createToolIo({
+      display_kind: "subagent",
+      action: "subagent.spawn",
+      tool_name: "agent_spawn",
+      arguments: { title: "修复前端构建" },
+      output: {
+        child_session_id: "child-99",
+        title: "修复前端构建",
+        summary: "已定位 Vite 依赖冲突并完成修复",
+        changed_files: ["apps/desktop/package.json"],
+      },
+    });
+    const { unmount: unmountSub } = render(
+      <UxModeProvider>
+        <ToolCallCard
+          item={createToolItem({
+            action: "subagent.spawn",
+            toolName: "agent_spawn",
+            displayKind: "subagent",
+          })}
+          cachedIo={subagentIo}
+          onSelectSubagent={onSelectSubagent}
+          defaultExpanded
+        />
+      </UxModeProvider>,
+    );
+    expect(screen.getByText("修复前端构建")).toBeInTheDocument();
+    expect(screen.getByText("child-99")).toBeInTheDocument();
+    expect(screen.getByText("已定位 Vite 依赖冲突并完成修复")).toBeInTheDocument();
+    expect(screen.getByText("apps/desktop/package.json")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "切换到子会话" }));
+    expect(onSelectSubagent).toHaveBeenCalledWith("child-99");
+    unmountSub();
+
+    // 6. json 视图（格式化 JSON 与复制）
+    const jsonIo = createToolIo({
+      display_kind: "json",
+      action: "task.read",
+      tool_name: "task_read",
+      arguments: { task_id: "task-01", include_runs: true },
+      output: { state: "active", version: 5 },
+    });
+    render(
+      <UxModeProvider>
+        <ToolCallCard
+          item={createToolItem({
+            action: "task.read",
+            toolName: "task_read",
+            displayKind: "json",
+          })}
+          cachedIo={jsonIo}
+          defaultExpanded
+        />
+      </UxModeProvider>,
+    );
+    expect(screen.getByText(/"include_runs": true/)).toBeInTheDocument();
+    expect(screen.getByText(/"version": 5/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "复制 JSON" }));
+    expect(writeText).toHaveBeenCalledWith(
+      expect.stringContaining('"include_runs": true'),
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "已复制" })).toBeInTheDocument();
+    });
+  });
+
+  it("has_full_io=true 展开时按需调用 loadToolIo，支持失败重试与 truncated 62 KiB 提示", async () => {
+    const user = userEvent.setup();
+    const resolvedIo = createToolIo({
+      tool_call_id: "call-lazy-01",
+      display_kind: "json",
+      action: "workspace.status",
+      tool_name: "workspace_status",
+      arguments: { verbose: true },
+      output: { dirty_files: ["a.py"] },
+      truncated: true,
+    });
+
+    const loadToolIo = vi
+      .fn<(toolCallId: string, options?: { force?: boolean }) => Promise<AgentToolIoView>>()
+      .mockRejectedValueOnce(new HubError("tool_io_unavailable", 503))
+      .mockResolvedValueOnce(resolvedIo);
+
+    render(
+      <UxModeProvider>
+        <ToolCallCard
+          item={createToolItem({
+            toolCallId: "call-lazy-01",
+            action: "workspace.status",
+            toolName: "workspace_status",
+            displayKind: "json",
+            argumentsSummary: "verbose=true",
+            outputSummary: "预览摘要",
+            hasFullIo: true,
+          })}
+          loadToolIo={loadToolIo}
+        />
+      </UxModeProvider>,
+    );
+
+    // 折叠态不得提前发起加载
+    expect(loadToolIo).not.toHaveBeenCalled();
+
+    // 点击展开后自动触发 loadToolIo，首次失败展示错误与重试按钮
+    await user.click(screen.getByRole("button", { name: /查看工作区状态/ }));
+    expect(loadToolIo).toHaveBeenCalledTimes(1);
+    expect(loadToolIo).toHaveBeenCalledWith("call-lazy-01", { force: false });
+
+    expect(
+      await screen.findByText("加载完整内容失败（tool_io_unavailable），当前展示脱敏预览。"),
+    ).toBeInTheDocument();
+
+    // 点击重试以 force: true 重新加载，成功后展示完整 JSON 与 62 KiB 截断提示
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(loadToolIo).toHaveBeenCalledTimes(2);
+    expect(loadToolIo).toHaveBeenLastCalledWith("call-lazy-01", { force: true });
+
+    expect(await screen.findByText(/"dirty_files"/)).toBeInTheDocument();
+    expect(
+      screen.getByText("内容超过单侧 62 KiB（63488 字节）上限，已展示脱敏后的主要部分。"),
+    ).toBeInTheDocument();
+  });
+
+  it("专家模式下展示 tool_call_id、action 与可点击 operation_id，日常模式下隐藏", async () => {
+    const user = userEvent.setup();
+    const onOpenOperation = vi.fn();
+
+    const { unmount } = render(
+      <UxModeProvider>
+        <ToolCallCard
+          item={createToolItem({
+            toolCallId: "call-exp-77",
+            action: "workspace.run_lint",
+            operationId: "op-lint-99",
+          })}
+          onOpenOperation={onOpenOperation}
+          defaultExpanded
+        />
+      </UxModeProvider>,
+    );
+
+    // 日常模式不显示专家页脚
+    expect(screen.queryByText("tool_call_id: call-exp-77")).not.toBeInTheDocument();
+    unmount();
+
+    // 切换专家模式重新挂载
+    localStorage.setItem("cloudhelm-ux-mode", "expert");
+    render(
+      <UxModeProvider>
+        <ToolCallCard
+          item={createToolItem({
+            toolCallId: "call-exp-77",
+            action: "workspace.run_lint",
+            operationId: "op-lint-99",
+          })}
+          onOpenOperation={onOpenOperation}
+          defaultExpanded
+        />
+      </UxModeProvider>,
+    );
+
+    expect(screen.getByText("tool_call_id: call-exp-77")).toBeInTheDocument();
+    expect(screen.getByText("action: workspace.run_lint")).toBeInTheDocument();
+    const opBtn = screen.getByRole("button", { name: /operation: op-lint-99/ });
+    await user.click(opBtn);
+    expect(onOpenOperation).toHaveBeenCalledWith("op-lint-99");
+  });
+
+  it("SubagentCard 展示隔离写/只读徽标、实时状态同步、Markdown 摘要、已合并文件与冲突告警，并支持查看/续聊/二次确认停止", async () => {
+    const user = userEvent.setup();
+    const onOpenSession = vi.fn();
+    const onContinueSession = vi.fn();
+    const onStopSession = vi.fn(async () => {});
+
+    const writeItem = createSubagentItem({
+      conflicts: [
+        { path: "apps/hub/auth.py", excerpt: "<<<<" },
+        { path: "apps/hub/config.py" },
+      ],
+    });
+
+    const { container, rerender } = render(
+      <SubagentCard
+        item={writeItem}
+        sessionSummary={createChildSummary({ state: "running" })}
+        onOpenSession={onOpenSession}
+        onContinueSession={onContinueSession}
+        onStopSession={onStopSession}
+      />,
+    );
+
+    // 隔离写徽标 + 分支名
+    expect(screen.getByText("隔离写")).toBeInTheDocument();
+    expect(screen.getByText("· feat/auth-sub")).toBeInTheDocument();
+
+    // 实时状态由 sessionSummary 覆盖为运行中
+    expect(screen.getByText("运行中")).toBeInTheDocument();
+    expect(screen.getByText("正在子会话中执行")).toBeInTheDocument();
+
+    // MarkdownView 渲染摘要中的加粗与行内代码
+    expect(container.querySelector(".ch-subagent-summary .ch-md strong")?.textContent).toBe("JWT 校验");
+    expect(container.querySelector(".ch-subagent-summary .ch-md code")?.textContent).toBe("refresh");
+
+    // integrated 合并文件与 7 位短提交号
+    expect(screen.getByText("已合并改动（2 个文件）")).toBeInTheDocument();
+    expect(screen.getByText("a1b2c3d")).toBeInTheDocument();
+    expect(screen.getByText("tests/test_auth.py")).toBeInTheDocument();
+
+    // 冲突告警
+    const conflictAlert = screen.getByRole("alert");
+    expect(within(conflictAlert).getByText("合并存在 2 处文件冲突，需继续处理")).toBeInTheDocument();
+    expect(within(conflictAlert).getByText("apps/hub/config.py")).toBeInTheDocument();
+
+    // 查看完整对话 & 继续发消息回调
+    await user.click(screen.getByRole("button", { name: "查看完整对话" }));
+    expect(onOpenSession).toHaveBeenCalledWith("child-01");
+    await user.click(screen.getByRole("button", { name: "继续发消息" }));
+    expect(onContinueSession).toHaveBeenCalledWith("child-01");
+
+    // 停止子会话：弹出二次确认框，先取消不调用，再确认后调用 onStopSession
+    await user.click(screen.getByRole("button", { name: "停止子会话" }));
+    const confirmDialog = screen.getByRole("dialog", { name: "停止子会话" });
+    expect(confirmDialog).toHaveTextContent("确认停止子 Agent「重构鉴权中间件」吗？");
+    await user.click(within(confirmDialog).getByRole("button", { name: "取消" }));
+    expect(onStopSession).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "停止子会话" }));
+    const secondDialog = screen.getByRole("dialog", { name: "停止子会话" });
+    await user.click(within(secondDialog).getByRole("button", { name: "确认停止" }));
+    expect(onStopSession).toHaveBeenCalledWith("child-01");
+
+    // 切换为只读且已完成的子 Agent：展示「只读」徽标，隐藏「继续发消息」与「停止子会话」
+    rerender(
+      <SubagentCard
+        item={createSubagentItem({
+          childSessionId: "child-ro-02",
+          title: "安全代码审计",
+          accessMode: "read_only",
+          branch: null,
+          state: "completed",
+          changedFiles: [],
+          integratedCommit: null,
+          conflicts: [],
+        })}
+        sessionSummary={createChildSummary({
+          session_id: "child-ro-02",
+          session_kind: "subagent_readonly",
+          title: "安全代码审计",
+          state: "completed",
+        })}
+        onOpenSession={onOpenSession}
+        onContinueSession={onContinueSession}
+        onStopSession={onStopSession}
+      />,
+    );
+    expect(screen.getByText("只读")).toBeInTheDocument();
+    expect(screen.getByText("已结束")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "继续发消息" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "停止子会话" })).not.toBeInTheDocument();
+  });
+});

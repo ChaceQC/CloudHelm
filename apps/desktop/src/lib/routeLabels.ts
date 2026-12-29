@@ -43,14 +43,7 @@ const ROUTE_RULES: RouteRule[] = [
   r(p => p.includes("/tasks/") && p.endsWith("/complete"), "完成研发任务", "研发任务已完成"),
   r(p => p.includes("/tasks/") && p.endsWith("/reconcile"), "核对任务状态", "任务状态已核对"),
   r(p => p.includes("/tasks/") && p.endsWith("/requirement-revisions"), "提交需求变更", "需求变更已提交"),
-  r(p => p.includes("/tasks/") && p.endsWith("/work-plan/transfer"), "转交可写范围", "可写范围已转交"),
-  r(p => p.includes("/tasks/") && p.endsWith("/work-plan/consolidate"), "合并开发分工", "开发分工已合并"),
-  r(p => p.includes("/tasks/") && p.endsWith("/work-plan/compose"), "代码组合联调", "代码组合联调已完成", "代码组合联调已启动"),
-  r(p => p.includes("/tasks/") && p.endsWith("/work-plan/expand"), "扩展开发分工", "开发分工已扩展"),
-  r(p => p.includes("/tasks/") && p.endsWith("/work-plan/revise"), "调整开发分工", "开发分工已调整"),
-  r(p => p.includes("/tasks/") && p.includes("/work-plan"), "保存开发分工", "开发分工已保存"),
   r(p => p.includes("/tasks/") && p.endsWith("/compositions"), "代码组合联调", "代码组合联调已完成", "代码组合联调已启动"),
-  r(p => p.includes("/tasks/") && p.includes("/interface-proposals/") && p.endsWith("/resolve"), "处理接口变更提案", "接口变更提案已处理"),
   r(p => p.includes("/work-items") && p.endsWith("/accept"), "接受工作项结果", "已接受工作项结果"),
   r(p => p.includes("/tasks/") && p.endsWith("/rework/resolve"), "关闭返工问题", "返工问题已关闭"),
   r(p => p.includes("/tasks/") && p.endsWith("/rework/receive"), "登记返工修复", "返工修复已登记", "返工修复已受理"),
@@ -64,6 +57,10 @@ const ROUTE_RULES: RouteRule[] = [
   r(p => p.includes("/tasks/") && p.endsWith("/review-runs"), "发起代码审查", "代码审查已完成", "代码审查已发起"),
 
   // Agent 会话与推进
+  r((p, m) => /^\/api\/tasks\/[^/]+\/agent-sessions\/[^/]+\/messages$/.test(p) && m === "POST", "发送会话消息", "会话消息已发送", "会话消息已发送"),
+  r((p, m) => /^\/api\/tasks\/[^/]+\/agent-sessions\/[^/]+\/messages\/[^/]+$/.test(p) && m === "PATCH", "修改待发消息", "待发消息已修改"),
+  r((p, m) => /^\/api\/tasks\/[^/]+\/agent-sessions\/[^/]+\/messages\/[^/]+$/.test(p) && m === "DELETE", "撤回待发消息", "待发消息已撤回"),
+  r((p, m) => /^\/api\/tasks\/[^/]+\/agent-sessions\/[^/]+\/stop$/.test(p) && m === "POST", "停止会话", "会话已停止", "已提交停止会话请求"),
   r(p => p.includes("/agent-sessions/") && p.endsWith("/delete"), "删除 Agent 会话", "Agent 会话已删除"),
   r(p => p.includes("/agent-sessions/") && p.endsWith("/reply"), "发送人工回复", "人工回复已发送", "人工回复已发送"),
   r(p => p.includes("/agent-sessions/") && p.endsWith("/runs"), "推进 Agent 会话", "Agent 推进已启动", "Agent 推进已启动"),
@@ -171,8 +168,9 @@ const ROUTE_RULES: RouteRule[] = [
 function matchRule(route?: string | null, method = "POST"): RouteRule | null {
   if (!route) return null;
   const path = route.split("?")[0];
+  const normalizedMethod = method.toUpperCase();
   for (const rule of ROUTE_RULES) {
-    if (rule.test(path, method)) return rule;
+    if (rule.test(path, normalizedMethod)) return rule;
   }
   return null;
 }

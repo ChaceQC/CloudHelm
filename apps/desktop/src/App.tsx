@@ -7,24 +7,40 @@ import { CreatePlanModal } from "./components/CreatePlanModal";
 import { CreateProjectModal } from "./components/CreateProjectModal";
 import { DrawerHost } from "./components/DrawerHost";
 import { GlobalBanners, type PreviewCloseoutFact } from "./components/GlobalBanners";
-import { IconAlert, IconGitMerge, IconLink, IconTasks } from "./components/Icons";
-import { TaskListPane, type TaskFilter } from "./components/ListPanes";
+import { IconAlert, IconCornerDownLeft, IconGitMerge, IconLink } from "./components/Icons";
 import { EmptyState, TimeText } from "./components/Primitives";
 import { ReceiptCenter, ReceiptStatusPill, ReceiptToast } from "./components/ReceiptCenter";
 import { SettingsCenter } from "./components/SettingsCenter";
 import { ShellHeader } from "./components/ShellHeader";
-import { Sidebar } from "./components/Sidebar";
+import { ConversationalWorkspace, TaskThreadSidebar } from "./components/workspace";
 import { ConnectionPanel } from "./ConnectionPanel";
 import { CreateTaskModal } from "./CreateTaskModal";
 import { InboxPanel } from "./InboxPanel";
 import { HubClock } from "./lib/hubTime";
 import type {
-  AppNavigation, AppPage, DeployJumpTarget, DeployViewTab, DrawerRequest, IncidentJumpTarget,
-  MergeQueueJumpTarget, SettingsTab, TaskDiffIntent, TaskTab, TasksViewTab, VerificationJumpTarget,
+  AppNavigation,
+  AppPage,
+  DeployJumpTarget,
+  DeployViewTab,
+  DrawerRequest,
+  IncidentJumpTarget,
+  MergeQueueJumpTarget,
+  SettingsTab,
+  TaskDiffIntent,
+  TaskTab,
+  TasksViewTab,
+  VerificationJumpTarget,
 } from "./lib/navigation";
 import { usePaginatedQuery } from "./lib/usePaginatedQuery";
 import { UxModeProvider } from "./lib/uxMode";
-import { syncWindowTheme } from "./lib/windowTheme";
+import {
+  DARK_MEDIA_QUERY,
+  readThemePreference,
+  resolveTheme,
+  saveThemePreference,
+  syncWindowTheme,
+  type ThemePreference,
+} from "./lib/windowTheme";
 import type { TaskPage, TaskSummaryItem } from "./types";
 import { useHub } from "./useHub";
 import "./styles/tokens.css";
@@ -38,31 +54,40 @@ import "./styles/merge-test.css";
 import "./styles/deploy.css";
 import "./styles/ops-settings.css";
 
-const TaskPanel = lazy(() => import("./TaskPanel").then(m => ({ default: m.TaskPanel })));
 const MergeQueuePanel = lazy(() => import("./MergeQueuePanel").then(m => ({ default: m.MergeQueuePanel })));
 const DeployHubPanel = lazy(() => import("./DeployHubPanel").then(m => ({ default: m.DeployHubPanel })));
 const ProjectIncidents = lazy(() => import("./components/ProjectIncidents").then(m => ({ default: m.ProjectIncidents })));
 
 interface PreviewCleanup { label: string; removed: boolean }
-type Theme = "light" | "dark";
 
-function initialTheme(): Theme {
+const SIDEBAR_COLLAPSED_KEY = "cloudhelm-sidebar-collapsed";
+const INSPECTOR_COLLAPSED_KEY = "cloudhelm-inspector-collapsed";
+const INSPECTOR_BREAKPOINT = 1360;
+const SIDEBAR_BREAKPOINT = 1120;
+
+function readBoolPref(key: string, fallback: boolean): boolean {
   try {
-    const saved = localStorage.getItem("cloudhelm-theme");
-    if (saved === "light" || saved === "dark") return saved;
-  } catch { /* ignore storage errors */ }
-  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-
-const NARROW_SIDEBAR_QUERY = "(max-width: 1120px)";
-
-function initialCollapsed(): boolean {
-  try {
-    const saved = localStorage.getItem("cloudhelm-sidebar-collapsed");
+    const saved = localStorage.getItem(key);
     if (saved === "1") return true;
     if (saved === "0") return false;
   } catch { /* ignore storage errors */ }
-  return window.matchMedia?.(NARROW_SIDEBAR_QUERY).matches ?? false;
+  return fallback;
+}
+
+function saveBoolPref(key: string, value: boolean): void {
+  try {
+    localStorage.setItem(key, value ? "1" : "0");
+  } catch { /* ignore storage errors */ }
+}
+
+function nextThemePreference(current: ThemePreference): ThemePreference {
+  if (current === "system") return "light";
+  if (current === "light") return "dark";
+  return "system";
+}
+
+function isClosedTaskState(state: TaskSummaryItem["state"]): boolean {
+  return state === "completed" || state === "cancelled";
 }
 
 const LOADING_FALLBACK = (
@@ -81,14 +106,32 @@ export default function App() {
 
 function AppShell() {
   const hub = useHub();
-  const [theme, setTheme] = useState<Theme>(initialTheme);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(initialCollapsed);
-  const [page, setPage] = useState<AppPage>("inbox");
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [themePref, setThemePref] = useState<ThemePreference>(readThemePreference);
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1440,
+  );
+  const [userSidebarCollapsed, setUserSidebarCollapsed] = useState(() =>
+    readBoolPref(SIDEBAR_COLLAPSED_KEY, false),
+  );
+  const [userInspectorCollapsed, setUserInspectorCollapsed] = useState(() =>
+    readBoolPref(INSPECTOR_COLLAPSED_KEY, false),
+  );
+  const [overlaySidebarOpen, setOverlaySidebarOpen] = useState(false);
+  const [overlayInspectorOpen, setOverlayInspectorOpen] = useState(false);
+
+  const [page, setPage] = useState<AppPage>("tasks");
   const [tasksTab, setTasksTab] = useState<TasksViewTab>("tasks");
   const [deployTab, setDeployTab] = useState<DeployViewTab>("environments");
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [activeDrawer, setActiveDrawer] = useState<DrawerRequest | null>(null);
+
   const [taskId, setTaskId] = useState("");
+  const [creatingMode, setCreatingMode] = useState(false);
+  const [createFocusSignal, setCreateFocusSignal] = useState(0);
+  const [rawDeclarationOpen, setRawDeclarationOpen] = useState(false);
   const [taskTabIntent, setTaskTabIntent] = useState<{ tab: TaskTab; nonce: number } | null>(null);
   const [taskDiffIntent, setTaskDiffIntent] = useState<TaskDiffIntent | null>(null);
   const [verificationIntent, setVerificationIntent] = useState<VerificationJumpTarget | null>(null);
@@ -96,10 +139,11 @@ function AppShell() {
   const [actionsJump, setActionsJump] = useState<{ id: string; nonce: number } | null>(null);
   const [deployJump, setDeployJump] = useState<DeployJumpTarget | null>(null);
   const [incidentJump, setIncidentJump] = useState<IncidentJumpTarget | null>(null);
+
   const [taskSearch, setTaskSearch] = useState("");
   const [debouncedTaskSearch, setDebouncedTaskSearch] = useState("");
-  const [taskFilter, setTaskFilter] = useState<TaskFilter>("all");
-  const [creating, setCreating] = useState(false);
+  const [closedExpanded, setClosedExpanded] = useState(false);
+
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
   const [deliveryModal, setDeliveryModal] = useState<{
     kind: DeliveryCreateKind;
@@ -117,10 +161,107 @@ function AppShell() {
   const jumpNonce = useRef(0);
   const wasConnected = useRef(false);
 
+  // 搜索防抖（250ms）
   useEffect(() => {
     const t = setTimeout(() => setDebouncedTaskSearch(taskSearch.trim()), 250);
     return () => clearTimeout(t);
   }, [taskSearch]);
+
+  // 三态主题同步与系统主题实时监听
+  useEffect(() => {
+    saveThemePreference(themePref);
+    syncWindowTheme(resolveTheme(themePref));
+    if (themePref !== "system" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia(DARK_MEDIA_QUERY);
+    const onChange = () => syncWindowTheme(resolveTheme("system"));
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [themePref]);
+
+  // 窗口宽度监听（ResizeObserver + window resize）落地 1360 / 1120 / 1024 断点
+  useEffect(() => {
+    const updateWidth = (next: number) => {
+      if (Number.isFinite(next) && next > 0) setViewportWidth(Math.round(next));
+    };
+    const el = shellRef.current;
+    let ro: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(entries => {
+        const width = entries[0]?.contentRect.width;
+        if (width) updateWidth(width);
+      });
+      ro.observe(el);
+    }
+    const onResize = () => updateWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", onResize);
+    };
+  }, []);
+
+  const isNarrowSidebar = viewportWidth < SIDEBAR_BREAKPOINT;
+  const isNarrowInspector = viewportWidth < INSPECTOR_BREAKPOINT;
+
+  // 拉宽跨越断点时关闭临时浮层，恢复用户自己的折叠偏好，绝不覆盖用户主动折叠
+  useEffect(() => {
+    if (!isNarrowSidebar) setOverlaySidebarOpen(false);
+  }, [isNarrowSidebar]);
+
+  useEffect(() => {
+    if (!isNarrowInspector) setOverlayInspectorOpen(false);
+  }, [isNarrowInspector]);
+
+  const effectiveSidebarCollapsed = isNarrowSidebar ? !overlaySidebarOpen : userSidebarCollapsed;
+  const sidebarIsOverlay = isNarrowSidebar && overlaySidebarOpen;
+  const effectiveInspectorCollapsed = isNarrowInspector ? !overlayInspectorOpen : userInspectorCollapsed;
+  const inspectorIsOverlay = isNarrowInspector && overlayInspectorOpen;
+
+  const toggleSidebar = useCallback(() => {
+    if (isNarrowSidebar) {
+      setOverlaySidebarOpen(prev => {
+        const next = !prev;
+        if (next) setOverlayInspectorOpen(false);
+        return next;
+      });
+      return;
+    }
+    setUserSidebarCollapsed(prev => {
+      const next = !prev;
+      saveBoolPref(SIDEBAR_COLLAPSED_KEY, next);
+      return next;
+    });
+  }, [isNarrowSidebar]);
+
+  const toggleInspector = useCallback(() => {
+    if (isNarrowInspector) {
+      setOverlayInspectorOpen(prev => {
+        const next = !prev;
+        if (next) setOverlaySidebarOpen(false);
+        return next;
+      });
+      return;
+    }
+    setUserInspectorCollapsed(prev => {
+      const next = !prev;
+      saveBoolPref(INSPECTOR_COLLAPSED_KEY, next);
+      return next;
+    });
+  }, [isNarrowInspector]);
+
+  const expandSidebarAndFocusSearch = useCallback(() => {
+    if (isNarrowSidebar) {
+      setOverlayInspectorOpen(false);
+      setOverlaySidebarOpen(true);
+    } else if (userSidebarCollapsed) {
+      setUserSidebarCollapsed(false);
+      saveBoolPref(SIDEBAR_COLLAPSED_KEY, false);
+    }
+    requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    });
+  }, [isNarrowSidebar, userSidebarCollapsed]);
 
   const openDrawer = useCallback((next: DrawerRequest | null) => {
     setActiveDrawer(next);
@@ -140,32 +281,122 @@ function AppShell() {
     ? JSON.stringify([hub.generation, overview.project.project_id, hub.scopeEpoch])
     : "";
 
-  const taskParams = useMemo(
-    () => ({
-      ...(taskFilter !== "all" ? { state: taskFilter } : {}),
-      ...(debouncedTaskSearch ? { search: debouncedTaskSearch.slice(0, 80) } : {}),
-    }),
-    [taskFilter, debouncedTaskSearch],
+  const canReadTasks = Boolean(projectId && hub.availableActions.includes("resource.read"));
+  const tasksPath = projectId ? `/api/projects/${encodeURIComponent(projectId)}/tasks` : "";
+  const isSearching = debouncedTaskSearch.length > 0;
+  const deletedTasks = hub.deletedIdsOf("task");
+
+  const activeParams = useMemo(() => ({ state: "active" }), []);
+  const completedParams = useMemo(() => ({ state: "completed" }), []);
+  const cancelledParams = useMemo(() => ({ state: "cancelled" }), []);
+  const searchParams = useMemo(
+    () => (debouncedTaskSearch ? { search: debouncedTaskSearch.slice(0, 80) } : {}),
+    [debouncedTaskSearch],
   );
 
-  const tasksPage = usePaginatedQuery<TaskSummaryItem, TaskPage>({
+  // 进行中 / 待输入任务（state=active 返回全部非 completed/cancelled）
+  const activeTasksPage = usePaginatedQuery<TaskSummaryItem, TaskPage>({
     hub,
-    path: projectId ? `/api/projects/${encodeURIComponent(projectId)}/tasks` : "",
-    params: taskParams,
-    limit: 20,
-    enabled: Boolean(
-      projectId
-      && hub.availableActions.includes("resource.read")
-      && ((page === "tasks" && tasksTab === "tasks") || paletteOpen),
-    ),
+    path: tasksPath,
+    params: activeParams,
+    limit: 30,
+    enabled: canReadTasks && !isSearching,
     refreshKey: hub.domainRevs.tasks,
     getId: item => item.task_id,
     getVersion: item => item.version,
-    deletedIds: hub.deletedIdsOf("task"),
+    deletedIds: deletedTasks,
   });
 
-  const tasksTotal = overview?.counts.tasks_total ?? tasksPage.totalCount ?? tasksPage.items.length;
-  const attentionTaskCount = (inbox?.task_attentions?.length ?? 0) + (inbox?.human_tests?.length ?? 0);
+  // 已收尾任务：展开后按需加载 completed + cancelled
+  const completedTasksPage = usePaginatedQuery<TaskSummaryItem, TaskPage>({
+    hub,
+    path: tasksPath,
+    params: completedParams,
+    limit: 20,
+    enabled: canReadTasks && !isSearching && closedExpanded,
+    refreshKey: hub.domainRevs.tasks,
+    getId: item => item.task_id,
+    getVersion: item => item.version,
+    deletedIds: deletedTasks,
+  });
+
+  const cancelledTasksPage = usePaginatedQuery<TaskSummaryItem, TaskPage>({
+    hub,
+    path: tasksPath,
+    params: cancelledParams,
+    limit: 20,
+    enabled: canReadTasks && !isSearching && closedExpanded,
+    refreshKey: hub.domainRevs.tasks,
+    getId: item => item.task_id,
+    getVersion: item => item.version,
+    deletedIds: deletedTasks,
+  });
+
+  // 搜索有值时拉取全量匹配结果再按活跃/已收尾分组展示
+  const searchTasksPage = usePaginatedQuery<TaskSummaryItem, TaskPage>({
+    hub,
+    path: tasksPath,
+    params: searchParams,
+    limit: 40,
+    enabled: canReadTasks && isSearching,
+    refreshKey: hub.domainRevs.tasks,
+    getId: item => item.task_id,
+    getVersion: item => item.version,
+    deletedIds: deletedTasks,
+  });
+
+  const mergedClosedTasks = useMemo(() => {
+    const map = new Map<string, TaskSummaryItem>();
+    for (const item of completedTasksPage.items) map.set(item.task_id, item);
+    for (const item of cancelledTasksPage.items) map.set(item.task_id, item);
+    return [...map.values()].sort(
+      (a, b) => Date.parse(b.updated_at || b.created_at) - Date.parse(a.updated_at || a.created_at),
+    );
+  }, [completedTasksPage.items, cancelledTasksPage.items]);
+
+  const displayedActiveTasks = useMemo(
+    () => (isSearching
+      ? searchTasksPage.items.filter(item => !isClosedTaskState(item.state))
+      : activeTasksPage.items),
+    [isSearching, searchTasksPage.items, activeTasksPage.items],
+  );
+
+  const displayedClosedTasks = useMemo(
+    () => (isSearching
+      ? searchTasksPage.items.filter(item => isClosedTaskState(item.state))
+      : mergedClosedTasks),
+    [isSearching, searchTasksPage.items, mergedClosedTasks],
+  );
+
+  const closedTotalCount = useMemo(() => {
+    if (isSearching) return displayedClosedTasks.length;
+    if (closedExpanded && completedTasksPage.totalCount !== null && cancelledTasksPage.totalCount !== null) {
+      return completedTasksPage.totalCount + cancelledTasksPage.totalCount;
+    }
+    if (overview?.counts.tasks_total != null && activeTasksPage.totalCount != null) {
+      return Math.max(0, overview.counts.tasks_total - activeTasksPage.totalCount);
+    }
+    return mergedClosedTasks.length;
+  }, [
+    isSearching,
+    displayedClosedTasks.length,
+    closedExpanded,
+    completedTasksPage.totalCount,
+    cancelledTasksPage.totalCount,
+    overview?.counts.tasks_total,
+    activeTasksPage.totalCount,
+    mergedClosedTasks.length,
+  ]);
+
+  const allLoadedTasks = useMemo(() => {
+    const map = new Map<string, TaskSummaryItem>();
+    for (const item of displayedActiveTasks) map.set(item.task_id, item);
+    for (const item of displayedClosedTasks) {
+      if (!map.has(item.task_id)) map.set(item.task_id, item);
+    }
+    return [...map.values()];
+  }, [displayedActiveTasks, displayedClosedTasks]);
+
   const pendingPlanCount = overview?.counts.plans_pending_approval ?? 0;
   const deployBadgeCount = inbox
     ? (inbox.pending_approvals?.length ?? 0) + (inbox.config_needed?.length ?? 0)
@@ -174,44 +405,63 @@ function AppShell() {
   const inboxCount = inbox?.action_required_count
     ?? ((overview?.counts.incidents_open ?? 0) + pendingPlanCount + (overview?.counts.config_todos_open ?? 0) + (overview?.counts.human_tests_pending ?? 0));
 
-  const deletedTasks = hub.deletedIdsOf("task");
-  const effectiveTaskId = (taskId && !deletedTasks.has(taskId))
-    ? taskId
-    : tasksPage.items[0]?.task_id ?? "";
+  const effectiveTaskId = creatingMode
+    ? ""
+    : (taskId && !deletedTasks.has(taskId))
+      ? taskId
+      : activeTasksPage.items[0]?.task_id ?? "";
 
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    syncWindowTheme(theme);
-    try { localStorage.setItem("cloudhelm-theme", theme); } catch { /* ignore */ }
-  }, [theme]);
+  const selectedSummaryItem = useMemo(
+    () => (effectiveTaskId ? allLoadedTasks.find(item => item.task_id === effectiveTaskId) ?? null : null),
+    [effectiveTaskId, allLoadedTasks],
+  );
 
-  useEffect(() => {
-    const mq = window.matchMedia?.(NARROW_SIDEBAR_QUERY);
-    if (!mq) return;
-    const onChange = (event: MediaQueryListEvent) => {
-      if (event.matches) setSidebarCollapsed(true);
-    };
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
+  const refreshTaskLists = useCallback(() => {
+    activeTasksPage.refresh();
+    if (closedExpanded) {
+      completedTasksPage.refresh();
+      cancelledTasksPage.refresh();
+    }
+    if (isSearching) searchTasksPage.refresh();
+  }, [activeTasksPage.refresh, closedExpanded, completedTasksPage.refresh, cancelledTasksPage.refresh, isSearching, searchTasksPage.refresh]);
+
+  const loadMoreClosed = useCallback(() => {
+    if (completedTasksPage.nextCursor) void completedTasksPage.loadMore();
+    if (cancelledTasksPage.nextCursor) void cancelledTasksPage.loadMore();
+  }, [completedTasksPage.nextCursor, completedTasksPage.loadMore, cancelledTasksPage.nextCursor, cancelledTasksPage.loadMore]);
+
+  const enterCreateMode = useCallback(() => {
+    setPage("tasks");
+    setTasksTab("tasks");
+    setCreatingMode(true);
+    setCreateFocusSignal(n => n + 1);
   }, []);
 
-  const toggleSidebarCollapsed = useCallback(() => {
-    setSidebarCollapsed(prev => {
-      const next = !prev;
-      try { localStorage.setItem("cloudhelm-sidebar-collapsed", next ? "1" : "0"); } catch { /* ignore */ }
-      return next;
-    });
+  const selectTask = useCallback((id: string) => {
+    setCreatingMode(false);
+    setTaskId(id);
+    setPage("tasks");
+    setTasksTab("tasks");
   }, []);
 
   useEffect(() => {
-    if (!wasConnected.current && hub.identity) setPage("inbox");
+    if (!wasConnected.current && hub.identity) setPage("tasks");
     if (!hub.identity) setActiveDrawer(null);
-    wasConnected.current = !!hub.identity;
+    wasConnected.current = Boolean(hub.identity);
   }, [hub.identity]);
 
   useEffect(() => {
-    setTaskId(""); setCreating(false); setDeliveryModal(null); setPlanModal(null);
-    setReceiptOpen(false); setToastOpen(false); setActiveDrawer(null);
+    setTaskId("");
+    setCreatingMode(false);
+    setRawDeclarationOpen(false);
+    setClosedExpanded(false);
+    setTaskSearch("");
+    setDebouncedTaskSearch("");
+    setDeliveryModal(null);
+    setPlanModal(null);
+    setReceiptOpen(false);
+    setToastOpen(false);
+    setActiveDrawer(null);
     lastFeedbackSeq.current = 0;
     setActionsJump(null);
     setDeployJump(null);
@@ -226,7 +476,8 @@ function AppShell() {
 
   useEffect(() => {
     if (!hub.identity) {
-      setCreating(false);
+      setCreatingMode(false);
+      setRawDeclarationOpen(false);
       setCreateProjectOpen(false);
       setDeliveryModal(null);
       setPlanModal(null);
@@ -240,16 +491,87 @@ function AppShell() {
     }
   }, [hub.lastFeedback]);
 
+  const effectivePage: AppPage = !hub.identity ? "settings" : page;
+  const inspectorAvailable = Boolean(
+    hub.identity
+    && overview
+    && effectivePage === "tasks"
+    && tasksTab === "tasks"
+    && !creatingMode
+    && Boolean(effectiveTaskId),
+  );
+
+  // 全局快捷键：Ctrl+K / Ctrl+N / Ctrl+B / Ctrl+Alt+I / Ctrl+/
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if (e.isComposing) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+
+      if (key === "k" && !e.altKey && !e.shiftKey) {
         e.preventDefault();
         setPaletteOpen(v => !v);
+        return;
+      }
+
+      if (!hub.identity) return;
+
+      if (key === "b" && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        toggleSidebar();
+        return;
+      }
+
+      if (key === "i" && e.altKey && !e.shiftKey) {
+        if (inspectorAvailable) {
+          e.preventDefault();
+          toggleInspector();
+        }
+        return;
+      }
+
+      if (e.key === "/" && !e.altKey && !e.shiftKey) {
+        if (overview) {
+          e.preventDefault();
+          expandSidebarAndFocusSearch();
+        }
+        return;
+      }
+
+      if (key === "n" && !e.altKey && !e.shiftKey) {
+        const hasOverlay = paletteOpen
+          || Boolean(activeDrawer)
+          || receiptOpen
+          || rawDeclarationOpen
+          || createProjectOpen
+          || Boolean(deliveryModal)
+          || Boolean(planModal)
+          || Boolean(document.querySelector('[aria-modal="true"]'));
+        if (!hasOverlay && overview && hub.can("task.command")) {
+          e.preventDefault();
+          enterCreateMode();
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [
+    hub,
+    overview,
+    inspectorAvailable,
+    paletteOpen,
+    activeDrawer,
+    receiptOpen,
+    rawDeclarationOpen,
+    createProjectOpen,
+    deliveryModal,
+    planModal,
+    toggleSidebar,
+    toggleInspector,
+    expandSidebarAndFocusSearch,
+    enterCreateMode,
+  ]);
 
   useEffect(() => {
     const closed = listen<{ label: string }>("preview-closed", ({ payload: { label } }) => {
@@ -275,13 +597,13 @@ function AppShell() {
     openTasksTab: tab => {
       setPage("tasks");
       setTasksTab(tab);
+      if (tab === "tasks") setCreatingMode(false);
     },
     openTask: (id, tab, options) => {
       setPage("tasks");
       setTasksTab("tasks");
+      setCreatingMode(false);
       setTaskId(id);
-      setTaskFilter("all");
-      setTaskSearch("");
       const nonce = ++jumpNonce.current;
       setTaskTabIntent(tab ? { tab, nonce } : null);
       setTaskDiffIntent(options?.openDiff ? { taskId: id, nonce } : null);
@@ -290,9 +612,8 @@ function AppShell() {
       const nonce = ++jumpNonce.current;
       setPage("tasks");
       setTasksTab("tasks");
+      setCreatingMode(false);
       setTaskId(id);
-      setTaskFilter("all");
-      setTaskSearch("");
       setTaskTabIntent({ tab: "verification", nonce });
       if (reportId) setVerificationIntent({ taskId: id, reportId, nonce });
     },
@@ -357,324 +678,361 @@ function AppShell() {
     },
   }), [openDrawer, hub.environments]);
 
-  const toggleTheme = useCallback(() => setTheme(t => (t === "dark" ? "light" : "dark")), []);
-  const effectivePage: AppPage = !hub.identity ? "settings" : page;
+  const cycleTheme = useCallback(() => {
+    setThemePref(prev => nextThemePreference(prev));
+  }, []);
 
-  return <HubClock value={hub.now}>
-    <div className="ch-shell">
-      <Sidebar
-        page={effectivePage}
-        collapsed={sidebarCollapsed}
-        connected={!!hub.identity}
-        inboxCount={inboxCount}
-        attentionTaskCount={attentionTaskCount}
-        deployBadgeCount={deployBadgeCount}
-        incidentCount={incidentCount}
-        userName={hub.identity?.display_name ?? null}
-        onSelectPage={next => {
-          if (next === "settings" && !overview) {
-            setSettingsTab(prev => (prev === "models" || prev === "connection" ? prev : "connection"));
-          }
-          setPage(next);
-        }}
-        onOpenConnection={openConnection}
-        onToggleCollapse={toggleSidebarCollapsed}
-      />
+  const handleTaskDeleted = useCallback((deletedId: string) => {
+    activeTasksPage.removeItem(deletedId);
+    completedTasksPage.removeItem(deletedId);
+    cancelledTasksPage.removeItem(deletedId);
+    searchTasksPage.removeItem(deletedId);
+    if (taskId === deletedId) setTaskId("");
+  }, [activeTasksPage.removeItem, completedTasksPage.removeItem, cancelledTasksPage.removeItem, searchTasksPage.removeItem, taskId]);
 
-      <div className="ch-main-column">
-        <ShellHeader
-          hub={hub}
-          theme={theme}
-          onToggleTheme={toggleTheme}
-          onOpenPalette={() => setPaletteOpen(true)}
-          onOpenConnection={openConnection}
-          onCreateProject={() => setCreateProjectOpen(true)}
-        />
+  const isLoggedIn = Boolean(hub.identity);
 
-        <GlobalBanners
-          hub={hub}
-          previewCleanup={previewCleanup}
-          onDismissPreview={label => setPreviewCleanup(prev => { const next = new Map(prev); next.delete(label); return next; })}
-          onOpenConnection={openConnection}
-        />
+  return (
+    <HubClock value={hub.now}>
+      <div ref={shellRef} className="ch-shell">
+        {isLoggedIn && (
+          <TaskThreadSidebar
+            hub={hub}
+            page={effectivePage}
+            collapsed={effectiveSidebarCollapsed}
+            isOverlay={sidebarIsOverlay}
+            connected={isLoggedIn}
+            hasProject={Boolean(overview)}
+            creatingMode={creatingMode}
+            selectedTaskId={effectiveTaskId}
+            search={taskSearch}
+            isSearching={isSearching}
+            searchInputRef={searchInputRef}
+            activeTasks={displayedActiveTasks}
+            activeLoading={isSearching ? searchTasksPage.loading : activeTasksPage.loading}
+            activeLoadingMore={isSearching ? searchTasksPage.loadingMore : activeTasksPage.loadingMore}
+            activeHasMore={isSearching ? Boolean(searchTasksPage.nextCursor) : Boolean(activeTasksPage.nextCursor)}
+            activeError={isSearching ? searchTasksPage.error : activeTasksPage.error}
+            closedTasks={displayedClosedTasks}
+            closedTotalCount={closedTotalCount}
+            closedExpanded={closedExpanded}
+            closedLoading={completedTasksPage.loading || cancelledTasksPage.loading}
+            closedLoadingMore={completedTasksPage.loadingMore || cancelledTasksPage.loadingMore}
+            closedHasMore={!isSearching && Boolean(completedTasksPage.nextCursor || cancelledTasksPage.nextCursor)}
+            closedError={completedTasksPage.error || cancelledTasksPage.error}
+            inboxCount={inboxCount}
+            deployBadgeCount={deployBadgeCount}
+            incidentCount={incidentCount}
+            userName={hub.identity?.display_name ?? null}
+            onSearchChange={setTaskSearch}
+            onSelectTask={selectTask}
+            onNewTask={enterCreateMode}
+            onToggleClosedExpanded={() => setClosedExpanded(v => !v)}
+            onLoadMoreActive={() => {
+              if (isSearching) void searchTasksPage.loadMore();
+              else void activeTasksPage.loadMore();
+            }}
+            onLoadMoreClosed={loadMoreClosed}
+            onRefreshTasks={refreshTaskLists}
+            onSelectPage={next => {
+              if (next === "settings" && !overview) {
+                setSettingsTab(prev => (prev === "models" || prev === "connection" ? prev : "connection"));
+              }
+              if (next === "tasks") {
+                setTasksTab("tasks");
+                setCreatingMode(false);
+              }
+              setPage(next);
+            }}
+            onOpenConnection={openConnection}
+            onExpandAndSearch={expandSidebarAndFocusSearch}
+            onCloseOverlay={() => setOverlaySidebarOpen(false)}
+            onTaskDeleted={handleTaskDeleted}
+          />
+        )}
 
-        <div className="ch-body">
-          <Suspense fallback={LOADING_FALLBACK}>
-            {!hub.identity ? (
-              <ConnectionPanel hub={hub} onConnectedOpenTasks={() => setPage("inbox")} />
-            ) : effectivePage === "settings" ? (
-              <SettingsCenter
-                hub={hub}
-                scopeKey={scopeKey}
-                tab={settingsTab}
-                onSelectTab={setSettingsTab}
-                actionsJump={actionsJump}
-                nav={nav}
-                onCreateProject={() => setCreateProjectOpen(true)}
-                onOpenInbox={() => setPage("inbox")}
-                onOpenPermissions={() => openDrawer({ kind: "permissions" })}
-              />
-            ) : hub.projectAccessDenied ? (
-              <EmptyState
-                icon={<IconAlert size={20} />}
-                title={hub.projectAccessError || "当前账号无权查看该项目"}
-                description="你的 Hub 登录会话仍然有效，可以在顶部项目选择器切换到其他有权限的项目，或联系项目管理员确认权限后重试。"
-                action={
-                  <div className="ch-btn-group">
-                    <button
-                      type="button"
-                      className="ch-btn ch-btn-primary"
-                      onClick={() => { void hub.refresh(hub.selectedProjectId || undefined, undefined, { forceResubscribe: true }); }}
-                    >
-                      重新检查权限
-                    </button>
-                    <button type="button" className="ch-btn" onClick={() => { void hub.reloadProjects(); }}>
-                      刷新项目列表
-                    </button>
-                  </div>
-                }
-              />
-            ) : !overview ? (
-              <EmptyState
-                icon={<IconLink size={20} />}
-                title="选择或新建项目即可开始"
-                description="已连接 Hub。选择已有项目或新建一个项目，就能开始提需求、做开发和部署上线。"
-                action={
-                  <div className="ch-btn-group">
-                    <button
-                      type="button"
-                      className="ch-btn ch-btn-primary"
-                      disabled={!hub.connectedLive}
-                      onClick={() => setCreateProjectOpen(true)}
-                    >
-                      新建项目
-                    </button>
-                    <button type="button" className="ch-btn" onClick={() => nav.openSettings("models")}>
-                      模型配置
-                    </button>
-                    <button type="button" className="ch-btn" onClick={openConnection}>
-                      连接与账号
-                    </button>
-                  </div>
-                }
-              />
-            ) : effectivePage === "inbox" ? (
-              <InboxPanel key={scopeKey} hub={hub} nav={nav} onCreateTask={() => setCreating(true)} />
-            ) : effectivePage === "tasks" ? (
-              <div className="ch-subpage-shell">
-                <div className="ch-subpage-bar" role="tablist" aria-label="任务视图切换">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={tasksTab === "tasks"}
-                    className={`ch-subpage-tab ${tasksTab === "tasks" ? "active" : ""}`}
-                    onClick={() => setTasksTab("tasks")}
-                  >
-                    <IconTasks size={13} />
-                    <span>需求任务</span>
-                    <span className="ch-subpage-count">{tasksTotal}</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={tasksTab === "merge_queue"}
-                    className={`ch-subpage-tab ${tasksTab === "merge_queue" ? "active" : ""}`}
-                    onClick={() => setTasksTab("merge_queue")}
-                  >
-                    <IconGitMerge size={13} />
-                    <span>合并队列</span>
-                  </button>
-                </div>
+        <div className="ch-main-column">
+          <ShellHeader
+            hub={hub}
+            themePreference={themePref}
+            sidebarCollapsed={effectiveSidebarCollapsed}
+            inspectorCollapsed={effectiveInspectorCollapsed}
+            inspectorAvailable={inspectorAvailable}
+            showSidebarToggle={isLoggedIn}
+            onToggleSidebar={toggleSidebar}
+            onToggleInspector={toggleInspector}
+            onCycleTheme={cycleTheme}
+            onOpenPalette={() => setPaletteOpen(true)}
+            onOpenConnection={openConnection}
+            onCreateProject={() => setCreateProjectOpen(true)}
+          />
 
-                {tasksTab === "tasks" ? (
-                  <div className="ch-split">
-                    <TaskListPane
-                      hub={hub}
-                      allCount={tasksTotal}
-                      totalCount={tasksPage.totalCount}
-                      tasks={tasksPage.items}
-                      selectedId={effectiveTaskId}
-                      search={taskSearch}
-                      filter={taskFilter}
-                      loading={tasksPage.loading}
-                      refreshing={tasksPage.refreshing}
-                      loadingMore={tasksPage.loadingMore}
-                      hasMore={Boolean(tasksPage.nextCursor)}
-                      error={tasksPage.error}
-                      onSearch={setTaskSearch}
-                      onFilter={setTaskFilter}
-                      onSelect={setTaskId}
-                      onCreate={() => setCreating(true)}
-                      onLoadMore={() => { void tasksPage.loadMore(); }}
-                      onRefresh={tasksPage.refresh}
-                    />
-                    <TaskPanel
-                      key={JSON.stringify([scopeKey, effectiveTaskId])}
-                      hub={hub}
-                      taskId={effectiveTaskId || undefined}
-                      tabIntent={taskTabIntent}
-                      diffIntent={taskDiffIntent}
-                      verificationIntent={verificationIntent}
-                      nav={nav}
-                      onTaskDeleted={deletedId => {
-                        tasksPage.removeItem(deletedId);
-                        if (taskId === deletedId) setTaskId("");
-                      }}
-                    />
+          <GlobalBanners
+            hub={hub}
+            previewCleanup={previewCleanup}
+            onDismissPreview={label => setPreviewCleanup(prev => { const next = new Map(prev); next.delete(label); return next; })}
+            onOpenConnection={openConnection}
+          />
+
+          <div className="ch-body">
+            <Suspense fallback={LOADING_FALLBACK}>
+              {!isLoggedIn ? (
+                <ConnectionPanel hub={hub} onConnectedOpenTasks={() => setPage("tasks")} />
+              ) : effectivePage === "settings" ? (
+                <SettingsCenter
+                  hub={hub}
+                  scopeKey={scopeKey}
+                  tab={settingsTab}
+                  onSelectTab={setSettingsTab}
+                  actionsJump={actionsJump}
+                  nav={nav}
+                  onCreateProject={() => setCreateProjectOpen(true)}
+                  onOpenInbox={() => setPage("inbox")}
+                  onOpenPermissions={() => openDrawer({ kind: "permissions" })}
+                />
+              ) : hub.projectAccessDenied ? (
+                <EmptyState
+                  icon={<IconAlert size={20} />}
+                  title={hub.projectAccessError || "当前账号无权查看该项目"}
+                  description="你的 Hub 登录会话仍然有效，可以在顶部项目选择器切换到其他有权限的项目，或联系项目管理员确认权限后重试。"
+                  action={
+                    <div className="ch-btn-group">
+                      <button
+                        type="button"
+                        className="ch-btn ch-btn-primary"
+                        onClick={() => { void hub.refresh(hub.selectedProjectId || undefined, undefined, { forceResubscribe: true }); }}
+                      >
+                        重新检查权限
+                      </button>
+                      <button type="button" className="ch-btn" onClick={() => { void hub.reloadProjects(); }}>
+                        刷新项目列表
+                      </button>
+                    </div>
+                  }
+                />
+              ) : !overview ? (
+                <EmptyState
+                  icon={<IconLink size={20} />}
+                  title="选择或新建项目即可开始"
+                  description="已连接 Hub。选择已有项目或新建一个项目，就能开始提需求、做开发和部署上线。"
+                  action={
+                    <div className="ch-btn-group">
+                      <button
+                        type="button"
+                        className="ch-btn ch-btn-primary"
+                        disabled={!hub.connectedLive}
+                        onClick={() => setCreateProjectOpen(true)}
+                      >
+                        新建项目
+                      </button>
+                      <button type="button" className="ch-btn" onClick={() => nav.openSettings("models")}>
+                        模型配置
+                      </button>
+                      <button type="button" className="ch-btn" onClick={openConnection}>
+                        连接与账号
+                      </button>
+                    </div>
+                  }
+                />
+              ) : effectivePage === "inbox" ? (
+                <InboxPanel key={scopeKey} hub={hub} nav={nav} onCreateTask={enterCreateMode} />
+              ) : effectivePage === "tasks" ? (
+                tasksTab === "merge_queue" ? (
+                  <div className="ch-subpage-shell">
+                    <div className="ch-mq-return-bar">
+                      <div className="ch-row ch-gap-sm">
+                        <button
+                          type="button"
+                          className="ch-btn ch-btn-sm"
+                          onClick={() => setTasksTab("tasks")}
+                        >
+                          <IconCornerDownLeft size={14} />
+                          <span>返回对话工作台</span>
+                        </button>
+                        <span className="ch-inline-row ch-gap-xs" style={{ fontSize: 13, fontWeight: 600 }}>
+                          <IconGitMerge size={14} />
+                          <span>项目合并队列</span>
+                        </span>
+                      </div>
+                    </div>
+                    <MergeQueuePanel key={scopeKey} hub={hub} jumpTarget={mergeJump} nav={nav} />
                   </div>
                 ) : (
-                  <MergeQueuePanel key={scopeKey} hub={hub} jumpTarget={mergeJump} nav={nav} />
+                  <ConversationalWorkspace
+                    key={scopeKey}
+                    hub={hub}
+                    nav={nav}
+                    taskId={effectiveTaskId}
+                    summaryItem={selectedSummaryItem}
+                    creatingMode={creatingMode}
+                    createFocusSignal={createFocusSignal}
+                    inspectorCollapsed={effectiveInspectorCollapsed}
+                    inspectorIsOverlay={inspectorIsOverlay}
+                    tabIntent={taskTabIntent}
+                    diffIntent={taskDiffIntent}
+                    verificationIntent={verificationIntent}
+                    onTaskCreated={createdId => {
+                      refreshTaskLists();
+                      selectTask(createdId);
+                    }}
+                    onStartNewTask={enterCreateMode}
+                    onOpenRawDeclaration={() => setRawDeclarationOpen(true)}
+                    onCloseInspectorOverlay={() => setOverlayInspectorOpen(false)}
+                    onTaskDeleted={handleTaskDeleted}
+                  />
+                )
+              ) : effectivePage === "deploy" ? (
+                <DeployHubPanel
+                  key={scopeKey}
+                  hub={hub}
+                  nav={nav}
+                  tab={deployTab}
+                  onTabChange={setDeployTab}
+                  jumpTarget={deployJump}
+                  onBindEnvironment={target => setDeliveryModal({
+                    kind: "environment",
+                    target: target ? { targetId: target.target_id, installationId: target.installation_id } : undefined,
+                  })}
+                  onDeployOther={(bindingId, releaseId) => setPlanModal({ bindingId, releaseId })}
+                  onConfigureEnvironment={(bindingId, releaseId) => setDeliveryModal({
+                    kind: "configuration",
+                    bindingId,
+                    releaseId,
+                  })}
+                  onCreateRelease={() => setDeliveryModal({ kind: "release" })}
+                />
+              ) : (
+                <ProjectIncidents
+                  key={scopeKey}
+                  hub={hub}
+                  nav={nav}
+                  project={overview.project}
+                  initialId={incidentJump?.incidentId ?? ""}
+                />
+              )}
+            </Suspense>
+          </div>
+
+          {isLoggedIn && (
+            <footer className="ch-statusbar">
+              <div className="ch-statusbar-group">
+                {overview ? (
+                  <button
+                    type="button"
+                    className="ch-statusbar-btn"
+                    title="点击查看实时同步事件"
+                    onClick={() => openDrawer({ kind: "events" })}
+                  >
+                    <span
+                      className={`ch-statusbar-dot ${
+                        hub.connection === "live"
+                          ? "live"
+                          : hub.connection === "offline" || hub.connection === "revoked" || hub.connection === "forbidden"
+                            ? "danger"
+                            : "warn"
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {hub.connection === "live"
+                        ? "实时同步"
+                        : hub.connection === "syncing"
+                          ? "正在同步…"
+                          : hub.connection === "offline"
+                            ? "离线只读"
+                            : hub.connection === "forbidden"
+                              ? "无权访问项目"
+                              : "同步异常"}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <TimeText value={overview.captured_at} relativeOnly />
+                  </button>
+                ) : (
+                  <span>CloudHelm Desktop</span>
                 )}
               </div>
-            ) : effectivePage === "deploy" ? (
-              <DeployHubPanel
-                key={scopeKey}
-                hub={hub}
-                nav={nav}
-                tab={deployTab}
-                onTabChange={setDeployTab}
-                jumpTarget={deployJump}
-                onBindEnvironment={target => setDeliveryModal({
-                  kind: "environment",
-                  target: target ? { targetId: target.target_id, installationId: target.installation_id } : undefined,
-                })}
-                onDeployOther={(bindingId, releaseId) => setPlanModal({ bindingId, releaseId })}
-                onConfigureEnvironment={(bindingId, releaseId) => setDeliveryModal({
-                  kind: "configuration",
-                  bindingId,
-                  releaseId,
-                })}
-                onCreateRelease={() => setDeliveryModal({ kind: "release" })}
-              />
-            ) : (
-              <ProjectIncidents
-                key={scopeKey}
-                hub={hub}
-                nav={nav}
-                project={overview.project}
-                initialId={incidentJump?.incidentId ?? ""}
-              />
-            )}
-          </Suspense>
+              <div className="ch-statusbar-group">
+                <ReceiptStatusPill
+                  receipt={hub.receipt}
+                  count={hub.receiptHistory.length}
+                  pendingCount={hub.pending.length}
+                  onClick={() => handleReceiptOpenChange(!receiptOpen)}
+                />
+                <span className="ch-mono">v{version}</span>
+              </div>
+            </footer>
+          )}
         </div>
 
-        <footer className="ch-statusbar">
-          <div className="ch-statusbar-group">
-            {overview ? (
-              <button
-                type="button"
-                className="ch-statusbar-btn"
-                title="点击查看实时同步事件"
-                onClick={() => openDrawer({ kind: "events" })}
-              >
-                <span
-                  className={`ch-statusbar-dot ${
-                    hub.connection === "live"
-                      ? "live"
-                      : hub.connection === "offline" || hub.connection === "revoked" || hub.connection === "forbidden"
-                        ? "danger"
-                        : "warn"
-                  }`}
-                  aria-hidden="true"
-                />
-                <span>
-                  {hub.connection === "live"
-                    ? "实时同步"
-                    : hub.connection === "syncing"
-                      ? "正在同步…"
-                      : hub.connection === "offline"
-                        ? "离线只读"
-                        : hub.connection === "forbidden"
-                          ? "无权访问项目"
-                          : "同步异常"}
-                </span>
-                <span aria-hidden="true">·</span>
-                <TimeText value={overview.captured_at} relativeOnly />
-              </button>
-            ) : (
-              <span>CloudHelm Desktop</span>
-            )}
-          </div>
-          <div className="ch-statusbar-group">
-            <ReceiptStatusPill
-              receipt={hub.receipt}
-              count={hub.receiptHistory.length}
-              pendingCount={hub.pending.length}
-              onClick={() => handleReceiptOpenChange(!receiptOpen)}
-            />
-            <span className="ch-mono">v{version}</span>
-          </div>
-        </footer>
-      </div>
-
-      {creating && (
-        <CreateTaskModal
+        {rawDeclarationOpen && (
+          <CreateTaskModal
+            hub={hub}
+            nav={nav}
+            close={() => setRawDeclarationOpen(false)}
+            onCreated={createdId => {
+              refreshTaskLists();
+              selectTask(createdId);
+            }}
+          />
+        )}
+        {createProjectOpen && <CreateProjectModal hub={hub} close={() => setCreateProjectOpen(false)} />}
+        {deliveryModal && (
+          <CreateDeliveryModal
+            hub={hub}
+            initialKind={deliveryModal.kind}
+            initialBindingId={deliveryModal.bindingId}
+            initialReleaseId={deliveryModal.releaseId}
+            initialDeliveryId={deliveryModal.deliveryId}
+            initialTarget={deliveryModal.target}
+            close={() => setDeliveryModal(null)}
+          />
+        )}
+        {planModal && (
+          <CreatePlanModal
+            hub={hub}
+            initialBindingId={planModal.bindingId}
+            initialReleaseId={planModal.releaseId}
+            onPlanned={newPlanId => { nav.openPlan(newPlanId); }}
+            close={() => setPlanModal(null)}
+          />
+        )}
+        <ReceiptToast
+          key={hub.lastFeedback?.seq ?? 0}
+          feedback={hub.lastFeedback}
+          open={toastOpen && !receiptOpen}
+          onDismiss={() => setToastOpen(false)}
+          onOpenDrawer={() => handleReceiptOpenChange(true)}
+          nav={nav}
+        />
+        <ReceiptCenter
+          activeReceipt={hub.receipt}
+          history={hub.receiptHistory}
+          open={receiptOpen}
+          onOpenChange={handleReceiptOpenChange}
+          onRefreshOperations={hub.refreshReceiptOperations}
+          nav={nav}
+        />
+        <DrawerHost
+          drawer={activeDrawer}
           hub={hub}
           nav={nav}
-          close={() => setCreating(false)}
-          onCreated={createdId => {
-            tasksPage.refresh();
-            nav.openTask(createdId, "overview");
-          }}
+          onClose={() => openDrawer(null)}
         />
-      )}
-      {createProjectOpen && <CreateProjectModal hub={hub} close={() => setCreateProjectOpen(false)} />}
-      {deliveryModal && (
-        <CreateDeliveryModal
-          hub={hub}
-          initialKind={deliveryModal.kind}
-          initialBindingId={deliveryModal.bindingId}
-          initialReleaseId={deliveryModal.releaseId}
-          initialDeliveryId={deliveryModal.deliveryId}
-          initialTarget={deliveryModal.target}
-          close={() => setDeliveryModal(null)}
+        <CommandPalette
+          open={paletteOpen}
+          onClose={() => setPaletteOpen(false)}
+          tasks={allLoadedTasks}
+          environments={hub.environments}
+          selectedTaskId={effectiveTaskId}
+          hasProject={Boolean(overview)}
+          canCreateTask={hub.can("task.command")}
+          canCreateProject={hub.connectedLive}
+          onCreateTask={enterCreateMode}
+          onCreateProject={() => setCreateProjectOpen(true)}
+          onRefresh={() => { void hub.refresh(undefined, undefined, { manual: true }); void hub.refreshStackHealth(); }}
+          nav={nav}
         />
-      )}
-      {planModal && (
-        <CreatePlanModal
-          hub={hub}
-          initialBindingId={planModal.bindingId}
-          initialReleaseId={planModal.releaseId}
-          onPlanned={newPlanId => { nav.openPlan(newPlanId); }}
-          close={() => setPlanModal(null)}
-        />
-      )}
-      <ReceiptToast
-        key={hub.lastFeedback?.seq ?? 0}
-        feedback={hub.lastFeedback}
-        open={toastOpen && !receiptOpen}
-        onDismiss={() => setToastOpen(false)}
-        onOpenDrawer={() => handleReceiptOpenChange(true)}
-        nav={nav}
-      />
-      <ReceiptCenter
-        activeReceipt={hub.receipt}
-        history={hub.receiptHistory}
-        open={receiptOpen}
-        onOpenChange={handleReceiptOpenChange}
-        onRefreshOperations={hub.refreshReceiptOperations}
-        nav={nav}
-      />
-      <DrawerHost
-        drawer={activeDrawer}
-        hub={hub}
-        nav={nav}
-        onClose={() => openDrawer(null)}
-      />
-      <CommandPalette
-        open={paletteOpen}
-        onClose={() => setPaletteOpen(false)}
-        tasks={tasksPage.items}
-        environments={hub.environments}
-        selectedTaskId={effectiveTaskId}
-        hasProject={!!overview}
-        canCreateTask={hub.can("task.command")}
-        canCreateProject={hub.connectedLive}
-        onCreateTask={() => setCreating(true)}
-        onCreateProject={() => setCreateProjectOpen(true)}
-        onRefresh={() => { void hub.refresh(undefined, undefined, { manual: true }); void hub.refreshStackHealth(); }}
-        nav={nav}
-      />
-    </div>
-  </HubClock>;
+      </div>
+    </HubClock>
+  );
 }

@@ -172,8 +172,7 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
     || task.cancellation || task.ordinary_progress_closed
     ? "当前任务暂时无法确认输入" : undefined;
   const progressBlocked = taskBlocked ?? (task.input_status !== "valid" ? "请先核对任务输入"
-    : !work || !["ready", "running", "submitted"].includes(work.state)
-      || work.assignment?.transferred_to || work.assignment?.key === "integration" ? "当前工作项不可编辑" : undefined);
+    : !work || !["ready", "running", "submitted"].includes(work.state) ? "当前工作项不可编辑" : undefined);
   const writeDisabled = blocked ?? (guardFields ? undefined : "请等待工作区文件就绪");
   const takeoverDisabled = progressBlocked ?? writeDisabled;
   const confirmDisabled = blocked ?? hub.whyCannot("task.command") ?? confirmTaskBlocked
@@ -329,7 +328,7 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
   const knownPaths = [
     ...new Set([
       ...(handoff?.changes.map(change => change.path) ?? []),
-      ...(work?.assignment?.writable_globs?.filter(isConcretePath) ?? []),
+      ...(item.capabilities.build_candidate_mutable_paths.filter(isConcretePath) ?? []),
     ]),
   ];
   const devEnvState = devEnv?.state;
@@ -439,7 +438,7 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
             workspace={workspace}
             taskId={task.task_id}
             workItemId={item.work_item_id}
-            writableGlobs={work?.assignment?.writable_globs}
+            writableGlobs={item.capabilities.build_candidate_mutable_paths}
             knownPaths={knownPaths}
             writeDisabled={writeDisabled ?? progressBlocked}
             returnDisabled={writeDisabled}

@@ -266,3 +266,101 @@ export const IconMore = (p: IconProps) => (
     <circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none" />
   </Base>
 );
+
+export const IconSend = (p: IconProps) => (
+  <Base {...p}>
+    <line x1="22" y1="2" x2="11" y2="13" />
+    <polygon points="22 2 15 22 11 13 2 9 22 2" />
+  </Base>
+);
+
+export const IconGitBranch = (p: IconProps) => (
+  <Base {...p}>
+    <line x1="6" y1="3" x2="6" y2="15" />
+    <circle cx="18" cy="6" r="3" />
+    <circle cx="6" cy="18" r="3" />
+    <path d="M18 9a9 9 0 0 1-9 9" />
+  </Base>
+);
+
+export const IconInspector = (p: IconProps) => (
+  <Base {...p}>
+    <rect x="3" y="3" width="18" height="18" rx="2" />
+    <line x1="15" y1="3" x2="15" y2="21" />
+  </Base>
+);
+
+export const IconSparkles = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+    <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" />
+  </Base>
+);
+
+export const IconPause = (p: IconProps) => (
+  <Base {...p}>
+    <rect x="6" y="4" width="4" height="16" rx="1" />
+    <rect x="14" y="4" width="4" height="16" rx="1" />
+  </Base>
+);
+
+export const IconEdit = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+  </Base>
+);
+
+export const IconArrowDown = (p: IconProps) => (
+  <Base {...p}>
+    <line x1="12" y1="5" x2="12" y2="19" />
+    <polyline points="19 12 12 19 5 12" />
+  </Base>
+);
+
+export const IconMonitor = (p: IconProps) => (
+  <Base {...p}>
+    <rect x="2" y="3" width="20" height="14" rx="2" />
+    <line x1="8" y1="21" x2="16" y2="21" />
+    <line x1="12" y1="17" x2="12" y2="21" />
+  </Base>
+);
+
+export const IconFileCode = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+    <polyline points="14 2 14 8 20 8" />
+    <polyline points="10 13 8 15 10 17" />
+    <polyline points="14 13 16 15 14 17" />
+  </Base>
+);
+
+export const IconBot = (p: IconProps) => (
+  <Base {...p}>
+    <rect x="4" y="8" width="16" height="12" rx="2" />
+    <line x1="12" y1="4" x2="12" y2="8" />
+    <circle cx="12" cy="3" r="1" />
+    <line x1="9" y1="13" x2="9.01" y2="13" />
+    <line x1="15" y1="13" x2="15.01" y2="13" />
+    <path d="M9 17h6" />
+  </Base>
+);
+
+export const IconZap = (p: IconProps) => (
+  <Base {...p}>
+    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+  </Base>
+);
+
+export const IconCornerDownLeft = (p: IconProps) => (
+  <Base {...p}>
+    <polyline points="9 10 4 15 9 20" />
+    <path d="M20 4v7a4 4 0 0 1-4 4H4" />
+  </Base>
+);
+
+export const IconShield = (p: IconProps) => (
+  <Base {...p}>
+    <path d="M12 2L4 5v6c0 5 3.4 9.6 8 11 4.6-1.4 8-6 8-11V5l-8-3z" />
+  </Base>
+);

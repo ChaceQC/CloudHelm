@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { AgentSummary } from "../../hub-contract.generated";
-import { shortenId, workItemName } from "../../lib/format";
+import { shortenId } from "../../lib/format";
 import type { AppNavigation } from "../../lib/navigation";
 import { ROLE_LABELS } from "../../lib/status";
 import { useUxMode } from "../../lib/uxMode";
@@ -28,7 +28,7 @@ export function SpecialistReviewList({
   const workItemLabel = (workItemId: string | null) => {
     if (!workItemId) return "任务整体";
     const found = task.work_items.find(w => w.work_item_id === workItemId);
-    return found?.assignment ? workItemName(found.assignment.key) : shortenId(workItemId, 6, 4);
+    return found?.required ? "主工作项" : shortenId(workItemId, 6, 4);
   };
 
   const hasReviews = specialistSessions.length > 0 || verificationSummaries.length > 0;

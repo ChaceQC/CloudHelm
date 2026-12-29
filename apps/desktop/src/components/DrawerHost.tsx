@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ComponentType } from "react";
+import { lazy, Suspense, useRef, type ComponentType } from "react";
 import type { AppNavigation, DrawerRequest } from "../lib/navigation";
 import type { Hub } from "../useHub";
 import {
@@ -9,7 +9,7 @@ import { OperationDrawerBody } from "./OperationDrawerBody";
 import {
   IconActivity, IconArrowUpRight, IconCheck, IconClose, IconCode, IconPackage, IconPlan, IconRocket, IconSearch,
 } from "./Icons";
-import { useBackdropGuard, useOverlayLayer } from "./ModalShell";
+import { useBackdropGuard, useFocusTrap, useOverlayLayer } from "./ModalShell";
 import { EmptyState } from "./Primitives";
 import { useResizableWidth } from "./ResizablePane";
 
@@ -38,9 +38,12 @@ export function DrawerHost({
   nav: AppNavigation;
   onClose: () => void;
 }) {
-  useOverlayLayer(Boolean(drawer), onClose);
-  const backdrop = useBackdropGuard(onClose, Boolean(drawer));
+  const drawerRef = useRef<HTMLDivElement | null>(null);
   const meta = drawer ? DRAWER_META[drawer.kind] : null;
+  const isOpen = Boolean(drawer && meta);
+  const layerId = useOverlayLayer(isOpen, onClose);
+  useFocusTrap(isOpen, drawerRef, layerId);
+  const backdrop = useBackdropGuard(onClose, isOpen);
   const isWide = Boolean(meta?.wide);
   const { width, handleProps } = useResizableWidth(
     isWide
@@ -75,10 +78,11 @@ export function DrawerHost({
       onMouseUp={backdrop.onMouseUp}
     >
       <div
+        ref={drawerRef}
+        tabIndex={-1}
         className={`ch-drawer ch-resizable-pane ${meta.wide ? "ch-drawer-wide" : ""}`}
         style={{ width: `min(${width}px, 94vw)` }}
       >
-        <div {...handleProps} aria-label={`调整${title}宽度`} />
         <div className="ch-modal-head">
           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
             <Icon size={16} />
@@ -116,6 +120,7 @@ export function DrawerHost({
             <button
               type="button"
               className="ch-btn ch-btn-ghost ch-btn-icon"
+              data-modal-close="1"
               onClick={onClose}
               aria-label={`关闭${title}`}
             >
@@ -165,6 +170,7 @@ export function DrawerHost({
             <PermissionsDrawerBody hub={hub} />
           )}
         </div>
+        <div {...handleProps} aria-label={`调整${title}宽度`} />
       </div>
     </div>
   );

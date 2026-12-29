@@ -1,22 +1,42 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { shortenId } from "../lib/format";
 import { useUxMode } from "../lib/uxMode";
+import type { ThemePreference } from "../lib/windowTheme";
 import type { Hub } from "../useHub";
 import {
-  IconCheck, IconChevronDown, IconFolder, IconMoon, IconPlus, IconRefresh, IconSearch, IconSun,
+  IconCheck, IconChevronDown, IconFolder, IconInspector, IconMonitor, IconMoon,
+  IconPlus, IconRefresh, IconSearch, IconSidebar, IconSun,
 } from "./Icons";
+
+const THEME_META: Record<ThemePreference, { label: string; nextHint: string }> = {
+  system: { label: "跟随系统", nextHint: "当前主题：跟随系统（点击切换为浅色）" },
+  light: { label: "浅色", nextHint: "当前主题：浅色（点击切换为深色）" },
+  dark: { label: "深色", nextHint: "当前主题：深色（点击切换为跟随系统）" },
+};
 
 export function ShellHeader({
   hub,
-  theme,
-  onToggleTheme,
+  themePreference,
+  sidebarCollapsed = false,
+  inspectorCollapsed = true,
+  inspectorAvailable = false,
+  showSidebarToggle = true,
+  onToggleSidebar,
+  onToggleInspector,
+  onCycleTheme,
   onOpenPalette,
   onOpenConnection,
   onCreateProject,
 }: {
   hub: Hub;
-  theme: "light" | "dark";
-  onToggleTheme: () => void;
+  themePreference: ThemePreference;
+  sidebarCollapsed?: boolean;
+  inspectorCollapsed?: boolean;
+  inspectorAvailable?: boolean;
+  showSidebarToggle?: boolean;
+  onToggleSidebar?: () => void;
+  onToggleInspector?: () => void;
+  onCycleTheme: () => void;
   onOpenPalette: () => void;
   onOpenConnection: () => void;
   onCreateProject: () => void;
@@ -124,6 +144,19 @@ export function ShellHeader({
   return (
     <header className="ch-topbar">
       <div className="ch-topbar-left">
+        {showSidebarToggle && onToggleSidebar && (
+          <button
+            type="button"
+            className="ch-btn ch-btn-ghost ch-btn-icon"
+            aria-label={sidebarCollapsed ? "展开左侧任务栏" : "折叠左侧任务栏"}
+            aria-pressed={!sidebarCollapsed}
+            title={sidebarCollapsed ? "展开左侧任务栏 (Ctrl+B)" : "折叠左侧任务栏 (Ctrl+B)"}
+            onClick={onToggleSidebar}
+          >
+            <IconSidebar size={16} />
+          </button>
+        )}
+
         <div className="ch-project-picker" ref={pickerRef}>
           <button
             type="button"
@@ -281,11 +314,17 @@ export function ShellHeader({
         <button
           type="button"
           className="ch-btn ch-btn-ghost ch-btn-icon"
-          onClick={onToggleTheme}
-          aria-label="切换深浅色主题"
-          title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
+          onClick={onCycleTheme}
+          aria-label={THEME_META[themePreference].nextHint}
+          title={THEME_META[themePreference].nextHint}
         >
-          {theme === "dark" ? <IconSun size={15} /> : <IconMoon size={15} />}
+          {themePreference === "system" ? (
+            <IconMonitor size={16} />
+          ) : themePreference === "light" ? (
+            <IconSun size={16} />
+          ) : (
+            <IconMoon size={16} />
+          )}
         </button>
 
         <button
@@ -295,9 +334,22 @@ export function ShellHeader({
           title={!overview && !hub.selectedProjectId ? "请先选择项目" : "刷新当前项目数据"}
           onClick={() => { void hub.refresh(undefined, undefined, { manual: true }); }}
         >
-          <IconRefresh size={13} />
+          <IconRefresh size={14} />
           <span>刷新</span>
         </button>
+
+        {inspectorAvailable && onToggleInspector && (
+          <button
+            type="button"
+            className={`ch-btn ch-btn-ghost ch-btn-icon${!inspectorCollapsed ? " active" : ""}`}
+            aria-label={inspectorCollapsed ? "展开任务检查器" : "折叠任务检查器"}
+            aria-pressed={!inspectorCollapsed}
+            title={inspectorCollapsed ? "展开任务检查器 (Ctrl+Alt+I)" : "折叠任务检查器 (Ctrl+Alt+I)"}
+            onClick={onToggleInspector}
+          >
+            <IconInspector size={16} />
+          </button>
+        )}
       </div>
     </header>
   );

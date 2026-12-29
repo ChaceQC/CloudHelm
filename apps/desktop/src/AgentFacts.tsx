@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 import type { AgentRunDetail, AgentSummary } from "./hub-contract.generated";
-import { formatDurationMs } from "./components/AgentRunLiveStream";
 import { IconCheck, IconChevronDown, IconInfo } from "./components/Icons";
 import { MarkdownView } from "./components/MarkdownView";
 import { MergeEnqueueModal } from "./components/MergeEnqueueModal";
@@ -22,6 +21,18 @@ const unknownAmount = "金额待核对";
 function formatTokenCount(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return "—";
   return n.toLocaleString("zh-CN");
+}
+
+function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "—";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60_000) {
+    const sec = ms / 1000;
+    return `${sec < 10 ? sec.toFixed(1) : Math.round(sec)} s`;
+  }
+  const minutes = Math.floor(ms / 60_000);
+  const seconds = Math.round((ms % 60_000) / 1000);
+  return seconds > 0 ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分`;
 }
 
 export function AgentWorkItemCard({ item }: { item: AgentSummary["work_items"][number] }) {

@@ -29,9 +29,11 @@
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  background: var(--bg-sidebar);
+  background: var(--material-sidebar);
+  backdrop-filter: var(--material-blur);
+  -webkit-backdrop-filter: var(--material-blur);
   border-right: 1px solid var(--border-subtle);
-  transition: width 160ms ease;
+  transition: width var(--transition-panel), transform var(--transition-panel);
   user-select: none;
 }
 .ch-sidebar.collapsed { width: var(--sidebar-collapsed-width); }
@@ -168,10 +170,12 @@
   flex-direction: column;
   overflow: hidden;
 }
-.ch-main-column { height: 100%; background: var(--bg-surface); }
+.ch-main-column { height: 100%; background: var(--bg-canvas); }
 .ch-detail-pane { background: var(--bg-surface); }
 
 .ch-topbar {
+  position: relative;
+  z-index: var(--z-sticky);
   height: var(--topbar-height);
   flex-shrink: 0;
   display: flex;
@@ -179,7 +183,9 @@
   justify-content: space-between;
   gap: var(--space-3);
   padding: 0 14px;
-  background: var(--bg-surface);
+  background: var(--material-topbar);
+  backdrop-filter: var(--material-blur);
+  -webkit-backdrop-filter: var(--material-blur);
   border-bottom: 1px solid var(--border-subtle);
 }
 .ch-topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -191,7 +197,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  height: 30px;
+  height: 28px;
   padding: 0 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
@@ -220,7 +226,9 @@
   top: calc(100% + 6px);
   left: 0;
   width: 310px;
-  background: var(--bg-surface);
+  background: var(--material-popover);
+  backdrop-filter: var(--material-blur);
+  -webkit-backdrop-filter: var(--material-blur);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-md);
@@ -446,7 +454,7 @@
   color: var(--text-primary);
   font-size: var(--text-sm);
 }
-.ch-search-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }
+.ch-search-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 .ch-filter-chips { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 
 .ch-filter-chip {
@@ -641,6 +649,59 @@
 }
 .ch-resize-handle:hover::after, .ch-resize-handle:focus-visible::after, .ch-resize-handle.dragging::after {
   background: var(--accent);
+}
+
+/* 三栏对话工作台壳层与窄屏覆盖过渡 */
+.ch-main-stage {
+  flex: 1;
+  min-width: 480px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-canvas);
+}
+
+.ch-inspector {
+  width: var(--inspector-width);
+  flex-shrink: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--material-sidebar);
+  backdrop-filter: var(--material-blur);
+  -webkit-backdrop-filter: var(--material-blur);
+  border-left: 1px solid var(--border-subtle);
+  transition: width var(--transition-panel), transform var(--transition-panel);
+}
+.ch-inspector.collapsed {
+  width: 0;
+  border-left: none;
+}
+
+.ch-pane-overlay-backdrop {
+  position: fixed;
+  inset: 0;
+  background: var(--bg-backdrop);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  z-index: var(--z-drawer);
+}
+
+.ch-sidebar.is-overlay,
+.ch-inspector.is-overlay {
+  position: fixed;
+  top: var(--topbar-height);
+  bottom: var(--statusbar-height);
+  z-index: calc(var(--z-drawer) + 1);
+  box-shadow: var(--shadow-lg);
+}
+.ch-sidebar.is-overlay { left: 0; }
+.ch-inspector.is-overlay { right: 0; }
+
+@media (max-width: 1119px) {
+  .ch-main-stage { min-width: 0; }
 }
 
 @media (max-width: 960px) {

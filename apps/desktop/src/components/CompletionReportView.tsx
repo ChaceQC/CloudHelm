@@ -75,7 +75,7 @@ export function CompletionReportView({
   });
 
   const changedFileCount = mergedDetailQuery.data?.attempt?.changed_paths.length ?? null;
-  const requiredItems = task.work_items.filter(item => item.required && !item.assignment?.transferred_to);
+  const requiredItems = task.work_items.filter(item => item.required);
   const doneItems = requiredItems.filter(item => item.state === "submitted" || item.state === "accepted").length;
 
   const stage = task.stage ?? (task.state === "completed" ? "done" : "developing");

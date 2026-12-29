@@ -5,7 +5,7 @@ import { buildOperationJump } from "../lib/navigation";
 import type { StatusDomain } from "../lib/status";
 import type { ProjectEnvironmentRef, TaskSummaryItem } from "../types";
 import { IconSearch } from "./Icons";
-import { useBackdropGuard, useOverlayLayer } from "./ModalShell";
+import { useBackdropGuard, useFocusTrap, useOverlayLayer } from "./ModalShell";
 import { StatusBadge } from "./Primitives";
 
 interface PaletteItem {
@@ -32,9 +32,9 @@ interface PageEntry {
 }
 
 const PAGE_ENTRIES: PageEntry[] = [
-  { id: "inbox", title: "工作台", subtitle: "待办事项、新手引导与正在运行的任务", keywords: "inbox home 工作台 待办", run: nav => nav.goPage("inbox") },
-  { id: "tasks", title: "任务 / 需求任务", subtitle: "查看需求开发、验收与人工测试", keywords: "tasks dev 任务 需求", run: nav => nav.openTasksTab("tasks") },
-  { id: "tasks:merge", title: "任务 / 合并队列", subtitle: "代码审查、冲突排查与合入记录", keywords: "merge queue 合并 队列 审查", run: nav => nav.openMergeQueue() },
+  { id: "tasks", title: "对话工作台", subtitle: "与 Agent 对话开发、查看代码 Diff 与验收进展", keywords: "tasks chat workspace dev 对话 工作台 任务 需求", run: nav => nav.openTasksTab("tasks") },
+  { id: "tasks:merge", title: "合并队列", subtitle: "代码审查、冲突排查与合入记录", keywords: "merge queue 合并 队列 审查", run: nav => nav.openMergeQueue() },
+  { id: "inbox", title: "工作台总览", subtitle: "待办事项、项目引导与正在运行的交付", keywords: "inbox home 工作台 待办", run: nav => nav.goPage("inbox") },
   { id: "deploy:env", title: "发布与环境 / 发布环境", subtitle: "查看线上版本、预检结果并批准部署", keywords: "deploy env 发布 环境", run: nav => nav.openDeploy(undefined, "environments") },
   { id: "deploy:releases", title: "发布与环境 / 版本库", subtitle: "浏览所有已打包版本（Release）", keywords: "release versions 版本库", run: nav => nav.openDeploy(undefined, "releases") },
   { id: "deploy:targets", title: "发布与环境 / 服务器节点", subtitle: "接入新节点、查看容量、隧道与维护交还", keywords: "targets ssh remote 服务器 节点", run: nav => nav.openTargets() },
@@ -75,11 +75,13 @@ export function CommandPalette({
 }) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const paletteRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const keyboardNavRef = useRef(false);
 
-  useOverlayLayer(open, onClose);
+  const layerId = useOverlayLayer(open, onClose);
+  useFocusTrap(open, paletteRef, layerId);
   const backdrop = useBackdropGuard(onClose, open);
 
   useEffect(() => {
@@ -87,7 +89,8 @@ export function CommandPalette({
     keyboardNavRef.current = false;
     setQuery("");
     setActiveIndex(0);
-    setTimeout(() => inputRef.current?.focus(), 10);
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 10);
+    return () => window.clearTimeout(timer);
   }, [open]);
 
   const { items, hiddenCount } = useMemo(() => {
@@ -289,7 +292,7 @@ export function CommandPalette({
       onMouseDown={backdrop.onMouseDown}
       onMouseUp={backdrop.onMouseUp}
     >
-      <div className="ch-palette">
+      <div ref={paletteRef} tabIndex={-1} className="ch-palette">
         <div className="ch-palette-input-wrap">
           <IconSearch size={16} />
           <input

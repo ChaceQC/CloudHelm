@@ -15,7 +15,7 @@ import { useProjectPreview } from "./lib/preview";
 import { useCommandAction } from "./lib/useCommandAction";
 import { useScopedQuery } from "./lib/useScopedQuery";
 import type {
-  BudgetCurrency, CollaborationMode, EngineeringRef, ModelConfigCatalogView,
+  BudgetCurrency, CreateProjectTask, EngineeringRef, ModelConfigCatalogView,
   RepositoryListView, RepositoryView, SourceRevisionListView, SourceRevisionView,
 } from "./types";
 import type { Hub } from "./useHub";
@@ -81,7 +81,6 @@ export function CreateTaskModal({
   const projectBase = projectId ? `/api/projects/${encodeURIComponent(projectId)}` : "";
   const defaults = project?.automation;
 
-  const defaultCollab: CollaborationMode = defaults?.default_collaboration_mode ?? "single";
   const defaultBudgetAmount = defaults?.default_budget_amount ?? "10";
   const projectDefaultCurrency: BudgetCurrency = defaults?.default_budget_currency ?? "USD";
   const defaultHumanTest: "disabled" | "required" =
@@ -92,7 +91,6 @@ export function CreateTaskModal({
 
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
-  const [collaborationMode, setCollaborationMode] = useState<CollaborationMode>(defaultCollab);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [mode, setMode] = useState<"auto" | "declaration">("auto");
   const [selectedRepoId, setSelectedRepoId] = useState("");
@@ -287,23 +285,30 @@ export function CreateTaskModal({
     e.preventDefault();
     if (disabledReason || submitting) return;
     const endpoint = mode === "declaration" ? "tasks" : "project-tasks";
-    const body = mode === "declaration" ? {
-      expected_project_revision: project.revision,
-      declaration: jsonValidation?.declaration,
-    } : {
-      expected_project_revision: project.revision,
-      title: title.trim(),
-      goal: goal.trim(),
-      collaboration_mode: collaborationMode,
-      budget: effectiveBudget,
-      source_ref: sourceRef,
-      follow_latest: followLatest,
-      human_test: policies.human_test,
-      skip_allowed: policies.human_test === "required" ? !!policies.skip_allowed : false,
-      resource_policy: "project-development",
-      ...(writableGlobs.length ? { writable_globs: writableGlobs } : {}),
-      target_branch: effectiveTargetBranch,
-    };
+    let body: Record<string, unknown>;
+    if (mode === "declaration") {
+      body = {
+        expected_project_revision: project.revision,
+        declaration: jsonValidation?.declaration,
+      };
+    } else {
+      const humanTest: CreateProjectTask["human_test"] =
+        policies.human_test === "required" ? "required" : "disabled";
+      const projectTaskBody: CreateProjectTask = {
+        expected_project_revision: project.revision,
+        title: title.trim(),
+        goal: goal.trim(),
+        budget: effectiveBudget,
+        source_ref: sourceRef!,
+        follow_latest: followLatest,
+        human_test: humanTest,
+        skip_allowed: humanTest === "required" ? !!policies.skip_allowed : false,
+        resource_policy: "project-development",
+        ...(writableGlobs.length ? { writable_globs: writableGlobs } : {}),
+        target_branch: effectiveTargetBranch ?? null,
+      };
+      body = projectTaskBody;
+    }
 
     const route = objectPath(project.project_id, endpoint, "").slice(0, -1);
     const outcome = await createAction.run(route, body, "POST", {
@@ -330,7 +335,6 @@ export function CreateTaskModal({
     || paths !== ""
     || policies.human_test !== defaultHumanTest
     || Boolean(policies.skip_allowed) !== defaultSkipAllowed
-    || collaborationMode !== defaultCollab
     || budget.amount !== defaultBudgetAmount
     || activeCurrency !== baselineCurrency;
 
@@ -483,32 +487,6 @@ export function CreateTaskModal({
               placeholder="写清需要实现的功能、页面交互、接口调整或验收要求"
             />
           </label>
-
-          <div className="ch-field">
-            <span className="ch-field-label">开发方式</span>
-            <div className="ch-collab-choices">
-              <button
-                type="button"
-                className={`ch-choice-card ${collaborationMode === "single" ? "selected skip" : ""}`}
-                onClick={() => setCollaborationMode("single")}
-              >
-                <strong>单开发</strong>
-                <span className="ch-muted" style={{ fontSize: 12 }}>
-                  单 Agent 直接开发并验收，适合常规需求，推进更快
-                </span>
-              </button>
-              <button
-                type="button"
-                className={`ch-choice-card ${collaborationMode === "multi" ? "selected skip" : ""}`}
-                onClick={() => setCollaborationMode("multi")}
-              >
-                <strong>多 Agent</strong>
-                <span className="ch-muted" style={{ fontSize: 12 }}>
-                  自动拆分子任务并分工并行开发，适合跨模块较大需求
-                </span>
-              </button>
-            </div>
-          </div>
 
           <div className="ch-create-summary-bar">
             <strong>本次交付目标</strong>

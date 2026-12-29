@@ -126,7 +126,7 @@ export function VerificationReportCard({
               disabledReason={selectDisabledReason}
               onClick={() => onOpenAccept(item)}
             >
-              用此报告接受{mergeItemName(item.assignment?.key)}
+              用此报告接受{mergeItemName()}
             </ActionButton>
           ))}
           <button

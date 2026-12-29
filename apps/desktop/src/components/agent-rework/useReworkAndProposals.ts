@@ -7,9 +7,6 @@ import { useTaskMergeQueue } from "../../lib/useTaskMergeQueue";
 import type {
   CommandReceipt,
   HumanTestSession,
-  InterfaceChangeDecision,
-  InterfaceChangeProposalView,
-  InterfaceProposalListView,
   ModelConfigCatalogView,
   ModelConfigView,
   PendingCommand,
@@ -65,17 +62,12 @@ export function useReworkAndProposals({
     && task.input_status === "valid"
     && !task.ordinary_progress_closed
     && !task.cancellation;
-  const canResolveProposalState = (task.state === "active" || task.state === "paused")
-    && task.input_status === "valid"
-    && !task.ordinary_progress_closed
-    && !task.cancellation;
 
   const [catalog, setCatalog] = useState<ModelConfigCatalogView | null>(null);
 
   const launchAction = useCommandAction(hub);
   const receiveAction = useCommandAction(hub);
   const resolveAction = useCommandAction(hub);
-  const proposalAction = useCommandAction(hub);
 
   const reworkQuery = useScopedQuery<TaskReworkView>({
     hub,
@@ -83,14 +75,6 @@ export function useReworkAndProposals({
     enabled: canQuery,
     resetKey: `${hub.generation ?? ""}\0${task.task_id}\0rework`,
     deps: [hub.domainRevs.tasks],
-  });
-
-  const proposalsQuery = useScopedQuery<InterfaceProposalListView>({
-    hub,
-    route: `${route}/interface-proposals?state=all&limit=64`,
-    enabled: canQuery,
-    resetKey: `${hub.generation ?? ""}\0${task.task_id}\0proposals`,
-    deps: [task.version, hub.domainRevs.tasks],
   });
 
   const mergeQueue = useTaskMergeQueue(hub, canQuery ? task : undefined);
@@ -131,8 +115,7 @@ export function useReworkAndProposals({
     launchAction.clearError();
     receiveAction.clearError();
     resolveAction.clearError();
-    proposalAction.clearError();
-  }, [task.task_id, launchAction.clearError, receiveAction.clearError, resolveAction.clearError, proposalAction.clearError]);
+  }, [task.task_id, launchAction.clearError, receiveAction.clearError, resolveAction.clearError]);
 
   useEffect(() => {
     if (!canQuery) return;
@@ -175,7 +158,6 @@ export function useReworkAndProposals({
     () => agent.sessions.filter(s => s.policy?.role === "reviewer" || s.policy?.role === "verifier"),
     [agent.sessions],
   );
-  const proposals: InterfaceChangeProposalView[] = proposalsQuery.data?.proposals ?? agent.interface_proposals ?? [];
   const issues = reworkQuery.data?.issues ?? [];
 
   const launchSpecialist = async (targetRole: "reviewer" | "verifier", body: Record<string, unknown>) => {
@@ -218,20 +200,6 @@ export function useReworkAndProposals({
     return outcome.ok;
   };
 
-  const resolveProposal = async (proposalId: string, decision: InterfaceChangeDecision) => {
-    const outcome = await proposalAction.run(
-      `${route}/interface-proposals/${encodeURIComponent(proposalId)}/resolve`,
-      { ...version, decision },
-      "POST",
-      { actionKey: `proposal:${proposalId}`, lockKey: `proposal-resolve:${task.task_id}:${proposalId}` },
-    );
-    if (outcome.ok) {
-      proposalsQuery.reload();
-      void hub.refresh(undefined, undefined, { silent: true });
-    }
-    return outcome.ok;
-  };
-
   const findPending = (action: ReturnType<typeof useCommandAction>): PendingCommand | null => (
     action.pendingConflict
       ? hub.pending.find(item => item.idempotency_key === action.pendingConflict!.idempotency_key) ?? null
@@ -242,7 +210,6 @@ export function useReworkAndProposals({
     canRead,
     canQuery,
     taskProgressOpen,
-    canResolveProposalState,
     catalog,
     availableConfigs,
     candidateOptions,
@@ -259,20 +226,12 @@ export function useReworkAndProposals({
     reworkError: reworkQuery.error,
     reworkRefreshError: reworkQuery.refreshError,
     reloadRework: reworkQuery.reload,
-    proposals,
-    pendingProposalCount: proposals.filter(p => p.state === "open" || p.state === "reviewing" || p.state === "escalated").length,
-    proposalsLoading: proposalsQuery.loading || proposalsQuery.refreshing,
-    proposalsError: proposalsQuery.error,
-    proposalsRefreshError: proposalsQuery.refreshError,
-    reloadProposals: proposalsQuery.reload,
     launchAction,
     receiveAction,
     resolveAction,
-    proposalAction,
     launchSpecialist,
     receiveRework,
     resolveRework,
-    resolveProposal,
     findPending,
   };
 }

@@ -6,7 +6,7 @@ import { ProjectDeliveryFields } from "./components/ProjectDeliveryFields";
 import { SourceImportSelector } from "./components/SourceImportSelector";
 import { useCommandAction } from "./lib/useCommandAction";
 import { useScopedQuery } from "./lib/useScopedQuery";
-import type { CollaborationMode, Project, ProjectAutomationInput, ProjectAutomationSettings, ProjectAutomationSettingsView } from "./types";
+import type { Project, ProjectAutomationInput, ProjectAutomationSettings, ProjectAutomationSettingsView } from "./types";
 import type { Hub } from "./useHub";
 import "./styles/ops-settings.css";
 
@@ -16,7 +16,6 @@ const INCIDENT_BUDGET_PRESETS = ["0", "1", "2", "5"];
 const DEFAULT_AUTOMATION: ProjectAutomationSettings = {
   default_budget_amount: "10",
   default_budget_currency: "USD",
-  default_collaboration_mode: "single",
   default_human_test: "disabled",
   default_human_test_skip_allowed: false,
   max_auto_continue_rounds: 8,
@@ -52,9 +51,15 @@ function parseDomainList(raw: string): string[] {
 function normalizeAutomation(raw?: ProjectAutomationInput | ProjectAutomationSettings | null): ProjectAutomationSettings {
   const dp = raw?.delivery_policy;
   return {
-    ...DEFAULT_AUTOMATION,
-    ...(raw ?? {}),
+    default_budget_amount: raw?.default_budget_amount ?? DEFAULT_AUTOMATION.default_budget_amount,
+    default_budget_currency: raw?.default_budget_currency ?? DEFAULT_AUTOMATION.default_budget_currency,
+    default_human_test: raw?.default_human_test ?? DEFAULT_AUTOMATION.default_human_test,
+    default_human_test_skip_allowed: raw?.default_human_test_skip_allowed ?? DEFAULT_AUTOMATION.default_human_test_skip_allowed,
+    max_auto_continue_rounds: raw?.max_auto_continue_rounds ?? DEFAULT_AUTOMATION.max_auto_continue_rounds,
+    max_auto_rework_attempts: raw?.max_auto_rework_attempts ?? DEFAULT_AUTOMATION.max_auto_rework_attempts,
+    incident_investigation_budget_amount: raw?.incident_investigation_budget_amount ?? DEFAULT_AUTOMATION.incident_investigation_budget_amount,
     default_deployment_binding_ids: raw?.default_deployment_binding_ids ?? DEFAULT_AUTOMATION.default_deployment_binding_ids,
+    web_access_enabled: raw?.web_access_enabled ?? DEFAULT_AUTOMATION.web_access_enabled,
     web_allowed_domains: raw?.web_allowed_domains ?? DEFAULT_AUTOMATION.web_allowed_domains,
     delivery_policy: {
       ...DEFAULT_AUTOMATION.delivery_policy,
@@ -222,27 +227,29 @@ export function ProjectSettingsPanel({
     if (automationDirty) {
       const parsedDomains = parseDomainList(webDomainsText);
       const nextHumanTest = form.default_human_test ?? "disabled";
+      const nextAutomation: ProjectAutomationSettings = {
+        default_budget_amount: form.default_budget_amount.trim(),
+        default_budget_currency: form.default_budget_currency,
+        max_auto_continue_rounds: Number(form.max_auto_continue_rounds),
+        max_auto_rework_attempts: Number(form.max_auto_rework_attempts),
+        incident_investigation_budget_amount: form.incident_investigation_budget_amount.trim(),
+        default_deployment_binding_ids: form.default_deployment_binding_ids,
+        delivery_policy: {
+          ...form.delivery_policy,
+          target_branch: form.delivery_policy.target_branch?.trim() || null,
+        },
+        web_access_enabled: Boolean(form.web_access_enabled),
+        web_allowed_domains: parsedDomains,
+        default_human_test: nextHumanTest,
+        default_human_test_skip_allowed: nextHumanTest === "required"
+          ? Boolean(form.default_human_test_skip_allowed)
+          : false,
+      };
       const automationOutcome = await saveAction.run(
         `/api/projects/${encodeURIComponent(projectId)}/automation-settings`,
         {
           expected_project_revision: workingRevision,
-          automation: {
-            ...form,
-            delivery_policy: {
-              ...form.delivery_policy,
-              target_branch: form.delivery_policy.target_branch?.trim() || null,
-            },
-            default_budget_amount: form.default_budget_amount.trim(),
-            incident_investigation_budget_amount: form.incident_investigation_budget_amount.trim(),
-            default_human_test: nextHumanTest,
-            default_human_test_skip_allowed: nextHumanTest === "required"
-              ? Boolean(form.default_human_test_skip_allowed)
-              : false,
-            max_auto_continue_rounds: Number(form.max_auto_continue_rounds),
-            max_auto_rework_attempts: Number(form.max_auto_rework_attempts),
-            web_access_enabled: Boolean(form.web_access_enabled),
-            web_allowed_domains: parsedDomains,
-          },
+          automation: nextAutomation,
         },
         "POST",
         { lockKey: saveLockKey, actionKey: saveLockKey },
@@ -314,7 +321,7 @@ export function ProjectSettingsPanel({
             <span>项目基本信息与自动化 · {project.name}</span>
           </h1>
           <p className="ch-muted" style={{ margin: "2px 0 0" }}>
-            设置新需求的开发方式、预算和交付目标。环境预授权在下方单独管理。
+            设置新需求的默认策略、预算和交付目标。环境预授权在下方单独管理。
           </p>
         </div>
         <button type="button" className="ch-btn ch-btn-sm" disabled={loading || savingAll} onClick={reloadSettingsFromServer}>
@@ -382,29 +389,6 @@ export function ProjectSettingsPanel({
         {/* Card 2: Default Dev Strategy */}
         <section className="ch-card">
           <h2 className="ch-section-title">研发默认策略</h2>
-          <div className="ch-field">
-            <span className="ch-field-label">默认协作模式</span>
-            <div className="ch-collab-choices">
-              {([
-                ["single", "单开发自动", "新建需求直接用默认模型开工"],
-                ["multi", "多 Agent 协作", "先拆分子项，并行开发后组合验收"],
-              ] as [CollaborationMode, string, string][]).map(([mode, title, desc]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  disabled={!canManage || savingAll}
-                  className={`ch-choice-card ${form.default_collaboration_mode === mode ? "selected skip" : ""}`}
-                  onClick={() => {
-                    markAutomationDirty();
-                    setForm(prev => ({ ...prev, default_collaboration_mode: mode }));
-                  }}
-                >
-                  <strong>{title}</strong>
-                  <span className="ch-muted" style={{ fontSize: 12 }}>{desc}</span>
-                </button>
-              ))}
-            </div>
-          </div>
 
           <div className="ch-field">
             <span className="ch-field-label">默认人工测试策略</span>

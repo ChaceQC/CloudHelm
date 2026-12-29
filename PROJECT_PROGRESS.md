@@ -2,6 +2,31 @@
 
 本文件记录实际开发、验证与交付状态（按 `Asia/Shanghai` 日期记录，运行时间戳采用带时区的 UTC）。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；当前任务拆解与入口见[项目计划](PROJECT_PLAN.md)，已验证能力范围见[支持矩阵](docs/acceptance/support-matrix.md)。
 
+## 2026-12-29 完成 Agent Harness 改造步骤六（Desktop 三栏对话工作台、Markdown 高亮与工具卡片重构）
+
+- **已完成**：
+  - **依赖、类型与 Tauri 原生会话流**：安装 `react-markdown`、`remark-gfm`、`prism-react-renderer` 并锁入 `apps/desktop/package-lock.json`；在 [types.ts](apps/desktop/src/types.ts) 补齐 `agent-session-stream-r1` 帧、指标和派生别名，移除 `CollaborationMode`、`WorkAssignment` 与旧单 Run 流类型；在 [useHubCommands.ts](apps/desktop/src/hub/useHubCommands.ts) 与 [useCommandAction.ts](apps/desktop/src/lib/useCommandAction.ts) 放开 `DELETE` 方法类型；重写 [stream.rs](apps/desktop/src-tauri/src/stream.rs) 与 [main.rs](apps/desktop/src-tauri/src/main.rs)，上线 `hub_subscribe_agent_session` / `hub_unsubscribe_agent_session`（`after` 上限 `9_007_199_254_740_991`，单帧缓冲 `512 KiB`）并删除旧 `agent_run` 订阅命令，同步更新 [bridge.rs](apps/desktop/src-tauri/src/bridge.rs)、[security.rs](apps/desktop/src-tauri/src/security.rs)、[useHubSync.ts](apps/desktop/src/hub/useHubSync.ts) 与 [routeLabels.ts](apps/desktop/src/lib/routeLabels.ts)。
+  - **HIG 样式体系、三态主题与弹层焦点管理**：按 [desktop-ui-ux-hig-spec.md](docs/implementation/desktop-ui-ux-hig-spec.md) 替换 [tokens.css](apps/desktop/src/styles/tokens.css)（151 个浅/深双主题变量、毛玻璃材质、高对比度与减动效降级），同步更新 [index.html](apps/desktop/index.html)、[windowTheme.ts](apps/desktop/src/lib/windowTheme.ts)（升级 `system / light / dark` 三态并清除内联 `colorScheme` 残留）以及 `base.css`、`components.css`、`panels.css`、`shell.css`、`task-agent.css`；将 `useFocusTrap` 从 [ModalShell.tsx](apps/desktop/src/components/ModalShell.tsx) 导出并接入 [DrawerHost.tsx](apps/desktop/src/components/DrawerHost.tsx)、[ReceiptCenter.tsx](apps/desktop/src/components/ReceiptCenter.tsx) 与 [CommandPalette.tsx](apps/desktop/src/components/CommandPalette.tsx)。
+  - **全对话 GFM Markdown 高亮与连续对话组件**：新建 [prismTheme.ts](apps/desktop/src/components/prismTheme.ts) 并重写 [MarkdownView.tsx](apps/desktop/src/components/MarkdownView.tsx)（GFM 渲染、Prism 双主题高亮、复制按钮、流式未闭合代码块容错与安全外链）。新建 `apps/desktop/src/components/agent-conversation/`（`useAgentSessionThread.ts`、`sessionStreamReducer.ts`、`SessionTrackBar.tsx`、`AgentThreadFeed.tsx`、`ToolCallCard.tsx`、`SubagentCard.tsx`、`AgentComposer.tsx`、`NewTaskEmptyStage.tsx` 等），支持单条连续对话流、`rAF` 合帧、25 秒自动续连、6 种 `display_kind` 工具完整脱敏 IO 按需展开、待发队列编辑/转引导/撤回、运行中打断引导、同会话切模型以及实时上下文占比与 TPS 指标。
+  - **三栏对话工作台重构与旧静态分工清理**：新建 `apps/desktop/src/components/workspace/`（`TaskThreadSidebar.tsx`、`TaskContextRail.tsx`、`ConversationalWorkspace.tsx`、`ExpertRunInspector.tsx`、`TaskInlineCards.tsx`），升级 [ShellHeader.tsx](apps/desktop/src/components/ShellHeader.tsx) 并重构 [App.tsx](apps/desktop/src/App.tsx) 为单左栏 + 对话主区 + 可折叠右侧检查器三栏布局（含 `1360 / 1120 / 1024px` 断点与全套快捷键）。删除旧双栏与静态分工文件（`AgentReplyModal.tsx`、`AgentSessionModal.tsx`、`AgentSessionsSplit.tsx`、`AgentPlanningTab.tsx`、`AgentMessages.tsx`、`CompositionPanel.tsx`、`WorkPlanPanel.tsx`、`InterfaceProposalList.tsx`、`AgentRunLiveStream.tsx`、`agent-stream/`、`AgentPanel.tsx`、`TaskAutoSummary.tsx`、`TaskPanel.tsx`、`task-detail/`、`ListPanes.tsx`、`Sidebar.tsx`、`RequirementRevision.tsx`），并清理全部保留组件中残留的 `collaboration_mode`、`default_collaboration_mode` 与 `WorkItemView.assignment` 引用。
+  - **前端与原生测试补齐**：新增 [markdownView.test.tsx](apps/desktop/src/__tests__/markdownView.test.tsx)、[agentComposerAndQueue.test.tsx](apps/desktop/src/__tests__/agentComposerAndQueue.test.tsx)、[toolCallAndSubagentCards.test.tsx](apps/desktop/src/__tests__/toolCallAndSubagentCards.test.tsx) 与 [conversationalWorkspace.test.tsx](apps/desktop/src/__tests__/conversationalWorkspace.test.tsx)，迁移 [hubStreamAndError.test.tsx](apps/desktop/src/__tests__/hubStreamAndError.test.tsx) 至 `agent-session-stream-r1`，同步清理 [connectionPanel.test.tsx](apps/desktop/src/__tests__/connectionPanel.test.tsx) 与 [uxAndComponents.test.tsx](apps/desktop/src/__tests__/uxAndComponents.test.tsx)。
+- **进行中**：无（步骤六已完成，待推进步骤七三端部署与真模型闭环实测）。
+- **阻塞与风险**：无。
+- **涉及文件**：`apps/desktop/package.json`、`apps/desktop/package-lock.json`、`apps/desktop/index.html`、`apps/desktop/src-tauri/src/{bridge,main,security,stream}.rs`、`apps/desktop/src/styles/{tokens,base,components,panels,shell,task-agent}.css`、`apps/desktop/src/components/prismTheme.ts`、`apps/desktop/src/components/MarkdownView.tsx`、`apps/desktop/src/components/agent-conversation/*`、`apps/desktop/src/components/workspace/*`、`apps/desktop/src/{App,types,CreateTaskModal,ProjectSettingsPanel,PlanPanel,AgentFacts}.tsx`、`apps/desktop/src/{hub,lib,components}/*`（清理旧协作字段并删除 28 个旧静态协作/双栏文件）、`apps/desktop/src/__tests__/*`、`PROJECT_PROGRESS.md`。
+- **验证**：
+  - Windows 本机：
+    - `node apps/desktop/scripts/generate-hub-contract.mjs --check`：通过（`hub-api-r40`，517 TS schemas + 3 aliases，218 Rust routes）。
+    - `npm.cmd --prefix apps/desktop run test`：通过（12 个测试文件、87 项用例全绿）。
+    - `npm.cmd --prefix apps/desktop run build`：通过（`tsc --noEmit` 0 错误，`vite build` 536 模块）。
+    - `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline`：通过（42/42）。
+    - `npm.cmd --prefix apps/desktop run desktop:package`：通过，生成 `CloudHelm_0.35.0_x64-setup.exe`（6.09 MiB，SHA-256 `F4228F9DDA8E8074CD9E331860B5A076B42771F01BAE6824C6413C3A7D8E62D6`）。
+    - `git diff --check`：通过（0 告警）。
+  - WSL `Ubuntu-24.04`：
+    - `uv run --locked --offline --no-sync python -B -m tests.contracts.docs_consistency`：通过（53 份现行文档 / 8 个源码根目录 / 0 违规）。
+    - `uv run --locked --offline --no-sync python -B -m tests.contracts.node_scripts`：通过（14/14）。
+  - 未执行：连接 `10.8.0.88` 的原生 Tauri 窗口真模型实测与三端部署（按计划在步骤七执行）。
+- **下一步**：按 [agent-harness-conversational-ui-plan.md](docs/implementation/agent-harness-conversational-ui-plan.md) 执行步骤七：将新版本部署到 `10.8.0.88` 并核对 `10.8.0.4` 连接，通过真实 LLM 跑通全链路闭环并同步收口各手册文档。
+
 ## 2026-12-29 完成 Agent Harness 改造步骤五（桌面端 Apple HIG UI/UX 规范与 `hub-api-r40` 接口对齐）
 
 - **已完成**：

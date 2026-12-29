@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { CommandFeedback, OperationStatusSnapshot, ReceiptEntry } from "../useHub";
 import type { AppNavigation } from "../lib/navigation";
 import { buildOperationJump } from "../lib/navigation";
@@ -7,7 +7,7 @@ import { explainError, statusInfo } from "../lib/status";
 import { useUxMode } from "../lib/uxMode";
 import type { CommandReceipt, Json } from "../types";
 import { IconAlert, IconCheck, IconChevronDown, IconClose, IconInfo, IconReceipt, IconRefresh } from "./Icons";
-import { useBackdropGuard, useOverlayLayer } from "./ModalShell";
+import { useBackdropGuard, useFocusTrap, useOverlayLayer } from "./ModalShell";
 import {
   Callout, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText, useHasInlineError,
 } from "./Primitives";
@@ -116,14 +116,15 @@ export function ReceiptCenter({
     if (open) syncOperations(false);
   }, [open, syncOperations]);
 
+  const drawerRef = useRef<HTMLDivElement | null>(null);
   const closeDrawer = useCallback(() => onOpenChange(false), [onOpenChange]);
   const currentEntry: ReceiptEntry | null = history.find(item => item.receipt.idempotency_key === selectedKey)
     ?? history[0]
     ?? (activeReceipt ? { receipt: activeReceipt, route: "", method: "POST", recordedAt: "" } : null);
 
-  const isOpen = open && Boolean(currentEntry);
-  useOverlayLayer(isOpen, closeDrawer);
-  const backdrop = useBackdropGuard(closeDrawer, isOpen);
+  const layerId = useOverlayLayer(open, closeDrawer);
+  useFocusTrap(open, drawerRef, layerId);
+  const backdrop = useBackdropGuard(closeDrawer, open);
 
   if (!open) return null;
 
@@ -137,13 +138,19 @@ export function ReceiptCenter({
         onMouseDown={backdrop.onMouseDown}
         onMouseUp={backdrop.onMouseUp}
       >
-        <div className="ch-drawer">
+        <div ref={drawerRef} tabIndex={-1} className="ch-drawer">
           <div className="ch-modal-head">
             <div className="ch-row">
               <IconReceipt size={16} />
               <h2 className="ch-modal-title">操作历史</h2>
             </div>
-            <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={closeDrawer} aria-label="关闭操作历史抽屉">
+            <button
+              type="button"
+              className="ch-btn ch-btn-ghost ch-btn-icon"
+              data-modal-close="1"
+              onClick={closeDrawer}
+              aria-label="关闭操作历史抽屉"
+            >
               <IconClose size={15} />
             </button>
           </div>
@@ -266,7 +273,7 @@ export function ReceiptCenter({
       onMouseDown={backdrop.onMouseDown}
       onMouseUp={backdrop.onMouseUp}
     >
-      <div className="ch-drawer">
+      <div ref={drawerRef} tabIndex={-1} className="ch-drawer">
         <div className="ch-modal-head">
           <div className="ch-row" style={{ minWidth: 0 }}>
             <IconReceipt size={16} />
@@ -288,7 +295,13 @@ export function ReceiptCenter({
                 <span>{refreshingOps ? "同步中…" : "刷新状态"}</span>
               </button>
             )}
-            <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={closeDrawer} aria-label="关闭操作历史抽屉">
+            <button
+              type="button"
+              className="ch-btn ch-btn-ghost ch-btn-icon"
+              data-modal-close="1"
+              onClick={closeDrawer}
+              aria-label="关闭操作历史抽屉"
+            >
               <IconClose size={15} />
             </button>
           </div>

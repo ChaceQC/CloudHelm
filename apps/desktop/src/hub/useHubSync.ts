@@ -85,7 +85,7 @@ export function useHubSync({
     refs.scopeRef.current = null;
     refs.hubTimeOriginRef.current = null;
     unsubscribeStreamRef.current(prevSubId);
-    safeInvoke("hub_unsubscribe_agent_run", { subscriptionId: null });
+    safeInvoke("hub_unsubscribe_agent_session", { subscriptionId: null });
     safeInvoke("hub_unsubscribe_service_logs", { subscriptionId: null });
     safeInvoke("deployed_app_close_all");
     closePreviews();

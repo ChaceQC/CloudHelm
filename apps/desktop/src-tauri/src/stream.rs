@@ -9,6 +9,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 static NEXT_SERVICE_LOG_SUB: AtomicU64 = AtomicU64::new(1);
+const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 #[derive(Clone, Serialize)]
 struct Notice {
@@ -49,7 +50,7 @@ const AGENT_PROFILE: SseProfile<'static> = SseProfile {
     default_event: None,
     forward_heartbeat: false,
     normalize_error_events: false,
-    max_buffer_bytes: 131_072,
+    max_buffer_bytes: 524_288,
     connect_timeout: None,
     chunk_timeout: None,
 };
@@ -110,8 +111,8 @@ pub fn hub_subscribe(
     if !identifier(&project_id)
         || !identifier(&stream_id)
         || !identifier(&subscription_id)
-        || after > 9007199254740991
-        || permission_revision > 9007199254740991
+        || after > MAX_SAFE_INTEGER
+        || permission_revision > MAX_SAFE_INTEGER
     {
         return Err("subscription_invalid".into());
     }
@@ -150,28 +151,54 @@ pub fn hub_unsubscribe(
     bridge::clear_stream(&state, subscription_id.as_deref())
 }
 
+fn validate_agent_session_subscription(
+    task_id: &str,
+    session_id: &str,
+    after: u64,
+    subscription_id: &str,
+) -> Result<(), String> {
+    if !identifier(task_id)
+        || !identifier(session_id)
+        || !identifier(subscription_id)
+        || after > MAX_SAFE_INTEGER
+    {
+        return Err("subscription_invalid".into());
+    }
+    Ok(())
+}
+
+fn build_agent_session_stream_url(
+    base: &str,
+    task_id: &str,
+    session_id: &str,
+    after: u64,
+) -> Result<reqwest::Url, String> {
+    if !identifier(task_id) || !identifier(session_id) || after > MAX_SAFE_INTEGER {
+        return Err("subscription_invalid".into());
+    }
+    let mut url = reqwest::Url::parse(&format!(
+        "{base}/api/tasks/{task_id}/agent-sessions/{session_id}/stream"
+    ))
+    .map_err(|_| "subscription_invalid")?;
+    url.query_pairs_mut().append_pair("after", &after.to_string());
+    Ok(url)
+}
+
 #[tauri::command]
-pub fn hub_subscribe_agent_run(
+pub fn hub_subscribe_agent_session(
     window: WebviewWindow,
     app: AppHandle,
     state: State<'_, HubState>,
     task_id: String,
-    run_id: String,
+    session_id: String,
     after: u64,
     subscription_id: String,
     generation: String,
 ) -> Result<(), String> {
     security::trusted(&window)?;
-    if !identifier(&task_id) || !identifier(&run_id) || !identifier(&subscription_id) || after > 4096 {
-        return Err("subscription_invalid".into());
-    }
+    validate_agent_session_subscription(&task_id, &session_id, after, &subscription_id)?;
     let current = bridge::selected_session(&state, &generation)?;
-    let mut url = reqwest::Url::parse(&format!(
-        "{}/api/tasks/{task_id}/agent-runs/{run_id}/stream",
-        current.base
-    ))
-    .map_err(|_| "subscription_invalid")?;
-    url.query_pairs_mut().append_pair("after", &after.to_string());
+    let url = build_agent_session_stream_url(&current.base, &task_id, &session_id, after)?;
     let emit_sub_id = subscription_id.clone();
     let handle = tauri::async_runtime::spawn(async move {
         let req = current
@@ -190,7 +217,7 @@ pub fn hub_subscribe_agent_run(
 }
 
 #[tauri::command]
-pub fn hub_unsubscribe_agent_run(
+pub fn hub_unsubscribe_agent_session(
     window: WebviewWindow,
     state: State<'_, HubState>,
     subscription_id: Option<String>,
@@ -448,10 +475,111 @@ async fn consume(
 #[cfg(test)]
 mod tests {
     use super::{
-        drain_sse_frames, parse_sse_frame, DrainOutcome, ParsedSseFrame, AGENT_PROFILE,
-        SERVICE_LOGS_PROFILE, SYNC_PROFILE,
+        build_agent_session_stream_url, drain_sse_frames, hub_subscribe_agent_session,
+        hub_unsubscribe_agent_session, parse_sse_frame, validate_agent_session_subscription,
+        DrainOutcome, ParsedSseFrame, AGENT_PROFILE, MAX_SAFE_INTEGER, SERVICE_LOGS_PROFILE,
+        SYNC_PROFILE,
     };
+    use crate::bridge::HubState;
     use serde_json::json;
+    use tauri::{AppHandle, State, WebviewWindow};
+
+    #[test]
+    fn agent_session_stream_validates_identifiers_cursor_and_url() {
+        // 确保新命令签名保持稳定，不再回退为按 run_id 订阅
+        let _subscribe_cmd: fn(
+            WebviewWindow,
+            AppHandle,
+            State<'_, HubState>,
+            String,
+            String,
+            u64,
+            String,
+            String,
+        ) -> Result<(), String> = hub_subscribe_agent_session;
+        let _unsubscribe_cmd: fn(
+            WebviewWindow,
+            State<'_, HubState>,
+            Option<String>,
+        ) -> Result<(), String> = hub_unsubscribe_agent_session;
+
+        assert_eq!(MAX_SAFE_INTEGER, 9_007_199_254_740_991);
+        for after in [0_u64, 4096, 4097, MAX_SAFE_INTEGER] {
+            validate_agent_session_subscription("task-1", "sess-1", after, "sub-1")
+                .expect("合法会话订阅参数应通过校验");
+            let url = build_agent_session_stream_url(
+                "https://hub.example.test",
+                "task-1",
+                "sess-1",
+                after,
+            )
+            .expect("应生成会话流地址");
+            assert_eq!(
+                url.as_str(),
+                format!(
+                    "https://hub.example.test/api/tasks/task-1/agent-sessions/sess-1/stream?after={after}"
+                )
+            );
+        }
+
+        // 超过 JS MAX_SAFE_INTEGER 的游标必须拒绝
+        assert_eq!(
+            validate_agent_session_subscription("task-1", "sess-1", MAX_SAFE_INTEGER + 1, "sub-1"),
+            Err("subscription_invalid".into())
+        );
+        assert_eq!(
+            build_agent_session_stream_url(
+                "https://hub.example.test",
+                "task-1",
+                "sess-1",
+                MAX_SAFE_INTEGER + 1,
+            ),
+            Err("subscription_invalid".into())
+        );
+
+        let too_long = "a".repeat(161);
+        for bad in ["", ".", "..", "a/b", "a\\b", "a?b", "a#b", "a%20b", "a\nb", too_long.as_str()] {
+            assert_eq!(
+                validate_agent_session_subscription(bad, "sess-1", 0, "sub-1"),
+                Err("subscription_invalid".into()),
+                "非法 task_id 应被拒绝: {bad:?}"
+            );
+            assert_eq!(
+                validate_agent_session_subscription("task-1", bad, 0, "sub-1"),
+                Err("subscription_invalid".into()),
+                "非法 session_id 应被拒绝: {bad:?}"
+            );
+            assert_eq!(
+                validate_agent_session_subscription("task-1", "sess-1", 0, bad),
+                Err("subscription_invalid".into()),
+                "非法 subscription_id 应被拒绝: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_profile_supports_512kib_buffer_for_large_session_frames() {
+        assert_eq!(AGENT_PROFILE.max_buffer_bytes, 524_288);
+
+        // 构造大于旧 128 KiB 上限、但在新 512 KiB 上限内的单条 SSE 帧
+        let large_text = "x".repeat(200_000);
+        let payload = json!({
+            "schema_revision": "agent-session-stream-r1",
+            "seq": 4097,
+            "kind": "text_delta",
+            "text": large_text,
+        });
+        let mut buf = format!("event: chunk\ndata: {payload}\n\n").into_bytes();
+        assert!(buf.len() > 131_072);
+        assert!(buf.len() <= AGENT_PROFILE.max_buffer_bytes);
+
+        let (events, outcome) = drain_sse_frames(&mut buf, &AGENT_PROFILE).unwrap();
+        assert_eq!(outcome, DrainOutcome::Continue);
+        assert!(buf.is_empty());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, "chunk");
+        assert_eq!(events[0].1["seq"], 4097);
+    }
 
     #[test]
     fn parses_standard_and_multiline_sse_frames() {

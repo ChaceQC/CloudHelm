@@ -9,18 +9,29 @@ html, body, #root {
   overflow: hidden;
   font-family: var(--font-sans);
   font-size: var(--text-base);
-  line-height: 1.5;
+  line-height: var(--leading-normal);
   color: var(--text-primary);
   background: var(--bg-canvas);
   -webkit-font-smoothing: antialiased;
 }
 
 button, input, select, textarea { font-family: inherit; }
-h1, h2, h3, h4 { font-weight: 600; }
+h1, h2, h3, h4, h5, h6 { font-weight: var(--weight-semibold); }
 
-:where(button, a[href], summary, [role="button"], [role="tab"], [tabindex="0"], input[type="checkbox"], input[type="radio"]):focus-visible {
-  outline: 2px solid var(--accent-text);
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
+}
+
+/* 运行态轻量动画（减动效偏好下由 tokens.css 停用） */
+@keyframes ch-pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+@keyframes ch-stream-caret {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
 }
 
 ::-webkit-scrollbar { width: 7px; height: 7px; }
@@ -142,7 +153,6 @@ h1, h2, h3, h4 { font-weight: 600; }
 }
 
 .ch-btn:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--border-strong); }
-.ch-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent-ring); border-color: var(--accent); }
 .ch-btn:disabled { opacity: 0.46; cursor: not-allowed; }
 
 .ch-btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
@@ -191,7 +201,7 @@ h1, h2, h3, h4 { font-weight: 600; }
 .ch-input:focus, .ch-select:focus, .ch-textarea:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-ring);
+  box-shadow: 0 0 0 3px var(--accent-ring);
 }
 .ch-input::placeholder, .ch-textarea::placeholder { color: var(--text-faint); }
 .ch-select option, .ch-select optgroup { background-color: var(--bg-surface); color: var(--text-primary); }

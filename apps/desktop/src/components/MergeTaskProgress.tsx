@@ -89,7 +89,7 @@ export function MergeTaskProgress({ hub, task, nav, onAccept }: {
           {toAccept.map(({ item }) => (
             <ActionButton key={item.work_item_id} size="sm" title={item.goal} disabled={!hub.can("task.command")}
               disabledReason={hub.whyCannot("task.command")} onClick={() => onAccept(item)}>
-              接受{mergeItemName(item.assignment?.key)}
+              接受{mergeItemName()}
             </ActionButton>
           ))}
         </div>
@@ -121,9 +121,7 @@ export function MergeTaskProgress({ hub, task, nav, onAccept }: {
     } else {
       step = <Callout title="下一步" action={<ActionButton size="sm" onClick={openAgent}>查看 Agent 进度</ActionButton>}>
         {selected ? "请核对尚未完成的工作项和等待记录。"
-          : task.work_items.some(work => work.assignment?.key === "integration")
-            ? "请在「Agent 推进」中核对各工作项提交的候选，选择要一起联调的版本。"
-            : "请先完成工作项开发，并由开发 Agent 保存当前工作区的候选版本。"}
+          : "请先完成工作项开发，并由开发 Agent 保存当前工作区的候选版本。"}
       </Callout>;
     }
   }

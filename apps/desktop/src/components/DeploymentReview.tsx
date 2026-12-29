@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { parseUnifiedDiff } from "../lib/format";
 import { useProjectPreview } from "../lib/preview";
 import { useCommandAction } from "../lib/useCommandAction";
-import type { CollaborationMode, EngineeringRef } from "../types";
+import type { EngineeringRef } from "../types";
 import type { Hub } from "../useHub";
 import type { AnalysisDetail, DeploymentAdoption, VerifiedDeploymentHandoff } from "./deploymentAnalysis";
 import { BudgetFields, DevelopmentPolicies, validAmount, type DeploymentBudget, type PolicySelection } from "./DeploymentFields";
@@ -150,7 +150,6 @@ function AdoptDeployment({ hub, route, source, paths, onAdopted, onSubmittingCha
   const projectPreview = useProjectPreview(hub, source);
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
-  const [mode, setMode] = useState<CollaborationMode>(defaults?.default_collaboration_mode ?? "single");
   const [policies, setPolicies] = useState<PolicySelection>({
     human_test: defaults?.default_human_test ?? "disabled",
     skip_allowed: defaults?.default_human_test_skip_allowed ?? false,
@@ -193,7 +192,6 @@ function AdoptDeployment({ hub, route, source, paths, onAdopted, onSubmittingCha
           human_test: policies.human_test,
           skip_allowed: policies.human_test === "required" ? !!policies.skip_allowed : false,
           resource_policy: "project-development",
-          collaboration_mode: mode,
         } : null,
       },
       "POST",
@@ -230,13 +228,6 @@ function AdoptDeployment({ hub, route, source, paths, onAdopted, onSubmittingCha
               <DeliveryDestination hub={hub} settings={defaults} />
             </div>
           )}
-          <label className="ch-field">
-            <span className="ch-field-label">协作方式</span>
-            <select className="ch-select ch-select-sm" value={mode} onChange={e => setMode(e.target.value as CollaborationMode)}>
-              <option value="single">单 Agent 开发</option>
-              <option value="multi">多 Agent 协作</option>
-            </select>
-          </label>
         </>
       ) : null}
       {adoptAction.error && (

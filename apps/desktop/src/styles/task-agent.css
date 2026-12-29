@@ -16,7 +16,6 @@
   color: var(--accent-text);
   box-shadow: var(--shadow-sm);
 }
-.ch-step-pill-btn:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }
 .ch-stat-tile-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .ch-stat-tile-arrow { color: var(--text-faint); transition: color var(--transition-fast), transform var(--transition-fast); }
 .ch-stat-tile-btn:hover .ch-stat-tile-arrow { color: var(--accent-text); transform: translateX(2px); }
@@ -68,15 +67,15 @@
 .ch-session-more-wrap { position: relative; flex-shrink: 0; }
 .ch-agent-run-item-title { font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* 对话流与工具调用折叠卡 */
+/* 对话流与工具调用折叠卡（取消内层固定限高，保持单层连续滚动） */
 .ch-conv-feed { display: flex; flex-direction: column; gap: 10px; }
-.ch-conv-scroll-wrap { position: relative; }
+.ch-conv-scroll-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ch-conv-scroll-area {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  max-height: 540px;
-  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
   padding: 2px 2px var(--space-1);
 }
 
@@ -141,7 +140,10 @@
 }
 .ch-conv-retry-banner.settled { border-color: var(--border-subtle); background: var(--bg-subtle); color: var(--text-secondary); }
 .ch-conv-retry-dot { width: 7px; height: 7px; border-radius: var(--radius-full); background: var(--warn-dot); flex-shrink: 0; }
-.ch-conv-retry-dot.pending { box-shadow: 0 0 0 3px var(--warn-border); }
+.ch-conv-retry-dot.pending {
+  box-shadow: 0 0 0 3px var(--warn-border);
+  animation: ch-pulse-dot 1.8s var(--ease-standard) infinite;
+}
 
 .ch-tool-card { border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: var(--bg-surface); overflow: hidden; }
 .ch-tool-card.failed { border-color: var(--danger-border); }

@@ -123,7 +123,7 @@ export function StandalonePreviewStartForm({
   const workItemLabels = useMemo(() => {
     const map = new Map<string, string>();
     for (const wi of task.work_items) {
-      map.set(wi.work_item_id, mergeItemName(wi.assignment?.key));
+      map.set(wi.work_item_id, wi.required ? "主工作项" : mergeItemName());
     }
     return map;
   }, [task.work_items]);

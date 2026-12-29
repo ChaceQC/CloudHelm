@@ -162,7 +162,7 @@ export function WorkItemAcceptModal({
 
       <div className="ch-card-subtle">
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <IdChip value={workItem.work_item_id} label={mergeItemName(workItem.assignment?.key)} />
+          <IdChip value={workItem.work_item_id} label={mergeItemName()} />
           <StatusBadge value={workItem.state} />
           <span className="ch-code-tag">{workItem.required ? "必需工作项" : "可选工作项"}</span>
         </div>
@@ -175,8 +175,7 @@ export function WorkItemAcceptModal({
         <Callout tone="warn">
           {initialReport
             ? "这份报告未覆盖本工作项当前提交的版本，请从任务概览核对合入历史。"
-            : workItem.assignment ? "本工作项当前提交的版本尚无有效合入记录。请核对组合来源和合入进度。"
-              : "当前工作区还没有本工作项的有效合入记录。请先将候选加入合并队列，完成构建验收、审查和合入。"}
+            : "当前工作区还没有本工作项的有效合入记录。请先将候选加入合并队列，完成构建验收、审查和合入。"}
         </Callout>
       )}
       {match && report && loadedView && (

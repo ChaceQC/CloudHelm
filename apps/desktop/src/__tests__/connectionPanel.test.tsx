@@ -26,7 +26,6 @@ function createSampleOverview(): ProjectOverview {
       automation: {
         default_budget_amount: "20.00",
         default_budget_currency: "USD",
-        default_collaboration_mode: "single",
         max_auto_continue_rounds: 3,
         max_auto_rework_attempts: 2,
         incident_investigation_budget_amount: "5.00",
