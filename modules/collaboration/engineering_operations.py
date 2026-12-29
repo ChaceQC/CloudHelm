@@ -63,20 +63,33 @@ def enqueue_cancellation_if_ready(uow, client, task):
         persist_result(context, *reconcile_task(context, request, client))
 
 
-def read_engineering_operation_blockers(connection, task_id):
+def read_engineering_operation_blockers(connection, task_id, *, for_cancellation: bool = False):
     """调用方已锁住任务。工程操作按控制者查未结束的写入，来源任务不参与停止判断。"""
     # Domain readers import Task mechanics; resolve them after module import.
     from modules.builds.queries import pending_build_operations
-    from modules.sandboxes.development_queries import pending_development_operations
+    from modules.sandboxes.development_queries import (
+        pending_development_cancellation_blockers,
+        pending_development_operations,
+    )
     from modules.workspaces.operations import pending_workspace_operations
     from modules.workspaces.handoff_gates import pending_handoffs
     from modules.integration.merge_validity import pending_merges
     from modules.integration.verification_cleanup import pending_verification_operations
 
     require_transaction(connection)
+    dev_ops = pending_development_operations(connection, task_id)
+    dev_cancel_blockers = (
+        pending_development_cancellation_blockers(
+            connection,
+            task_id,
+            exclude_operation_ids=frozenset(op.operation_ref.object_id for op in dev_ops),
+        )
+        if for_cancellation
+        else ()
+    )
     return merge_operation_facts(
         pending_workspace_operations(connection, task_id), pending_build_operations(connection, task_id),
-        pending_development_operations(connection, task_id),
+        dev_ops, dev_cancel_blockers,
         pending_handoffs(connection, task_id), pending_merges(connection, task_id),
         pending_preview_operations(connection, task_id), pending_verification_operations(connection, task_id),
     )

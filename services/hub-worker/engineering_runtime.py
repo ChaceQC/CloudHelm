@@ -290,8 +290,21 @@ class EngineeringRuntime:
             from modules.workflow.engineering_enqueuers import development_environment_enqueuer
 
             def notify_disposed(uow, operation_id, observation):
+                from modules.collaboration.engineering_operations import enqueue_cancellation_if_ready
                 from modules.orchestration.integration_handlers import enqueue_after_dev_env_disposed_in_uow
+                from modules.sandboxes.development_tables import (
+                    workspace_development_environment_operations as dev_operations,
+                )
+                from modules.tasks.guards import read_task
 
+                task_id = uow.connection.scalar(select(dev_operations.c.task_id).where(
+                    dev_operations.c.operation_id == operation_id,
+                ))
+                if task_id is not None:
+                    task = read_task(uow.connection, task_id, for_update=True)
+                    if task["cancel_requested_at"] is not None:
+                        enqueue_cancellation_if_ready(uow, client, task)
+                        return None
                 return enqueue_after_dev_env_disposed_in_uow(uow, client, operation_id, observation)
 
             self.development.enqueue_operation = development_environment_enqueuer(client)
@@ -405,6 +418,11 @@ class EngineeringRuntime:
 
     def development_environment(self, operation_id):
         return self._development.execute(operation_id)
+
+    def cancel_development_environment(self, environment_id: str, *, control_command_id: str):
+        return self._development.cancel_environment(
+            environment_id, control_command_id=control_command_id, client=self.client,
+        )
 
     def preview_environment(self, operation_id):
         from .engineering_previews import execute_preview

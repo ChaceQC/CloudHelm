@@ -286,7 +286,13 @@ def run_worker(stop: Event, *, shutdown_grace_seconds: int = 10) -> None:
                 raise WorkerRuntimeError(inventory["issues"][0])
         system_engine = create_engine_from_settings(settings, purpose="dbos")
         engineering = create_engineering_runtime(pools, client=client)
-        application = TaskApplication(pools.normal, pools.control, client, build_control=engineering)
+        application = TaskApplication(
+            pools.normal,
+            pools.control,
+            client,
+            build_control=engineering,
+            development_control=engineering,
+        )
         from modules.agent_runtime.application import AgentRuntimeApplication
         notifier = PostgresNotificationHub(
             settings.url.get_secret_value(),

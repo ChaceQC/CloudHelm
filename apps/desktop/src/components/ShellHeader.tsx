@@ -45,6 +45,7 @@ export function ShellHeader({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [projectQuery, setProjectQuery] = useState("");
   const pickerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const overview = hub.overview;
 
@@ -58,14 +59,18 @@ export function ShellHeader({
       if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) setPickerOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setPickerOpen(false);
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setPickerOpen(false);
+        triggerRef.current?.focus();
+      }
     };
     document.addEventListener("mousedown", onPointer);
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     return () => {
       clearTimeout(timer);
       document.removeEventListener("mousedown", onPointer);
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
     };
   }, [pickerOpen]);
 
@@ -147,7 +152,7 @@ export function ShellHeader({
         {showSidebarToggle && onToggleSidebar && (
           <button
             type="button"
-            className="ch-btn ch-btn-ghost ch-btn-icon"
+            className={`ch-btn ch-btn-ghost ch-btn-icon${!sidebarCollapsed ? " active" : ""}`}
             aria-label={sidebarCollapsed ? "展开左侧任务栏" : "折叠左侧任务栏"}
             aria-pressed={!sidebarCollapsed}
             title={sidebarCollapsed ? "展开左侧任务栏 (Ctrl+B)" : "折叠左侧任务栏 (Ctrl+B)"}
@@ -159,6 +164,7 @@ export function ShellHeader({
 
         <div className="ch-project-picker" ref={pickerRef}>
           <button
+            ref={triggerRef}
             type="button"
             className={`ch-project-trigger ${hub.identity && !overview ? "needs-selection" : ""}`}
             disabled={!hub.identity}
@@ -269,7 +275,9 @@ export function ShellHeader({
           title="快速跳转或查询操作 (Ctrl+K)"
         >
           <IconSearch size={13} />
-          <span>{isExpert ? "搜索页面、任务、版本或操作 ID…" : "快速搜索任务、环境或页面…"}</span>
+          <span className="ch-quick-trigger-label">
+            {isExpert ? "搜索页面、任务、版本或操作 ID…" : "快速搜索任务、环境或页面…"}
+          </span>
           <span className="ch-kbd">Ctrl K</span>
         </button>
       </div>

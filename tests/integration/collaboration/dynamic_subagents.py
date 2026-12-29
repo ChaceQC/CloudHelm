@@ -30,11 +30,12 @@ from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.collaboration.application import TaskApplication
 from modules.common.git_objects import managed_repository_slot
 from modules.execution import engineering_registry as registry
+from modules.integration.merge_tables import merge_queue
 from modules.orchestration.deployment_adoption import create_project_task
 from modules.projects.tables import projects
 from modules.repositories.tables import repositories
 from modules.tasks.tables import task_wait_conditions, tasks as tasks_table, work_items
-from modules.workflow.tables import workflow_bindings
+from modules.workflow.tables import autopilot_jobs, workflow_bindings
 from modules.workflow.version import CONTROL_WORKFLOW
 from modules.workspaces.tables import current_workspaces
 from packages.contracts.agent.model_configs import UpsertModelConfigRequest
@@ -332,6 +333,25 @@ class _SubagentScenarioRouter:
 
     def _handle_collab_primary(self, model: str, parsed: dict) -> httpx.Response:
         round_returns = parsed["round_returns"]
+        if any("冻结候选并验证忽略子代理工作项入队" in text for text in parsed["user_texts"]):
+            cand_res = next((res for name, res in round_returns if name == "workspace_submit_candidate"), None)
+            if cand_res is None:
+                return _sse_tool_call(model, self._next_call_id("submit-cand"), "workspace_submit_candidate", {
+                    "workspace_id": parsed["workspace_id"],
+                })
+            await_res = next((res for name, res in round_returns if name == "await_operation"), None)
+            if await_res is None:
+                wait_ref = cand_res.get("wait_ref") or {}
+                return _sse_tool_call(model, self._next_call_id("await-cand"), "await_operation", {
+                    "operation_id": wait_ref.get("object_id") or cand_res.get("operation_id"),
+                })
+            return _sse_text_response(
+                model,
+                "候选版本已冻结并提交合并队列。",
+                prompt_tokens=360,
+                completion_tokens=24,
+            )
+
         if any("触发二次续聊与增量合并" in text for text in parsed["user_texts"]):
             all_spawned = {
                 res["title"]: res
@@ -1194,6 +1214,44 @@ def _verify_agent_send_continue_and_reintegrate(
     assert "<!-- parent-pre-spawn-marker -->" in final_html, final_html
     assert "<h2>子代理A更新的观测面板</h2>" in final_html, final_html
     assert "<footer>© 2026 CloudHelm 观星手册</footer>" in final_html, final_html
+
+    # 回归验证：存在未取消的写子代理工作项（required=False）时，主会话提交候选仍能直接进入合并队列。
+    with hub.api.control.connect() as db:
+        non_cancelled = db.execute(
+            select(work_items.c.work_item_id, work_items.c.required, work_items.c.state)
+            .where(work_items.c.task_id == task_id, work_items.c.state != "cancelled")
+        ).mappings().all()
+    assert len(non_cancelled) == 3, f"预期 1 个主工作项 + 2 个写子代理工作项：{non_cancelled}"
+    assert sum(1 for row in non_cancelled if row["required"]) == 1, non_cancelled
+
+    code, res = _send_msg(
+        hub, task_id, primary_sid,
+        content="请冻结候选并验证忽略子代理工作项入队。",
+        mode="queue",
+        key="msg-submit-candidate-with-subagents",
+    )
+    assert code == 202 and res.state == "started", (code, res)
+
+    def _enqueued():
+        with hub.api.control.connect() as db:
+            entry = db.execute(
+                select(merge_queue.c.entry_id, merge_queue.c.state)
+                .where(merge_queue.c.task_id == task_id, merge_queue.c.state != "withdrawn")
+                .limit(1)
+            ).mappings().one_or_none()
+            stuck = db.scalar(
+                select(autopilot_jobs.c.reason_code)
+                .where(
+                    autopilot_jobs.c.subject_id == task_id,
+                    autopilot_jobs.c.reason_code == "composition_sources_not_ready",
+                )
+                .limit(1)
+            )
+            assert stuck is None, "主候选被可选子代理工作项阻塞为 composition_sources_not_ready"
+            return dict(entry) if entry is not None else None
+
+    entry = _wait_until(_enqueued, timeout=45.0, label="primary_candidate_enqueued_with_subagents")
+    assert entry["entry_id"], entry
 
 
 def _verify_integrate_auto_merge_and_conflict(hub, executor, source_ref, router: _SubagentScenarioRouter) -> None:

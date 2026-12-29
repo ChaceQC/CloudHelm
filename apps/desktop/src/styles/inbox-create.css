@@ -1,4 +1,4 @@
-/* 工作台冷启动清单、待办卡辅助、Worker 离线提醒与新建需求弹窗 */
+/* 工作台准备清单、分组待办列表、进行中列表与新建任务弹窗辅助样式 */
 
 .ch-worker-pill {
   display: inline-flex;
@@ -6,7 +6,7 @@
   gap: 5px;
   height: 24px;
   padding: 0 var(--space-2);
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-full);
   border: 1px solid var(--warn-border);
   background: var(--warn-bg);
   color: var(--warn-fg);
@@ -18,33 +18,29 @@
 .ch-worker-pill-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--warn-dot); flex-shrink: 0; }
 .ch-action-with-hint { display: inline-flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 
-/* 工作台 3 步冷启动清单 */
-.ch-onboarding-card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding: 14px var(--space-4);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
+/* 工作台 3 步准备卡片 */
+.ch-onboarding-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
 }
-.ch-onboarding-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-.ch-onboarding-title-row { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
-.ch-onboarding-title { margin: 0; font-size: var(--text-md); font-weight: 600; color: var(--text-primary); }
-.ch-onboarding-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 
 .ch-onboarding-step {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   gap: 10px;
-  padding: var(--space-3) 13px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: var(--bg-subtle);
-  transition: background var(--transition-fast);
+  padding: var(--space-3) 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-inset-hairline);
+  transition: border-color var(--transition-fast), background var(--transition-fast);
 }
-.ch-onboarding-step.done { background: var(--success-bg); }
+.ch-onboarding-step.done {
+  background: var(--success-bg);
+  border-color: var(--success-border);
+}
 .ch-onboarding-step-top { display: flex; align-items: flex-start; gap: 9px; }
 
 .ch-onboarding-step-num {
@@ -63,17 +59,17 @@
   border: 1px solid var(--accent-border);
 }
 .ch-onboarding-step.done .ch-onboarding-step-num {
-  background: var(--success-bg);
+  background: var(--bg-surface);
   color: var(--success-fg);
   border-color: var(--success-border);
 }
-.ch-onboarding-step-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.ch-onboarding-step-name { font-size: var(--text-base); font-weight: 600; color: var(--text-primary); }
+.ch-onboarding-step-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ch-onboarding-step-name { font-size: var(--text-sm); font-weight: 600; color: var(--text-primary); }
 .ch-onboarding-step-desc { font-size: var(--text-xs); color: var(--text-muted); line-height: 1.45; overflow-wrap: break-word; }
 .ch-onboarding-step-foot { display: flex; align-items: center; justify-content: flex-end; }
-@media (max-width: 960px) { .ch-onboarding-steps { grid-template-columns: 1fr; } }
+@media (max-width: 900px) { .ch-onboarding-steps { grid-template-columns: 1fr; } }
 
-/* 待办卡与新建需求弹窗 */
+/* 工作台内联辅助与新建需求弹窗 */
 .ch-inbox-inline-diff { height: 22px; padding: 0 7px; font-size: var(--text-xs); }
 .ch-inbox-tag-danger { background: var(--danger-bg); color: var(--danger-fg); border-color: var(--danger-border); }
 .ch-pipeline-summary-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }

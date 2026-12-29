@@ -1,12 +1,14 @@
+import { shortenId } from "../../lib/format";
 import type { AppNavigation } from "../../lib/navigation";
 import {
   INCIDENT_SOURCE_LABELS,
   PROBE_GAP_REASON_LABELS,
   PROBE_SOURCE_LABELS,
 } from "../../lib/status";
+import { useUxMode } from "../../lib/uxMode";
 import type { IncidentDetailView, IncidentView, InvestigationRequestedAction } from "../../types";
 import { IconChevronDown } from "../Icons";
-import { ActionButton, Callout, IdChip, StatusBadge, TimeText } from "../Primitives";
+import { ActionButton, IdChip, StatusBadge, TimeText } from "../Primitives";
 import { isProbeIncidentSource } from "./relatedIncidents";
 import { probeStatusLine, summarizeProbes, type IncidentTab } from "./useIncidentDetail";
 
@@ -19,6 +21,7 @@ export function IncidentHeaderAndStatus({
   onToggleProbes,
   relatedIncidents,
   onSelectIncident,
+  onFilterRelatedGroup,
   releaseId,
   repairTaskIds,
   suggested,
@@ -52,6 +55,7 @@ export function IncidentHeaderAndStatus({
   onToggleProbes: () => void;
   relatedIncidents: IncidentView[];
   onSelectIncident: (id: string) => void;
+  onFilterRelatedGroup?: () => void;
   releaseId: string | null;
   repairTaskIds: string[];
   suggested?: InvestigationRequestedAction | string | null;
@@ -77,7 +81,9 @@ export function IncidentHeaderAndStatus({
   closing: boolean;
   onOpenClose: () => void;
 }) {
+  const { isExpert } = useUxMode();
   const { incident, recovery } = data;
+  const isClosed = incident.status === "closed";
   const hasBusinessProbes = data.has_business_probes ?? incident.has_business_probes ?? true;
   const incidentDeliveryId = data.delivery_id ?? incident.delivery_id ?? null;
   const repairDeliveryIds = data.repair_delivery_ids ?? [];
@@ -85,24 +91,33 @@ export function IncidentHeaderAndStatus({
   const probeSummary = summarizeProbes(data.probes, hasBusinessProbes);
   const ownerDisplay = incident.owner_display_name ?? incident.owner_id ?? "未认领";
   const ackedByDisplay = incident.acknowledged_by_display_name ?? incident.acknowledged_by;
+  const showProbeCapsule = data.probes.length > 0 || (!isClosed && !hasBusinessProbes) || isExpert;
+  const showReleaseInMeta = Boolean(releaseId) && (!isClosed || isExpert);
 
   const hasContainerProbePair =
     (incident.source === "container" && relatedIncidents.some(r => isProbeIncidentSource(r.source)))
     || (isProbeIncidentSource(incident.source) && relatedIncidents.some(r => r.source === "container"));
 
+  const relatedHint = hasContainerProbePair
+    ? "5 分钟内同一环境同时出现容器异常与探针告警，可能由同一根因引起"
+    : "5 分钟内同一环境产生多条并发故障";
+
   return (
     <div className="ch-detail-header">
-      <div className="ch-detail-title-bar">
-        <div className="ch-detail-heading">
-          <h2 className="ch-detail-title">
-            <span className={`ch-sev-badge ${incident.severity}`}>
-              {incident.severity === "critical" ? "严重" : "告警"}
-            </span>
-            <span>{incident.impact}</span>
+      <div className="ch-detail-title-bar ch-inc-header-bar">
+        <div className="ch-detail-heading ch-flex-1">
+          <h2 className="ch-detail-title ch-inc-detail-title">
+            <span
+              className={`ch-inc-sev-dot ${incident.severity}${isClosed ? " is-closed" : ""}`}
+              title={incident.severity === "critical" ? "严重故障" : "告警"}
+              aria-label={incident.severity === "critical" ? "严重" : "告警"}
+            />
+            <span className="ch-truncate" title={incident.impact}>{incident.impact}</span>
+            <StatusBadge value={incident.status} domain="incident" />
           </h2>
         </div>
 
-        <div className="ch-btn-group">
+        <div className="ch-btn-group ch-inc-header-actions">
           {isOpen && (
             <>
               <ActionButton
@@ -159,7 +174,7 @@ export function IncidentHeaderAndStatus({
               {closing ? "关闭中…" : "关闭故障"}
             </ActionButton>
           )}
-          <ActionButton size="sm" onClick={() => nav.openDeploy(incident.binding_id)}>
+          <ActionButton size="sm" variant={isOpen || incident.status === "resolved" ? "ghost" : "default"} onClick={() => nav.openDeploy(incident.binding_id)}>
             查看环境
           </ActionButton>
         </div>
@@ -167,11 +182,7 @@ export function IncidentHeaderAndStatus({
 
       <div className="ch-incident-subbar">
         <div className="ch-incident-meta">
-          <span>环境 <strong>{incident.environment_id}</strong></span>
-          <span>·</span>
-          <StatusBadge value={incident.status} domain="incident" />
-          <span>·</span>
-          <span>{INCIDENT_SOURCE_LABELS[incident.source] ?? incident.source}</span>
+          <strong className="ch-inc-env-name">{incident.environment_id}</strong>
           {incident.affected_services && incident.affected_services.length > 0 && (
             <>
               <span>·</span>
@@ -179,28 +190,49 @@ export function IncidentHeaderAndStatus({
             </>
           )}
           <span>·</span>
-          <span>处理人 <strong title={incident.owner_id ?? undefined}>{ownerDisplay}</strong></span>
-          <span>·</span>
           <TimeText value={incident.opened_at} relativeOnly />
-          {incident.acknowledged_at && (
+          {(!isClosed || isExpert) && (
+            <>
+              <span>·</span>
+              <span>{INCIDENT_SOURCE_LABELS[incident.source] ?? incident.source}</span>
+            </>
+          )}
+          {(incident.owner_id || !isClosed || isExpert) && (
+            <>
+              <span>·</span>
+              <span title={incident.owner_id ?? undefined}>{ownerDisplay}</span>
+            </>
+          )}
+          {showReleaseInMeta && releaseId && (
+            <>
+              <span>·</span>
+              {isExpert ? (
+                <IdChip value={releaseId} label="版本" onClick={() => nav.openRelease(releaseId)} />
+              ) : (
+                <button
+                  type="button"
+                  className="ch-inc-inline-link"
+                  title={releaseId}
+                  onClick={() => nav.openRelease(releaseId)}
+                >
+                  {shortenId(releaseId, 8, 4)}
+                </button>
+              )}
+            </>
+          )}
+          {isExpert && incident.acknowledged_at && (
             <>
               <span>·</span>
               <span className="ch-code-tag" title={`由 ${ackedByDisplay ?? "成员"} 确认`}>已确认告警</span>
             </>
           )}
-          {releaseId && (
-            <>
-              <span>·</span>
-              <IdChip value={releaseId} label="版本" onClick={() => nav.openRelease(releaseId)} />
-            </>
-          )}
-          {incidentDeliveryId && (
+          {isExpert && incidentDeliveryId && (
             <>
               <span>·</span>
               <IdChip value={incidentDeliveryId} label="交付" onClick={() => nav.openDelivery(incidentDeliveryId)} />
             </>
           )}
-          {repairDeliveryIds.map((rdId, idx) => (
+          {isExpert && repairDeliveryIds.map((rdId, idx) => (
             <span key={rdId} className="ch-inline-row ch-gap-xs">
               <span>·</span>
               <IdChip
@@ -213,7 +245,7 @@ export function IncidentHeaderAndStatus({
         </div>
 
         <div className="ch-incident-pills">
-          {incident.status !== "closed" && (
+          {!isClosed && (
             !hasBusinessProbes
               ? <StatusBadge value="warn" label="无业务探针" />
               : recovery.length === 0
@@ -229,55 +261,61 @@ export function IncidentHeaderAndStatus({
               {repairTaskIds.length > 1 ? `查看修复任务（${repairTaskIds.length}）` : "查看修复任务"}
             </button>
           )}
-          <button
-            type="button"
-            className={`ch-probe-capsule ${probeSummary.tone}`}
-            aria-expanded={probesOpen}
-            onClick={onToggleProbes}
-            title="点击展开或收起各探针明细"
-          >
-            <span>{probeSummary.label}</span>
-            <IconChevronDown size={12} />
-          </button>
+          {showProbeCapsule && (
+            <button
+              type="button"
+              className={`ch-probe-capsule ${probeSummary.tone}`}
+              aria-expanded={probesOpen}
+              onClick={onToggleProbes}
+              title="点击展开或收起各探针明细"
+            >
+              <span>{probeSummary.label}</span>
+              <IconChevronDown size={12} />
+            </button>
+          )}
         </div>
       </div>
 
-      {diagnosisSummary && (
-        <div className="ch-field-hint ch-mt-xs ch-truncate-2" title={diagnosisSummary}>
+      {isExpert && diagnosisSummary && (
+        <div className="ch-field-hint ch-mt-xs ch-truncate" title={diagnosisSummary}>
           归因摘要：{diagnosisSummary}
         </div>
       )}
 
       {relatedIncidents.length > 0 && (
-        <div className="ch-mt-sm">
-          <Callout
-            tone="info"
-            title={`同一环境同期相关故障（${relatedIncidents.length} 条）`}
-          >
-            <div className="ch-stack-xs">
-              <span>
-                {hasContainerProbePair
-                  ? "5 分钟内同一环境同时出现容器异常与探针告警，可能由同一根因引起，可一键切换对照排查："
-                  : "5 分钟内同一环境产生多条并发故障，可一键切换查看："}
-              </span>
-              <div className="ch-btn-group">
-                {relatedIncidents.map(peer => (
-                  <button
-                    key={peer.incident_id}
-                    type="button"
-                    className="ch-btn ch-btn-xs"
-                    onClick={() => onSelectIncident(peer.incident_id)}
-                  >
-                    <span>
-                      {peer.source === "container" ? "容器主故障 · " : `${INCIDENT_SOURCE_LABELS[peer.source] ?? peer.source} · `}
-                      {peer.impact}
-                    </span>
-                    <StatusBadge value={peer.status} domain="incident" />
-                  </button>
-                ))}
-              </div>
-            </div>
-          </Callout>
+        <div className="ch-related-strip" title={relatedHint}>
+          <span className="ch-related-strip-label">
+            同一环境同期相关故障（{relatedIncidents.length} 条）
+          </span>
+          <span className="ch-sr-only">{relatedHint}</span>
+          <div className="ch-related-strip-links">
+            {relatedIncidents.map(peer => (
+              <button
+                key={peer.incident_id}
+                type="button"
+                className="ch-related-peer-btn"
+                title={`切换到「${peer.impact}」`}
+                onClick={() => onSelectIncident(peer.incident_id)}
+              >
+                <span className="ch-truncate">
+                  {peer.source === "container"
+                    ? "容器主故障 · "
+                    : `${INCIDENT_SOURCE_LABELS[peer.source] ?? peer.source} · `}
+                  {peer.impact}
+                </span>
+                <StatusBadge value={peer.status} domain="incident" />
+              </button>
+            ))}
+          </div>
+          {onFilterRelatedGroup && (
+            <button
+              type="button"
+              className="ch-btn ch-btn-xs ch-btn-ghost ch-flex-none"
+              onClick={onFilterRelatedGroup}
+            >
+              仅看同组
+            </button>
+          )}
         </div>
       )}
 

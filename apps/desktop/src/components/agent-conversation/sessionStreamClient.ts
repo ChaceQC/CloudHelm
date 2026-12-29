@@ -34,10 +34,13 @@ function noticeErrorCode(notice: AgentSessionStreamNotice): string {
   return notice.kind;
 }
 
+export type SessionStreamMode = "auto" | "polling";
+
 export interface ConnectSessionStreamParams {
   generation: string;
   taskId: string;
   sessionId: string;
+  streamMode?: SessionStreamMode;
   getState: () => SessionThreadState;
   onBufferedFrame: (frame: AgentSessionStreamFrame) => void;
   onImmediateFrame: (frame: AgentSessionStreamFrame) => void;
@@ -58,7 +61,8 @@ export interface SessionStreamHandle {
 }
 
 export function connectSessionStream(params: ConnectSessionStreamParams): SessionStreamHandle {
-  const nativeStreamSupported = typeof isTauri === "function" ? isTauri() : true;
+  const nativeStreamSupported = params.streamMode !== "polling"
+    && (typeof isTauri === "function" ? isTauri() : true);
   if (!nativeStreamSupported) {
     params.onConnectionChange("polling");
     params.onErrorCodeChange(null);

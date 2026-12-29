@@ -1,5 +1,7 @@
 """Synchronous Task application commands with one transaction owner per call."""
 
+from typing import Any, Protocol
+
 from dbos import DBOSClient
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
@@ -23,7 +25,11 @@ from modules.tasks.guards import read_task
 from modules.tasks.input_commands import bind_initial_input_in_uow, invalidate_input, register_write_intent
 from modules.collaboration.lifecycle_commands import create_task, start_task_in_uow
 from modules.collaboration.queries import task_view
-from modules.collaboration.step_commands import pending_cancellation_builds, run_step
+from modules.collaboration.step_commands import (
+    pending_cancellation_builds,
+    pending_cancellation_development_environments,
+    run_step,
+)
 from modules.collaboration.work_item_acceptance import accept_work_item
 from modules.identity.actors import Actor, validate_actor
 from modules.common.errors import IdentityError
@@ -52,12 +58,31 @@ from packages.contracts.tasks.results import (
 )
 
 
+class DevelopmentCancellationControl(Protocol):
+    """由顶层运行时注入的开发环境取消清理控制器协议。"""
+
+    def cancel_development_environment(self, environment_id: str, *, control_command_id: str) -> Any: ...
+
+
 class TaskApplication:
-    def __init__(self, engine: Engine, control_engine: Engine, dbos_client: DBOSClient, *, build_control=None) -> None:
+    def __init__(
+        self,
+        engine: Engine,
+        control_engine: Engine,
+        dbos_client: DBOSClient,
+        *,
+        build_control=None,
+        development_control: DevelopmentCancellationControl | None = None,
+    ) -> None:
         self.engine = engine
         self.control_engine = control_engine
         self.dbos_client = dbos_client
         self.build_control = build_control
+        self.development_control = (
+            development_control
+            if development_control is not None
+            else (build_control if hasattr(build_control, "cancel_development_environment") else None)
+        )
 
     def create(self, actor: Actor, project_id: str, request: CreateTaskRequest, *, idempotency_key: str) -> TaskHttpResult:
         if type(request) is not CreateTaskRequest:
@@ -214,5 +239,15 @@ class TaskApplication:
                                                           control_command_id=command_id)
                 except (IdentityError, OSError):
                     # Without authority or a reachable Runner the original build remains a blocker.
+                    continue
+        if self.development_control is not None:
+            for environment_id in pending_cancellation_development_environments(self.control_engine, command_id):
+                try:
+                    self.development_control.cancel_development_environment(
+                        environment_id,
+                        control_command_id=command_id,
+                    )
+                except (IdentityError, TaskBoundaryError, OSError, TimeoutError, ValueError):
+                    # 宿主失联、权限失效或停止结果不明时保留阻塞项，绝不提前收敛取消状态。
                     continue
         return run_step(self.control_engine, command_id, CONTROL_WORKFLOW)

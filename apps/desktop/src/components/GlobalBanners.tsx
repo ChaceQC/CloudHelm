@@ -166,7 +166,7 @@ export function GlobalBanners({
       role: "status",
       pinned: false,
       title: "后台 Worker 当前未在线",
-      content: <span>源码导入、Agent 推进和构建任务会暂时排队，请检查服务端 Worker。</span>,
+      content: <span>源码导入、Agent 执行和构建任务会暂时排队，请检查服务端 Worker。</span>,
       actions: (
         <button type="button" className="ch-btn ch-btn-sm" onClick={() => { void hub.refreshStackHealth(); }}>
           重新检查
@@ -238,7 +238,7 @@ export function GlobalBanners({
               >
                 <IconBell size={12} />
                 <span>更多提醒 ({collapsible.length})</span>
-                <IconChevronDown size={12} style={{ transform: expanded ? "rotate(180deg)" : undefined, transition: "transform 120ms ease" }} />
+                <IconChevronDown size={12} style={{ transform: expanded ? "rotate(180deg)" : undefined, transition: "transform var(--transition-fast)" }} />
               </button>
             )}
           </div>

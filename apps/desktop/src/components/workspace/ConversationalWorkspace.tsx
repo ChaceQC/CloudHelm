@@ -29,6 +29,7 @@ import { VerificationPanel } from "../../VerificationPanel";
 import {
   AgentComposer,
   AgentThreadFeed,
+  isSessionActiveState,
   NewTaskEmptyStage,
   SessionTrackBar,
   shortBranchName,
@@ -43,6 +44,7 @@ import { ModalShell } from "../ModalShell";
 import { ActionButton, Callout, EmptyState, ErrorNotice, KeyValueGrid } from "../Primitives";
 import { WorkItemAcceptModal } from "../WorkItemAcceptModal";
 import { WorkspaceControlDrawer } from "../WorkspaceControlDrawer";
+import { SubagentSidePane } from "./SubagentSidePane";
 import { TaskContextRail } from "./TaskContextRail";
 import { TaskInlineCards } from "./TaskInlineCards";
 
@@ -62,8 +64,11 @@ export interface ConversationalWorkspaceProps {
   onStartNewTask: () => void;
   onOpenRawDeclaration: () => void;
   onCloseInspectorOverlay: () => void;
+  onHideInspector?: () => void;
   onTaskDeleted?: (taskId: string) => void;
 }
+
+const SUBAGENT_OVERLAY_BREAKPOINT = 1120;
 
 function pickPrimarySession(sessions: readonly TaskAgentSessionSummary[]): TaskAgentSessionSummary | null {
   if (sessions.length === 0) return null;
@@ -88,6 +93,7 @@ export function ConversationalWorkspace({
   onStartNewTask,
   onOpenRawDeclaration,
   onCloseInspectorOverlay,
+  onHideInspector,
   onTaskDeleted,
 }: ConversationalWorkspaceProps) {
   const projectId = hub.project?.project_id ?? "";
@@ -98,9 +104,19 @@ export function ConversationalWorkspace({
   const isDeleted = Boolean(taskId && deletedTasks.has(taskId));
   const showEmptyStage = creatingMode || !taskId || isDeleted;
 
-  // 对话轨道与弹窗状态
-  const [selectedSessionId, setSelectedSessionId] = useState("");
+  // 独立子 Agent 侧边栏多标签状态、布局视口宽度与弹窗状态（与右侧功能栏 inspectorCollapsed 完全独立）
+  const layoutRef = useRef<HTMLDivElement | null>(null);
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1440,
+  );
+  const [layoutWidth, setLayoutWidth] = useState(0);
+  const [openSubagentIds, setOpenSubagentIds] = useState<string[]>([]);
+  const [activeSubagentId, setActiveSubagentId] = useState("");
+  const [subagentPaneOpen, setSubagentPaneOpen] = useState(false);
+  const [trackFocus, setTrackFocus] = useState<"primary" | "subagent">("primary");
+  const [topOverlay, setTopOverlay] = useState<"inspector" | "subagent">("subagent");
   const [composerFocusSignal, setComposerFocusSignal] = useState(0);
+  const [subagentFocusSignal, setSubagentFocusSignal] = useState(0);
   const [takeoverOpen, setTakeoverOpen] = useState(false);
   const [takeoverWorkItemId, setTakeoverWorkItemId] = useState<string | null>(null);
   const [verificationOpen, setVerificationOpen] = useState(false);
@@ -132,7 +148,22 @@ export function ConversationalWorkspace({
   }, [taskId, isDeleted, onTaskDeleted]);
 
   useEffect(() => {
-    setSelectedSessionId("");
+    const updateViewport = () => {
+      if (typeof window !== "undefined" && Number.isFinite(window.innerWidth) && window.innerWidth > 0) {
+        setViewportWidth(Math.round(window.innerWidth));
+      }
+    };
+    updateViewport();
+    window.addEventListener("resize", updateViewport);
+    return () => window.removeEventListener("resize", updateViewport);
+  }, []);
+
+  useEffect(() => {
+    setOpenSubagentIds([]);
+    setActiveSubagentId("");
+    setSubagentPaneOpen(false);
+    setTrackFocus("primary");
+    setSubagentFocusSignal(0);
     setTakeoverOpen(false);
     setTakeoverWorkItemId(null);
     setVerificationOpen(false);
@@ -164,6 +195,21 @@ export function ConversationalWorkspace({
     deps: [hub.domainRevs.tasks],
   });
   const task = !showEmptyStage ? (taskQuery.data ?? null) : null;
+  const hasLoadedTask = !showEmptyStage && Boolean(task);
+
+  useEffect(() => {
+    const el = layoutRef.current;
+    if (!hasLoadedTask || !el || typeof ResizeObserver === "undefined") {
+      setLayoutWidth(0);
+      return;
+    }
+    const ro = new ResizeObserver(entries => {
+      const next = Math.round(entries[0]?.contentRect.width ?? 0);
+      setLayoutWidth(next > 0 ? next : 0);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasLoadedTask]);
 
   const agentQuery = useScopedQuery<TaskAgentSummary>({
     hub,
@@ -224,18 +270,162 @@ export function ConversationalWorkspace({
 
   const mergeQueue = useTaskMergeQueue(hub, task ?? undefined);
 
-  // 2. 会话轨道管理与实时流
+  // 2. 主会话固定在中间主舞台，子 Agent 在独立侧边栏展示，与右侧功能栏互不覆盖
   const sessions = agent?.sessions ?? [];
   const primarySession = useMemo(() => pickPrimarySession(sessions), [sessions]);
-  const activeSession = useMemo(() => {
-    if (sessions.length === 0) return null;
-    if (selectedSessionId) {
-      const found = sessions.find(s => s.session_id === selectedSessionId);
-      if (found) return found;
+  const primarySessionId = primarySession?.session_id ?? "";
+
+  const secondarySessions = useMemo(
+    () => sessions.filter(item => item.session_id !== primarySessionId),
+    [sessions, primarySessionId],
+  );
+  const activeSecondaryCount = useMemo(
+    () => secondarySessions.filter(item => isSessionActiveState(item.state)).length,
+    [secondarySessions],
+  );
+
+  const sessionIdSet = useMemo(
+    () => new Set(sessions.map(item => item.session_id)),
+    [sessions],
+  );
+
+  const validOpenSubagentIds = useMemo(
+    () => (sessions.length > 0
+      ? openSubagentIds.filter(id => sessionIdSet.has(id) && id !== primarySessionId)
+      : openSubagentIds),
+    [sessions.length, openSubagentIds, sessionIdSet, primarySessionId],
+  );
+
+  const activeSubagentSession = useMemo(() => {
+    if (sessions.length === 0 || validOpenSubagentIds.length === 0) return null;
+    const preferredId = validOpenSubagentIds.includes(activeSubagentId)
+      ? activeSubagentId
+      : validOpenSubagentIds[0];
+    return sessions.find(item => item.session_id === preferredId) ?? null;
+  }, [sessions, validOpenSubagentIds, activeSubagentId]);
+
+  useEffect(() => {
+    if (sessions.length > 0 && subagentPaneOpen && !activeSubagentSession) {
+      setSubagentPaneOpen(false);
+      setTrackFocus("primary");
     }
-    return primarySession;
-  }, [sessions, selectedSessionId, primarySession]);
-  const activeSessionId = activeSession?.session_id ?? "";
+  }, [sessions.length, subagentPaneOpen, activeSubagentSession]);
+
+  const showSubagentPane = subagentPaneOpen && Boolean(activeSubagentSession);
+  // 子 Agent 侧边栏与右侧功能栏彼此独立但右侧互斥展示：绝不同时叠放挤窄主会话
+  const effectiveInspectorCollapsed = inspectorCollapsed || showSubagentPane;
+  const subagentIsOverlay = viewportWidth < SUBAGENT_OVERLAY_BREAKPOINT;
+  const subagentMaxWidth = layoutWidth > 0
+    ? Math.max(360, Math.min(640, layoutWidth - 360))
+    : 640;
+
+  // 用户通过顶栏开关主动展开功能栏时，自动收起子 Agent 侧边栏（保留已打开标签）
+  const prevInspectorCollapsedRef = useRef(inspectorCollapsed);
+  useEffect(() => {
+    if (prevInspectorCollapsedRef.current && !inspectorCollapsed && subagentPaneOpen) {
+      setSubagentPaneOpen(false);
+      setTrackFocus("primary");
+    }
+    prevInspectorCollapsedRef.current = inspectorCollapsed;
+  }, [inspectorCollapsed, subagentPaneOpen]);
+
+  const inspectorOverlayOpen = !effectiveInspectorCollapsed && inspectorIsOverlay;
+  const subagentOverlayOpen = showSubagentPane && subagentIsOverlay;
+  const prevInspectorOverlayRef = useRef(inspectorOverlayOpen);
+  const prevSubagentOverlayRef = useRef(subagentOverlayOpen);
+
+  useEffect(() => {
+    if (inspectorOverlayOpen && !prevInspectorOverlayRef.current) {
+      setTopOverlay("inspector");
+    }
+    prevInspectorOverlayRef.current = inspectorOverlayOpen;
+  }, [inspectorOverlayOpen]);
+
+  useEffect(() => {
+    if (subagentOverlayOpen && !prevSubagentOverlayRef.current) {
+      setTopOverlay("subagent");
+    }
+    prevSubagentOverlayRef.current = subagentOverlayOpen;
+  }, [subagentOverlayOpen]);
+
+  // Tauri 原生 agent_stream 为单槽：侧边栏可见且展示活跃子会话（或主会话空闲）时优先把原生流交给子会话，主会话走轻量增量轮询
+  const subagentGetsStream = showSubagentPane
+    && Boolean(activeSubagentSession)
+    && (isSessionActiveState(activeSubagentSession!.state)
+      || !isSessionActiveState(primarySession?.state));
+
+  const hideSubagentPane = useCallback(() => {
+    setSubagentPaneOpen(false);
+    setTrackFocus("primary");
+  }, []);
+
+  const showSubagentPaneKeepTabs = useCallback(() => {
+    if (validOpenSubagentIds.length === 0) return;
+    onHideInspector?.();
+    setSubagentPaneOpen(true);
+    setTrackFocus("subagent");
+    setTopOverlay("subagent");
+  }, [validOpenSubagentIds.length, onHideInspector]);
+
+  const openSubagentInPane = useCallback((
+    sessionId: string,
+    options?: { focusComposer?: boolean },
+  ) => {
+    if (!sessionId) return;
+    if (primarySessionId && sessionId === primarySessionId) {
+      setTrackFocus("primary");
+      setComposerFocusSignal(n => n + 1);
+      return;
+    }
+    onHideInspector?.();
+    setOpenSubagentIds(prev => (prev.includes(sessionId) ? prev : [...prev, sessionId]));
+    setActiveSubagentId(sessionId);
+    setSubagentPaneOpen(true);
+    setTrackFocus("subagent");
+    setTopOverlay("subagent");
+    if (options?.focusComposer) {
+      setSubagentFocusSignal(n => n + 1);
+    }
+  }, [primarySessionId, onHideInspector]);
+
+  const toggleSubagentPane = useCallback(() => {
+    if (showSubagentPane) {
+      hideSubagentPane();
+      return;
+    }
+    if (validOpenSubagentIds.length > 0) {
+      showSubagentPaneKeepTabs();
+      return;
+    }
+    const defaultTarget = secondarySessions.find(item => isSessionActiveState(item.state))
+      ?? secondarySessions[0];
+    if (defaultTarget) {
+      openSubagentInPane(defaultTarget.session_id);
+    }
+  }, [
+    showSubagentPane,
+    hideSubagentPane,
+    validOpenSubagentIds.length,
+    showSubagentPaneKeepTabs,
+    secondarySessions,
+    openSubagentInPane,
+  ]);
+
+  const closeSubagentTab = useCallback((sessionId: string) => {
+    const idx = validOpenSubagentIds.indexOf(sessionId);
+    if (idx < 0) return;
+    const next = validOpenSubagentIds.filter(id => id !== sessionId);
+    setOpenSubagentIds(next);
+    if (next.length === 0) {
+      setActiveSubagentId("");
+      setSubagentPaneOpen(false);
+      setTrackFocus("primary");
+      return;
+    }
+    if (activeSubagentId === sessionId || !next.includes(activeSubagentId)) {
+      setActiveSubagentId(next[Math.min(idx, next.length - 1)] ?? next[0] ?? "");
+    }
+  }, [validOpenSubagentIds, activeSubagentId]);
 
   const handleSubagentHint = useCallback(() => {
     agentQuery.reload();
@@ -249,12 +439,23 @@ export function ConversationalWorkspace({
   const thread = useAgentSessionThread({
     hub,
     taskId: activeTaskId,
-    sessionId: activeSessionId,
-    sessionSummary: activeSession,
+    sessionId: primarySessionId,
+    sessionSummary: primarySession,
+    streamMode: subagentGetsStream ? "polling" : "auto",
     onSubagentHint: handleSubagentHint,
     onRefreshSummary: handleRefreshSummary,
-    enabled: Boolean(activeTaskId && activeSessionId),
+    enabled: Boolean(activeTaskId && primarySessionId),
   });
+
+  const subagentBranches = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of thread.state.items) {
+      if (item.kind === "subagent_event" && item.childSessionId && item.branch) {
+        map.set(item.childSessionId, item.branch);
+      }
+    }
+    return map;
+  }, [thread.state.items]);
 
   // 3. 工作区与 Diff 入口
   const workspaceItems = useMemo(
@@ -546,14 +747,20 @@ export function ConversationalWorkspace({
     : null;
 
   return (
-    <div className="ch-workspace-layout">
+    <div ref={layoutRef} className="ch-workspace-layout">
       <main className="ch-workspace-main" aria-label="对话工作区">
         <div className="ch-conv-stage">
           {sessions.length > 0 && (
             <SessionTrackBar
               sessions={sessions}
-              activeSessionId={activeSessionId}
-              onSelectSession={setSelectedSessionId}
+              activeSessionId={showSubagentPane && trackFocus === "subagent" && activeSubagentSession
+                ? activeSubagentSession.session_id
+                : primarySessionId}
+              subagentPaneOpen={showSubagentPane}
+              openSubagentCount={validOpenSubagentIds.length}
+              activeSubagentCount={activeSecondaryCount}
+              onSelectSession={id => openSubagentInPane(id)}
+              onToggleSubagentPane={toggleSubagentPane}
             />
           )}
 
@@ -575,7 +782,7 @@ export function ConversationalWorkspace({
             </div>
           )}
 
-          {task.state === "draft" && !activeSessionId ? (
+          {task.state === "draft" && !primarySessionId ? (
             <div className="ch-workspace-draft-stage">
               <section className="ch-workspace-draft-card">
                 <h2 style={{ margin: 0, fontSize: 18 }}>{task.declaration.title}</h2>
@@ -598,7 +805,7 @@ export function ConversationalWorkspace({
                 </div>
               </section>
             </div>
-          ) : !activeSessionId ? (
+          ) : !primarySessionId ? (
             <div className="ch-single-pane">
               {agentQuery.error ? (
                 <ErrorNotice
@@ -625,11 +832,8 @@ export function ConversationalWorkspace({
                 sessions={sessions}
                 loadToolIo={thread.loadToolIo}
                 getCachedToolIo={thread.getCachedToolIo}
-                onOpenSession={setSelectedSessionId}
-                onContinueSession={id => {
-                  setSelectedSessionId(id);
-                  setComposerFocusSignal(n => n + 1);
-                }}
+                onOpenSession={id => openSubagentInPane(id)}
+                onContinueSession={id => openSubagentInPane(id, { focusComposer: true })}
                 onStopSubagent={id => { setStoppingSubagentId(id); }}
                 stoppingSessionIds={stoppingSubagentIds}
                 canStopSubagent={hub.can("task.command")}
@@ -658,19 +862,21 @@ export function ConversationalWorkspace({
               <AgentComposer
                 hub={hub}
                 taskId={task.task_id}
-                sessionId={activeSessionId}
+                sessionId={primarySessionId}
                 sessionState={thread.state.sessionState}
                 versionTriple={versionTriple}
                 pendingInputs={thread.state.pendingInputs}
                 metrics={thread.state.metrics}
                 modelCatalog={modelsQuery.data ?? null}
-                sessionPolicy={activeSession?.policy ?? null}
+                sessionPolicy={primarySession?.policy ?? null}
                 currentRequest={thread.state.currentRequest}
                 taskTerminal={taskTerminal}
-                readOnly={hasHumanOwnedLock}
-                readOnlyReason={hasHumanOwnedLock
-                  ? "当前工作区处于人工接管状态，请先完成编辑并交还工作区后再向 Agent 发送消息。"
-                  : undefined}
+                readOnly={hasHumanOwnedLock || Boolean(task.cancellation)}
+                readOnlyReason={task.cancellation
+                  ? "任务正在取消，正在等待后台停止原有操作并释放资源。"
+                  : hasHumanOwnedLock
+                    ? "当前工作区处于人工接管状态，请先完成编辑并交还工作区后再向 Agent 发送消息。"
+                    : undefined}
                 focusSignal={composerFocusSignal}
                 onAfterWrite={handleRefreshSummary}
                 onNewTask={onStartNewTask}
@@ -680,26 +886,66 @@ export function ConversationalWorkspace({
         </div>
       </main>
 
+      {/* 独立子 Agent 侧边栏（打开时自动收起右侧功能栏，避免四栏堆叠挤占主会话） */}
+      <SubagentSidePane
+        hub={hub}
+        task={task}
+        sessions={sessions}
+        openSessionIds={validOpenSubagentIds}
+        activeSessionId={activeSubagentSession?.session_id ?? ""}
+        subagentBranches={subagentBranches}
+        versionTriple={versionTriple}
+        modelCatalog={modelsQuery.data ?? null}
+        taskTerminal={taskTerminal}
+        hasHumanOwnedLock={hasHumanOwnedLock}
+        open={showSubagentPane}
+        isOverlay={subagentIsOverlay}
+        isTopOverlay={topOverlay === "subagent"}
+        maxWidth={subagentMaxWidth}
+        streamMode={subagentGetsStream ? "auto" : "polling"}
+        composerFocusSignal={subagentFocusSignal}
+        onSelectTab={id => {
+          setActiveSubagentId(id);
+          setTrackFocus("subagent");
+        }}
+        onOpenTab={id => openSubagentInPane(id)}
+        onCloseTab={closeSubagentTab}
+        onHidePane={hideSubagentPane}
+        onContinueSubagent={id => openSubagentInPane(id, { focusComposer: true })}
+        onStopSubagent={id => { setStoppingSubagentId(id); }}
+        stoppingSessionIds={stoppingSubagentIds}
+        onOpenOperation={opId => nav.openOperation({ operationId: opId, autoQuery: true })}
+        onSubagentHint={handleSubagentHint}
+        onRefreshSummary={handleRefreshSummary}
+      />
+
+      {/* 独立右侧功能栏 / 任务检查器（展开时自动收起子 Agent 侧边栏，不与其叠放） */}
       <TaskContextRail
         hub={hub}
         task={task}
         summaryItem={summaryItem}
         agent={agent}
-        activeSession={activeSession}
+        activeSession={primarySession}
         liveMetrics={thread.state.metrics}
         mergeView={mergeQueue.view}
         reports={reports}
         reworkIssues={reworkIssues}
         humanTests={humanTests}
         delivery={delivery}
-        collapsed={inspectorCollapsed}
+        collapsed={effectiveInspectorCollapsed}
         isOverlay={inspectorIsOverlay}
+        isTopOverlay={topOverlay === "inspector"}
         starting={taskAction.isRunning("start")}
         toggling={taskAction.isRunning("toggle")}
         canOpenDiff={!diffDisabledReason}
         diffDisabledReason={diffDisabledReason}
         takeoverDisabledReason={takeoverDisabledReason}
         nav={nav}
+        openSubagentIds={validOpenSubagentIds}
+        activeSubagentId={activeSubagentSession?.session_id ?? ""}
+        subagentPaneOpen={showSubagentPane}
+        onOpenSubagent={id => openSubagentInPane(id)}
+        onShowSubagentPane={validOpenSubagentIds.length > 0 ? showSubagentPaneKeepTabs : undefined}
         onCloseOverlay={onCloseInspectorOverlay}
         onStartTask={startTask}
         onPauseOrResume={pauseOrResume}

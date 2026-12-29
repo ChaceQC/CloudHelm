@@ -153,9 +153,10 @@ function CollapsedIconTooltip({
   const show = () => {
     const rect = wrapRef.current?.getBoundingClientRect();
     if (!rect) return;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 800;
     setPos({
       left: Math.round(rect.right + 8),
-      top: Math.round(rect.top + rect.height / 2),
+      top: Math.round(Math.min(Math.max(24, rect.top + rect.height / 2), Math.max(24, vh - 24))),
     });
   };
 
@@ -167,6 +168,9 @@ function CollapsedIconTooltip({
       onMouseLeave={() => setPos(null)}
       onFocus={show}
       onBlur={() => setPos(null)}
+      onKeyDown={e => {
+        if (e.key === "Escape") setPos(null);
+      }}
     >
       {children}
       {pos && typeof document !== "undefined" && createPortal(

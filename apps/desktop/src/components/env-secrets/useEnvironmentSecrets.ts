@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { codeOf } from "../../api";
 import { useCommandAction } from "../../lib/useCommandAction";
 import { useScopedQuery } from "../../lib/useScopedQuery";
+import { preferredScrollBehavior } from "../../lib/windowTheme";
 import type {
   DeliveryObject,
   EnvironmentConfigFileListView,
@@ -161,7 +162,7 @@ export function useEnvironmentSecrets({
   };
 
   const focusSecretValueField = (kind: "env" | "file", multiline: boolean) => {
-    secretFormRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    secretFormRef.current?.scrollIntoView({ behavior: preferredScrollBehavior(), block: "nearest" });
     window.setTimeout(() => {
       if (kind === "file") secretFileInputRef.current?.focus();
       else if (multiline) secretTextareaRef.current?.focus();
@@ -193,7 +194,7 @@ export function useEnvironmentSecrets({
 
   const startUpdateConfigSlot = (item: EnvironmentConfigFileView) => {
     setSlotName(item.slot_name); setConfigText(item.content_utf8); setConfigFileError(""); saveConfigAction.clearError();
-    configFormRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    configFormRef.current?.scrollIntoView({ behavior: preferredScrollBehavior(), block: "nearest" });
     window.setTimeout(() => configTextareaRef.current?.focus(), 60);
   };
 

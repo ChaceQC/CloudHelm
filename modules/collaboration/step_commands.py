@@ -165,6 +165,52 @@ def pending_cancellation_builds(engine, source_command_id: str) -> tuple[tuple[s
         return tuple((operation_id, generation) for operation_id, generation in uow.connection.execute(attempts))
 
 
+def pending_cancellation_development_environments(engine, source_command_id: str) -> tuple[str, ...]:
+    """查询任务取消待清理的开发环境并释放任务锁，避免持锁访问宿主或执行器。"""
+    from modules.collaboration.resource_facts import merge_resource_operation_blockers
+    from modules.sandboxes.development_queries import pending_development_cancellation_blockers
+    from modules.sandboxes.development_tables import (
+        workspace_development_environment_operations as dev_operations,
+        workspace_development_environments as dev_environments,
+    )
+
+    with UnitOfWork(engine) as uow:
+        binding, source, purpose = _source(uow, source_command_id, CONTROL_WORKFLOW)
+        if purpose != "cancellation":
+            return ()
+        step_identity = "task-step-" + hashlib.sha256(
+            (CONTROL_WORKFLOW + "\0" + source_command_id).encode("utf-8")
+        ).hexdigest()
+        if get_by_id(uow.connection, step_identity) is not None:
+            return ()
+        actor = actor_for_command(uow, source_command_id)
+        task, _, _ = _context(uow, actor, binding, source.task_id, purpose)
+        if task["cancel_requested_at"] is None or task["state"] in {"completed", "cancelled"}:
+            return ()
+
+        env_ids = set(uow.connection.scalars(select(dev_environments.c.environment_id).where(
+            dev_environments.c.task_id == source.task_id,
+            dev_environments.c.state != "disposed",
+        ).limit(128)).all())
+        env_ids.update(uow.connection.scalars(select(dev_operations.c.environment_id).where(
+            dev_operations.c.task_id == source.task_id,
+            dev_operations.c.operation_state.in_(("pending", "unknown")),
+        ).limit(128)).all())
+        for blocker in pending_development_cancellation_blockers(uow.connection, source.task_id):
+            if blocker.environment_id is not None:
+                env_ids.add(blocker.environment_id)
+        unsettled_resource_ops = [
+            fact.operation_ref.object_id
+            for fact in merge_resource_operation_blockers(uow.connection, source.task_id, ())
+        ]
+        if unsettled_resource_ops:
+            env_ids.update(uow.connection.scalars(select(dev_operations.c.environment_id).where(
+                dev_operations.c.task_id == source.task_id,
+                dev_operations.c.operation_id.in_(unsettled_resource_ops),
+            ).limit(128)).all())
+        return tuple(sorted(env_ids)[:128])
+
+
 def _initial_denial(connection, identity):
     return connection.scalar(select(event_log.c.payload["reason"].astext).where(
         event_log.c.event_id == identity,

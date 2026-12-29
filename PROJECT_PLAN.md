@@ -25,13 +25,22 @@
 | 查询状态统一、数据库索引与数据保留清理 | 已完成 | 消除查询与领域判定漂移，补齐核心表索引、连接池预算与 15 分钟窗口清理任务 |
 | Agent 内循环优化与多 Agent 接口提案协同 | 已完成 | 只读工具并发、同步原子单文件编辑、报错现场线索、语义压缩与真模型开发闭环 |
 | 后端严格 DAG 架构治理、增量迁移与非 HTTP Worker 编排 | 已完成 | 25 域 17 层严格无环 DAG、拆分超千行模块、Alembic 线性增量迁移与 `x-cloudhelm.workloads` 零重叠排空交接 |
-| 桌面端全量契约生成、双层体验与 Windows 安装包 | 已完成 | 528 Schema TS 契约与 222 Rust 路由白名单生成、Rust 6 项修复、账号密码/配对码登录、46 项 Vitest、38 项 Rust 单测与 NSIS 正式安装包 |
+| 桌面端全量契约生成、双层体验与 Windows 安装包 | 已完成 | 建立基于 `hub.json` 的全量 TS 契约与 Rust 路由白名单生成机制，完成账号密码/配对码登录、日常/专家双层体验与 Windows NSIS 安装包构建流程 |
 | 文档单一来源瘦身、CI 防漂移与全量跨机实测 | 已完成 | 删除过时重构过程草稿、接入 `tests.contracts.docs_consistency` 防漂移与阶段标记拦截、全量 5 套 E2E 全绿（[通用验收](docs/acceptance/universal-dev.md)）与 `O-02`～`O-06` 实机闭环（[跨机实测记录](docs/acceptance/cross-host-verification.md)） |
 | 真实 LLM 对照实验、双机半小时容量压测与最终收口 | 已完成 | 完成 3 类冻结任务单/多 Agent 实跑、20 判定点版本化证据拦截与 Prompt 缓存对照（[LLM 实验报告](docs/acceptance/llm-experiment-report.md)），在 `10.8.0.88` + `10.8.0.4` 完成 31 分钟五类混合负载压测并修复 4 项现场暴露缺陷（[容量压测报告](docs/acceptance/capacity-soak-report.md)），同步交付[答辩演示脚本](docs/acceptance/defense-demo-script.md)与 Windows 安装包全量核验 |
+| Agent Harness 与对话式协作桌面端改造（步骤一～步骤七） | 已完成 | 按[改造计划](docs/implementation/agent-harness-conversational-ui-plan.md)完成全部 7 步：移除静态单/多模式与只读协调者，落地步进执行循环、运行中 `steer`/`queue` 插话、主会话动态子 Agent 并行与隔离合并、工具完整脱敏 IO、会话级时间线与 `agent-session-stream-r1`、全 5 界面 Apple HIG 减噪重构、远端 Hub 平滑升级与真实模型上线闭环 |
+
+### 步骤七交付核对（已完成）
+
+- [x] **远端 Hub 升级与节点重连**：`10.8.0.88`（`https://10.8.0.88:19444`，`hub-api-r40`）先做全量二进制数据库备份，再从 `0003_user_login_and_pairing` 平滑升至 `0004_agent_harness_threads`（125 张业务表、106 个索引，5 条历史会话完整保留），远端节点 `10.8.0.4` 自动重连。
+- [x] **真实模型端到端交付验证与缺陷修复**：原生 Windows 桌面端直连 `deepseek-flash` 跑通流式对话、工具 IO、`queue`/`steer` 流式打断，以及双模块并行子 Agent（2 写隔离 + 1 只读审查）合并、验收、合入并真实部署上线 `10.8.0.4:58180`；同步修复任务取消未清理开发环境与可选子工作项阻塞主候选入队 2 项后端缺陷并补齐回归测试。
+- [x] **桌面端 Apple HIG 全面打磨、原生打包与动态巡检**：同步 `hub-api-r40`（517 个 TS 模型、218 条 Rust 路由），完成任务工作台互斥右侧功能栏与多标签子 Agent 侧边栏、其余 4 界面减噪重构及浏览器行为屏蔽；通过 `13` 个 Vitest 测试文件 `96` 条前端用例、`42` 条 Rust 单元测试、`539` 模块 Vite 生产构建，产出 `CloudHelm_0.35.0_x64-setup.exe`（`6.09 MiB`），在最新版原生 `cloudhelm-desktop.exe` 上完成全 5 界面 `1440×900` 浅/深色与 `1100×800` 窄屏零溢出动态巡检。
+- [x] **文档与测试整理**：删除过时测试并迁移修复 10 个历史测试与夹具模块，同步刷新全仓手册、支持矩阵与进度记录，定向清理 WSL 临时测试容器与悬空旧镜像，跑通全量契约检查（9 项非文档 + `docs_consistency` 53 份文档 0 违规）及核心/历史集成回归。
 
 ### 当前执行入口与回归命令
 
-- **当前状态**：全部工程治理、三端实机联调、跨机实测（`O-02`～`O-06`）、真实模型对照实验、双机半小时混合负载压测与最终答辩交付收口均已完成；后续仅按需要补充外部可选条件验证（原生 4 核 8GiB 24 小时压测、Linux 桌面安装包与公网商业证书）。
+- **当前状态**：全部工程治理、三端实机联调、跨机实测（`O-02`～`O-06`）、真实模型对照实验、双机半小时混合负载压测与 Agent Harness 及对话式协作桌面端改造（步骤一～步骤七）均已完成；后续仅按需要补充外部可选条件验证（原生 4 核 8GiB 24 小时压测、Linux 桌面安装包与公网商业证书）。
+- **测试基线**：WSL 端全套 9 项非文档契约检查 + `docs_consistency`（53 份文档 0 违规）、7 项核心集成回归与迁移修复的 9 项历史查询/协作/工具网关/E2E 回归全部通过；Windows 桌面端 `generate-hub-contract.mjs --check`（517 个 TS 模型、218 条 Rust 路由）、`13` 个 Vitest 测试文件 `96` 条前端用例、`42` 条 Rust 单元测试、`539` 模块 Vite 生产构建与 NSIS 安装包（`6.09 MiB`）全部通过。
 - **日常回归命令**：全部静态契约、架构/文档防漂移校验、领域集成测试与通用端到端测试入口见[日常检查与测试命令](docs/development/checks.md)，多进程全链路综合套件入口为 `uv run --locked --offline --no-sync python -B -m tests.integration.end_to_end_stack --with-unattended`。
 
 ## 3. 已完成的正式实验与答辩交付归档
@@ -50,7 +59,7 @@
 
 ### 3.3 最终收口与答辩交付（已完成）
 
-- 已完成全仓 Linux CI 项、8 项核心后端集成回归测试及 Windows Desktop 契约/前端测试/构建/Rust 单测/NSIS 正式安装包核验，核实敏感文件与密钥零入库。
+- 已完成全仓 Linux CI 项、全套契约校验、核心与迁移修复后端集成回归测试，以及 Windows Desktop 契约校验、`13` 个 Vitest 测试文件（`96` 条前端用例）、`42` 条 Rust 单元测试、`539` 模块生产构建、NSIS 正式安装包（`6.09 MiB`）与全 5 界面原生动态视觉巡检，核实敏感文件与密钥零入库。
 - 最终交付索引：[支持矩阵](docs/acceptance/support-matrix.md)、[真实 LLM 对照实验报告](docs/acceptance/llm-experiment-report.md)、[双机半小时容量压测报告](docs/acceptance/capacity-soak-report.md)、[跨机实测记录](docs/acceptance/cross-host-verification.md)、[毕业答辩演示脚本](docs/acceptance/defense-demo-script.md)与[项目进度](PROJECT_PROGRESS.md)。
 
 ## 4. 未决项与实测核销台账
@@ -70,4 +79,4 @@
 - **架构与规范**：[系统架构图](docs/architecture/CloudHelm-architecture.png) · [仓库开发规范](AGENTS.md) · [支持矩阵](docs/acceptance/support-matrix.md)
 - **关键设计决定**：[项目交付与权限边界](docs/decisions/project-delivery-boundaries.md) · [身份与权限](docs/decisions/identity-and-permissions.md) · [任务控制](docs/decisions/task-control.md) · [共享宿主资源](docs/decisions/shared-host-resources.md) · [许可时间协议](docs/decisions/permit-time-protocol.md) · [迁移协议](docs/decisions/migration-contract.md) · [预览访问隔离](docs/decisions/preview-access.md) · [Agent 复用](docs/decisions/agent-reuse.md)
 - **日常开发与验证**：[Hub 开发](docs/development/hub.md) · [Desktop 客户端](docs/development/desktop.md) · [Agent 运行时](docs/development/agent-runtime.md) · [持续运维](docs/development/operations.md) · [日常检查脚本](docs/development/checks.md)
-- **后续演进计划**：[Agent Harness 与对话式工作台改造计划](docs/implementation/agent-harness-conversational-ui-plan.md) · [桌面端 UI 与 UX 规范（Apple HIG）](docs/implementation/desktop-ui-ux-hig-spec.md)
+- **专项改造计划与规范（已完成）**：[Agent Harness 与对话式工作台改造计划](docs/implementation/agent-harness-conversational-ui-plan.md) · [桌面端 UI 与 UX 规范（Apple HIG）](docs/implementation/desktop-ui-ux-hig-spec.md)

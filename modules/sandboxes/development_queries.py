@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.engine import Connection
 
 from database.commands import get_by_id
@@ -14,6 +14,8 @@ from modules.tasks.guards import require_ordinary_progress
 from modules.tasks.records import read_registered_reference
 from modules.tasks.tables import task_inputs
 from modules.execution.operation_index import engineering_operations
+from modules.execution.reservations import SandboxOperation, release_pending
+from modules.execution.tables import resource_reservations
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.sync.tables import event_log
@@ -36,6 +38,7 @@ from packages.contracts.sandboxes.development import (
     WorkspaceDevelopmentEnvironmentOperationIntent,
     WorkspaceDevelopmentEnvironmentSpec,
     workspace_development_operation_digest,
+    workspace_development_operation_id,
     workspace_development_request_schema,
 )
 from packages.contracts.sandboxes.development_requests import (
@@ -58,6 +61,13 @@ DEVELOPMENT_OPERATION_SCHEMA = WORKSPACE_DEVELOPMENT_OPERATION_SCHEMA
 DEVELOPMENT_OPERATION_EVENT = "workspace.development_operation_accepted"
 DEVELOPMENT_OPERATION_EVENT_PREFIX = "workspace-development-intent-"
 DEVELOPMENT_OPERATION_ACTION = "workspace.write"
+DEVELOPMENT_STOP_ACTION = "operation.stop"
+
+
+def allowed_development_command_actions(action: str) -> tuple[str, ...]:
+    if action == "dispose":
+        return (DEVELOPMENT_OPERATION_ACTION, DEVELOPMENT_STOP_ACTION)
+    return (DEVELOPMENT_OPERATION_ACTION,)
 
 _INTERNAL_REQUEST_TYPES = {
     "prepare": PrepareWorkspaceDevelopmentEnvironment,
@@ -177,7 +187,8 @@ def read_development_operation_record(connection: Connection, operation_id: str)
         scope_ok = (
             envelope.scope.project_id == row["project_id"]
             and envelope.scope.resource_kind == "task" and envelope.scope.resource_id == row["task_id"]
-            and envelope.target == envelope.scope and envelope.action == DEVELOPMENT_OPERATION_ACTION
+            and envelope.target == envelope.scope
+            and envelope.action in allowed_development_command_actions(row["action"])
         )
         if not all((
             type(internal_request) is type(intent.request), internal_request == request,
@@ -245,8 +256,9 @@ def read_development_operation(uow: UnitOfWork, operation_id: str, *, reconcilia
     """Recheck live authority and Workspace binding before any new Runner effect."""
     require_transaction(uow.connection)
     intent, client_request, row, result, _ = read_development_operation_record(uow.connection, operation_id)
+    command = get_by_id(uow.connection, row["command_id"])
     actor = actor_for_command(uow, row["command_id"])
-    task, authorization = lock_task_access(uow, actor, row["task_id"], DEVELOPMENT_OPERATION_ACTION)
+    task, authorization = lock_task_access(uow, actor, row["task_id"], command.envelope.action)
     authorize_current(uow, actor, AuthoritativeResource(
         row["project_id"], "operation", operation_id, task_id=row["task_id"],
     ), "operation.query")
@@ -305,6 +317,58 @@ def pending_development_operations(connection: Connection, task_id: str):
             affects_completion=True, closure="unknown",
         ))
     return tuple(pending)
+
+
+def pending_development_cancellation_blockers(
+    connection: Connection,
+    task_id: str,
+    *,
+    exclude_operation_ids: frozenset[str] = frozenset(),
+):
+    """任务取消阶段检查尚未销毁的开发环境及其尚未确认释放/回收磁盘的资源预留。"""
+    require_transaction(connection)
+    env = environment_table.c
+    res = resource_reservations.c
+    prepare_op_expr = "workspace-dev-env-prepare-" + env.created_by_command_id
+    unreleased = and_(res.reservation_id.is_not(None), release_pending())
+    rows = connection.execute(select(
+        env.environment_id,
+        env.state,
+        env.created_by_command_id,
+        unreleased.label("resource_unreleased"),
+    ).select_from(
+        environment_table.outerjoin(resource_reservations, res.operation_id == prepare_op_expr),
+    ).where(
+        env.task_id == task_id,
+        or_(env.state != "disposed", unreleased),
+    ).order_by(env.environment_id).limit(129)).mappings().all()
+    if len(rows) > 128:
+        raise WorkspaceDevelopmentError("workspace_development_operation_scope_too_large")
+    blockers = []
+    for row in rows:
+        prepare_op_id = workspace_development_operation_id("prepare", row["created_by_command_id"])
+        if prepare_op_id in exclude_operation_ids:
+            continue
+        reason = (
+            "development_resource_stop_unconfirmed"
+            if row["resource_unreleased"]
+            else "development_environment_still_active"
+        )
+        blockers.append(SandboxOperation(
+            operation_ref=EngineeringRef(
+                kind="operation",
+                object_id=prepare_op_id,
+                revision=DEVELOPMENT_OPERATION_SCHEMA,
+                authority="sandboxes",
+            ),
+            owner_kind="task",
+            owner_id=task_id,
+            affects_completion=True,
+            closure="unknown",
+            environment_id=row["environment_id"],
+            reason_code=reason,
+        ))
+    return tuple(blockers)
 
 
 def _build_environment_view(connection: Connection, row: Mapping[str, Any]) -> WorkspaceDevelopmentEnvironmentView:

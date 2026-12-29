@@ -45,6 +45,7 @@ const WRAP_ROW_STYLE: CSSProperties = {
   display: "flex",
   alignItems: "baseline",
   gap: 8,
+  flexShrink: 0,
   whiteSpace: "pre-wrap",
   wordBreak: "break-word",
 };
@@ -53,6 +54,7 @@ const NOWRAP_ROW_STYLE: CSSProperties = {
   display: "flex",
   alignItems: "baseline",
   gap: 8,
+  flexShrink: 0,
   whiteSpace: "pre",
   width: "max-content",
   minWidth: "100%",

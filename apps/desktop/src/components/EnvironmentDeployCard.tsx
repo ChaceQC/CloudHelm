@@ -35,7 +35,7 @@ import { EnvironmentProbes } from "./EnvironmentProbes";
 import { EnvironmentRestartsPanel } from "./EnvironmentRestartsPanel";
 import { EnvironmentRuntimeSection } from "./EnvironmentRuntimeSection";
 import { EnvironmentSecretsPanel } from "./EnvironmentSecretsPanel";
-import { IconActivity, IconCheckCircle, IconChevronDown, IconRocket, IconServer, IconTerminal } from "./Icons";
+import { IconActivity, IconCheckCircle, IconChevronDown, IconRocket, IconServer, IconSliders, IconTerminal } from "./Icons";
 import { ApprovalChangeDetails, ApprovalDiffButton } from "./InboxDeliveryCards";
 import { MissingConfigForm } from "./MissingConfigForm";
 import { ActionButton, Callout, ErrorNotice, IdChip, SegmentedControl, StatusBadge, TimeText } from "./Primitives";
@@ -281,7 +281,6 @@ export function EnvironmentDeployCard({
     || currentEnvRevision > 0
     || runtime?.version_status === "confirmed",
   );
-  const deployPrimaryLabel = hasDeployedVersion ? "切换/更新版本" : "首次部署";
 
   const activeTargetReleaseId = runtime?.active_operation_id ? (runtime.target_release_id ?? null) : null;
   const activeDeliveryId = envDetail?.active_delivery_id ?? runtime?.active_delivery_id ?? envRef.active_delivery_id ?? null;
@@ -290,6 +289,19 @@ export function EnvironmentDeployCard({
   const obsStatus = runtime?.observation_status ?? envDetail?.observation_status ?? envRef.observation_status ?? "missing";
   const nodeOnline = target ? target.heartbeat_status === "online" : obsStatus === "current";
   const hasNewerRelease = !!latestReleaseId && !isMixedVersion && latestReleaseId !== confirmedReleaseId;
+  const latestReleaseItem = latestReleaseId ? releaseMap.get(latestReleaseId) : undefined;
+  const isUpToDate = Boolean(
+    !isMixedVersion
+    && !activeTargetReleaseId
+    && confirmedReleaseId
+    && latestReleaseId
+    && confirmedReleaseId === latestReleaseId,
+  );
+  const deployPrimaryLabel = !hasDeployedVersion
+    ? "首次部署"
+    : hasNewerRelease
+      ? (latestReleaseItem?.sequence_number != null ? `升级到 #${latestReleaseItem.sequence_number}` : "升级到最新版本")
+      : "切换/更新版本";
 
   const runtimeServiceEntries = Object.values(runtime?.services ?? {});
   const obsServiceEntries = Object.entries(envDetail?.observation?.state?.services ?? {});
@@ -319,18 +331,16 @@ export function EnvironmentDeployCard({
   const secondaryBadge = attentionStatus && attentionMeta
     ? { value: attentionStatus, label: attentionMeta.badge }
     : inboxApproval
-      ? { value: "approval_pending", label: "待批准部署" }
+      ? { value: "approval_pending", label: "待批准" }
       : inboxConfig
-        ? { value: "blocked", label: "缺少配置" }
+        ? { value: "blocked", label: "缺配置" }
         : obsStatus === "executor_takeover_pending"
           ? { value: "executor_takeover_pending", label: "待新执行器采集" }
           : isMixedVersion
             ? { value: "mixed", label: "混合版本" }
             : isDeploying
               ? { value: "running", label: "部署中" }
-              : hasNewerRelease
-                ? { value: "ready", label: "有新版本" }
-                : null;
+              : null;
 
   const approveLockKey = inboxApproval ? `plan:${inboxApproval.plan_id}:approve` : `env:${bindingId}:approve`;
   const approveDisabledReason = inboxApproval
@@ -387,17 +397,27 @@ export function EnvironmentDeployCard({
     && runtime.adopted_config_revision_id !== runtime.confirmed_config_revision_id,
   );
 
+  const monitoringSummaryText = envDetail?.monitoring_observation
+    ? `${MONITORING_SHORT_LABELS[envDetail.monitoring_observation.status] ?? envDetail.monitoring_observation.status}${
+      envDetail.monitoring_observation.required_probe_keys.length > 0
+        ? ` (${envDetail.monitoring_observation.passed_probe_keys.length}/${envDetail.monitoring_observation.required_probe_keys.length})`
+        : ""
+    }`
+    : envDetail?.probe_coverage
+      ? `机内 ${PROBE_LABELS[envDetail.probe_coverage.internal_http] ?? envDetail.probe_coverage.internal_http} · 机外 ${PROBE_LABELS[envDetail.probe_coverage.external_http] ?? envDetail.probe_coverage.external_http}`
+      : null;
+
   return (
     <article className="ch-detail-pane">
-      <div className="ch-detail-header">
-        <div className="ch-detail-title-bar">
-          <div className="ch-detail-heading">
-            <h2 className="ch-detail-title">
-              <IconServer size={16} />
-              <span>{envName} · {targetName}</span>
+      <div className={`ch-detail-header${showOpsConsole ? "" : " no-tabs"}`}>
+        <div className="ch-detail-title-bar ch-env-header-bar">
+          <div className="ch-detail-heading ch-flex-1">
+            <h2 className="ch-detail-title ch-env-detail-title">
+              <IconServer size={15} />
+              <span className="ch-truncate" title={envName}>{envName}</span>
               <StatusBadge
                 value={nodeOnline ? "online" : target?.heartbeat_status ?? obsStatus}
-                label={nodeOnline ? "节点在线" : obsStatus === "stale" ? "心跳过期" : "等待上报"}
+                label={nodeOnline ? "在线" : obsStatus === "stale" ? "心跳过期" : "离线"}
                 domain="deployment"
               />
               {secondaryBadge && (
@@ -405,30 +425,30 @@ export function EnvironmentDeployCard({
               )}
             </h2>
             <div className="ch-detail-subtitle">
+              <span className="ch-mono">{targetName}</span>
               {target?.display_host && (
                 <>
+                  <span>·</span>
                   <span className="ch-mono">{target.display_host}</span>
-                  <span>·</span>
                 </>
               )}
-              {target?.platform && (
+              {isExpert && target?.platform && (
                 <>
-                  <span className="ch-mono">{target.platform}</span>
                   <span>·</span>
+                  <span className="ch-mono">{target.platform}</span>
                 </>
               )}
-              <span>
-                {hasDeployedVersion
-                  ? <>环境状态修订 <span className="ch-mono">r{currentEnvRevision}</span></>
-                  : "环境状态：尚未部署"}
-              </span>
-              <span>·</span>
-              <span>
-                {currentConfigRevision > 0
-                  ? <>已保存配置 <span className="ch-mono">配置 v{currentConfigRevision}</span></>
-                  : "已保存配置：尚未配置"}
-              </span>
-              {primaryDeliveryId && (
+              {isExpert && (
+                <>
+                  <span>·</span>
+                  <span>
+                    {hasDeployedVersion
+                      ? <>修订 <span className="ch-mono">r{currentEnvRevision}</span></>
+                      : "尚未部署"}
+                  </span>
+                </>
+              )}
+              {isExpert && primaryDeliveryId && (
                 <>
                   <span>·</span>
                   <IdChip
@@ -441,20 +461,20 @@ export function EnvironmentDeployCard({
               {isExpert && envDetail?.observation?.observed_at && (
                 <>
                   <span>·</span>
-                  <span>最近上报 <TimeText value={envDetail.observation.observed_at} /></span>
+                  <span>上报 <TimeText value={envDetail.observation.observed_at} relativeOnly /></span>
                 </>
               )}
             </div>
           </div>
 
-          <div className="ch-btn-group">
+          <div className="ch-env-header-actions">
             {primaryDeliveryId && (
-              <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openDelivery(primaryDeliveryId)}>
-                <span>交付进度</span>
+              <button type="button" className="ch-btn ch-btn-sm ch-btn-ghost" onClick={() => nav.openDelivery(primaryDeliveryId)}>
+                交付进度
               </button>
             )}
-            <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.goPage("incidents")}>
-              <span>项目故障</span>
+            <button type="button" className="ch-btn ch-btn-sm ch-btn-ghost" onClick={() => nav.goPage("incidents")}>
+              项目故障
             </button>
             {onConfigureEnvironment && (
               <button
@@ -462,12 +482,12 @@ export function EnvironmentDeployCard({
                 className="ch-btn ch-btn-sm"
                 onClick={() => onConfigureEnvironment(bindingId, activeReleaseForSlots ?? undefined)}
               >
-                <span>运行配置</span>
+                运行配置
               </button>
             )}
             <button
               type="button"
-              className={`ch-btn ch-btn-sm${!hasDeployedVersion ? " ch-btn-primary" : ""}`}
+              className="ch-btn ch-btn-sm ch-btn-primary"
               onClick={() => onDeployOther(bindingId)}
             >
               <IconRocket size={12} />
@@ -490,7 +510,7 @@ export function EnvironmentDeployCard({
                 <span>服务重启</span>
               </button>
               <button type="button" role="tab" className="ch-tab" aria-selected={activeTab === "plans"} onClick={() => setTab("plans")}>
-                <span>部署记录与回滚</span>
+                <span>部署与回滚</span>
                 {plansTotalCount > 0 && <span className="ch-tab-badge">{plansTotalCount}</span>}
               </button>
               <button
@@ -500,7 +520,7 @@ export function EnvironmentDeployCard({
                 aria-selected={activeTab === "logs"}
                 onClick={() => { setTab("logs"); if (logsSegment === "monitor") setProbesReload(n => n + 1); }}
               >
-                <span>日志与监控</span>
+                <span>实时日志</span>
               </button>
               <button type="button" role="tab" className="ch-tab" aria-selected={activeTab === "backups"} onClick={() => setTab("backups")}>
                 <span>数据备份</span>
@@ -512,7 +532,7 @@ export function EnvironmentDeployCard({
                 className="ch-btn ch-btn-xs ch-btn-ghost"
                 onClick={() => { setOpsExpanded(false); setTab("status"); }}
               >
-                收起运维控制台
+                收起运维
               </button>
             )}
           </div>
@@ -522,12 +542,15 @@ export function EnvironmentDeployCard({
       <div className="ch-detail-scroll">
         {activeTab === "status" ? (
           <>
-            <div className="ch-stat-strip">
-              <div className="ch-stat-tile">
-                <span className="ch-stat-label">当前线上运行版本</span>
-                <span className="ch-stat-value">
+            <div className="ch-env-overview-strip">
+              <div className="ch-env-overview-cell is-primary">
+                <div className="ch-env-overview-head">
+                  <span className="ch-stat-label">当前运行版本</span>
+                  {isUpToDate && <span className="ch-env-fresh-tag">已是最新</span>}
+                </div>
+                <div className="ch-stat-value">
                   {isMixedVersion ? (
-                    <StatusBadge value="mixed" label="混合版本（展开核对）" domain="deployment" />
+                    <StatusBadge value="mixed" label="混合版本" domain="deployment" />
                   ) : runtime?.version_status === "unknown" ? (
                     <StatusBadge value="unknown" label="版本待核实" domain="deployment" />
                   ) : (
@@ -538,60 +561,74 @@ export function EnvironmentDeployCard({
                       onOpen={id => nav.openRelease(id)}
                     />
                   )}
-                </span>
+                </div>
+                {activeTargetReleaseId && activeTargetMeta && (
+                  <button
+                    type="button"
+                    className="ch-env-upgrade-pill"
+                    onClick={() => nav.openRelease(activeTargetReleaseId)}
+                  >
+                    <span className="ch-truncate">部署中：{activeTargetMeta.title}</span>
+                  </button>
+                )}
+                {!activeTargetReleaseId && hasNewerRelease && latestReleaseId && latestReleaseMeta && (
+                  <button
+                    type="button"
+                    className="ch-env-upgrade-pill"
+                    title={`查看新版本 ${latestReleaseMeta.title}`}
+                    onClick={() => nav.openRelease(latestReleaseId)}
+                  >
+                    <span className="ch-truncate">可升级至 {latestReleaseMeta.title}</span>
+                  </button>
+                )}
               </div>
-              <div className="ch-stat-tile">
-                <span className="ch-stat-label">{activeTargetReleaseId ? "当前进行中目标版本" : "最新可用版本"}</span>
-                <span className="ch-stat-value">
-                  {activeTargetReleaseId ? (
-                    <ReleaseLinkTileValue releaseId={activeTargetReleaseId} meta={activeTargetMeta} emptyText="—" onOpen={id => nav.openRelease(id)} />
-                  ) : (
-                    <ReleaseLinkTileValue releaseId={latestReleaseId} meta={latestReleaseMeta} emptyText="暂无版本" onOpen={id => nav.openRelease(id)} />
-                  )}
-                </span>
-              </div>
-              <div className="ch-stat-tile">
-                <span className="ch-stat-label">应用运行状态</span>
-                <span className="ch-stat-value">
-                  {totalServiceCount > 0
-                    ? `${runningServiceCount} / ${totalServiceCount} 服务运行中`
-                    : <span className="ch-muted">暂无运行服务</span>}
-                </span>
-              </div>
-              <div className="ch-stat-tile">
-                <span className="ch-stat-label">已保存配置</span>
-                <span className="ch-stat-value">
-                  {currentConfigRevision > 0 ? (
-                    <span className="ch-stack-xs">
-                      <span className="ch-mono">配置 v{currentConfigRevision}</span>
-                      <span className="ch-field-hint">
-                        {!hasDeployedVersion || hasSavedConfigPendingDeploy ? "已保存，等待下次部署生效" : "与线上配置一致"}
-                      </span>
+
+              <div className="ch-env-overview-cell">
+                <span className="ch-stat-label">运行状态</span>
+                <div className="ch-stat-value">
+                  {totalServiceCount > 0 ? (
+                    <span className="ch-env-status-value">
+                      <span
+                        className={`ch-env-dot ${
+                          runningServiceCount === totalServiceCount
+                            ? "online"
+                            : runningServiceCount > 0
+                              ? "warn"
+                              : "danger"
+                        }`}
+                      />
+                      <span>{runningServiceCount} / {totalServiceCount} 运行中</span>
                     </span>
                   ) : (
-                    <span className="ch-muted">尚未保存配置</span>
+                    <span className="ch-muted">暂无运行服务</span>
                   )}
-                </span>
-              </div>
-              {showOpsConsole && (
-                <div className="ch-stat-tile">
-                  <span className="ch-stat-label">健康探测与上线观察</span>
-                  <span className="ch-stat-value">
-                    {envDetail?.monitoring_observation ? (
-                      <span>
-                        {MONITORING_SHORT_LABELS[envDetail.monitoring_observation.status] ?? envDetail.monitoring_observation.status}
-                        {envDetail.monitoring_observation.required_probe_keys.length > 0
-                          ? ` (${envDetail.monitoring_observation.passed_probe_keys.length}/${envDetail.monitoring_observation.required_probe_keys.length})`
-                          : ""}
-                      </span>
-                    ) : envDetail?.probe_coverage ? (
-                      `机内 ${PROBE_LABELS[envDetail.probe_coverage.internal_http] ?? envDetail.probe_coverage.internal_http} · 机外 ${PROBE_LABELS[envDetail.probe_coverage.external_http] ?? envDetail.probe_coverage.external_http}`
-                    ) : (
-                      <span className="ch-muted">读取中…</span>
-                    )}
-                  </span>
                 </div>
-              )}
+                {showOpsConsole && monitoringSummaryText && (
+                  <span className="ch-field-hint ch-truncate" title={monitoringSummaryText}>
+                    探测：{monitoringSummaryText}
+                  </span>
+                )}
+              </div>
+
+              <div className="ch-env-overview-cell">
+                <span className="ch-stat-label">运行配置</span>
+                <div className="ch-stat-value">
+                  {currentConfigRevision > 0 ? (
+                    <span className="ch-mono">配置 v{currentConfigRevision}</span>
+                  ) : (
+                    <span className="ch-muted">尚未配置</span>
+                  )}
+                </div>
+                {currentConfigRevision > 0 && (
+                  <span className={`ch-env-config-state ${!hasDeployedVersion || hasSavedConfigPendingDeploy ? "warn" : "ok"}`}>
+                    {!hasDeployedVersion
+                      ? "待首次部署生效"
+                      : hasSavedConfigPendingDeploy
+                        ? "有未部署变更"
+                        : "与线上一致"}
+                  </span>
+                )}
+              </div>
             </div>
 
             {envDetailQuery.refreshError && (
@@ -826,13 +863,9 @@ export function EnvironmentDeployCard({
               </div>
             )}
 
-            {!inboxApproval && !inboxConfig && !activeDeployment && !attentionPlan && !liveDeployment && (
+            {!hasDeployedVersion && !inboxApproval && !inboxConfig && !activeDeployment && !attentionPlan && !liveDeployment && (
               <div className="ch-card-subtle ch-row-between ch-row-wrap">
-                <span className="ch-muted">
-                  {hasDeployedVersion
-                    ? "当前环境运行平稳，没有待处理的部署任务。可以随时切换或更新版本。"
-                    : "当前环境尚未部署任何版本。点击「首次部署」选择已打包版本并自动检查配额与配置。"}
-                </span>
+                <span className="ch-muted">尚未部署版本，点击右侧「首次部署」选择已打包版本。</span>
                 <button type="button" className="ch-btn ch-btn-sm ch-btn-primary" onClick={() => onDeployOther(bindingId)}>
                   <IconRocket size={12} />
                   <span>{deployPrimaryLabel}</span>
@@ -841,21 +874,19 @@ export function EnvironmentDeployCard({
             )}
 
             {!showOpsConsole && (
-              <div className="ch-expert-banner">
-                <div className="ch-stack-xs ch-min-w-0 ch-flex-1">
-                  <strong>环境运维控制台（专家视图）</strong>
-                  <span className="ch-field-hint">
-                    包含密钥与配置文件管理、服务重启、部署记录与回滚、实时日志与探针监控、加密数据备份及逐服务版本对照。
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className="ch-btn ch-btn-sm"
-                  onClick={() => openOpsTab("status")}
-                >
-                  展开环境运维控制台（专家视图）
-                </button>
-              </div>
+              <button
+                type="button"
+                className="ch-env-ops-toggle"
+                aria-expanded={false}
+                onClick={() => openOpsTab("status")}
+              >
+                <span className="ch-env-ops-toggle-left">
+                  <IconSliders size={14} />
+                  <strong>展开环境运维</strong>
+                  <span className="ch-env-ops-hint">（密钥、日志、备份、回滚）</span>
+                </span>
+                <IconChevronDown size={14} />
+              </button>
             )}
           </>
         ) : activeTab === "secrets" ? (

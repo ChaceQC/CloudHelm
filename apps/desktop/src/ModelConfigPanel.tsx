@@ -5,7 +5,7 @@ import {
   IconPlus, IconRefresh, IconSliders, IconTrash,
 } from "./components/Icons";
 import { ModelConfigModal } from "./components/ModelConfigModal";
-import { ActionButton, Callout, EmptyState, ErrorNotice, StatusBadge, TimeText } from "./components/Primitives";
+import { ActionButton, Callout, ErrorNotice, StatusBadge, TimeText } from "./components/Primitives";
 import { apiProtocolLabel, reasoningEffortLabel, serviceTierLabel } from "./lib/modelOptions";
 import { explainError } from "./lib/status";
 import { useCommandAction } from "./lib/useCommandAction";
@@ -18,10 +18,10 @@ import type { Hub } from "./useHub";
 import "./styles/ops-settings.css";
 
 const EFFECTIVE_REASONS = {
-  project_explicit_default: "项目级默认（优先于全局）",
-  project_latest_enabled: "项目级已启用配置（自动优先于全局）",
-  global_explicit_default: "全局默认（当前项目未覆写）",
-  global_latest_enabled: "全局已启用配置（当前项目未覆写）",
+  project_explicit_default: "项目默认",
+  project_latest_enabled: "项目已启用",
+  global_explicit_default: "全局默认",
+  global_latest_enabled: "全局已启用",
 } as const;
 
 interface CardTestState {
@@ -117,180 +117,177 @@ function ConfigCard({
 
   const missingSecretForTest = config.auth_mode === "secret_store" && !config.has_secret;
   const testDisabledReason = disabledReason
-    ?? (missingSecretForTest ? "该配置尚未保存有效 API Key，请先点击「编辑配置」补充密钥" : undefined);
+    ?? (missingSecretForTest ? "该配置尚未保存有效 API Key，请先点击「编辑」补充密钥" : undefined);
   const testing = Boolean(testState?.testing);
   const testErrNotice = testState?.error ? explainError(testState.error) : null;
 
   return (
-    <div className="ch-card ch-stack-sm" style={{ gap: 10 }}>
-      <div className="ch-row-between ch-row-wrap" style={{ alignItems: "flex-start" }}>
-        <div className="ch-stack-xs" style={{ gap: 5, minWidth: 0 }}>
-          <div className="ch-row ch-row-wrap">
-            <strong style={{ fontSize: 14 }}>{config.display_name}</strong>
-            {isExpert && <span className="ch-code-inline">{config.config_id}</span>}
-            {config.scope_kind === "project" ? (
-              <span className="ch-status info" style={{ height: 20, padding: "0 7px" }}>项目级 · 优先</span>
-            ) : (
-              <span className="ch-status neutral" style={{ height: 20, padding: "0 7px" }}>全局</span>
-            )}
+    <article className="ch-model-card">
+      <div className="ch-model-card-body">
+        <div className="ch-model-card-head">
+          <div className="ch-model-card-title-row">
+            <strong className="ch-model-card-name">{config.display_name}</strong>
             {config.is_effective_default && (
-              <span className="ch-status success" style={{ height: 20, padding: "0 7px" }}>
+              <span className="ch-status success">
                 <IconCheck size={11} />
-                <span>当前生效默认</span>
+                <span>生效默认</span>
               </span>
             )}
             {!config.enabled && <StatusBadge value="disabled" />}
+            {isExpert && <span className="ch-code-inline">{config.config_id}</span>}
           </div>
 
-          <div className="ch-row ch-row-wrap" style={{ gap: 10, fontSize: 12 }}>
-            <span className="ch-muted">
-              {apiProtocolLabel(config.api_protocol)}
-              {isExpert ? ` · r${config.revision}` : ""}
-              {config.request_options.reasoning_effort ? ` · 推理 ${reasoningEffortLabel(config.request_options.reasoning_effort)}` : ""}
-              {config.request_options.service_tier ? ` · 档位 ${serviceTierLabel(config.request_options.service_tier)}` : ""}
-            </span>
-            <span className="ch-mono" style={{ wordBreak: "break-all" }}>{config.base_url}</span>
-            <span className="ch-muted">
-              凭据：{config.auth_mode === "none"
-                ? "免密（本地模型）"
-                : config.has_secret
-                  ? `已加密保存 (${config.key_hint ?? "***"})`
-                  : "密钥不可用"}
-            </span>
-            <span className="ch-muted">更新于 <TimeText value={config.created_at} /></span>
+          <div className="ch-model-card-actions">
+            {onTest && (
+              <ActionButton
+                size="sm"
+                variant="ghost"
+                disabled={!canManage || testing || deleting || missingSecretForTest}
+                disabledReason={testDisabledReason}
+                onClick={onTest}
+              >
+                <IconActivity size={12} />
+                <span>{testing ? "测试中…" : "测试连通性"}</span>
+              </ActionButton>
+            )}
+            {config.enabled && !config.is_scope_default && onSetDefault && (
+              <ActionButton size="sm" disabled={!canManage || settingDefault} disabledReason={disabledReason} onClick={onSetDefault}>
+                {settingDefault ? "设置中…" : "设为默认"}
+              </ActionButton>
+            )}
+            {onEdit && (
+              <ActionButton size="sm" disabled={!canManage || deleting} disabledReason={disabledReason} onClick={onEdit}>
+                编辑
+              </ActionButton>
+            )}
+            {onDelete && (
+              <ActionButton size="sm" variant="danger" disabled={!canManage || deleting} disabledReason={disabledReason} onClick={onDelete} title="删除配置">
+                <IconTrash size={12} />
+                <span>{deleting ? "删除中…" : "删除"}</span>
+              </ActionButton>
+            )}
           </div>
         </div>
 
-        <div className="ch-btn-group">
-          {onTest && (
-            <ActionButton
-              size="sm"
-              disabled={!canManage || testing || deleting || missingSecretForTest}
-              disabledReason={testDisabledReason}
-              onClick={onTest}
-            >
-              <IconActivity size={12} />
-              <span>{testing ? "测试中…" : "测试连通性"}</span>
-            </ActionButton>
-          )}
-          {config.enabled && !config.is_scope_default && onSetDefault && (
-            <ActionButton size="sm" disabled={!canManage || settingDefault} disabledReason={disabledReason} onClick={onSetDefault}>
-              {settingDefault ? "设置中…" : "设为默认"}
-            </ActionButton>
-          )}
-          {onEdit && (
-            <ActionButton size="sm" disabled={!canManage || deleting} disabledReason={disabledReason} onClick={onEdit}>
-              编辑配置
-            </ActionButton>
-          )}
-          {onDelete && (
-            <ActionButton size="sm" variant="danger" disabled={!canManage || deleting} disabledReason={disabledReason} onClick={onDelete}>
-              <IconTrash size={12} />
-              <span>{deleting ? "删除中…" : "删除"}</span>
-            </ActionButton>
-          )}
+        <div className="ch-model-card-meta">
+          <span>
+            {apiProtocolLabel(config.api_protocol)}
+            {config.request_options.reasoning_effort ? ` · 推理 ${reasoningEffortLabel(config.request_options.reasoning_effort)}` : ""}
+            {config.request_options.service_tier ? ` · ${serviceTierLabel(config.request_options.service_tier)}` : ""}
+          </span>
+          <span className="ch-mono ch-model-card-url" title={config.base_url}>{config.base_url}</span>
+          <span>
+            {config.auth_mode === "none"
+              ? "免密"
+              : config.has_secret
+                ? `密钥 ${config.key_hint ?? "***"}`
+                : "密钥不可用"}
+          </span>
+          {isExpert && <span>r{config.revision}</span>}
+          {isExpert && <TimeText value={config.created_at} />}
         </div>
+
+        {testing && (
+          <Callout tone="info" title="正在探测模型接口连通性…">
+            正在连接 {config.base_url}，请稍候。
+          </Callout>
+        )}
+        {!testing && testState?.result && (
+          <Callout
+            tone={testState.result.ok ? "success" : "warn"}
+            title={`${testState.result.ok ? "连通成功" : "连通未通过"} · ${testState.result.latency_ms}ms${testState.result.http_status ? ` · HTTP ${testState.result.http_status}` : ""}${testState.result.observed_service_tier ? ` · 档位 ${testState.result.observed_service_tier}` : ""}`}
+            action={onClearTest ? (
+              <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={onClearTest} aria-label="收起测试结果" title="收起测试结果">
+                <IconClose size={12} />
+              </button>
+            ) : undefined}
+          >
+            <div className="ch-row ch-row-wrap" style={{ gap: 8 }}>
+              <span>{testState.result.message}</span>
+              {testState.result.discovered_model_count != null && (
+                <span className="ch-code-tag">发现 {testState.result.discovered_model_count} 个模型</span>
+              )}
+              {testState.result.model_found === true && <span className="ch-code-tag">目标模型可用</span>}
+              {testState.result.model_found === false && <span className="ch-code-tag">未在返回列表中找到默认模型</span>}
+            </div>
+          </Callout>
+        )}
+        {!testing && testErrNotice && (
+          <Callout
+            tone="danger"
+            title={`测试连通性失败：${testErrNotice.title}`}
+            action={onClearTest ? (
+              <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={onClearTest} aria-label="收起错误提示" title="收起错误提示">
+                <IconClose size={12} />
+              </button>
+            ) : undefined}
+          >
+            {testErrNotice.hint ?? "请检查接口地址、网络连通性及 API Key 后重试。"}
+          </Callout>
+        )}
       </div>
 
-      {/* 卡片内直测连通性反馈区 */}
-      {testing && (
-        <Callout tone="info" title="正在探测模型接口连通性…">
-          正在使用已保存配置向 {config.base_url} 发起连通性检测，请稍候。
-        </Callout>
-      )}
-      {!testing && testState?.result && (
-        <Callout
-          tone={testState.result.ok ? "success" : "warn"}
-          title={`${testState.result.ok ? "连通成功" : "连通未通过"} · ${testState.result.latency_ms}ms${testState.result.http_status ? ` · HTTP ${testState.result.http_status}` : ""}${testState.result.observed_service_tier ? ` · 档位 ${testState.result.observed_service_tier}` : ""}`}
-          action={onClearTest ? (
-            <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={onClearTest} aria-label="收起测试结果" title="收起测试结果">
-              <IconClose size={12} />
-            </button>
-          ) : undefined}
-        >
-          <div className="ch-row ch-row-wrap" style={{ gap: 8 }}>
-            <span>{testState.result.message}</span>
-            {testState.result.discovered_model_count != null && (
-              <span className="ch-code-tag">发现 {testState.result.discovered_model_count} 个模型</span>
-            )}
-            {testState.result.model_found === true && <span className="ch-code-tag">目标模型可用</span>}
-            {testState.result.model_found === false && <span className="ch-code-tag">未在返回列表中找到默认模型</span>}
-          </div>
-        </Callout>
-      )}
-      {!testing && testErrNotice && (
-        <Callout
-          tone="danger"
-          title={`测试连通性失败：${testErrNotice.title}`}
-          action={onClearTest ? (
-            <button type="button" className="ch-btn ch-btn-ghost ch-btn-icon" onClick={onClearTest} aria-label="收起错误提示" title="收起错误提示">
-              <IconClose size={12} />
-            </button>
-          ) : undefined}
-        >
-          {testErrNotice.hint ?? "请检查接口地址、网络连通性及 API Key 配置后重试。"}
-        </Callout>
-      )}
-
-      {/* 默认折叠的紧凑模型与定价摘要条 */}
-      <div className="ch-model-summary-strip">
+      <div className="ch-model-card-foot">
         <div className="ch-model-summary-left">
-          <span className="ch-muted">默认模型：</span>
+          <span className="ch-muted">默认模型</span>
           {defaultSpec ? (
             <>
               <span className="ch-code-inline">{defaultSpec.model_id}</span>
-              <span>{formatModelShortRate(defaultSpec)}</span>
+              <span className="ch-muted">{formatModelShortRate(defaultSpec)}</span>
             </>
           ) : (
             <span className="ch-muted">无</span>
           )}
-          {otherCount > 0 && <span className="ch-code-tag">另有 {otherCount} 个模型</span>}
+          {otherCount > 0 && <span className="ch-code-tag">+{otherCount}</span>}
         </div>
         <button type="button" className="ch-btn ch-btn-xs ch-btn-ghost" aria-expanded={tableOpen} onClick={() => setTableOpen(v => !v)}>
           {tableOpen ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
-          <span>{tableOpen ? "收起定价明细" : `展开全部模型与定价 (${config.models.length})`}</span>
+          <span>{tableOpen ? "收起定价" : `定价明细 (${config.models.length})`}</span>
         </button>
       </div>
 
       {tableOpen && (
-        <div className="ch-table-wrap">
-          <table className="ch-table">
-            <thead>
-              <tr>
-                <th>模型 ID</th>
-                <th>上下文 / 最大输出</th>
-                <th>定价方式与单价</th>
-                <th>匹配策略</th>
-              </tr>
-            </thead>
-            <tbody>
-              {config.models.map(model => (
-                <tr key={model.model_id}>
-                  <td>
-                    <div className="ch-row ch-row-wrap" style={{ gap: 6 }}>
-                      <span className="ch-code-inline">{model.model_id}</span>
-                      {model.model_id === config.default_model_name && <span className="ch-code-tag">默认</span>}
-                      {model.display_name && model.display_name !== model.model_id && <span className="ch-muted">{model.display_name}</span>}
-                      {model.default_reasoning_effort && <span className="ch-code-tag">推理：{reasoningEffortLabel(model.default_reasoning_effort)}</span>}
-                      {model.default_service_tier && <span className="ch-code-tag">档位：{serviceTierLabel(model.default_service_tier)}</span>}
-                    </div>
-                  </td>
-                  <td className="ch-mono">
-                    {model.context_window_tokens.toLocaleString()} / {model.max_output_tokens.toLocaleString()}
-                  </td>
-                  <td>{formatModelPricing(model)}</td>
-                  <td><span className="ch-code-tag">{model.response_model_match}</span></td>
+        <div className="ch-model-card-table">
+          <div className="ch-table-wrap">
+            <table className="ch-table">
+              <thead>
+                <tr>
+                  <th>模型 ID</th>
+                  <th>上下文 / 输出</th>
+                  <th>单价</th>
+                  <th>匹配</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {config.models.map(model => (
+                  <tr key={model.model_id}>
+                    <td>
+                      <div className="ch-row ch-row-wrap" style={{ gap: 6 }}>
+                        <span className="ch-code-inline">{model.model_id}</span>
+                        {model.model_id === config.default_model_name && <span className="ch-code-tag">默认</span>}
+                        {model.display_name && model.display_name !== model.model_id && <span className="ch-muted">{model.display_name}</span>}
+                        {model.default_reasoning_effort && <span className="ch-code-tag">{reasoningEffortLabel(model.default_reasoning_effort)}</span>}
+                        {model.default_service_tier && <span className="ch-code-tag">{serviceTierLabel(model.default_service_tier)}</span>}
+                      </div>
+                    </td>
+                    <td className="ch-mono">
+                      {model.context_window_tokens.toLocaleString()} / {model.max_output_tokens.toLocaleString()}
+                    </td>
+                    <td>{formatModelPricing(model)}</td>
+                    <td><span className="ch-code-tag">{model.response_model_match}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
-    </div>
+    </article>
   );
 }
 
 export function ModelConfigPanel({ hub }: { hub: Hub }) {
+  const { isExpert } = useUxMode();
   const project = hub.project ?? null;
   const route = project
     ? `/api/projects/${encodeURIComponent(project.project_id)}/model-configs`
@@ -389,39 +386,37 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
         ? "当前账号没有当前项目的「管理项目设置与角色」权限"
         : undefined;
 
+  const hasGlobalConfigs = Boolean(catalog && catalog.global_configs.length > 0);
+  const hasProjectConfigs = Boolean(catalog && catalog.project_configs.length > 0);
+
   return (
-    <div className="ch-single-pane ch-stack-lg">
-      <div className="ch-row-between ch-row-wrap" style={{ alignItems: "flex-start" }}>
-        <div>
-          <h1 className="ch-row" style={{ fontSize: 18, margin: 0 }}>
-            <IconSliders size={18} />
-            <span>模型、接口与价格配置</span>
-          </h1>
-          <p className="ch-muted" style={{ margin: "4px 0 0" }}>
-            项目级配置优先于全局配置生效；可直接在卡片操作栏测试连通性。
-          </p>
-        </div>
+    <div className="ch-single-pane">
+      <header className="ch-settings-page-head">
+        <h1 className="ch-settings-page-title">
+          <IconSliders size={16} />
+          <span>模型配置</span>
+        </h1>
         <div className="ch-btn-group">
           {project && (
-            <ActionButton variant="primary" disabled={!canManageProject} disabledReason={projectDisabledReason} onClick={() => setModal({ scopeKind: "project", existing: null })}>
-              <IconPlus size={13} />
+            <ActionButton size="sm" variant="primary" disabled={!canManageProject} disabledReason={projectDisabledReason} onClick={() => setModal({ scopeKind: "project", existing: null })}>
+              <IconPlus size={12} />
               <span>新建项目配置</span>
             </ActionButton>
           )}
-          <ActionButton variant={project ? "default" : "primary"} disabled={!canManageGlobal} disabledReason={globalDisabledReason} onClick={() => setModal({ scopeKind: "global", existing: null })}>
-            <IconPlus size={13} />
+          <ActionButton size="sm" variant={project ? "default" : "primary"} disabled={!canManageGlobal} disabledReason={globalDisabledReason} onClick={() => setModal({ scopeKind: "global", existing: null })}>
+            <IconPlus size={12} />
             <span>新建全局配置</span>
           </ActionButton>
-          <ActionButton disabled={loading} onClick={catalogQuery.reload}>
-            <IconRefresh size={13} />
+          <ActionButton size="sm" variant="ghost" disabled={loading} onClick={catalogQuery.reload}>
+            <IconRefresh size={12} />
             <span>{loading ? "加载中…" : "刷新"}</span>
           </ActionButton>
         </div>
-      </div>
+      </header>
 
       {catalogQuery.error && <ErrorNotice code={catalogQuery.error} prefix="读取模型配置失败" />}
       {catalogQuery.refreshError && (
-        <ErrorNotice tone="warn" code={catalogQuery.refreshError} prefix="后台刷新模型配置失败（已保留上次结果）" action={<button type="button" className="ch-btn ch-btn-sm" onClick={catalogQuery.reload}>重试</button>} />
+        <ErrorNotice tone="warn" code={catalogQuery.refreshError} prefix="后台刷新失败（已保留上次结果）" action={<button type="button" className="ch-btn ch-btn-sm" onClick={catalogQuery.reload}>重试</button>} />
       )}
       {defaultAction.error && (
         <ErrorNotice
@@ -446,47 +441,64 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
       )}
 
       {catalog && !catalog.secret_store_ready && (
-        <Callout tone="warn" title="服务端加密密钥存储尚未启用">
-          在 Hub API 与 Worker 运行环境中设置受保护的 <code>CLOUDHELM_MODEL_SECRET_KEY_FILE</code>（0600 权限、至少 32 字节）后即可在线加密保存 API Key；在此之前仅可配置免密本地模型（Ollama/vLLM）。
+        <Callout tone="warn" title="服务端密钥加密存储尚未启用">
+          在 Hub API 与 Worker 环境中配置 <code>CLOUDHELM_MODEL_SECRET_KEY_FILE</code>（0600 权限、至少 32 字节）后可加密保存 API Key；当前仅支持免密本地模型。
         </Callout>
       )}
 
       {catalog?.effective_default && (
-        <div className="ch-budget-card">
-          <div className="ch-row-between ch-row-wrap">
-            <div className="ch-stack-xs">
-              <strong style={{ fontSize: 13 }}>{project ? `当前项目「${project.name}」生效默认模型` : "全局生效默认模型"}</strong>
-              <div className="ch-row ch-row-wrap">
-                <span className="ch-code-inline">{catalog.effective_default.config_id} (r{catalog.effective_default.revision})</span>
-                <span className="ch-code-inline" style={{ fontWeight: 600 }}>{catalog.effective_default.model_name}</span>
-                <span className="ch-code-tag">{EFFECTIVE_REASONS[catalog.effective_default.reason]}</span>
-              </div>
-            </div>
-            {project && catalog.project_configs.some(item => item.is_scope_default) && (
-              <ActionButton
-                size="sm"
-                disabled={!canManageProject || defaultAction.isRunning("default:project:clear")}
-                disabledReason={projectDisabledReason}
-                onClick={() => void setDefaultConfig("project", null)}
-              >
-                {defaultAction.isRunning("default:project:clear") ? "清除中…" : "清除项目默认配置"}
-              </ActionButton>
+        <div className="ch-model-effective-bar">
+          <div className="ch-model-effective-info">
+            <span className="ch-model-effective-dot" aria-hidden="true" />
+            <span className="ch-muted">生效默认</span>
+            <strong className="ch-mono">{catalog.effective_default.model_name}</strong>
+            <span className="ch-code-tag">{EFFECTIVE_REASONS[catalog.effective_default.reason]}</span>
+            {isExpert && (
+              <span className="ch-code-inline">{catalog.effective_default.config_id} (r{catalog.effective_default.revision})</span>
             )}
           </div>
+          {project && catalog.project_configs.some(item => item.is_scope_default) && (
+            <ActionButton
+              size="sm"
+              variant="ghost"
+              disabled={!canManageProject || defaultAction.isRunning("default:project:clear")}
+              disabledReason={projectDisabledReason}
+              onClick={() => void setDefaultConfig("project", null)}
+            >
+              {defaultAction.isRunning("default:project:clear") ? "清除中…" : "恢复沿用全局"}
+            </ActionButton>
+          )}
         </div>
       )}
 
       {project && (
-        <section className="ch-section">
-          <div className="ch-section-head">
-            <h2 className="ch-section-title">项目级配置 · {project.name}</h2>
+        <section className="ch-settings-group" aria-label="项目级配置">
+          <div className="ch-settings-group-head">
+            <h2 className="ch-settings-group-label">项目级配置 · {project.name}</h2>
             <span className="ch-muted">{catalog?.project_configs.length ?? 0} 项</span>
           </div>
-          {!catalog || catalog.project_configs.length === 0 ? (
-            <EmptyState icon={<IconSliders size={18} />} title="当前项目尚未设置专属模型配置" description="未设置时默认使用下方全局配置。" />
+          {!hasProjectConfigs ? (
+            <div className="ch-model-inline-hint">
+              <span className="ch-muted">
+                {!catalog
+                  ? "正在读取项目级模型配置…"
+                  : hasGlobalConfigs
+                    ? "当前项目未设置专属模型，正沿用下方全局默认配置。"
+                    : "当前项目未设置专属模型。"}
+              </span>
+              <ActionButton
+                size="sm"
+                disabled={!canManageProject}
+                disabledReason={projectDisabledReason}
+                onClick={() => setModal({ scopeKind: "project", existing: null })}
+              >
+                <IconPlus size={12} />
+                <span>新建项目配置</span>
+              </ActionButton>
+            </div>
           ) : (
-            <div className="ch-stack">
-              {catalog.project_configs.map(cfg => (
+            <div className="ch-stack-sm">
+              {catalog!.project_configs.map(cfg => (
                 <ConfigCard
                   key={cfg.config_id}
                   config={cfg}
@@ -507,16 +519,29 @@ export function ModelConfigPanel({ hub }: { hub: Hub }) {
         </section>
       )}
 
-      <section className="ch-section">
-        <div className="ch-section-head">
-          <h2 className="ch-section-title">全局配置</h2>
+      <section className="ch-settings-group" aria-label="全局配置">
+        <div className="ch-settings-group-head">
+          <h2 className="ch-settings-group-label">全局配置</h2>
           <span className="ch-muted">{catalog?.global_configs.length ?? 0} 项</span>
         </div>
-        {!catalog || catalog.global_configs.length === 0 ? (
-          <EmptyState icon={<IconSliders size={18} />} title="尚无自定义全局配置" description="点击「新建全局配置」添加模型接口、密钥与单价。" />
+        {!hasGlobalConfigs ? (
+          <div className="ch-model-inline-hint">
+            <span className="ch-muted">
+              {!catalog ? "正在读取全局模型配置…" : "尚未添加全局模型配置。"}
+            </span>
+            <ActionButton
+              size="sm"
+              disabled={!canManageGlobal}
+              disabledReason={globalDisabledReason}
+              onClick={() => setModal({ scopeKind: "global", existing: null })}
+            >
+              <IconPlus size={12} />
+              <span>新建全局配置</span>
+            </ActionButton>
+          </div>
         ) : (
-          <div className="ch-stack">
-            {catalog.global_configs.map(cfg => (
+          <div className="ch-stack-sm">
+            {catalog!.global_configs.map(cfg => (
               <ConfigCard
                 key={cfg.config_id}
                 config={cfg}

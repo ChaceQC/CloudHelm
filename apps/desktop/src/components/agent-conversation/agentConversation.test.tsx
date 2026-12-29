@@ -237,6 +237,10 @@ describe("sessionFormatters", () => {
     expect(describeToolAction("sandbox_exec", "sandbox.exec")).toBe("执行命令");
     expect(getSessionKindLabel("subagent_write")).toBe("写代码子 Agent");
     expect(getSessionStateMeta("running")).toEqual({ label: "运行中", tone: "info", pulse: true });
+    expect(getSessionStateMeta("waiting_input", "primary")).toEqual({ label: "等待回复", tone: "warn" });
+    expect(getSessionStateMeta("waiting_input", "subagent_write")).toEqual({ label: "已完成", tone: "success" });
+    expect(getSessionStateMeta("waiting_input", "subagent_readonly")).toEqual({ label: "已完成", tone: "success" });
+    expect(getSessionStateMeta("idle", "subagent_write")).toEqual({ label: "已完成", tone: "success" });
     expect(isSessionActiveState("running")).toBe(true);
     expect(isSessionActiveState("waiting_external")).toBe(true);
     expect(isSessionActiveState("waiting_input")).toBe(false);

@@ -3,7 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { HubError } from "../api";
 import {
+  formatActivitySummary,
   SubagentCard,
+  ToolActivityGroup,
   ToolCallCard,
   type SubagentEventFeedItem,
   type ToolCallFeedItem,
@@ -400,7 +402,7 @@ describe("ToolCallCard 与 SubagentCard", () => {
       arguments: { task_id: "task-01", include_runs: true },
       output: { state: "active", version: 5 },
     });
-    render(
+    const { container: jsonContainer } = render(
       <UxModeProvider>
         <ToolCallCard
           item={createToolItem({
@@ -413,8 +415,14 @@ describe("ToolCallCard 与 SubagentCard", () => {
         />
       </UxModeProvider>,
     );
-    expect(screen.getByText(/"include_runs": true/)).toBeInTheDocument();
-    expect(screen.getByText(/"version": 5/)).toBeInTheDocument();
+    const jsonPres = Array.from(jsonContainer.querySelectorAll("pre.ch-tool-json-pre"));
+    expect(jsonPres).toHaveLength(2);
+    expect(jsonPres[0].textContent).toContain('"include_runs": true');
+    expect(jsonPres[1].textContent).toContain('"version": 5');
+    const jsonTokenStyles = Array.from(jsonContainer.querySelectorAll("pre.ch-tool-json-pre span[style]"))
+      .map(el => el.getAttribute("style") ?? "")
+      .join(";");
+    expect(jsonTokenStyles).toContain("--syntax-attr");
     await user.click(screen.getByRole("button", { name: "复制 JSON" }));
     expect(writeText).toHaveBeenCalledWith(
       expect.stringContaining('"include_runs": true'),
@@ -614,8 +622,146 @@ describe("ToolCallCard 与 SubagentCard", () => {
       />,
     );
     expect(screen.getByText("只读")).toBeInTheDocument();
-    expect(screen.getByText("已结束")).toBeInTheDocument();
+    expect(screen.getByText("已完成")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "继续发消息" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "停止子会话" })).not.toBeInTheDocument();
+  });
+
+  it("ToolActivityGroup 汇总连续工具与思考步骤，并支持点击汇总行隐藏或展开明细", async () => {
+    const user = userEvent.setup();
+    const items = [
+      createToolItem({
+        key: "t-edit",
+        toolCallId: "tc-edit",
+        toolName: "workspace_apply_patch",
+        action: "workspace.edit",
+        displayKind: "diff",
+        argumentsSummary: "path=app/server.py",
+      }),
+      createToolItem({
+        key: "t-cmd",
+        toolCallId: "tc-cmd",
+        toolName: "sandbox_exec",
+        action: "sandbox.exec",
+        displayKind: "terminal",
+        argumentsSummary: "argv=python3 -m py_compile app/server.py",
+      }),
+      {
+        kind: "thinking" as const,
+        key: "th-1",
+        source: "timeline" as const,
+        runId: "run-01",
+        text: "确认语法检查通过后再补充运行态检查。",
+        streaming: false,
+        createdAt: "2026-12-29T02:00:00Z",
+      },
+      createToolItem({
+        key: "t-other-1",
+        toolCallId: "tc-other-1",
+        toolName: "workspace_status",
+        action: "workspace.status",
+        displayKind: "json",
+        argumentsSummary: "workspace_id=ws-1",
+      }),
+      createToolItem({
+        key: "t-other-2",
+        toolCallId: "tc-other-2",
+        toolName: "task_read",
+        action: "task.read",
+        displayKind: "json",
+        argumentsSummary: "task_id=task-1",
+      }),
+    ];
+
+    expect(formatActivitySummary(items).label).toBe("已更改 1 个文件，已运行 1 条命令 和 已执行 2 项其他操作");
+
+    render(
+      <UxModeProvider>
+        <ToolActivityGroup
+          groupKey="group:t-edit"
+          items={items}
+          hasFollowingContent={false}
+          thinkingOverrides={{}}
+          onToggleThinking={vi.fn()}
+        />
+      </UxModeProvider>,
+    );
+
+    const summaryBtn = screen.getByRole("button", {
+      name: /已更改 1 个文件，已运行 1 条命令 和 已执行 2 项其他操作/,
+    });
+    expect(summaryBtn).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("app/server.py")).toBeInTheDocument();
+
+    // 点击汇总行隐藏明细
+    await user.click(summaryBtn);
+    expect(summaryBtn).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("app/server.py")).not.toBeInTheDocument();
+
+    // 再次点击汇总行重新展开
+    await user.click(summaryBtn);
+    expect(summaryBtn).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("app/server.py")).toBeInTheDocument();
+  });
+
+  it("紧凑模式下展开宽工具不触发 is-wide 跳宽，且 JSON 视图空输入对象自动精简为单行提示", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+
+    const diffIo = createToolIo({
+      display_kind: "diff",
+      arguments: {
+        path: "apps/hub/router.py",
+        edits: [{ old_text: "a = 1", new_text: "a = 2" }],
+      },
+      output: { lines_added: 1, lines_removed: 1 },
+    });
+
+    const { container: compactContainer, unmount: unmountCompact } = render(
+      <UxModeProvider>
+        <ToolCallCard
+          item={createToolItem({ displayKind: "diff" })}
+          cachedIo={diffIo}
+          compact
+          defaultExpanded
+        />
+      </UxModeProvider>,
+    );
+    const compactCard = compactContainer.querySelector(".ch-tool-card");
+    expect(compactCard).toHaveClass("is-compact");
+    expect(compactCard).toHaveClass("is-expanded");
+    expect(compactCard).not.toHaveClass("is-wide");
+    unmountCompact();
+
+    const emptyArgsJsonIo = createToolIo({
+      display_kind: "json",
+      action: "task.read",
+      tool_name: "task_read",
+      arguments: {},
+      output: { state: "active", stage: "developing" },
+    });
+    const { container: jsonContainer } = render(
+      <UxModeProvider>
+        <ToolCallCard
+          item={createToolItem({
+            action: "task.read",
+            toolName: "task_read",
+            displayKind: "json",
+          })}
+          cachedIo={emptyArgsJsonIo}
+          compact
+          defaultExpanded
+        />
+      </UxModeProvider>,
+    );
+
+    expect(screen.queryByText("结构化入参与结果")).not.toBeInTheDocument();
+    expect(jsonContainer.querySelectorAll(".ch-tool-json-section")).toHaveLength(1);
+    expect(screen.getByText("输出")).toBeInTheDocument();
+    expect(screen.getByText("输入 {}")).toBeInTheDocument();
+    expect(jsonContainer.querySelector("pre.ch-tool-json-pre")?.textContent).toContain('"stage": "developing"');
+
+    await user.click(screen.getByRole("button", { name: "复制 JSON" }));
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('"stage": "developing"'));
   });
 });

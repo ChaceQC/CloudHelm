@@ -8,7 +8,7 @@ Part 1 — 真实多服务交互型通用应用 `chatboard`（零旧便签/内�
     >1.5 MiB 大文件流式上传校验 SHA-256、跨源 OAuth 302、自定义 CSP/Cache-Control、参数与 env/file 密钥哈希）；
   - 导入仓库 -> 创建环境绑定与加密 env/file 密钥 -> 建任务 -> 冻结候选 v1 -> 真实 Buildx 构建 OCI 镜像；
   - 通用正式验收（故意触发 v1 失败）-> 验证 VerificationCheckResult/stdout_tail/stderr_tail 与 autopilot_rework
-    通用归因（零便签硬编码）-> 通用 RequirementRevision 推进输入版本 -> 修复后构建 v2 并跑通 commands（项目内 E2E 脚本）
+    通用归因（零便签硬编码）-> 登记返工反馈并在单主工作项中直接修复重提 -> 构建 v2 并跑通 commands（项目内 E2E 脚本）
     + http_checks（含 json_path/json_equals）并生成可读 Markdown 验收报告；
   - 真实 CandidatePreview（拒绝部署环境绑定、按候选注入专用 env/file 测试密钥与参数、非 root 只读验证、
     binding.json 与数据库零明文泄漏）
@@ -64,6 +64,7 @@ from websockets.exceptions import ConnectionClosed
 from database.uow import UnitOfWork
 from modules.artifacts.content_store import ArtifactStore
 from modules.collaboration.application import TaskApplication
+from modules.collaboration.rework import ReworkApplication
 from modules.common.errors import TaskBoundaryError
 from modules.tasks.guards import read_declaration
 from modules.tasks.guards import read_task
@@ -170,7 +171,7 @@ from packages.contracts.tasks.facts import (
     TaskFactSource,
 )
 from packages.contracts.tasks.requests import AcceptWorkItemResultRequest, CompleteTaskRequest, CreateProjectTask
-from packages.contracts.tasks.work_plan import ReviseWorkPlanRequest, WorkItemChange
+from packages.contracts.tasks.rework import ReceiveReworkRequest, ResolveReworkRequest
 from packages.contracts.workspaces.candidates import workspace_runtime_scope_id
 from packages.contracts.workspaces.git import RegisteredGitSource, WorkspaceFile
 from packages.contracts.workspaces.requests import (
@@ -1267,12 +1268,10 @@ def _materialize_and_edit_candidate(
     assert saved.applicable and saved.receipt.snapshot is not None
     snapshot = saved.receipt.snapshot
 
-    # 由工作区提交更新工作项。只有已分工的工作项还会记录供下游使用的候选编号。
+    # 由工作区提交更新主工作项状态与版本。
     submitted = hub.tasks.query(hub.actor, task_id).work_items[0]
     assert submitted.work_item_id == snapshot.binding.work_item_id == work_item.work_item_id
     assert submitted.state == "submitted" and submitted.revision > work_item.revision
-    if submitted.assignment is not None:
-        assert submitted.submitted_candidate_id == snapshot.candidate_id
 
     return workspace_id, snapshot
 
@@ -2261,7 +2260,21 @@ def _run_part1(hub, worker, registry: _PreviewRegistry, cleaner: _PreviewDockerC
     assert "api/feature.json" in details_joined and "日志片段：" in details_joined
     assert "backend/app/routes.py" not in details_joined and "P3-search" not in details_joined
 
-    # 4. 撤回 v1 合并队列记录并执行通用 RequirementRevision（无 profile，带 summary 与 affected_paths）
+    # 4. 登记首轮验收失败的返工反馈、撤回 v1 合并队列记录，并在单主工作项中直接修复重提
+    rework_app = ReworkApplication(hub.api.normal)
+    rework_receipt = rework_app.receive(
+        hub.actor,
+        task_id,
+        ReceiveReworkRequest(
+            **guard(hub.tasks.query(hub.actor, task_id)),
+            verification_report_id=rep_v1.report_id,
+        ),
+        idempotency_key="pv-rework-v1",
+    )
+    assert len(rework_receipt.issue_ids) >= 2, rework_receipt
+    task_after_rework = hub.tasks.query(hub.actor, task_id)
+    assert task_after_rework.work_items[0].state == "ready", task_after_rework.work_items
+
     withdrawn = merges.advance(
         hub.actor, entry_v1.entry_id,
         AdvanceMergeRequest(
@@ -2273,32 +2286,8 @@ def _run_part1(hub, worker, registry: _PreviewRegistry, cleaner: _PreviewDockerC
     )
     assert withdrawn.state == "withdrawn"
 
-    rev_req = ReviseWorkPlanRequest(
-        **guard(hub.tasks.query(hub.actor, task_id)),
-        goal="修复 api/feature.json 就绪标志，确保全部自定义 E2E 与 JSON 路径验收通过",
-        contract="保持 /api/info 返回 feature.ready=true 且 WebSocket/SSE/上传全部正常",
-        summary="根据首轮验收失败结果调整 API 功能就绪需求",
-        affected_paths=("api/feature.json",),
-        changes=(
-            WorkItemChange(
-                key="solo",
-                action="modify",
-                goal="更新 api/feature.json 使 feature.ready 为 true",
-            ),
-        ),
-    )
-    rev_res = hub.tasks.revise_work_plan(hub.actor, task_id, rev_req, idempotency_key="pv-revise-req")
-    assert rev_res.status_code == 200, rev_res.body
-    task_after_rev = hub.tasks.query(hub.actor, task_id)
-    assert task_after_rev.input_validity_revision == 2, task_after_rev.input_validity_revision
-
-    with UnitOfWork(hub.api.control) as uow:
-        input_key_v2 = uow.connection.scalar(select(task_inputs.c.input_set_key).where(
-            task_inputs.c.task_id == task_id,
-            task_inputs.c.input_validity_revision == 2,
-        ))
-        input_v2 = read_registered_reference(uow.connection, project_id, input_key_v2).reference
-        decl_v2 = read_declaration(uow.connection, read_task(uow.connection, task_id))
+    input_v2 = input_v1
+    decl_v2 = decl_v1
 
     # 5. 候选 v2：修复 api/feature.json -> 真实构建 -> 全部自定义验收通过 + 生成 Markdown 报告
     fixed_feature = json.dumps({"ready": True, "version": "1.0.1-fixed"}, indent=2).encode("utf-8") + b"\n"
@@ -2362,6 +2351,20 @@ def _run_part1(hub, worker, registry: _PreviewRegistry, cleaner: _PreviewDockerC
     applied_v2 = execute_merge(worker, "merge-apply-" + entry_v2.attempt_id)
     assert applied_v2["state"] == "merged", applied_v2
 
+    # 以通过验收的新报告 rep_v2 解决首轮登记的全部返工项
+    for idx, issue_id in enumerate(rework_receipt.issue_ids, start=1):
+        rework_app.resolve(
+            hub.actor,
+            task_id,
+            ResolveReworkRequest(
+                **guard(hub.tasks.query(hub.actor, task_id)),
+                issue_id=issue_id,
+                verification_report_id=rep_v2.report_id,
+            ),
+            idempotency_key=f"pv-resolve-rework-{idx}",
+        )
+    assert all(row["state"] == "resolved" for row in rework_app.query(hub.actor, task_id))
+
     # 核对托管裸仓合并提交的真实作者与真实 UTC 时间戳（非 1970 年 0 +0000）
     with registry.admit(0) as storage, worker._git_for_source(storage, entry_v2.source) as git:
         new_tip = MergeGitStore(git).current_tip(entry_v2.source)
@@ -2393,7 +2396,8 @@ def _run_part1(hub, worker, registry: _PreviewRegistry, cleaner: _PreviewDockerC
         "elapsed_s": round(time.perf_counter() - t0, 2),
         "v1_failed_checks": list(rep_v1.failed_check_ids),
         "rework_attributed_targets": list(attributed_targets),
-        "input_validity_revision_after_change": task_after_rev.input_validity_revision,
+        "rework_issues_resolved": len(rework_receipt.issue_ids),
+        "input_validity_revision": task_after_rework.input_validity_revision,
         "v2_passed_checks": list(rep_v2.passed_check_ids),
         "markdown_report_bytes": len(pub_v2.markdown.encode("utf-8")),
         "ephemeral_command_passed": True,

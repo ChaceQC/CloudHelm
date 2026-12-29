@@ -213,7 +213,7 @@ export function ArtifactReviewCard({
               </div>
             ) : (
               <div
-                className="ch-card-subtle"
+                className="ch-card-subtle ch-scroll-stack"
                 style={{ maxHeight: 180, overflow: "auto", gap: 4, padding: "8px 12px" }}
               >
                 {attempt.changed_paths.map(path => {

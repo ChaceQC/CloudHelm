@@ -3,7 +3,8 @@ import { useEffect, useMemo, useState } from "react";
 import { codeOf } from "../api";
 import type { DeployedAppEndpoint, Deployment, Json } from "../types";
 import type { Hub } from "../useHub";
-import { ActionButton, Callout } from "./Primitives";
+import { IconArrowUpRight, IconMonitor } from "./Icons";
+import { ActionButton } from "./Primitives";
 
 const OPEN_ERRORS: Record<string, string> = {
   permission_denied: "当前账号没有访问该已部署应用的权限。",
@@ -135,44 +136,61 @@ export function DeployedApp({ hub, deployment }: { hub: Hub; deployment: Deploym
     }
   }
 
+  const statusNote = blocked ?? error;
+
   return (
-    <Callout
-      tone={blocked || error ? "warn" : "info"}
-      title="远端已部署应用"
-      action={
-        <div className="ch-btn-group">
-          {endpoints.length > 1 && (
-            <select
-              className="ch-select ch-select-sm ch-input-mono"
-              aria-label="选择应用入口服务与端口"
-              value={selected ? endpointKey(selected) : ""}
-              disabled={opening || !!blocked}
-              onChange={e => { setSelectedKey(e.target.value); setError(""); }}
-            >
-              {endpoints.map(ep => (
-                <option key={endpointKey(ep)} value={endpointKey(ep)}>
-                  {formatEndpointLabel(ep)}
-                </option>
-              ))}
-            </select>
-          )}
-          <ActionButton
-            type="button"
-            variant="primary"
+    <div className={`ch-deployed-app-bar${statusNote ? " is-warn" : ""}`}>
+      <div className="ch-deployed-app-left">
+        <IconMonitor size={15} className="ch-deployed-app-icon" />
+        <strong className="ch-deployed-app-title">已部署应用</strong>
+        {endpoints.length === 1 && selected && (
+          <>
+            <span className="ch-muted">·</span>
+            <span className="ch-code-inline" title={formatEndpointLabel(selected)}>
+              {selected.service}:{selected.published_port}
+            </span>
+          </>
+        )}
+        {endpoints.length > 1 && (
+          <>
+            <span className="ch-muted">·</span>
+            <span className="ch-muted">{endpoints.length} 个入口</span>
+          </>
+        )}
+        {statusNote && (
+          <span className="ch-deployed-app-note" title={statusNote}>{statusNote}</span>
+        )}
+      </div>
+
+      <div className="ch-btn-group ch-deployed-app-actions">
+        {endpoints.length > 1 && (
+          <select
+            className="ch-select ch-select-sm ch-input-mono"
+            aria-label="选择应用入口服务与端口"
+            value={selected ? endpointKey(selected) : ""}
             disabled={opening || !!blocked}
-            disabledReason={blocked}
-            onClick={open}
+            onChange={e => { setSelectedKey(e.target.value); setError(""); }}
           >
-            {opening ? "正在连接…" : "打开已部署应用"}
-          </ActionButton>
-        </div>
-      }
-    >
-      {blocked ?? (error || (
-        endpoints.length === 1 && selected
-          ? <>入口 <span className="ch-code-inline">{formatEndpointLabel(selected)}</span> · 将在独立隔离窗口中打开，页面内的写操作会直接作用于远端环境。</>
-          : <>共 {endpoints.length} 个暴露入口，请在右侧选择入口服务和端口后打开；页面内的写操作会直接作用于远端环境。</>
-      ))}
-    </Callout>
+            {endpoints.map(ep => (
+              <option key={endpointKey(ep)} value={endpointKey(ep)}>
+                {formatEndpointLabel(ep)}
+              </option>
+            ))}
+          </select>
+        )}
+        <ActionButton
+          type="button"
+          size="sm"
+          variant="primary"
+          disabled={opening || !!blocked}
+          disabledReason={blocked}
+          title="将在独立隔离窗口中打开，页面内的写操作会直接作用于远端环境"
+          onClick={open}
+        >
+          <span>{opening ? "正在连接…" : "打开应用"}</span>
+          <IconArrowUpRight size={12} />
+        </ActionButton>
+      </div>
+    </div>
   );
 }

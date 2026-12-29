@@ -1,9 +1,10 @@
+import { Highlight } from "prism-react-renderer";
 import { useMemo } from "react";
 import type { AgentToolIoView } from "../../types";
 import { IconArrowUpRight, IconCheck, IconCopy } from "../Icons";
 import { isSafeHttpUrl, openSafeExternalUrl } from "./sessionFormatters";
 import type { ToolCallFeedItem } from "./sessionStreamReducer";
-import { asNum, asRecord, asStr, useCopyText } from "./toolCodeViews";
+import { asNum, asRecord, asStr, cloudhelmPrismTheme, useCopyText } from "./toolCodeViews";
 
 export {
   cloudhelmPrismTheme,
@@ -23,6 +24,40 @@ interface WebHit {
   title: string;
   url: string;
   snippet: string;
+}
+
+const JSON_HIGHLIGHT_MAX_CHARS = 16000;
+
+function isEmptyJsonObject(raw: unknown, formatted: string): boolean {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return Object.keys(raw as Record<string, unknown>).length === 0;
+  }
+  const trimmed = formatted.trim();
+  return trimmed === "{}" || trimmed === "{\n}";
+}
+
+function JsonCodeContent({ code }: { code: string }) {
+  const trimmed = code.trim();
+  const shouldHighlight = trimmed.length <= JSON_HIGHLIGHT_MAX_CHARS
+    && (trimmed.startsWith("{") || trimmed.startsWith("["));
+
+  if (!shouldHighlight) {
+    return <pre className="ch-tool-json-pre">{code}</pre>;
+  }
+
+  return (
+    <Highlight theme={cloudhelmPrismTheme} code={code} language="json">
+      {({ tokens, getLineProps, getTokenProps }) => (
+        <pre className="ch-tool-json-pre">
+          {tokens.map((line, i) => (
+            <div key={i} {...getLineProps({ line, className: "ch-tool-json-line" })}>
+              {line.map((token, key) => <span key={key} {...getTokenProps({ token })} />)}
+            </div>
+          ))}
+        </pre>
+      )}
+    </Highlight>
+  );
 }
 
 export function SearchToolView({ item, io }: { item: ToolCallFeedItem; io?: AgentToolIoView | null }) {
@@ -78,9 +113,9 @@ export function SearchToolView({ item, io }: { item: ToolCallFeedItem; io?: Agen
   if (isWeb) {
     return (
       <div className="ch-stack-sm">
-        <div className="ch-row-between" style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
-          <span>搜索词：{query || item.argumentsSummary || "—"}</span>
-          <span className="ch-tabular">{webHits.length} 条结果</span>
+        <div className="ch-tool-meta-bar">
+          <span className="ch-truncate">搜索词：{query || item.argumentsSummary || "—"}</span>
+          <span className="ch-tabular ch-flex-none">{webHits.length} 条结果</span>
         </div>
         {webHits.length > 0 ? (
           <div className="ch-tool-search-groups">
@@ -107,7 +142,7 @@ export function SearchToolView({ item, io }: { item: ToolCallFeedItem; io?: Agen
             })}
           </div>
         ) : (
-          <div className="ch-muted">{item.outputSummary || "暂无网页搜索结果"}</div>
+          <div className="ch-tool-empty-note">{item.outputSummary || "暂无网页搜索结果"}</div>
         )}
       </div>
     );
@@ -115,12 +150,12 @@ export function SearchToolView({ item, io }: { item: ToolCallFeedItem; io?: Agen
 
   return (
     <div className="ch-stack-sm">
-      <div className="ch-row-between" style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>
-        <span>
+      <div className="ch-tool-meta-bar">
+        <span className="ch-truncate">
           搜索：{query ? <code className="ch-code-inline">{query}</code> : (item.argumentsSummary || "—")}
           {glob ? ` · ${glob}` : ""}
         </span>
-        <span className="ch-tabular">{groupedCodeHits.total} 处命中</span>
+        <span className="ch-tabular ch-flex-none">{groupedCodeHits.total} 处命中</span>
       </div>
       {groupedCodeHits.groups.length > 0 ? (
         <div className="ch-tool-search-groups">
@@ -140,7 +175,7 @@ export function SearchToolView({ item, io }: { item: ToolCallFeedItem; io?: Agen
           ))}
         </div>
       ) : (
-        <div className="ch-muted">{item.outputSummary || "未找到匹配内容"}</div>
+        <div className="ch-tool-empty-note">{item.outputSummary || "未找到匹配内容"}</div>
       )}
     </div>
   );
@@ -170,10 +205,10 @@ export function SubagentToolView({
     : [];
 
   return (
-    <div className="ch-stack-sm">
+    <div className="ch-tool-subagent-panel">
       {(title || childSessionId) && (
         <div className="ch-row-between">
-          <div className="ch-row" style={{ gap: 6, flexWrap: "wrap" }}>
+          <div className="ch-tool-subagent-head">
             {title && <strong>{title}</strong>}
             {childSessionId && <span className="ch-code-tag">{childSessionId}</span>}
           </div>
@@ -185,7 +220,7 @@ export function SubagentToolView({
           )}
         </div>
       )}
-      {summary && <div className="ch-secondary" style={{ fontSize: "var(--text-sm)", whiteSpace: "pre-wrap" }}>{summary}</div>}
+      {summary && <div className="ch-tool-subagent-summary">{summary}</div>}
       {changedFiles.length > 0 && (
         <div className="ch-subagent-files">
           {changedFiles.map(file => <span key={file} className="ch-subagent-file-chip">{file}</span>)}
@@ -198,41 +233,80 @@ export function SubagentToolView({
 export function JsonToolView({ item, io }: { item: ToolCallFeedItem; io?: AgentToolIoView | null }) {
   const { copied, copy } = useCopyText();
   const formattedArgs = useMemo(
-    () => (io?.arguments ? JSON.stringify(io.arguments, null, 2) : item.argumentsSummary ?? ""),
+    () => (io?.arguments !== undefined && io?.arguments !== null
+      ? JSON.stringify(io.arguments, null, 2)
+      : item.argumentsSummary ?? ""),
     [io?.arguments, item.argumentsSummary],
   );
   const formattedOut = useMemo(
     () => (io?.output != null ? JSON.stringify(io.output, null, 2) : item.outputSummary ?? ""),
     [io?.output, item.outputSummary],
   );
-  const combined = [formattedArgs ? `// 参数\n${formattedArgs}` : "", formattedOut ? `// 输出\n${formattedOut}` : ""]
-    .filter(Boolean)
-    .join("\n\n");
+
+  const hasArgs = formattedArgs.trim().length > 0;
+  const hasOut = formattedOut.trim().length > 0;
+  const argsIsEmptyObj = hasArgs && isEmptyJsonObject(io?.arguments, formattedArgs);
+  const showArgsSection = hasArgs && !argsIsEmptyObj;
+
+  const copyPayload = argsIsEmptyObj && hasOut
+    ? formattedOut
+    : [hasArgs ? `// 参数\n${formattedArgs}` : "", hasOut ? `// 输出\n${formattedOut}` : ""]
+        .filter(Boolean)
+        .join("\n\n");
+
+  const copyBtn = copyPayload ? (
+    <button
+      type="button"
+      className={`ch-copy-icon-btn${copied ? " copied" : ""}`}
+      onClick={() => copy(copyPayload)}
+    >
+      {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+      <span>{copied ? "已复制" : "复制 JSON"}</span>
+    </button>
+  ) : null;
+
+  if (!hasArgs && !hasOut) {
+    return <div className="ch-tool-empty-note">暂无参数或输出内容</div>;
+  }
+
+  if (argsIsEmptyObj && !hasOut) {
+    return (
+      <div className="ch-tool-json">
+        <div className="ch-tool-json-head">
+          <span className="ch-tool-json-label-group">
+            <span className="ch-tool-json-label">输入</span>
+            <span className="ch-tool-json-empty-chip">{"{}"}</span>
+            <span className="ch-tool-json-hint">暂无输出</span>
+          </span>
+          {copyBtn}
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="ch-tool-json-grid">
-      <div className="ch-row-between">
-        <span className="ch-muted">结构化入参与结果</span>
-        {combined && (
-          <button type="button" className={`ch-copy-icon-btn${copied ? " copied" : ""}`} onClick={() => copy(combined)}>
-            {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
-            <span>{copied ? "已复制" : "复制 JSON"}</span>
-          </button>
-        )}
-      </div>
-      {formattedArgs && (
-        <div className="ch-tool-json-block">
-          <div className="ch-tool-subhead"><span>输入参数</span></div>
-          <pre className="ch-tool-json-pre">{formattedArgs}</pre>
+    <div className="ch-tool-json">
+      {showArgsSection && (
+        <div className="ch-tool-json-section">
+          <div className="ch-tool-json-head">
+            <span className="ch-tool-json-label">输入</span>
+            {copyBtn}
+          </div>
+          <JsonCodeContent code={formattedArgs} />
         </div>
       )}
-      {formattedOut && (
-        <div className="ch-tool-json-block">
-          <div className="ch-tool-subhead"><span>返回结果</span></div>
-          <pre className="ch-tool-json-pre">{formattedOut}</pre>
+      {hasOut && (
+        <div className="ch-tool-json-section">
+          <div className="ch-tool-json-head">
+            <span className="ch-tool-json-label-group">
+              <span className="ch-tool-json-label">输出</span>
+              {argsIsEmptyObj && <span className="ch-tool-json-empty-chip">输入 {"{}"}</span>}
+            </span>
+            {!showArgsSection && copyBtn}
+          </div>
+          <JsonCodeContent code={formattedOut} />
         </div>
       )}
-      {!formattedArgs && !formattedOut && <div className="ch-muted">暂无参数或输出内容</div>}
     </div>
   );
 }

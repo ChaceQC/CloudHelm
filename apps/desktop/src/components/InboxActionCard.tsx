@@ -7,7 +7,7 @@ import { useScopedQuery } from "../lib/useScopedQuery";
 import { useUxMode } from "../lib/uxMode";
 import type { EnvironmentView, InboxHumanTest, InboxIncidentAction, InboxTaskAttention } from "../types";
 import type { Hub } from "../useHub";
-import { IconAlert, IconArrowUpRight, IconChevronDown, IconPlay, IconShieldAlert } from "./Icons";
+import { IconAlert, IconArrowUpRight, IconChevronDown, IconPlay } from "./Icons";
 import { MarkdownView } from "./MarkdownView";
 import { ModalShell } from "./ModalShell";
 import { ActionButton, Callout, ErrorNotice, IdChip, StatusBadge, TimeText } from "./Primitives";
@@ -16,31 +16,12 @@ export { ApprovalInboxCard, ConfigNeededInboxCard } from "./InboxDeliveryCards";
 export { MissingConfigForm } from "./MissingConfigForm";
 
 const SUGGESTED_LABELS: Record<InboxIncidentAction["suggested_action"], string> = {
-  request_restart: "建议重启服务",
-  request_rollback: "建议回滚版本",
-  request_repair: "建议发起修复",
-  close: "已恢复，待关闭",
-  inspect: "建议排查详情",
+  request_restart: "建议重启",
+  request_rollback: "建议回滚",
+  request_repair: "建议修复",
+  close: "已恢复待关",
+  inspect: "建议排查",
 };
-
-/**
- * 修正后端沿用任务详情页布局语境的提示语（如“查看下方报错代码或「验收与测试 / 合入与资源」明细”），
- * 确保在工作台待办卡片中不指向不存在的页面区域。
- */
-function adaptInboxNextAction(rawText: string | null | undefined, kind: string): string {
-  const text = (rawText ?? "").trim();
-  if (!text) {
-    if (kind === "human_test") return "点击「进入人工测试」检查本次合入版本并提交结论。";
-    return "点击右侧按钮前往任务查看详情并继续处理。";
-  }
-  if (text.includes("查看下方报错代码") || text.includes("验收与测试 / 合入与资源")) {
-    return "点击「打开验收明细」查看失败原因，或前往任务等待返工 / 手动接管修复。";
-  }
-  if (text.includes("在「验收与测试」")) {
-    return "点击「进入人工测试」打开预览检查本次合入版本并提交结论。";
-  }
-  return text.replace(/查看下方/g, "打开详情查看");
-}
 
 export function IncidentInboxCard({
   hub, projectId, item, nav,
@@ -181,72 +162,79 @@ export function IncidentInboxCard({
         ? "restart"
         : null;
 
+  const tone = item.severity === "critical" ? "danger" : "warn";
+
   return (
-    <article className={`ch-inbox-card ${item.severity === "critical" ? "accent-danger" : "accent-warn"}`}>
-      <div className="ch-inbox-card-head">
-        <div className="ch-inbox-card-title-group">
-          <span className={`ch-inbox-kind-pill ${item.severity === "critical" ? "danger" : "warn"}`}>
-            <IconShieldAlert size={12} />
-            {item.severity === "critical" ? "严重故障" : "线上告警"}
-          </span>
-          <h3 className="ch-inbox-card-title">{item.impact}</h3>
-          <StatusBadge
-            value={item.status}
-            domain="incident"
-            label={item.status === "observing" ? "服务已恢复，观察中" : SUGGESTED_LABELS[item.suggested_action]}
-          />
-        </div>
-        <div className="ch-action-with-hint">
-          {workerOffline && primaryActionKind !== null && (
-            <span className="ch-worker-pill"><span className="ch-worker-pill-dot" />Worker 离线，提交将排队</span>
-          )}
-          <div className="ch-btn-group">
-            <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openIncident(item.incident_id)}>
-              <span>查看详情</span>
-              <IconArrowUpRight size={12} />
-            </button>
-            {primaryActionKind === "restart" && (
-              <ActionButton size="sm" variant="danger" disabled={!!restartDisabledReason || restarting} disabledReason={restartDisabledReason} onClick={() => { restartAction.clearError(); setRestartOpen(true); }}>
-                {restarting ? "处理中…" : "批准重启服务"}
-              </ActionButton>
+    <article className="ch-inbox-row">
+      <div className="ch-inbox-row-main">
+        <div className="ch-inbox-row-body">
+          <div className="ch-inbox-row-top">
+            <span className={`ch-inbox-dot ${tone}`} aria-hidden="true" />
+            <span className={`ch-inbox-kind-pill ${tone}`}>
+              {item.severity === "critical" ? "严重故障" : "线上告警"}
+            </span>
+            <h3 className="ch-inbox-row-title">{item.impact}</h3>
+            <StatusBadge
+              value={item.status}
+              domain="incident"
+              label={item.status === "observing" ? "恢复观察中" : SUGGESTED_LABELS[item.suggested_action]}
+            />
+          </div>
+
+          <div className="ch-inbox-row-sub">
+            <span className="ch-inbox-sub-strong">{item.environment_id}</span>
+            {item.affected_services && item.affected_services.length > 0 && (
+              <span className="ch-mono">{item.affected_services.join("、")}</span>
             )}
-            {primaryActionKind === "rollback" && (
-              <ActionButton size="sm" variant="primary" onClick={() => nav.openDeploy(item.binding_id, "environments")}>
-                前往环境回滚
-              </ActionButton>
+            {item.diagnosis_summary && (
+              <span className="ch-inbox-sub-desc" title={item.diagnosis_summary}>{item.diagnosis_summary}</span>
             )}
-            {primaryActionKind === "repair" && (
-              <ActionButton size="sm" variant="primary" disabled={!!repairDisabledReason || repairing} disabledReason={repairDisabledReason} onClick={() => { repairAction.clearError(); setRepairOpen(true); }}>
-                {repairing ? "启动中…" : "一键发起修复"}
-              </ActionButton>
+            <TimeText value={item.opened_at} />
+            {item.investigation_state && (
+              <span>调查 {statusInfo(item.investigation_state, "run").label}</span>
             )}
           </div>
         </div>
+
+        <div className="ch-inbox-row-actions">
+          <button type="button" className="ch-btn ch-btn-sm ch-btn-ghost" onClick={() => nav.openIncident(item.incident_id)}>
+            详情
+          </button>
+          {primaryActionKind === "restart" && (
+            <ActionButton size="sm" variant="danger" disabled={!!restartDisabledReason || restarting} disabledReason={restartDisabledReason} onClick={() => { restartAction.clearError(); setRestartOpen(true); }}>
+              {restarting ? "处理中…" : "批准重启"}
+            </ActionButton>
+          )}
+          {primaryActionKind === "rollback" && (
+            <ActionButton size="sm" variant="primary" onClick={() => nav.openDeploy(item.binding_id, "environments")}>
+              前往回滚
+            </ActionButton>
+          )}
+          {primaryActionKind === "repair" && (
+            <ActionButton size="sm" variant="primary" disabled={!!repairDisabledReason || repairing} disabledReason={repairDisabledReason} onClick={() => { repairAction.clearError(); setRepairOpen(true); }}>
+              {repairing ? "启动中…" : "发起修复"}
+            </ActionButton>
+          )}
+          {primaryActionKind === null && (
+            <button type="button" className="ch-btn ch-btn-sm ch-btn-primary" onClick={() => nav.openIncident(item.incident_id)}>
+              <span>查看故障</span>
+              <IconArrowUpRight size={12} />
+            </button>
+          )}
+        </div>
       </div>
 
-      <p className="ch-inbox-summary">{item.diagnosis_summary}</p>
-
-      <div className="ch-inbox-meta-row">
-        <span>环境 <strong>{item.environment_id}</strong></span>
-        {item.affected_services && item.affected_services.length > 0 && (
-          <span>受影响服务 <strong className="ch-mono">{item.affected_services.join("、")}</strong></span>
-        )}
-        <span>发现于 <TimeText value={item.opened_at} /></span>
-        {item.investigation_state && (
-          <StatusBadge value={item.investigation_state} domain="run" label={`运维 Agent 调查 · ${statusInfo(item.investigation_state, "run").label}`} />
-        )}
-        {isExpert && item.release_id && (
-          <IdChip value={item.release_id} label="版本 ID" onClick={() => nav.openRelease(item.release_id!)} />
-        )}
-        {isExpert && item.delivery_id && (
-          <IdChip value={item.delivery_id} label="交付 ID" onClick={() => nav.openDelivery(item.delivery_id!)} />
-        )}
-      </div>
+      {isExpert && (item.release_id || item.delivery_id) && (
+        <div className="ch-inbox-row-extra">
+          {item.release_id && <IdChip value={item.release_id} label="版本 ID" onClick={() => nav.openRelease(item.release_id!)} />}
+          {item.delivery_id && <IdChip value={item.delivery_id} label="交付 ID" onClick={() => nav.openDelivery(item.delivery_id!)} />}
+        </div>
+      )}
 
       {(item.agent_summary || secondaryActionKind) && (
-        <details className="ch-disclosure">
+        <details className="ch-disclosure ch-inbox-disclosure">
           <summary>
-            <span>{item.agent_summary ? "运维 Agent 调查建议与备选操作" : "备选处置操作"}</span>
+            <span>{item.agent_summary ? "调查建议与备选操作" : "备选处置操作"}</span>
             <IconChevronDown size={13} />
           </summary>
           <div className="ch-disclosure-body ch-form-stack" style={{ gap: 10 }}>
@@ -345,7 +333,6 @@ export function AttentionInboxCard({
   const { isExpert } = useUxMode();
   const resumeAction = useCommandAction(hub);
   const { attention } = item;
-  const workerOffline = hub.stackHealth?.worker.online === false;
   const resumeLock = `task:${item.task_id}:resume`;
   const resuming = resumeAction.isRunning("resume");
   const liveResumePending = resumeAction.pendingConflict
@@ -375,10 +362,10 @@ export function AttentionInboxCard({
   };
 
   const actionLabel =
-    attention.kind === "human_decision" ? "查看选项并回复"
-      : attention.kind === "human_handoff" ? "前往工作区交接"
-        : attention.kind === "operation_unknown" ? "核对操作结果"
-          : attention.kind === "merge_conflict" ? "处理合并冲突"
+    attention.kind === "human_decision" ? "去回复"
+      : attention.kind === "human_handoff" ? "工作区交接"
+        : attention.kind === "operation_unknown" ? "核对结果"
+          : attention.kind === "merge_conflict" ? "处理冲突"
             : "前往处理";
 
   const resumeDisabledReason = hub.whyCannot("task.command", resumeLock)
@@ -386,61 +373,55 @@ export function AttentionInboxCard({
       ? "请先在工作区确认人工交还的改动，再恢复任务" : undefined);
 
   const canResume = attention.kind === "paused" && hasRevisions;
-  const adaptedNextAction = adaptInboxNextAction(attention.next_action, attention.kind);
+  const tone = attention.kind === "failed" ? "danger" : "warn";
 
   return (
-    <article className={`ch-inbox-card ${attention.kind === "failed" ? "accent-danger" : "accent-warn"}`}>
-      <div className="ch-inbox-card-head">
-        <div className="ch-inbox-card-title-group">
-          <span className={`ch-inbox-kind-pill ${attention.kind === "failed" ? "danger" : "warn"}`}>
-            <IconAlert size={12} />
-            {TASK_ATTENTION_LABELS[attention.kind] ?? "需要处理"}
-          </span>
-          <h3 className="ch-inbox-card-title">{item.title}</h3>
-        </div>
-        <div className="ch-action-with-hint">
-          {workerOffline && canResume && (
-            <span className="ch-worker-pill"><span className="ch-worker-pill-dot" />Worker 离线，提交将排队</span>
-          )}
-          <div className="ch-btn-group">
-            {isVerificationRelated && (
-              <button
-                type="button"
-                className="ch-btn ch-btn-sm"
-                onClick={() => nav.openTask(item.task_id, "verification")}
-              >
-                <span>打开验收明细</span>
-                <IconArrowUpRight size={12} />
-              </button>
-            )}
-            <button
-              type="button"
-              className={`ch-btn ch-btn-sm ${canResume ? "" : "ch-btn-primary"}`}
-              onClick={openAction}
-            >
-              <span>{actionLabel}</span>
-              <IconArrowUpRight size={12} />
-            </button>
-            {canResume && (
-              <ActionButton size="sm" variant="primary" disabled={!!resumeDisabledReason || resuming} disabledReason={resumeDisabledReason} onClick={() => { void resumeTask(); }}>
-                <IconPlay size={11} />
-                <span>{resuming ? "恢复中…" : "恢复任务"}</span>
-              </ActionButton>
-            )}
+    <article className="ch-inbox-row">
+      <div className="ch-inbox-row-main">
+        <div className="ch-inbox-row-body">
+          <div className="ch-inbox-row-top">
+            <span className={`ch-inbox-dot ${tone}`} aria-hidden="true" />
+            <span className={`ch-inbox-kind-pill ${tone}`}>
+              {TASK_ATTENTION_LABELS[attention.kind] ?? "需处理"}
+            </span>
+            <h3 className="ch-inbox-row-title">{item.title}</h3>
           </div>
+
+          <div className="ch-inbox-row-sub">
+            <span className="ch-inbox-sub-desc" title={attention.summary}>{attention.summary}</span>
+          </div>
+        </div>
+
+        <div className="ch-inbox-row-actions">
+          {isVerificationRelated && (
+            <button type="button" className="ch-btn ch-btn-sm ch-btn-ghost" onClick={() => nav.openTask(item.task_id, "verification")}>
+              验收明细
+            </button>
+          )}
+          <button
+            type="button"
+            className={`ch-btn ch-btn-sm ${canResume ? "ch-btn-ghost" : "ch-btn-primary"}`}
+            onClick={openAction}
+          >
+            <span>{actionLabel}</span>
+            {!canResume && <IconArrowUpRight size={12} />}
+          </button>
+          {canResume && (
+            <ActionButton size="sm" variant="primary" disabled={!!resumeDisabledReason || resuming} disabledReason={resumeDisabledReason} onClick={() => { void resumeTask(); }}>
+              <IconPlay size={11} />
+              <span>{resuming ? "恢复中…" : "恢复任务"}</span>
+            </ActionButton>
+          )}
         </div>
       </div>
 
-      <p className="ch-inbox-summary">{attention.summary}</p>
-      <div className="ch-inbox-meta-row">
-        <span>建议下一步：{adaptedNextAction}</span>
-        {isExpert && (
+      {isExpert && (
+        <div className="ch-inbox-row-extra">
           <IdChip value={item.task_id} label="任务 ID" onClick={() => nav.openTask(item.task_id)} />
-        )}
-        {isExpert && item.delivery_id && (
-          <IdChip value={item.delivery_id} label="交付 ID" onClick={() => nav.openDelivery(item.delivery_id!)} />
-        )}
-      </div>
+          {item.delivery_id && <IdChip value={item.delivery_id} label="交付 ID" onClick={() => nav.openDelivery(item.delivery_id!)} />}
+        </div>
+      )}
+
       {resumeAction.error && (
         <ErrorNotice
           code={resumeAction.error}
@@ -468,27 +449,37 @@ export function AttentionInboxCard({
 
 export function HumanTestInboxCard({ item, nav }: { item: InboxHumanTest; nav: AppNavigation }) {
   const { isExpert } = useUxMode();
-  const adaptedNextAction = adaptInboxNextAction(item.next_action, "human_test");
   return (
-    <article className="ch-inbox-card accent-info">
-      <div className="ch-inbox-card-head">
-        <div className="ch-inbox-card-title-group">
-          <span className="ch-inbox-kind-pill info">待人工测试</span>
-          <h3 className="ch-inbox-card-title">{item.title}</h3>
-          {item.session_state && <StatusBadge value={item.session_state} />}
+    <article className="ch-inbox-row">
+      <div className="ch-inbox-row-main">
+        <div className="ch-inbox-row-body">
+          <div className="ch-inbox-row-top">
+            <span className="ch-inbox-dot info" aria-hidden="true" />
+            <span className="ch-inbox-kind-pill info">待人测</span>
+            <h3 className="ch-inbox-row-title">{item.title}</h3>
+            {item.session_state && <StatusBadge value={item.session_state} />}
+          </div>
+
+          <div className="ch-inbox-row-sub">
+            <span className="ch-inbox-sub-desc" title={item.summary}>{item.summary}</span>
+            {!item.can_conclude && <span>仅查看权限</span>}
+          </div>
         </div>
-        <button type="button" className="ch-btn ch-btn-sm ch-btn-primary" onClick={() => nav.openTask(item.task_id, "human_test")}>
-          <span>进入人工测试</span>
-          <IconArrowUpRight size={12} />
-        </button>
+
+        <div className="ch-inbox-row-actions">
+          <button type="button" className="ch-btn ch-btn-sm ch-btn-primary" onClick={() => nav.openTask(item.task_id, "human_test")}>
+            <span>进入人测</span>
+            <IconArrowUpRight size={12} />
+          </button>
+        </div>
       </div>
-      <p className="ch-inbox-summary">{item.summary}</p>
-      <div className="ch-inbox-meta-row">
-        <span>下一步：{adaptedNextAction}</span>
-        {!item.can_conclude && <span className="ch-muted">当前账号无提交测试结论的权限</span>}
-        {isExpert && <IdChip value={item.task_id} label="任务 ID" onClick={() => nav.openTask(item.task_id, "human_test")} />}
-        {isExpert && item.delivery_id && <IdChip value={item.delivery_id} label="交付 ID" onClick={() => nav.openDelivery(item.delivery_id!)} />}
-      </div>
+
+      {isExpert && (
+        <div className="ch-inbox-row-extra">
+          <IdChip value={item.task_id} label="任务 ID" onClick={() => nav.openTask(item.task_id, "human_test")} />
+          {item.delivery_id && <IdChip value={item.delivery_id} label="交付 ID" onClick={() => nav.openDelivery(item.delivery_id!)} />}
+        </div>
+      )}
     </article>
   );
 }

@@ -808,4 +808,82 @@ describe("AgentComposer、ComposerQueueStrip 与 ComposerModelPopover", () => {
     expect(screen.getByRole("status")).toHaveTextContent("当前账号仅拥有只读查看权限。");
     expect(screen.getByRole("button", { name: "新建后续任务" })).toBeInTheDocument();
   });
+
+  it("运行中遇到后台进度导致的版本冲突时自动刷新版本号重试；控制版本变化时拒绝静默重试", async () => {
+    const user = userEvent.setup();
+    const command = vi
+      .fn<Hub["command"]>()
+      .mockResolvedValueOnce({ ok: false, error: "resource_revision_conflict" })
+      .mockResolvedValueOnce({ ok: true });
+    const query = vi.fn().mockResolvedValueOnce({
+      task_id: "task-01",
+      version: 9,
+      control_revision: VERSION_TRIPLE.control_revision,
+      input_validity_revision: VERSION_TRIPLE.input_validity_revision,
+    });
+    const onAfterWrite = vi.fn();
+    const hub = createMockHub({ command, query: query as unknown as Hub["query"] });
+
+    const { unmount } = render(
+      <AgentComposer
+        hub={hub}
+        taskId="task-01"
+        sessionId="sess-01"
+        sessionState="running"
+        versionTriple={VERSION_TRIPLE}
+        pendingInputs={[]}
+        onAfterWrite={onAfterWrite}
+      />,
+    );
+
+    const textarea = screen.getByLabelText("输入发给 Agent 的消息");
+    await user.type(textarea, "请顺便检查日志格式");
+    await user.click(screen.getByRole("button", { name: "加入队列" }));
+
+    await waitFor(() => {
+      expect(command).toHaveBeenCalledTimes(2);
+    });
+    expect(query).toHaveBeenCalledWith("/api/tasks/task-01");
+    expect(command).toHaveBeenLastCalledWith(
+      "/api/tasks/task-01/agent-sessions/sess-01/messages",
+      {
+        expected_version: 9,
+        expected_control_revision: VERSION_TRIPLE.control_revision,
+        expected_input_validity_revision: VERSION_TRIPLE.input_validity_revision,
+        content: "请顺便检查日志格式",
+        mode: "queue",
+        interrupt_streaming: false,
+      },
+      "POST",
+      expect.any(Object),
+    );
+    expect(onAfterWrite).toHaveBeenCalledTimes(1);
+    unmount();
+
+    // 当 control_revision 变更（如任务被取消或暂停）时，不静默重试
+    const command2 = vi.fn<Hub["command"]>().mockResolvedValueOnce({ ok: false, error: "resource_revision_conflict" });
+    const query2 = vi.fn().mockResolvedValueOnce({
+      task_id: "task-01",
+      version: 10,
+      control_revision: VERSION_TRIPLE.control_revision + 1,
+      input_validity_revision: VERSION_TRIPLE.input_validity_revision,
+    });
+    const hub2 = createMockHub({ command: command2, query: query2 as unknown as Hub["query"] });
+    render(
+      <AgentComposer
+        hub={hub2}
+        taskId="task-01"
+        sessionId="sess-01"
+        sessionState="running"
+        versionTriple={VERSION_TRIPLE}
+        pendingInputs={[]}
+      />,
+    );
+    await user.type(screen.getByLabelText("输入发给 Agent 的消息"), "已被取消的任务消息");
+    await user.click(screen.getByRole("button", { name: "加入队列" }));
+    await waitFor(() => {
+      expect(screen.getByText(/操作未完成/)).toBeInTheDocument();
+    });
+    expect(command2).toHaveBeenCalledTimes(1);
+  });
 });

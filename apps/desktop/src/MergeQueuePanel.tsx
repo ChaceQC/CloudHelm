@@ -342,6 +342,7 @@ export function MergeQueuePanel({
                 className="ch-btn ch-btn-ghost ch-btn-icon"
                 onClick={reloadList}
                 disabled={loading || refreshing}
+                aria-label="刷新列表"
                 title={refreshing ? "正在刷新…" : "刷新列表"}
               >
                 <IconRefresh size={13} />

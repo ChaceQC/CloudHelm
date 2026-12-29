@@ -302,6 +302,7 @@ def adopt_analysis(agents, actor, project_id, analysis_id, body, key):
             task_id = result.task.task_id
             work_item_id = db.execute(select(work_items.c.work_item_id).where(
                 work_items.c.task_id == task_id,
+                work_items.c.required.is_(True),
             )).scalar_one()
         adoption = DeploymentAdoption(
             adoption_id="adoption-" + command.command_id, analysis_id=analysis_id,

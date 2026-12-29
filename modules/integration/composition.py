@@ -57,7 +57,8 @@ def current_selection(connection, task, candidate_ids):
     from .developer_candidate import read_developer_candidate
 
     rows = connection.execute(select(work_items).where(work_items.c.task_id == task["task_id"],
-        work_items.c.declaration_id == task["declaration_id"], work_items.c.state != "cancelled")).mappings()
+        work_items.c.declaration_id == task["declaration_id"], work_items.c.required.is_(True),
+        work_items.c.state != "cancelled")).mappings()
     items = {}
     for row in rows:
         spec = WorkItemRequirements.model_validate(row["run_requirements_json"])

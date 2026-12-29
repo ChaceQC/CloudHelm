@@ -249,6 +249,14 @@ function AppShell() {
     });
   }, [isNarrowInspector]);
 
+  const hideInspector = useCallback(() => {
+    if (isNarrowInspector) {
+      setOverlayInspectorOpen(false);
+      return;
+    }
+    setUserInspectorCollapsed(true);
+  }, [isNarrowInspector]);
+
   const expandSidebarAndFocusSearch = useCallback(() => {
     if (isNarrowSidebar) {
       setOverlayInspectorOpen(false);
@@ -878,6 +886,7 @@ function AppShell() {
                     onStartNewTask={enterCreateMode}
                     onOpenRawDeclaration={() => setRawDeclarationOpen(true)}
                     onCloseInspectorOverlay={() => setOverlayInspectorOpen(false)}
+                    onHideInspector={hideInspector}
                     onTaskDeleted={handleTaskDeleted}
                   />
                 )
@@ -1000,6 +1009,7 @@ function AppShell() {
           key={hub.lastFeedback?.seq ?? 0}
           feedback={hub.lastFeedback}
           open={toastOpen && !receiptOpen}
+          activeTaskId={effectivePage === "tasks" && tasksTab === "tasks" && !creatingMode ? effectiveTaskId : undefined}
           onDismiss={() => setToastOpen(false)}
           onOpenDrawer={() => handleReceiptOpenChange(true)}
           nav={nav}

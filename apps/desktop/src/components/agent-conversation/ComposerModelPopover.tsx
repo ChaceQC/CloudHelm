@@ -52,6 +52,7 @@ export function ComposerModelPopover({
   const [menuOpen, setMenuOpen] = useState(false);
   const [metricsOpen, setMetricsOpen] = useState(false);
   const menuAnchorRef = useRef<HTMLDivElement | null>(null);
+  const triggerBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const choices = useMemo<FlatModelChoice[]>(() => {
     if (!modelCatalog) return [];
@@ -90,6 +91,7 @@ export function ComposerModelPopover({
       if (e.key === "Escape") {
         e.stopPropagation();
         setMenuOpen(false);
+        triggerBtnRef.current?.focus();
       }
     };
     document.addEventListener("mousedown", onPointerDown);
@@ -156,6 +158,7 @@ export function ComposerModelPopover({
     <div className="ch-composer-bar-left">
       <div ref={menuAnchorRef} className="ch-popover-anchor">
         <button
+          ref={triggerBtnRef}
           type="button"
           className={`ch-composer-chip${override ? " is-modified" : ""}`}
           disabled={disabled}

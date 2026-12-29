@@ -8,10 +8,34 @@ mod routes_generated;
 mod security;
 mod stream;
 
+#[cfg(windows)]
+fn harden_main_webview(app: &tauri::App) {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.with_webview(|webview| unsafe {
+            if let Ok(core) = webview.controller().CoreWebView2() {
+                if let Ok(settings) = core.Settings() {
+                    let _ = settings.SetIsStatusBarEnabled(false);
+                    let _ = settings.SetIsZoomControlEnabled(false);
+                    let _ = settings.SetIsBuiltInErrorPageEnabled(false);
+                    let _ = settings.SetAreDefaultScriptDialogsEnabled(false);
+                    #[cfg(not(debug_assertions))]
+                    let _ = settings.SetAreDevToolsEnabled(false);
+                }
+            }
+        });
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(bridge::HubState::default())
         .manage(journal::JournalStore::default())
+        .setup(|app| {
+            #[cfg(windows)]
+            harden_main_webview(app);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             bridge::hub_transition,
             bridge::hub_connect,

@@ -5,6 +5,14 @@ export type ResolvedTheme = "light" | "dark";
 
 export const THEME_STORAGE_KEY = "cloudhelm-theme";
 export const DARK_MEDIA_QUERY = "(prefers-color-scheme: dark)";
+export const REDUCED_MOTION_MEDIA_QUERY = "(prefers-reduced-motion: reduce)";
+
+export function preferredScrollBehavior(): ScrollBehavior {
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia(REDUCED_MOTION_MEDIA_QUERY).matches ? "auto" : "smooth";
+  }
+  return "smooth";
+}
 
 export function readThemePreference(): ThemePreference {
   try {

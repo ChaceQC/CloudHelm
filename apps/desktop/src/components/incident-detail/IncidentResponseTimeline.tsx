@@ -5,8 +5,30 @@ import {
   INCIDENT_RESPONSE_KIND_LABELS,
   INCIDENT_RESPONSE_ORIGIN_LABELS,
 } from "../../lib/status";
+import { useUxMode } from "../../lib/uxMode";
 import type { IncidentRemediationStateView, IncidentResponseItemView } from "../../types";
 import { ActionButton, Callout, IdChip, KeyValueGrid, StatusBadge, TimeText } from "../Primitives";
+
+const ACTIVE_REMEDIATION_STATUSES = new Set([
+  "active",
+  "waiting_action",
+  "waiting_observation",
+  "waiting_human",
+]);
+
+export function hasActiveOrUsedRemediation(remediation: IncidentRemediationStateView): boolean {
+  const totalActions =
+    remediation.investigate_count
+    + remediation.restart_count
+    + remediation.rollback_count
+    + remediation.repair_count
+    + remediation.rework_attempts_used;
+  if (totalActions > 0) return true;
+  if (remediation.last_action_kind || remediation.pending_target_id || remediation.pending_todo_kind) {
+    return true;
+  }
+  return ACTIVE_REMEDIATION_STATUSES.has(remediation.status);
+}
 
 function formatStopReason(reason: string): string {
   const explained = explainCode(reason);
@@ -103,6 +125,9 @@ export function IncidentResponseTimeline({
   onJumpInvestigation: () => void;
   onJumpRestarts: () => void;
 }) {
+  const { isExpert } = useUxMode();
+  if (responses.length === 0) return null;
+
   const openTarget = (item: IncidentResponseItemView) => {
     if (item.target_kind === "task") nav.openTask(item.target_id);
     else if (item.target_kind === "deployment_plan") nav.openPlan(item.target_id);
@@ -127,72 +152,66 @@ export function IncidentResponseTimeline({
         <h3 className="ch-section-title">处置时间线（{responses.length}）</h3>
       </div>
 
-      {responses.length === 0 ? (
-        <span className="ch-field-hint">
-          暂未记录处置动作，可在下方开展调查、重启服务、前往回滚或创建修复任务。
-        </span>
-      ) : (
-        <div className="ch-table-wrap">
-          <table className="ch-table">
-            <thead>
-              <tr>
-                <th>处置类型</th>
-                <th>来源与发起人</th>
-                <th>时间</th>
-                <th>实时状态与详情</th>
-                <th>关联对象</th>
-              </tr>
-            </thead>
-            <tbody>
-              {responses.map(item => {
-                const actorLabel = item.created_by_display_name
-                  ?? item.created_by
-                  ?? (item.origin === "automatic" ? "系统自动" : "—");
-                return (
-                  <tr key={item.response_id}>
-                    <td>
-                      <strong>{INCIDENT_RESPONSE_KIND_LABELS[item.kind] ?? item.kind}</strong>
-                      <div className="ch-field-hint ch-mono">{item.response_id}</div>
-                    </td>
-                    <td>
-                      <span className="ch-code-tag">{INCIDENT_RESPONSE_ORIGIN_LABELS[item.origin] ?? item.origin}</span>
-                      <div className="ch-mt-xs" title={item.created_by ?? undefined}>{actorLabel}</div>
-                    </td>
-                    <td>
-                      <div><TimeText value={item.created_at} /></div>
-                      {item.finished_at && <div className="ch-field-hint">结束于 <TimeText value={item.finished_at} /></div>}
-                    </td>
-                    <td>
-                      <div className="ch-row ch-row-wrap">
-                        <StatusBadge value={item.live_status} />
-                        {item.target_services && item.target_services.length > 0 && (
-                          <span className="ch-mono">{item.target_services.join("、")}</span>
-                        )}
-                      </div>
-                      {(item.summary || item.live_detail) && (
-                        <div className="ch-field-hint ch-mt-xs">{item.summary ?? item.live_detail}</div>
+      <div className="ch-table-wrap">
+        <table className="ch-table">
+          <thead>
+            <tr>
+              <th>处置类型</th>
+              <th>来源与发起人</th>
+              <th>时间</th>
+              <th>实时状态与详情</th>
+              <th>关联对象</th>
+            </tr>
+          </thead>
+          <tbody>
+            {responses.map(item => {
+              const actorLabel = item.created_by_display_name
+                ?? item.created_by
+                ?? (item.origin === "automatic" ? "系统自动" : "—");
+              return (
+                <tr key={item.response_id}>
+                  <td>
+                    <strong>{INCIDENT_RESPONSE_KIND_LABELS[item.kind] ?? item.kind}</strong>
+                    {isExpert && <div className="ch-field-hint ch-mono">{item.response_id}</div>}
+                  </td>
+                  <td>
+                    <span className="ch-code-tag">{INCIDENT_RESPONSE_ORIGIN_LABELS[item.origin] ?? item.origin}</span>
+                    <div className="ch-mt-xs" title={item.created_by ?? undefined}>{actorLabel}</div>
+                  </td>
+                  <td>
+                    <div><TimeText value={item.created_at} /></div>
+                    {item.finished_at && <div className="ch-field-hint">结束于 <TimeText value={item.finished_at} /></div>}
+                  </td>
+                  <td>
+                    <div className="ch-row ch-row-wrap">
+                      <StatusBadge value={item.live_status} />
+                      {item.target_services && item.target_services.length > 0 && (
+                        <span className="ch-mono">{item.target_services.join("、")}</span>
                       )}
-                    </td>
-                    <td>
-                      <div className="ch-btn-group">
-                        <IdChip value={item.target_id} onClick={() => openTarget(item)} />
-                        <ActionButton size="sm" onClick={() => openTarget(item)}>
-                          {targetActionLabel(item)}
-                        </ActionButton>
-                        {item.target_kind === "restart_operation" && (
-                          <button type="button" className="ch-btn ch-btn-sm" onClick={onJumpRestarts}>
-                            定位重启区
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
+                    </div>
+                    {(item.summary || item.live_detail) && (
+                      <div className="ch-field-hint ch-mt-xs">{item.summary ?? item.live_detail}</div>
+                    )}
+                  </td>
+                  <td>
+                    <div className="ch-btn-group">
+                      {isExpert && <IdChip value={item.target_id} onClick={() => openTarget(item)} />}
+                      <ActionButton size="sm" onClick={() => openTarget(item)}>
+                        {targetActionLabel(item)}
+                      </ActionButton>
+                      {item.target_kind === "restart_operation" && (
+                        <button type="button" className="ch-btn ch-btn-sm" onClick={onJumpRestarts}>
+                          定位重启区
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }

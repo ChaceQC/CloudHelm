@@ -6,6 +6,7 @@ import { ActionButton, Callout, EmptyState, ErrorNotice, IdChip, StatusBadge } f
 import { ACTION_META, ROLE_LABELS } from "./lib/status";
 import { useCommandAction } from "./lib/useCommandAction";
 import { useUxMode } from "./lib/uxMode";
+import { preferredScrollBehavior } from "./lib/windowTheme";
 import type { MemberRole, PendingCommand, RoleBindingPage, RoleBindingView } from "./types";
 import type { CommandOutcome, Hub } from "./useHub";
 import "./styles/ops-settings.css";
@@ -237,7 +238,7 @@ export function ProjectMembersPanel({ hub }: { hub: Hub }) {
 
   const focusGrantForMember = (targetUserId: string) => {
     setUserId(targetUserId);
-    grantFormRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    grantFormRef.current?.scrollIntoView({ behavior: preferredScrollBehavior(), block: "nearest" });
   };
 
   return (

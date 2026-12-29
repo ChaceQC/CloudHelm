@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentType } from "react";
 import { ConnectionPanel } from "../ConnectionPanel";
 import type { AppNavigation, SettingsTab } from "../lib/navigation";
+import { preferredScrollBehavior } from "../lib/windowTheme";
 import type { Hub } from "../useHub";
 import {
   IconChevronDown, IconCode, IconLink, IconPlay, IconPlus, IconSettings, IconSliders, IconUsers,
@@ -21,19 +22,19 @@ interface SettingsNavItem {
 }
 
 const PROJECT_ITEMS: SettingsNavItem[] = [
-  { key: "general", label: "基本与自动化", hint: "项目名称、开发策略、交付目标和环境预授权", icon: IconSettings, requiresProject: true },
-  { key: "source", label: "代码仓库", hint: "管理默认 Git 仓库、部署检查与 GitHub Actions", icon: IconCode, requiresProject: true },
-  { key: "members", label: "成员与权限", hint: "查看项目成员、授予或撤销角色权限", icon: IconUsers, requiresProject: true },
+  { key: "general", label: "基本与自动化", hint: "项目名称、默认策略、预算与环境预授权", icon: IconSettings, requiresProject: true },
+  { key: "source", label: "代码仓库", hint: "管理默认 Git 仓库与 GitHub Actions", icon: IconCode, requiresProject: true },
+  { key: "members", label: "成员与权限", hint: "查看项目成员与角色权限", icon: IconUsers, requiresProject: true },
 ];
 
 const GLOBAL_ITEMS: SettingsNavItem[] = [
-  { key: "models", label: "模型配置", hint: "管理全局与项目级 AI 模型和密钥", icon: IconSliders },
-  { key: "connection", label: "连接与诊断", hint: "Hub 连接、服务健康、操作核对、事件与备份工具", icon: IconLink },
+  { key: "models", label: "模型配置", hint: "管理项目与全局 AI 模型及密钥", icon: IconSliders },
+  { key: "connection", label: "连接与诊断", hint: "Hub 连接、服务状态与诊断工具", icon: IconLink },
 ];
 
 const FALLBACK = (
   <div className="ch-single-pane">
-    <EmptyState title="正在加载设置页面…" />
+    <EmptyState title="正在加载设置…" />
   </div>
 );
 
@@ -66,7 +67,7 @@ export function SettingsCenter({
     if (!actionsJump) return;
     setActionsOpen(true);
     const frame = window.requestAnimationFrame(() => {
-      actionsCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      actionsCardRef.current?.scrollIntoView({ behavior: preferredScrollBehavior(), block: "start" });
     });
     return () => window.cancelAnimationFrame(frame);
   }, [actionsJump?.nonce]);
@@ -106,27 +107,29 @@ export function SettingsCenter({
     if (!overview) {
       return (
         <div className="ch-single-pane">
-          <EmptyState
-            icon={<IconSettings size={20} />}
-            title="请先选择或新建一个项目"
-            description="选择项目后才能修改项目级设置。"
-            action={
-              <div className="ch-btn-group">
-                <button
-                  type="button"
-                  className="ch-btn ch-btn-primary"
-                  disabled={!hub.connectedLive}
-                  onClick={onCreateProject}
-                >
-                  <IconPlus size={13} />
-                  <span>新建项目</span>
-                </button>
-                <button type="button" className="ch-btn" onClick={() => onSelectTab("models")}>
-                  前往模型配置
-                </button>
-              </div>
-            }
-          />
+          <div className="ch-settings-group-card">
+            <EmptyState
+              icon={<IconSettings size={20} />}
+              title="请先选择或新建一个项目"
+              description="选择项目后即可配置项目设置。"
+              action={
+                <div className="ch-btn-group">
+                  <button
+                    type="button"
+                    className="ch-btn ch-btn-sm ch-btn-primary"
+                    disabled={!hub.connectedLive}
+                    onClick={onCreateProject}
+                  >
+                    <IconPlus size={13} />
+                    <span>新建项目</span>
+                  </button>
+                  <button type="button" className="ch-btn ch-btn-sm" onClick={() => onSelectTab("models")}>
+                    前往模型配置
+                  </button>
+                </div>
+              }
+            />
+          </div>
         </div>
       );
     }
@@ -136,34 +139,34 @@ export function SettingsCenter({
     if (tab === "source") {
       return (
         <div className="ch-single-pane">
-          <ProjectSettingsPanel key={`${scopeKey}:source`} hub={hub} section="source" />
-          <div ref={actionsCardRef} className="ch-card" style={{ padding: 0, overflow: "hidden" }}>
-            <button
-              type="button"
-              className="ch-disclosure-trigger"
-              aria-expanded={actionsOpen}
-              onClick={() => setActionsOpen(v => !v)}
-            >
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                <IconPlay size={14} />
-                <strong>GitHub Actions 集成与 CI</strong>
-                <span className="ch-muted" style={{ fontSize: 12, fontWeight: 400 }}>
-                  关联已有运行或触发获批工作流
+          <ProjectSettingsPanel key={`${scopeKey}:source`} hub={hub} section="source" embedded />
+          <section ref={actionsCardRef} className="ch-settings-group" aria-label="GitHub Actions">
+            <h2 className="ch-settings-group-label">GitHub Actions</h2>
+            <div className="ch-settings-group-card">
+              <button
+                type="button"
+                className="ch-disclosure-trigger"
+                aria-expanded={actionsOpen}
+                onClick={() => setActionsOpen(v => !v)}
+              >
+                <span className="ch-row" style={{ gap: 8 }}>
+                  <IconPlay size={14} />
+                  <strong>工作流与 CI 集成</strong>
                 </span>
-              </span>
-              <IconChevronDown
-                size={14}
-                style={{ transform: actionsOpen ? "rotate(180deg)" : undefined, transition: "transform 140ms ease" }}
-              />
-            </button>
-            {actionsOpen && (
-              <div style={{ borderTop: "1px solid var(--border-subtle)" }}>
-                <Suspense fallback={<EmptyState title="正在加载 GitHub Actions…" />}>
-                  <GitHubActionsPanel key={scopeKey} hub={hub} project={overview.project} jump={actionsJump} embedded />
-                </Suspense>
-              </div>
-            )}
-          </div>
+                <IconChevronDown
+                  size={14}
+                  style={{ transform: actionsOpen ? "rotate(180deg)" : undefined, transition: "transform var(--transition-fast)" }}
+                />
+              </button>
+              {actionsOpen && (
+                <div style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                  <Suspense fallback={<EmptyState title="正在加载 GitHub Actions…" />}>
+                    <GitHubActionsPanel key={scopeKey} hub={hub} project={overview.project} jump={actionsJump} embedded />
+                  </Suspense>
+                </div>
+              )}
+            </div>
+          </section>
         </div>
       );
     }
@@ -171,11 +174,11 @@ export function SettingsCenter({
   };
 
   return (
-    <div className="ch-center-layout">
+    <div className="ch-center-layout ch-settings-layout">
       <aside className="ch-subnav-sidebar" aria-label="设置导航">
         <div className="ch-subnav-head">
           <h2 className="ch-subnav-title">设置</h2>
-          <span className="ch-muted" style={{ fontSize: 12 }}>
+          <span className="ch-muted ch-truncate" style={{ fontSize: 12 }}>
             {overview ? overview.project.name : "全局配置"}
           </span>
         </div>
@@ -188,7 +191,7 @@ export function SettingsCenter({
           {GLOBAL_ITEMS.map(renderNavBtn)}
         </div>
       </aside>
-      <div className="ch-center-content">
+      <div className="ch-center-content ch-settings-content">
         <Suspense fallback={FALLBACK}>{renderContent()}</Suspense>
       </div>
     </div>

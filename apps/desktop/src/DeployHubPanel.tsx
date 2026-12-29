@@ -180,9 +180,7 @@ export function DeployHubPanel({
               ? `已保存配置 配置 v${configRevision}`
               : "等待首次部署";
 
-    const revisionTag = hasDeployed
-      ? `环境状态修订 r${envRevision}`
-      : "尚未部署";
+    const revisionTag = hasDeployed ? `r${envRevision}` : "";
 
     return {
       envRef,
@@ -351,7 +349,7 @@ export function DeployHubPanel({
       </div>
 
       {(targetsQuery.error || targetsQuery.refreshError || envDetailsQuery.refreshError || releasesQuery.error) && (
-        <div className="ch-stack-sm ch-mt-sm">
+        <div className="ch-stack-sm ch-mt-sm ch-flex-none" style={{ padding: "0 var(--space-4)" }}>
           {targetsQuery.error && (
             <ErrorNotice
               code={targetsQuery.error}
@@ -682,7 +680,7 @@ export function DeployHubPanel({
                   className={`ch-filter-chip ${onlyPending ? "active" : ""}`}
                   onClick={() => setOnlyPending(true)}
                 >
-                  只看待处理 ({pendingEnvCount})
+                  待处理 ({pendingEnvCount})
                 </button>
               </div>
             </div>
@@ -731,9 +729,11 @@ export function DeployHubPanel({
                         </span>
                       )}
                     </div>
-                    <div className="ch-row-meta">
-                      <span className="ch-row-sub" title={row.liveReleaseSummary}>{row.liveReleaseSummary}</span>
-                      <span className="ch-mono">{row.revisionTag}</span>
+                    <div className="ch-row-meta ch-env-row-meta">
+                      <span className="ch-row-sub ch-truncate ch-flex-1" title={row.liveReleaseSummary}>{row.liveReleaseSummary}</span>
+                      {isExpert && row.revisionTag && (
+                        <span className="ch-mono ch-flex-none ch-env-row-rev">{row.revisionTag}</span>
+                      )}
                     </div>
                   </button>
                 );

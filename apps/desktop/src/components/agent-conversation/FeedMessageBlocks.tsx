@@ -45,17 +45,19 @@ export function CopyTextButton({
 
 export function UserMessageBlock({ item }: { item: UserMessageFeedItem | SteerMessageFeedItem }) {
   const isSteer = item.kind === "steer_message";
+  const isExternalSender = item.senderKind === "agent" || item.senderKind === "system";
   const senderLabel = item.senderKind === "agent"
     ? "主会话指派"
     : item.senderKind === "system"
       ? "系统"
-      : "你";
+      : null;
+  const showMetaHeader = isExternalSender || isSteer;
 
   return (
-    <article className={`ch-msg-user${isSteer ? " is-steer" : ""}`}>
-      <div className="ch-msg-user-head">
+    <div className={`ch-msg-user-row${isExternalSender ? " is-left" : ""}`}>
+      {showMetaHeader && (
         <div className="ch-msg-user-meta">
-          <span className="ch-msg-sender">{senderLabel}</span>
+          {senderLabel && <span className="ch-msg-sender">{senderLabel}</span>}
           {isSteer && (
             <span className="ch-msg-badge info">
               <IconZap size={14} />
@@ -65,12 +67,16 @@ export function UserMessageBlock({ item }: { item: UserMessageFeedItem | SteerMe
           {isSteer && item.interruptStreaming && (
             <span className="ch-msg-badge warn">已打断输出</span>
           )}
-          <TimeText value={item.createdAt} />
         </div>
+      )}
+      <article className={`ch-msg-user${isSteer ? " is-steer" : ""}${isExternalSender ? " is-delegated" : ""}`}>
+        <MarkdownView content={item.text} />
+      </article>
+      <div className="ch-msg-user-foot">
+        <TimeText value={item.createdAt} />
         <CopyTextButton text={item.text} label="复制" ariaLabel="复制消息正文" />
       </div>
-      <MarkdownView content={item.text} />
-    </article>
+    </div>
   );
 }
 

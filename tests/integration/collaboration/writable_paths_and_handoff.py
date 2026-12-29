@@ -1,15 +1,13 @@
-"""用临时 PostgreSQL 和观星手册仓库检查可写 Glob、接管交还、增派开发者及合并文件来源。"""
+"""用临时 PostgreSQL 和观星手册仓库检查可写 Glob、人工接管交还、同步编辑拦截及候选冻结。"""
 
 from importlib import import_module
 from unittest.mock import patch
 
 from sqlalchemy import select
 
-from modules.agent_runtime.coordinator import read_work_plan
 from modules.agent_runtime.model_config_application import ModelConfigApplication
 from modules.agent_runtime.tables import agent_runs
 from modules.agent_runtime.workspace_edits import WorkspaceEditGateway
-from modules.tasks.guards import read_task
 from modules.tasks.writable_paths import (
     DEFAULT_PROTECTED_GLOBS,
     glob_covered_by,
@@ -20,18 +18,15 @@ from modules.tasks.writable_paths import (
     project_writable_paths,
     validate_writable_glob,
 )
-from modules.integration.composition_runtime import execute_composition
 from modules.orchestration.deployment_adoption import create_project_task
 from modules.projects.tables import projects
 from packages.contracts.agent.model_configs import UpsertModelConfigRequest
 from packages.contracts.agent.runtime import RuntimeStartRequest
 from packages.contracts.agent.sessions import CancelAgentRunRequest, StartTaskAgentRequest
 from packages.contracts.agent.workspace_edits import WorkspaceCreateFile
-from packages.contracts.integration.composition import ComposeCandidatesRequest
 from packages.contracts.integration.merge_queue import AdvanceMergeRequest, EnqueueMergeRequest
 from packages.contracts.projects.descriptor import ProjectDescriptor
 from packages.contracts.tasks.requests import CreateProjectTask
-from packages.contracts.tasks.work_plan import ExpandPlanRequest
 from packages.contracts.workspaces.git import WorkspaceFile
 from packages.contracts.workspaces.handoffs import (
     WorkspaceHandoffInputConfirmationRequest,
@@ -65,7 +60,7 @@ def check_glob_rules() -> None:
         except ValueError:
             pass
         else:
-            raise AssertionError(f"should reject invalid glob: {invalid}")
+            raise AssertionError(f"应当拒绝非法 glob：{invalid}")
 
     # **/* 必须同时匹配根目录文件与深层文件
     assert path_matches_any("README.md", ("**/*",))
@@ -89,12 +84,12 @@ def check_glob_rules() -> None:
     ):
         assert not is_path_allowed(blocked, ("**/*",)), blocked
 
-    # 显式传入 protected_globs 时才保护对应目录
+    # 传入自定义 protected_globs 时保护对应目录
     custom_protected = (*DEFAULT_PROTECTED_GLOBS, "acceptance/**")
     assert not is_path_allowed("acceptance/test.py", ("**/*",), custom_protected)
     assert is_path_allowed("src/app.py", ("**/*",), custom_protected)
 
-    # 多人 glob 重叠与不重叠判断
+    # 规则重叠与不重叠判断
     assert not globs_overlap("frontend/**", "backend/**")
     assert not globs_overlap("src/api/**", "src/web/**")
     assert not globs_overlap("backend/**/*.py", "backend/**/*.json")
@@ -112,7 +107,7 @@ def check_glob_rules() -> None:
     assert glob_covered_by("backend/app/**/*.py", ("backend/**/*.py",))
     assert not glob_covered_by("other/**", ("src/**",))
 
-    # 项目默认策略与显式描述符策略
+    # 项目默认策略与描述符策略
     assert project_writable_globs(None) == (("**/*",), DEFAULT_PROTECTED_GLOBS)
     descriptor = ProjectDescriptor(mutable_path_globs=("site/**",), protected_path_globs=("site/locked/**",))
     default_globs, default_protected = project_writable_globs(descriptor)
@@ -135,22 +130,29 @@ def create_task(hub, worker):
     repo = hub.directory / "handbook"
     prepare(repo)
     source = _import(hub, repo)
-    config = UpsertModelConfigRequest(config_id="paths", display_name="仅排队", auth_mode="none",
+    config = UpsertModelConfigRequest(
+        config_id="paths", display_name="仅排队", auth_mode="none",
         base_url="https://offline.invalid/v1", default_model_name="offline", set_as_default=True,
         models=({"model_id": "offline", "pricing": {"basis": "custom", "token_unit": 10000,
-                 "short": {"input_rate": "1", "output_rate": "0"}}},))
+                 "short": {"input_rate": "1", "output_rate": "0"}}},),
+    )
     code, result = ModelConfigApplication(hub.api.normal, hub.api.control).upsert_config(
-        hub.actor, config, project_id="handbook", idempotency_key="config")
+        hub.actor, config, project_id="handbook", idempotency_key="config",
+    )
     assert code == 201, result.code
     with hub.api.normal.connect() as db:
         revision = db.scalar(select(projects.c.revision).where(projects.c.project_id == "handbook"))
-    default_body = CreateProjectTask(title="观星手册", goal="默认全仓", budget={"amount": "1", "currency": "USD"},
+    default_body = CreateProjectTask(
+        title="观星手册", goal="默认全仓", budget={"amount": "1", "currency": "USD"},
         expected_project_revision=revision, source_ref=source.source_ref,
-        resource_policy="project-development", human_test="disabled")
+        resource_policy="project-development", human_test="disabled",
+    )
     assert default_body.writable_globs == ("**/*",)
-    body = CreateProjectTask(title="观星手册", goal="补齐部署文件", budget={"amount": "1", "currency": "USD"},
+    body = CreateProjectTask(
+        title="观星手册", goal="补齐部署文件", budget={"amount": "1", "currency": "USD"},
         expected_project_revision=revision, source_ref=source.source_ref, writable_globs=PROJECT_GLOBS,
-        resource_policy="project-development", human_test="disabled")
+        resource_policy="project-development", human_test="disabled",
+    )
     registry = import_module("modules.execution.engineering_registry")
     with patch.object(registry, "EngineeringRegistry", return_value=worker.registry):
         return create_project_task(hub.agents, hub.actor, "handbook", body, "create")
@@ -185,17 +187,23 @@ def exercise(hub, worker):
 
     def write(workspace, path, data, key, *, create_parents: bool = False):
         live = status(hub, workspace)
-        request = MutateWorkspaceFileRequest(**workspace_guard(hub, live.binding, inputs),
+        request = MutateWorkspaceFileRequest(
+            **workspace_guard(hub, live.binding, inputs),
             action="write", path=path, expected_file=None, expected_manifest_digest=live.current_manifest_digest,
-            replacement=WorkspaceFile(path=path, mode="100644", size_bytes=len(data),
-                                      content_digest=worker.stage_mutation_content(data)),
-            create_parents=create_parents)
+            replacement=WorkspaceFile(
+                path=path, mode="100644", size_bytes=len(data),
+                content_digest=worker.stage_mutation_content(data),
+            ),
+            create_parents=create_parents,
+        )
         return hub.spaces.mutate(actor, workspace, request, idempotency_key=key)
 
     def freeze(workspace, key):
         live = status(hub, workspace)
-        request = SubmitWorkspaceCandidateRequest(**workspace_guard(hub, live.binding, inputs),
-                                                  expected_manifest_digest=live.current_manifest_digest)
+        request = SubmitWorkspaceCandidateRequest(
+            **workspace_guard(hub, live.binding, inputs),
+            expected_manifest_digest=live.current_manifest_digest,
+        )
         saved = hub.spaces.submit_candidate(actor, workspace, request, idempotency_key=key)
         return execute(hub, worker, saved).snapshot.candidate_id
 
@@ -210,13 +218,17 @@ def exercise(hub, worker):
     first, run = checkout(current().work_items[0], PROJECT_GLOBS, "app")
     stop(run, "app")
     live = status(hub, first)
-    take = WorkspaceHandoffRequest(**workspace_guard(hub, live.binding, inputs), action="takeover",
-        reason="检查部署文件", expected_manifest_digest=live.current_manifest_digest)
+    take = WorkspaceHandoffRequest(
+        **workspace_guard(hub, live.binding, inputs), action="takeover",
+        reason="检查部署文件", expected_manifest_digest=live.current_manifest_digest,
+    )
     taken = hub.handoffs.request(actor, first, take, idempotency_key="take")
     assert worker.workspace_operation("workspace-handoff-takeover-" + taken.command_id)["ownership"] == "human_owned"
     session = next(item for item in hub.agents.summary(actor, task).sessions if item.session_id == run.session_id)
-    resume = StartTaskAgentRequest(**guard(current()), work_item_id=live.binding.work_item_id,
-        session_id=session.session_id, expected_session_version=session.version)
+    resume = StartTaskAgentRequest(
+        **guard(current()), work_item_id=live.binding.work_item_id,
+        session_id=session.session_id, expected_session_version=session.version,
+    )
     code, rejected = hub.agents.start(actor, task, resume, idempotency_key="resume")
     assert code == 409 and rejected.code == "workspace_write_ownership_conflict", rejected.code
     assert write(first, ".env", b"blocked", "denied-env").body.code == "workspace_path_not_assigned"
@@ -226,8 +238,10 @@ def exercise(hub, worker):
     assert execute(hub, worker, write(first, ACCEPTANCE_FILE, b"ok\n", "acc", create_parents=True)).outcome == "applied"
     live = status(hub, first)
     handoff = taken.handoff.handoff_id
-    give = WorkspaceHandoffRequest(**workspace_guard(hub, live.binding, inputs), action="return",
-        reason="交还部署文件", handoff_id=handoff, expected_manifest_digest=live.current_manifest_digest)
+    give = WorkspaceHandoffRequest(
+        **workspace_guard(hub, live.binding, inputs), action="return",
+        reason="交还部署文件", handoff_id=handoff, expected_manifest_digest=live.current_manifest_digest,
+    )
     saved = hub.handoffs.request(actor, first, give, idempotency_key="return")
     assert worker.workspace_operation("workspace-handoff-return-" + saved.command_id)["change_count"] == 2
     record = hub.handoffs.query(actor, first, handoff)
@@ -240,32 +254,17 @@ def exercise(hub, worker):
     withdraw = AdvanceMergeRequest(**guard(current()), attempt_id=solo.attempt.attempt_id, action="withdraw")
     queue.advance(actor, solo.entry.entry_id, withdraw, idempotency_key="withdraw")
 
-    with hub.api.normal.begin() as db:
-        view = read_work_plan(db, read_task(db, task))
-    assert view["buildable_paths"] == PROJECT_GLOBS
-    assert set(view["written_paths"]) == {COMPOSE, ACCEPTANCE_FILE}
-    developers = [
-        dict(key="app", goal="声明服务与验收", deliverable="Compose", writable_globs=[COMPOSE, "acceptance/**"]),
-        dict(key="site", goal="构建站点", deliverable="Dockerfile", writable_globs=["site/**"]),
-    ]
-    wrong = ExpandPlanRequest(**guard(current()), plan=dict(contract="从 site 构建服务", developers=developers[::-1]))
-    assert hub.tasks.expand_plan(actor, task, wrong, idempotency_key="wrong").body.code == "work_plan_path_already_changed"
-    overlap = [
-        dict(developers[0], writable_globs=[COMPOSE, "acceptance/**", "site/**"]),
-        dict(developers[1], writable_globs=["site/deploy/**"]),
-    ]
-    conflict = ExpandPlanRequest(**guard(current()), plan=dict(contract="从 site 构建服务", developers=overlap))
-    assert hub.tasks.expand_plan(actor, task, conflict, idempotency_key="overlap").body.code == "work_plan_path_conflict"
-    outside = [developers[0], dict(developers[1], writable_globs=["site/**", "other/**"])]
-    denied = ExpandPlanRequest(**guard(current()), plan=dict(contract="从 site 构建服务", developers=outside))
-    assert hub.tasks.expand_plan(actor, task, denied, idempotency_key="outside").body.code == "work_plan_path_not_allowed"
-    plan = ExpandPlanRequest(**guard(current()), plan=dict(contract="从 site 构建服务", developers=developers))
-    saved = hub.tasks.expand_plan(actor, task, plan, idempotency_key="expand")
-    assert saved.status_code == 200, saved.body.code
-    assert write(first, DOCKER, b"blocked", "other").body.code == "workspace_path_not_assigned"
-    second, run = checkout(next(item for item in current().work_items if item.assignment.key == "site"), ("site/**",), "site")
-    assert execute(hub, worker, write(second, ENV_EXAMPLE, b"PORT=8080\n", "env-example")).outcome == "applied"
-    live = status(hub, second)
+    # 放行 .env.example，随后启动开发 Run 通过 WorkspaceEditGateway 校验越界路径拦截、受保护路径拦截与同步创建
+    assert execute(hub, worker, write(first, ENV_EXAMPLE, b"PORT=8080\n", "env-example")).outcome == "applied"
+    session = next(item for item in hub.agents.summary(actor, task).sessions if item.session_id == run.session_id)
+    reopen = StartTaskAgentRequest(
+        **guard(current()), work_item_id=live.binding.work_item_id,
+        session_id=session.session_id, expected_session_version=session.version,
+    )
+    code, run2 = hub.agents.start(actor, task, reopen, idempotency_key="start-edit-check")
+    assert code == 202, run2.code
+
+    live = status(hub, first)
     gateway = WorkspaceEditGateway(
         hub.worker.normal,
         hub.client,
@@ -273,32 +272,27 @@ def exercise(hub, worker):
         worker.stage_mutation_content,
         apply_edit=worker.apply_workspace_mutation_sync,
     )
-    create = WorkspaceCreateFile(workspace_id=second, path=DOCKER, content_utf8="FROM scratch\n", create_parents=True)
-    denied = gateway.submit(run.run_id, "other", "workspace.create_file", create.model_copy(update={"path": COMPOSE}))
-    assert denied["status"] == "rejected" and denied["code"] == "workspace_path_not_assigned"
-    assert denied["reason"] == "outside_writable_globs" and denied["writable_globs"] == ["site/**"]
-    denied_env = gateway.submit(run.run_id, "env", "workspace.create_file", create.model_copy(update={"path": "site/.env"}))
-    assert denied_env["status"] == "rejected" and denied_env["code"] == "workspace_path_not_assigned"
-    assert denied_env["reason"] == "protected_path"
-    saved = gateway.submit(run.run_id, "docker", "workspace.create_file", create)
-    assert saved["status"] == "applied", saved
-    assert saved["workspace_revision"] == live.binding.workspace_revision + 1
-    assert saved["write_generation"] == live.binding.write_generation + 1
-    assert saved["lines_added"] == 1 and saved["total_lines"] == 1
-    receipt = hub.spaces.query_operation(actor, second, saved["operation_id"]).registration
+    create = WorkspaceCreateFile(workspace_id=first, path=DOCKER, content_utf8="FROM scratch\n", create_parents=True)
+    denied = gateway.submit(run2.run_id, "outside", "workspace.create_file", create.model_copy(update={"path": "README.md"}))
+    assert denied["status"] == "rejected" and denied["code"] == "workspace_path_not_assigned", denied
+    assert denied["reason"] == "outside_writable_globs" and denied["writable_globs"] == list(PROJECT_GLOBS), denied
+    denied_env = gateway.submit(run2.run_id, "env", "workspace.create_file", create.model_copy(update={"path": "site/.env"}))
+    assert denied_env["status"] == "rejected" and denied_env["code"] == "workspace_path_not_assigned", denied_env
+    assert denied_env["reason"] == "protected_path", denied_env
+    saved_edit = gateway.submit(run2.run_id, "docker", "workspace.create_file", create)
+    assert saved_edit["status"] == "applied", saved_edit
+    assert saved_edit["workspace_revision"] == live.binding.workspace_revision + 1
+    assert saved_edit["write_generation"] == live.binding.write_generation + 1
+    assert saved_edit["lines_added"] == 1 and saved_edit["total_lines"] == 1
+    receipt = hub.spaces.query_operation(actor, first, saved_edit["operation_id"]).registration
     assert receipt.applicable and receipt.receipt.outcome == "applied"
-    stop(run, "site")
-    ids = {"app": freeze(first, "freeze-app"), "site": freeze(second, "freeze-site")}
-    combine = ComposeCandidatesRequest(**guard(current()), candidate_ids=ids)
-    assert hub.tasks.compose_candidates(actor, task, combine, idempotency_key="combine").status_code == 202
-    assert execute_composition(worker, current().latest_composition.operation_id)["state"] == "ready"
-    merged = prepare_merge(current().latest_composition.candidate_id, "multi")
-    assert merged.attempt.changed_paths == tuple(sorted((ACCEPTANCE_FILE, COMPOSE, DOCKER, ENV_EXAMPLE)))
-    assert merged.composition.file_owners == {
-        DOCKER: "site", ENV_EXAMPLE: "site", COMPOSE: "app", ACCEPTANCE_FILE: "app",
-    }
-    assert {item.key: item.candidate_id for item in merged.composition.sources} == ids
-    print("Glob 可写范围、acceptance 放行、.env 保护与 .env.example 放行、多人不重叠/重叠校验、接管交还与合并来源验证通过。未执行发布。")
+    stop(run2, "edit-check")
+
+    final_entry = prepare_merge(freeze(first, "freeze-final"), "final")
+    assert final_entry.composition is None
+    assert final_entry.attempt.changed_paths == tuple(sorted((ACCEPTANCE_FILE, COMPOSE, DOCKER, ENV_EXAMPLE)))
+    assert final_entry.entry.candidate.binding.workspace_id == first
+    print("Glob 可写范围、acceptance 放行、.env 保护与 .env.example 放行、人工接管交还、同步编辑拦截与候选冻结验证通过。未执行发布。")
 
 
 if __name__ == "__main__":

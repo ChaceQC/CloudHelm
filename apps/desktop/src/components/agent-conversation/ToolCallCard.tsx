@@ -34,6 +34,7 @@ export interface ToolCallCardProps {
   onSelectSubagent?: (childSessionId: string) => void;
   onOpenOperation?: (operationId: string) => void;
   defaultExpanded?: boolean;
+  compact?: boolean;
 }
 
 const WIDE_KINDS = new Set<ToolDisplayKind>(["diff", "terminal", "code", "search"]);
@@ -51,6 +52,8 @@ function summarizeArgInline(item: ToolCallFeedItem): string {
   const raw = item.argumentsSummary ?? item.summary ?? "";
   if (!raw) return "";
   const firstLine = raw.split(/\r?\n/)[0]?.trim() ?? "";
+  if (firstLine === "agent_operation_waiting") return "等待异步操作完成";
+  if (firstLine === "agent_subagent_waiting") return "等待子 Agent 完成";
   const pathMatch = /(?:^|\s)path=([^\s]+)/.exec(firstLine);
   if (pathMatch) return pathMatch[1];
   const argvMatch = /(?:^|\s)argv=(.+)$/.exec(firstLine);
@@ -67,6 +70,7 @@ export function ToolCallCard({
   onSelectSubagent,
   onOpenOperation,
   defaultExpanded = false,
+  compact = false,
 }: ToolCallCardProps) {
   const { isExpert } = useUxMode();
   const bodyId = useId();
@@ -99,7 +103,7 @@ export function ToolCallCard({
   }, [expanded, item.hasFullIo, io, loadingIo, ioError, loadToolIo, fetchFullIo]);
 
   const displayKind = io?.display_kind ?? item.displayKind;
-  const isWide = expanded && WIDE_KINDS.has(displayKind);
+  const isWide = !compact && expanded && WIDE_KINDS.has(displayKind);
   const isRunning = item.toolStatus === "streaming" || item.toolStatus === "executing";
   const effectiveOk = io?.ok ?? item.ok;
   const effectiveDuration = io?.duration_ms ?? item.durationMs;
@@ -159,7 +163,9 @@ export function ToolCallCard({
   };
 
   return (
-    <div className={`ch-tool-card${isWide ? " is-wide" : ""}${isFailed ? " is-failed" : ""}`}>
+    <div
+      className={`ch-tool-card${compact ? " is-compact" : ""}${expanded ? " is-expanded" : ""}${isWide ? " is-wide" : ""}${isFailed ? " is-failed" : ""}`}
+    >
       <button
         type="button"
         className="ch-tool-head"
@@ -168,8 +174,8 @@ export function ToolCallCard({
         onClick={() => setExpanded(prev => !prev)}
       >
         <span className="ch-tool-head-left">
-          <IconChevronRight size={14} className={`ch-tool-chevron${expanded ? " open" : ""}`} />
-          <span className="ch-tool-kind-icon">
+          {!compact && <IconChevronRight size={14} className={`ch-tool-chevron${expanded ? " open" : ""}`} />}
+          <span className={`ch-tool-kind-icon${displayKind === "terminal" ? " is-terminal" : ""}`}>
             <DisplayKindIcon kind={displayKind} />
           </span>
           <span className="ch-tool-action-label">{actionLabel}</span>
@@ -184,6 +190,7 @@ export function ToolCallCard({
           {effectiveDuration !== null && (
             <span className="ch-tool-duration">{formatDurationMs(effectiveDuration)}</span>
           )}
+          {compact && <IconChevronRight size={14} className={`ch-tool-chevron${expanded ? " open" : ""}`} />}
         </span>
       </button>
 

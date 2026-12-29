@@ -64,19 +64,26 @@ def validated_development_request(request, expected_type=None):
 
 def prepare_development_command_context(
     uow, actor, task_id, request, idempotency_key, command_id, *, workspace_id=None, environment_id=None,
+    required_action: str | None = None,
 ):
     from database.commands import CommandConflict, lock_and_get
     from modules.tasks.command_support import lock_task_access
     from modules.tasks.guards import task_resource
     from modules.identity.actors import AuthoritativeResource
     from modules.identity.authorization import authorize_current
-    from modules.sandboxes.development_queries import DEVELOPMENT_OPERATION_ACTION
+    from modules.sandboxes.development_queries import (
+        DEVELOPMENT_OPERATION_ACTION,
+        allowed_development_command_actions,
+    )
 
-    task, authorization = lock_task_access(uow, actor, task_id, DEVELOPMENT_OPERATION_ACTION)
+    action = DEVELOPMENT_OPERATION_ACTION if required_action is None else required_action
+    if action not in allowed_development_command_actions(request.action):
+        raise WorkspaceDevelopmentError("workspace_development_action_not_allowed", status_code=403)
+    task, authorization = lock_task_access(uow, actor, task_id, action)
     resource = task_resource(task)
     intent = CommandIntent(
         request_schema_revision=_REQUEST_SCHEMAS[request.action], caller=actor.principal,
-        scope=resource.scope, target=resource.target_scope, action=DEVELOPMENT_OPERATION_ACTION,
+        scope=resource.scope, target=resource.target_scope, action=action,
         expected_resource_revision=request.expected_version,
     )
     envelope = CommandEnvelope(

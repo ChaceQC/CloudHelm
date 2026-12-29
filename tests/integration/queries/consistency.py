@@ -2,7 +2,7 @@
 
 在真实隔离临时 PostgreSQL、真实分权数据库角色（api / worker / migrator）与真实 Hub HTTP API
 上验证三组核心一致性检查：
-1. task_stage：任务详情、任务列表、项目概览、收件箱与交付进度在 6 类历史漂移与协调返工建议下 100% 一致；
+1. task_stage：任务详情、任务列表、项目概览、收件箱与交付进度在 6 类历史漂移与主会话返工建议下 100% 一致；
 2. overview_delivery：概览环境运行态、Release 有效性、交付终态汇总、部署计划全状态 SQL 过滤分页与收件箱截断/无 N+1；
 3. index_plans：核心业务表填充真实样本并执行 ANALYZE 后，以 EXPLAIN (ANALYZE, FORMAT JSON) 确认全部关键查询命中索引。
 """
@@ -147,7 +147,6 @@ from packages.contracts.tasks.facts import (
     TaskFactSource,
 )
 from packages.contracts.tasks.rework import ResolveReworkRequest
-from packages.contracts.tasks.work_plan import DeveloperAssignment, SetWorkPlanRequest, WorkPlan
 from packages.contracts.workspaces.git import (
     CandidateSnapshot,
     RegisteredGitSource,
@@ -776,7 +775,6 @@ def _create_merged_task_fixture(
             budget={"amount": "2", "currency": "USD"},
             human_test=human_test,
             skip_allowed=skip_allowed,
-            mode="single",
             client=hub.client,
         )
         task_id = created.task.task_id
@@ -2165,7 +2163,6 @@ def run_task_stage_consistency(fixture, hub) -> dict[str, object]:
                     goal="验证超过16轮跨会话运行时详情与列表一致",
                     budget={"amount": "2", "currency": "USD"},
                     human_test="disabled",
-                    mode="single",
                     client=hub.client,
                 )
                 tf_id = tf_created.task.task_id
@@ -2249,7 +2246,7 @@ def run_task_stage_consistency(fixture, hub) -> dict[str, object]:
             assert res_f["detail"]["attention"]["summary"] == "最早会话运行失败，不应被前16轮截断"
             checks_passed.append("over_16_agent_runs_across_sessions_not_truncated")
 
-            # ---- (g) 已有工作分工时协调 Agent 返回 agent_rework_suggested，四端一致等待用户确认 ----
+            # ---- (g) 存在动态子 Agent 时主开发会话返回 agent_rework_suggested，四端一致等待用户确认 ----
             with UnitOfWork(hub.api.normal) as uow:
                 tg_created = create_bound_task(
                     uow,
@@ -2259,14 +2256,21 @@ def run_task_stage_consistency(fixture, hub) -> dict[str, object]:
                     "case-g",
                     source_ref,
                     project_checks(None),
-                    title="协调建议返工等待用户确认",
-                    goal="已有分工时协调返回返工建议必须一致等待人工确认",
+                    title="主会话建议返工等待用户确认",
+                    goal="主会话与子代理协作中返回返工建议必须一致等待人工确认",
                     budget={"amount": "2", "currency": "USD"},
                     human_test="disabled",
-                    mode="multi",
                     client=hub.client,
                 )
                 tg_id = tg_created.task.task_id
+                tg_row = read_task(uow.connection, tg_id)
+                primary_wi = uow.connection.scalar(
+                    select(work_items.c.work_item_id).where(work_items.c.task_id == tg_id).limit(1)
+                )
+                assert primary_wi is not None
+                uow.connection.execute(
+                    update(work_items).where(work_items.c.work_item_id == primary_wi).values(state="running")
+                )
                 dlv_g_id = f"dlv-case-g-{uuid4().hex[:8]}"
                 insert_delivery_record(
                     uow,
@@ -2290,66 +2294,73 @@ def run_task_stage_consistency(fixture, hub) -> dict[str, object]:
                     tag="dlv-case-g",
                 )
 
-            tg_before_plan = hub.tasks.query(hub.actor, tg_id)
-            plan_res = hub.tasks.set_work_plan(
-                hub.actor,
-                tg_id,
-                SetWorkPlanRequest(
-                    **guard(tg_before_plan),
-                    plan=WorkPlan(
-                        contract="前后端通过统一 REST 接口协作",
-                        developers=(
-                            DeveloperAssignment(
-                                key="backend",
-                                goal="实现接口服务",
-                                deliverable="后端路由与单测",
-                                writable_globs=("backend/**",),
-                            ),
-                            DeveloperAssignment(
-                                key="frontend",
-                                goal="实现前端页面",
-                                deliverable="前端视图组件",
-                                writable_globs=("frontend/**",),
-                            ),
-                        ),
-                    ),
-                ),
-                idempotency_key="case-g-set-plan",
-            )
-            assert plan_res.status_code == 200, (plan_res.status_code, plan_res.body)
-            tg_planned = hub.tasks.query(hub.actor, tg_id)
-            assert any(item.assignment is not None for item in tg_planned.work_items)
-            coord_wi = tg_planned.work_items[0].work_item_id
+                run_env, _ = _save_seed_command(uow, hub.actor, project_id, "seed-primary-run-r1", "case-g")
+                primary_sid = f"sess-primary-{uuid4().hex[:8]}"
+                primary_run_id = f"run-primary-{uuid4().hex[:8]}"
+                sub_wi = f"wi-sub-case-g-{uuid4().hex[:6]}"
+                sub_sid = f"sess-sub-{uuid4().hex[:8]}"
+                sub_run_id = f"run-sub-{uuid4().hex[:8]}"
+                now_g = _db_now(hub.api.normal)
 
-            with UnitOfWork(hub.api.normal) as uow:
-                coord_env, _ = _save_seed_command(uow, hub.actor, project_id, "seed-coord-run-r1", "case-g")
-                coord_sid = f"sess-coord-{uuid4().hex[:8]}"
-                coord_run_id = f"run-coord-{uuid4().hex[:8]}"
-                uow.connection.execute(insert(agent_sessions).values(
-                    session_id=coord_sid,
+                uow.connection.execute(insert(work_items).values(
+                    work_item_id=sub_wi,
                     task_id=tg_id,
-                    work_item_id=coord_wi,
-                    source_command_id=coord_env.command_id,
+                    declaration_id=tg_row["declaration_id"],
+                    revision=1,
+                    state="running",
+                    required=False,
+                    goal="实现子模块接口改动",
+                    owner_session_id=sub_sid,
+                ))
+                uow.connection.execute(insert(agent_sessions).values(
+                    session_id=primary_sid,
+                    session_kind="primary",
+                    title="主开发会话",
+                    task_id=tg_id,
+                    work_item_id=primary_wi,
+                    source_command_id=run_env.command_id,
+                    state="idle",
+                    epoch_id="epoch-consistency",
+                ))
+                uow.connection.execute(insert(agent_sessions).values(
+                    session_id=sub_sid,
+                    parent_session_id=primary_sid,
+                    session_kind="subagent_write",
+                    title="子模块写代码子代理",
+                    task_id=tg_id,
+                    work_item_id=sub_wi,
+                    source_command_id=run_env.command_id,
                     state="idle",
                     epoch_id="epoch-consistency",
                 ))
                 uow.connection.execute(insert(agent_runs).values(
-                    run_id=coord_run_id,
-                    session_id=coord_sid,
-                    source_command_id=coord_env.command_id,
-                    workflow_id=f"wf-{coord_run_id}",
-                    request_digest=_sha256_text(coord_run_id),
-                    start_json={"policy": {"role": "coordinator"}, "context": {"work_item_id": coord_wi}},
+                    run_id=sub_run_id,
+                    session_id=sub_sid,
+                    source_command_id=run_env.command_id,
+                    workflow_id=f"wf-{sub_run_id}",
+                    request_digest=_sha256_text(sub_run_id),
+                    start_json={"policy": {"role": "subagent_write"}, "context": {"work_item_id": sub_wi}},
+                    state="succeeded",
+                    result_json={"turn": {"reason_code": "agent_turn_committed"}},
+                    created_at=now_g - timedelta(seconds=10),
+                ))
+                uow.connection.execute(insert(agent_runs).values(
+                    run_id=primary_run_id,
+                    session_id=primary_sid,
+                    source_command_id=run_env.command_id,
+                    workflow_id=f"wf-{primary_run_id}",
+                    request_digest=_sha256_text(primary_run_id),
+                    start_json={"policy": {"role": "developer"}, "context": {"work_item_id": primary_wi}},
                     state="succeeded",
                     result_json={
                         "turn": {"reason_code": "agent_rework_suggested"},
                         "handoff": {
                             "reason": "agent_rework_suggested",
-                            "summary": "协调会话发现现有分工接口冲突，建议返工调整",
+                            "summary": "主开发会话发现模块改动接口冲突，建议返工调整",
                             "next_action": "请确认返工方案后继续",
                         },
                     },
-                    created_at=_db_now(hub.api.normal),
+                    created_at=now_g,
                 ))
 
             res_g = _assert_task_views_consistent(
@@ -2364,8 +2375,8 @@ def run_task_stage_consistency(fixture, hub) -> dict[str, object]:
                 expected_delivery_reason="agent_rework_suggested",
             )
             assert res_g["progress"]["current"]["kind"] == "agent_run", res_g["progress"]["current"]
-            assert res_g["progress"]["current"]["object_id"] == coord_run_id
-            checks_passed.append("coordinator_rework_suggested_consistent_across_all_views")
+            assert res_g["progress"]["current"]["object_id"] == primary_run_id
+            checks_passed.append("primary_rework_suggested_consistent_across_all_views")
 
         return {
             "group": "task_stage",

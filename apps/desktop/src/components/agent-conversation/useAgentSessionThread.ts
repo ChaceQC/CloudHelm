@@ -10,6 +10,7 @@ import type { Hub } from "../../useHub";
 import {
   connectSessionStream,
   type SessionStreamConnection,
+  type SessionStreamMode,
 } from "./sessionStreamClient";
 import {
   applyStreamFrame,
@@ -20,13 +21,14 @@ import {
   type SessionThreadState,
 } from "./sessionStreamReducer";
 
-export type { SessionStreamConnection } from "./sessionStreamClient";
+export type { SessionStreamConnection, SessionStreamMode } from "./sessionStreamClient";
 
 export interface UseAgentSessionThreadParams {
   hub: Hub;
   taskId: string;
   sessionId: string;
   sessionSummary?: TaskAgentSessionSummary | null;
+  streamMode?: SessionStreamMode;
   onSubagentHint?: () => void;
   onRefreshSummary?: () => void;
   enabled?: boolean;
@@ -52,6 +54,7 @@ export function useAgentSessionThread({
   taskId,
   sessionId,
   sessionSummary,
+  streamMode = "auto",
   onSubagentHint,
   onRefreshSummary,
   enabled = true,
@@ -203,6 +206,7 @@ export function useAgentSessionThread({
       generation,
       taskId,
       sessionId,
+      streamMode,
       getState: () => stateRef.current,
       onBufferedFrame: frame => {
         pendingFramesRef.current.push(frame);
@@ -235,6 +239,7 @@ export function useAgentSessionThread({
     hub.generation,
     taskId,
     sessionId,
+    streamMode,
     streamGenerationTick,
     cancelPendingRaf,
     flushBufferedFrames,

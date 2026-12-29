@@ -12,12 +12,12 @@
 | `projects/` | 项目基本配置、自动化策略、项目描述文件、代码来源与部署需求分析 |
 | `tasks/` | 任务生命周期控制、创建与变更请求、状态结果、工作项与返工记录 |
 | `workspaces/` | Git 提交与文件视图、工作区记录、文件上传与修改请求、候选提交及人工接管 |
-| `integration/` | 候选锁定、多工作项组合、合并队列、正式验收、产品检查、人工测试与 GitHub Actions |
+| `integration/` | 候选锁定与组合、合并队列、正式验收、产品检查、人工测试与 GitHub Actions |
 | `releases/` | 容器构建请求与记录、OCI 归档校验、镜像仓库来源、Compose 规格与数据库迁移链 |
 | `deployments/` | 发布清单、环境绑定、部署计划与审批、准备与就绪检查、环境密钥、许可、取消与清理 |
 | `maintenance/` | 服务重启、数据备份与恢复、本机应急维护与交还审批 |
 | `operations/` | 探测策略与报告、配置漂移、运行证据采样、故障单、故障调查、修复回合并与预算排序控制 |
-| `agent/` | Agent 连续会话树、运行中引导/排队输入、会话级流式展示（`agent-session-stream-r1`）、工具脱敏完整 IO、动态子 Agent 编排（`subagents.py`）、运行时上下文、模型配置与费用、工具协议（`named-r7`、`named-subagent-write-r1`、`named-subagent-readonly-r1` 等）及各角色工具参数（含简化后的同步编辑 `workspace_edits.py` 与沙箱命令校验 `workspace_sandbox.py`） |
+| `agent/` | Agent 连续会话树、运行中引导/排队输入、会话级流式展示（`agent-session-stream-r1`）、工具脱敏完整 IO、动态子 Agent 编排（`subagents.py`）、运行时上下文、模型配置与费用、工具协议（`named-r7`、`named-subagent-write-r1`、`named-subagent-readonly-r1` 等）及各角色工具参数（含同步编辑 `workspace_edits.py` 与沙箱命令校验 `workspace_sandbox.py`） |
 | `execution/` | 宿主机资源池配额、执行器预留与释放协议、开发工作盘引用 |
 | `nodes/` | Remote Agent 与独立开发 Runner 的通信通道、SSH 引导安装及节点能力检查 |
 | `sandboxes/` | 工作区可变开发环境生命周期、预览访问策略与预览环境实例管理 |
@@ -27,18 +27,19 @@
 
 ## 近期关键契约说明
 
-- **`agent/subagents.py` 与 `agent/sessions.py`**：定义动态子 Agent 编排参数与结果（`agent_spawn`、`agent_send`、`agent_status`、`agent_wait`、`agent_integrate`、`agent_cancel`），以及连续会话树（`primary`/`subagent_write`/`subagent_readonly`/`specialist`）、运行中插话输入（`steer`/`queue`）、时间线归档、脱敏工具完整 IO 与会话级实时流（`agent-session-stream-r1`）契约。
-- **`agent/workspace_edits.py`**：同步单文件编辑参数（`WorkspaceCreateFile`、`WorkspaceApplyPatch`、`WorkspaceDeleteFile`）精简为仅传 `workspace_id`、`path` 与编辑内容，不再要求调用方手传预期工作区版本、写入版本和清单摘要，由服务端自动核对工作区状态与实时可写范围。
-- **`agent/workspace_sandbox.py`**：放宽隔离开发沙箱的常用测试与调试命令白名单（含多语言工具链、`sqlite3`/`psql`/`redis-cli`、常规文本/文件命令以及 `env`、`timeout`、`xargs`、`sh -c`/`bash -c` 和经语法检查的 `python -c`/`node -e`），通过 `SandboxCommandError` 返回脱敏拒绝原因与可用命令列表，继续拦截网络外联、提权、容器逃逸、敏感路径、危险环境变量及越出 `/workspace` 的路径。
-- **`agent/turns.py` 与 `agent/tool_protocol.py`**：主会话开发角色工具协议升级至 `named-r7`（保留基础开发工具并新增 6 个子 Agent 编排工具，删除旧消息/提案/同事差异工具），新增写代码子 Agent（`named-subagent-write-r1`）与只读子 Agent（`named-subagent-readonly-r1`）工具协议，并删除已废弃的只读协调者工具协议与强制结构化交接体。
+- **`agent/subagents.py` 与 `agent/sessions.py`**：定义动态子 Agent 编排参数与结果（`agent_spawn`、`agent_send`、`agent_status`、`agent_wait`、`agent_integrate`、`agent_cancel`），以及连续会话树（`primary`/`subagent_write`/`subagent_readonly`/`specialist`）、运行中插话输入（`steer`/`queue`）与时间线归档契约。`agent/sessions.py` 同时提供实时指标模型 `AgentSessionMetrics`（`context_tokens`、`context_window_tokens`、`context_usage_ratio`、`input_tokens`、`cached_input_tokens`、`output_tokens`、`ttft_ms`、`generation_ms`、`output_tps`）、会话摘要最新指标字段（`last_context_tokens`、`last_context_window_tokens`、`last_output_tps`）、会话流状态心跳帧 `AgentSessionStreamStatus.pending_inputs`（同步当前待发消息队列），以及单次工具调用完整脱敏详情 `AgentToolIoView`（含 6 种 `display_kind`：`diff`/`terminal`/`code`/`search`/`subagent`/`json`，与 `truncated` 截断标记）。
+- **`queries/pages.py`**：`TaskSummaryItem` 补充轻量统计字段（`subagent_count`、`active_subagent_count`、`changed_files_count`、`lines_added`、`lines_removed`），供桌面端左侧任务栏直接展示改动统计与子 Agent 数量。
+- **`agent/workspace_edits.py`**：同步单文件编辑参数（`WorkspaceCreateFile`、`WorkspaceApplyPatch`、`WorkspaceDeleteFile`）仅需传入 `workspace_id`、`path` 与编辑内容，由服务端自动核对工作区状态与实时可写范围。
+- **`agent/workspace_sandbox.py`**：放宽隔离开发沙箱的常用测试与调试命令白名单（含多语言工具链、`sqlite3`/`psql`/`redis-cli`、常规文本/文件命令以及 `env`、`timeout`、`xargs`、`sh -c`/`bash -c` 和经语法检查的 `python -c`/`node -e`），通过 `SandboxCommandError` 返回脱敏拒绝原因与可用命令列表，同时拦截网络外联、提权、容器逃逸、敏感路径、危险环境变量及越出 `/workspace` 的路径。
+- **`agent/turns.py` 与 `agent/tool_protocol.py`**：主会话开发角色工具协议升级至 `named-r7`（含基础开发工具与 6 个子 Agent 编排工具），新增写代码子 Agent（`named-subagent-write-r1`）与只读子 Agent（`named-subagent-readonly-r1`）工具协议。
 
 ## 校验方式
 
 在 WSL 仓库根目录运行以下命令，分别验证契约规则与对外 OpenAPI 快照：
 
 ```bash
-.venv/bin/python -B -m tests.contracts.rules
-.venv/bin/python -B -m tests.contracts.public_openapi
+uv run --locked --offline --no-sync python -B -m tests.contracts.rules
+uv run --locked --offline --no-sync python -B -m tests.contracts.public_openapi
 ```
 
 修改 `openapi/hub.json` 后，可在 Windows 端运行以下命令同步或检查桌面端全量类型与路由定义（完整协议版本与路径统计见[支持矩阵 §1](../../docs/acceptance/support-matrix.md#1-当前组件与协议基线)）：

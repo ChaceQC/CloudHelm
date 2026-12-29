@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { parseUnifiedDiff, type DiffLine } from "../lib/format";
+import { preferredScrollBehavior } from "../lib/windowTheme";
 import type { AgentDiff } from "../types";
 import { IconAlert, IconCheck, IconChevronDown, IconChevronRight, IconClose, IconCode, IconCopy } from "./Icons";
 import { Callout, IdChip } from "./Primitives";
@@ -62,7 +63,7 @@ export function DiffViewer({
     setOpenMap(prev => ({ ...prev, [focusPath]: true }));
     const frame = window.requestAnimationFrame(() => {
       const node = fileRefs.current.get(focusPath);
-      node?.scrollIntoView({ behavior: "smooth", block: "start" });
+      node?.scrollIntoView({ behavior: preferredScrollBehavior(), block: "start" });
     });
     return () => window.cancelAnimationFrame(frame);
   }, [focusPath, diff]);
@@ -94,7 +95,7 @@ export function DiffViewer({
     setActivePath(path);
     setOpenMap(prev => ({ ...prev, [path]: true }));
     window.requestAnimationFrame(() => {
-      fileRefs.current.get(path)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      fileRefs.current.get(path)?.scrollIntoView({ behavior: preferredScrollBehavior(), block: "start" });
     });
   };
 

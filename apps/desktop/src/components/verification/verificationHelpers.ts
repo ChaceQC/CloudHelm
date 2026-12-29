@@ -73,7 +73,7 @@ const CHECK_FAILURE_DIAGNOSIS: Record<string, { title: string; hint: string }> =
     hint: "请检查 compose.yaml 中的服务定义后重新提交候选。",
   },
   undeclared_controlled_variable: {
-    title: "Compose 文件中引用了未声明的受控运行变量",
+    title: "Compose 文件中引用了未声明的运行变量",
     hint: "请在 x-cloudhelm 配置中补充变量声明后重新提交候选。",
   },
   verification_unknown: {

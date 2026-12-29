@@ -26,7 +26,7 @@ from modules.agent_runtime import application as runtime_app_module
 from modules.agent_runtime import model_config_probe
 from modules.agent_runtime.admission import RuntimeAdmission
 from modules.agent_runtime.application import AgentRuntimeApplication
-from modules.agent_runtime.development import DevelopmentLoop
+from modules.agent_runtime.harness_loop import ProgressTracker
 from modules.agent_runtime.tables import agent_runs
 from modules.collaboration.task_entry import TaskAgentApplication
 from modules.agent_runtime.task_run_detail import query_agent_run_in_uow
@@ -59,8 +59,9 @@ from packages.contracts.agent.model_configs import TestModelConfigRequest, Upser
 from packages.contracts.agent.sessions import CancelAgentRunRequest, StartTaskAgentRequest
 from packages.contracts.agent.tool_protocol import (
     AgentToolProtocolRevision,
-    NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION,
     NAMED_FULL_TOOL_PROTOCOL_REVISION,
+    NAMED_SUBAGENT_READONLY_TOOL_PROTOCOL_REVISION,
+    NAMED_SUBAGENT_WRITE_TOOL_PROTOCOL_REVISION,
     NAMED_TOOL_PROTOCOLS,
 )
 from packages.contracts.agent.web_tools import WebFetchRequest, WebSearchRequest
@@ -76,6 +77,7 @@ from tests.fixtures.workspace import TemporaryRegistry, runtime as eng_runtime_m
 from tests.fixtures.agent_mock import (
     QUEUES,
     _extract_round_state,
+    _sse_text_response,
     _sse_tool_call,
     _wait_until,
 )
@@ -220,18 +222,29 @@ def check_b1_url_safety() -> dict[str, object]:
 
 
 def check_b2_protocol() -> dict[str, object]:
-    """验证 named-r6 / named-coordinator-r3 协议、无旧版本残留及联网参数边界校验。"""
-    assert NAMED_FULL_TOOL_PROTOCOL_REVISION == "named-r6"
-    assert NAMED_COORDINATOR_TOOL_PROTOCOL_REVISION == "named-coordinator-r3"
+    """验证 named-r7 与动态子 Agent 协议、无旧版本残留及联网参数边界校验。"""
+    assert NAMED_FULL_TOOL_PROTOCOL_REVISION == "named-r7"
+    assert NAMED_SUBAGENT_WRITE_TOOL_PROTOCOL_REVISION == "named-subagent-write-r1"
+    assert NAMED_SUBAGENT_READONLY_TOOL_PROTOCOL_REVISION == "named-subagent-readonly-r1"
     revisions = set(get_args(AgentToolProtocolRevision))
-    assert "named-r6" in revisions and "named-r5" not in revisions and "named-r4" not in revisions
-    assert "named-coordinator-r3" in revisions and "named-coordinator-r2" not in revisions
+    assert {
+        "named-r7",
+        "named-subagent-write-r1",
+        "named-subagent-readonly-r1",
+    } <= revisions
+    assert not ({"named-r6", "named-r5", "named-r4", "named-coordinator-r3", "named-coordinator-r2"} & revisions)
 
-    dev_tools = {t.action: t for t in NAMED_TOOL_PROTOCOLS["named-r6"]}
-    assert "web.search" in dev_tools and dev_tools["web.search"].model_name == "web_search"
-    assert dev_tools["web.search"].read_only is True
-    assert "web.fetch" in dev_tools and dev_tools["web.fetch"].model_name == "web_fetch"
-    assert dev_tools["web.fetch"].read_only is True
+    for revision in (
+        NAMED_FULL_TOOL_PROTOCOL_REVISION,
+        NAMED_SUBAGENT_WRITE_TOOL_PROTOCOL_REVISION,
+        NAMED_SUBAGENT_READONLY_TOOL_PROTOCOL_REVISION,
+    ):
+        tools = {t.action: t for t in NAMED_TOOL_PROTOCOLS[revision]}
+        assert "web.search" in tools and tools["web.search"].model_name == "web_search"
+        assert tools["web.search"].read_only is True
+        assert "web.fetch" in tools and tools["web.fetch"].model_name == "web_fetch"
+        assert tools["web.fetch"].read_only is True
+    dev_tools = {t.action: t for t in NAMED_TOOL_PROTOCOLS["named-r7"]}
 
     valid_search = WebSearchRequest(query="fastapi lifespan", max_results=3, domains=("Docs.Python.Org",))
     assert valid_search.domains == ("docs.python.org",)
@@ -376,11 +389,7 @@ class WebWorkflowRouter:
         workspace_id = (ctx.get("workspace") or {}).get("workspace_id")
 
         if self.mode == "disabled_check":
-            return _sse_tool_call(model, self._next_id("done"), "final_result", {
-                "reason": "continue_required",
-                "summary": "已确认项目关闭联网时未暴露联网工具。",
-                "next_action": "等待开启联网后继续。",
-            })
+            return _sse_text_response(model, "已确认项目关闭联网时未暴露联网工具。")
 
         if self.mode == "cancel_on_search":
             if not tool_results:
@@ -388,13 +397,9 @@ class WebWorkflowRouter:
                     "query": "slow cancel query",
                     "max_results": 2,
                 })
-            return _sse_tool_call(model, self._next_id("done"), "final_result", {
-                "reason": "continue_required",
-                "summary": "should have been cancelled",
-                "next_action": "stop",
-            })
+            return _sse_text_response(model, "本轮联网查询应已被取消。")
 
-        # full_flow: web_search -> web_fetch(SSRF被拦) -> web_fetch(正常) -> status -> read -> patch -> submit -> handoff
+        # full_flow: web_search -> web_fetch(SSRF被拦) -> web_fetch(正常) -> read -> patch -> submit -> await -> 自然文本汇报
         names = [name for name, _ in tool_results]
         if "web_search" not in names:
             return _sse_tool_call(model, self._next_id("ws"), "web_search", {
@@ -416,12 +421,7 @@ class WebWorkflowRouter:
         last_submit = next((c for n, c in reversed(tool_results) if n == "workspace_submit_candidate"), None)
         last_await = next((c for n, c in reversed(tool_results) if n == "await_operation"), None)
         if last_submit is not None and last_await is not None and last_await.get("operation_id") == last_submit["operation_id"]:
-            return _sse_tool_call(model, self._next_id("handoff"), "final_result", {
-                "reason": "candidate_ready",
-                "summary": "已通过 web_search 和 web_fetch 核对文档并提交候选。",
-                "next_action": "请继续验证候选。",
-                "candidate_operation_id": last_submit["operation_id"],
-            })
+            return _sse_text_response(model, "已通过 web_search 和 web_fetch 核对文档并提交候选。")
         if last_submit is not None:
             return _sse_tool_call(model, self._next_id("await-cand"), "await_operation", {
                 "operation_id": last_submit["operation_id"],
@@ -665,19 +665,19 @@ def check_b4_b5_b6_offline_e2e() -> dict[str, object]:
                         goal="验证关闭联网时不暴露联网工具",
                     )
                     task_off_id = created_off.task.task_id
-                    work_item_off = _first_work_item(hub, task_off_id)
+                    work_item_off, task_off_row = _wait_initial_work_item_ready(hub, task_off_id)
                     status_off, run_off = task_agents.start(
                         hub.actor, task_off_id,
                         StartTaskAgentRequest(
-                            expected_version=created_off.task.version,
-                            expected_control_revision=created_off.task.control_revision,
-                            expected_input_validity_revision=created_off.task.input_validity_revision,
+                            expected_version=task_off_row["version"],
+                            expected_control_revision=task_off_row["control_revision"],
+                            expected_input_validity_revision=task_off_row["input_validity_revision"],
                             work_item_id=work_item_off,
                         ),
                         idempotency_key="stage-b-run-off",
                     )
                     assert status_off == 202, f"start run off failed: {status_off} {run_off}"
-                    _wait_latest_run_done(hub, run_off.session_id, expect_handoff_reason="agent_continue_required")
+                    _wait_latest_run_done(hub, run_off.session_id, expect_handoff_reason="agent_waiting_input")
                     assert router.observed_tool_names, "expected model turn for disabled project"
                     assert "web_search" not in router.observed_tool_names[0]
                     assert "web_fetch" not in router.observed_tool_names[0]
@@ -710,15 +710,15 @@ def check_b4_b5_b6_offline_e2e() -> dict[str, object]:
                         goal="先查文档再修改 web/server.mjs 并提交候选",
                     )
                     task_on_id = created_on.task.task_id
-                    work_item_on = _first_work_item(hub, task_on_id)
+                    work_item_on, task_on_row = _wait_initial_work_item_ready(hub, task_on_id)
                     router.mode = "full_flow"
                     router.observed_tool_names.clear()
                     status_on, run_on = task_agents.start(
                         hub.actor, task_on_id,
                         StartTaskAgentRequest(
-                            expected_version=created_on.task.version,
-                            expected_control_revision=created_on.task.control_revision,
-                            expected_input_validity_revision=created_on.task.input_validity_revision,
+                            expected_version=task_on_row["version"],
+                            expected_control_revision=task_on_row["control_revision"],
+                            expected_input_validity_revision=task_on_row["input_validity_revision"],
                             work_item_id=work_item_on,
                         ),
                         idempotency_key="stage-b-run-on",
@@ -738,7 +738,7 @@ def check_b4_b5_b6_offline_e2e() -> dict[str, object]:
                             .order_by(agent_runs.c.created_at.asc(), agent_runs.c.run_id.asc())
                         ))
                         details = [query_agent_run_in_uow(uow, task_row, rid) for rid in session_run_ids]
-                    assert all(d.tool_protocol_revision == "named-r6" for d in details)
+                    assert all(d.tool_protocol_revision == "named-r7" for d in details)
                     web_returns = [
                         e for d in details for e in d.tool_timeline
                         if e.kind == "return" and e.tool_name in {"web.search", "web.fetch"}
@@ -757,13 +757,13 @@ def check_b4_b5_b6_offline_e2e() -> dict[str, object]:
                         task_on_id, work_item_on, web_gateway, router,
                     )
 
-                # 验证 DevelopmentLoop 防死循环：重复搜相同关键词触发 agent_no_progress
-                loop = DevelopmentLoop(max_no_progress_calls=2)
+                # 验证 ProgressTracker 防死循环：重复搜相同关键词触发 agent_no_progress
+                tracker = ProgressTracker(max_no_progress_calls=2)
                 sample_res = {"status": "ok", "query": "dup", "results": [{"url": "https://a.example"}]}
-                loop.observe("web.search", {"query": "dup"}, "c1", sample_res)
-                loop.observe("web.search", {"query": "dup"}, "c2", sample_res)
-                loop.observe("web.search", {"query": "dup"}, "c3", sample_res)
-                assert loop.stop_reason() == "agent_no_progress"
+                tracker.observe("web.search", {"query": "dup"}, "c1", sample_res)
+                tracker.observe("web.search", {"query": "dup"}, "c2", sample_res)
+                tracker.observe("web.search", {"query": "dup"}, "c3", sample_res)
+                assert tracker.stop_reason() == "agent_no_progress"
 
                 return {
                     "off_tools_hidden": True,
@@ -914,13 +914,25 @@ def _wait_source_ready(hub, operation_id: str) -> None:
     _wait_until(done, timeout=30.0, label=f"source_import_{operation_id}")
 
 
-def _first_work_item(hub, task_id: str) -> str:
+def _wait_initial_work_item_ready(hub, task_id: str) -> tuple[str, dict]:
+    """等待后台任务初始化完成并返回首个就绪工作项 ID 与最新任务行。"""
     from modules.tasks.tables import work_items
 
-    with UnitOfWork(hub.api.control) as uow:
-        return uow.connection.scalar(
-            select(work_items.c.work_item_id).where(work_items.c.task_id == task_id).limit(1)
-        )
+    def ready():
+        with UnitOfWork(hub.api.control) as uow:
+            item = uow.connection.execute(
+                select(work_items.c.work_item_id, work_items.c.state)
+                .where(work_items.c.task_id == task_id)
+                .limit(1)
+            ).mappings().one_or_none()
+            if item is None or item["state"] != "ready":
+                return None
+            task_row = uow.connection.execute(
+                select(tasks_table).where(tasks_table.c.task_id == task_id)
+            ).mappings().one()
+            return item["work_item_id"], dict(task_row)
+
+    return _wait_until(ready, timeout=30.0, label=f"task_{task_id}_initial_ready")
 
 
 def _wait_run_done(hub, run_id: str) -> None:

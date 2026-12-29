@@ -7,12 +7,52 @@ html, body, #root {
   margin: 0;
   padding: 0;
   overflow: hidden;
+  overscroll-behavior: none;
   font-family: var(--font-sans);
   font-size: var(--text-base);
   line-height: var(--leading-normal);
   color: var(--text-primary);
   background: var(--bg-canvas);
   -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 屏蔽图片与链接的浏览器幽灵拖拽 */
+img, a, svg {
+  -webkit-user-drag: none;
+}
+
+/* 明确在可阅读、可复制正文区域恢复文本选择 */
+input,
+textarea,
+[contenteditable="true"],
+pre,
+code,
+td,
+dd,
+.ch-md,
+.ch-md *,
+.ch-msg-user,
+.ch-msg-user *,
+.ch-msg-assistant,
+.ch-msg-assistant *,
+.ch-user-msg-text,
+.ch-callout-body,
+.ch-diag-callout,
+.ch-pre,
+.ch-code-inline,
+.ch-code-tag,
+.ch-mono,
+.ch-id-chip,
+.ch-tool-body,
+.ch-tool-body *,
+.ch-thinking-body,
+.ch-subagent-summary,
+.ch-diff-view,
+.ch-diff-view * {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 button, input, select, textarea { font-family: inherit; }
@@ -116,6 +156,7 @@ h1, h2, h3, h4, h5, h6 { font-weight: var(--weight-semibold); }
 .ch-stack-sm { gap: var(--space-2); }
 .ch-stack, .ch-stack-md { gap: var(--space-3); }
 .ch-stack-lg { gap: var(--space-4); }
+.ch-scroll-stack > * { flex-shrink: 0; }
 
 .ch-gap-xs { gap: var(--space-1); }
 .ch-gap-sm { gap: var(--space-2); }
@@ -160,9 +201,11 @@ h1, h2, h3, h4, h5, h6 { font-weight: var(--weight-semibold); }
 .ch-btn-danger { background: var(--danger-bg); border-color: var(--danger-border); color: var(--danger-fg); }
 .ch-btn-danger:hover:not(:disabled) { background: var(--danger-border); }
 .ch-btn.ch-btn-warn { background: var(--warn-bg); border-color: var(--warn-dot); color: var(--warn-fg); font-weight: 600; }
-.ch-btn.ch-btn-warn:hover:not(:disabled) { filter: brightness(0.96); }
+.ch-btn.ch-btn-warn:hover:not(:disabled) { background: var(--warn-border); }
 .ch-btn-ghost { background: transparent; border-color: transparent; color: var(--text-secondary); }
 .ch-btn-ghost:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-primary); }
+.ch-btn-ghost.active { background: var(--bg-selected); color: var(--accent-text); }
+.ch-btn-ghost.active:hover:not(:disabled) { background: var(--bg-selected); color: var(--accent-text); }
 
 .ch-btn-sm { height: 26px; padding: 0 8px; font-size: var(--text-xs); gap: 4px; }
 .ch-btn-xs { height: 24px; padding: 0 8px; font-size: var(--text-xs); }

@@ -2,6 +2,51 @@
 
 本文件记录实际开发、验证与交付状态（按 `Asia/Shanghai` 日期记录，运行时间戳采用带时区的 UTC）。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；当前任务拆解与入口见[项目计划](PROJECT_PLAN.md)，已验证能力范围见[支持矩阵](docs/acceptance/support-matrix.md)。
 
+## 2026-12-29 完成 Agent Harness 改造步骤七（远端升级、真模型并行上线闭环、Apple HIG 全界面打磨与全仓文档测试整理）
+
+- **已完成**：
+  - **远端 Hub 升级与节点重连**：
+    - 目标主机 `10.8.0.88`（`https://10.8.0.88:19444`，`hub-api-r40`）升级前执行全量二进制数据库备份 `/var/lib/cloudhelm/instances/main/backups/pre-0004-20261229T015709Z.dump`（`9,118,949` 字节，`1,460` 条目，SHA-256 `ec425ea945cd9c21d5c8327476aaed86ee2d30e0161d5e29d72e02392eab156e`，权限 `0600`）。
+    - Alembic 从 `0003_user_login_and_pairing` 平滑升至 `0004_agent_harness_threads`（`125` 张业务表、`106` 个索引，`5` 条历史会话完整保留），重启服务后目标节点 `10.8.0.4`（`node-10-8-0-4-791c3941`）自动重连。
+  - **原生 Windows 桌面端真实大模型端到端实测（`deepseek-flash`，128k，测通 `HTTP 200` / `301ms`）**：
+    - **场景 A（基础对话、工具 IO 与实时介入）**：跑通空态建任务自动启动、流式 GFM Markdown + Prism 高亮、行内 Diff（`+5 -3`）与完整终端输出（`PY_SYNTAX_OK`）、实时上下文占比与吐字速度（`20.3k / 128k (16%) · 276.3 tok/s`、`21.7k / 128k (17%) · 62.5 tok/s`）、`queue` 行内编辑、`steer` 步间引导（`STEER_STEP_OK`）及 `steer` + `interrupt_streaming=true` 流式打断（`INTERRUPT_STEER_OK`）；刷新窗口后完整恢复全部历史、介入标记与脱敏工具 IO。
+    - **场景 B（双模块并行子 Agent 到远端 `10.8.0.4` 真实上线）**：任务 `c2832e01c2ff4fd4963fda73abedb1f9`（`completed`，完成报告 `4ec8ea298c504df696cad97bb21aef73`）主会话并行派生 2 个隔离写代码子 Agent（`subagent-e6324120d8a9285b4c5c5115` 模块A 与 `subagent-812ff2277c57d423866c4b3e` 模块B，间隔 `0.9s` 并发运行）与 1 个只读审查子 Agent（`subagent-6fb5745bd65d1d6d2075dfeb`），无冲突合并回主工作区（6 文件 `+284 -8`，12 项单测通过），冻结候选 `candidate-5030802d066347f4b85b7f5151f3ad41`（`c596b3b772c6a2f93b43f40bdde2c2c14d602a73`），正式验收 `3/3` 通过并合入 `main`（`0dd7be8f`），人工测试 `human-test-afab4d93d46045ec9195445df409046c` 与发布校验 `release-validation-5208c7924bd248bfa0bc07b35e4938d2` 通过，构建 `release-12d8b97e865e611200d3f3aae513ef5578ad92a305942ae4e568757fcf918029`，经部署计划 `plan-d4e02a7a49d296de09deef7cf38c4a8f6be80d81c5aeea05e0c034e6af017a66` / `deployment-a3ede4811642743908fbf2bc9e3b53be6b4a0b2efe000f49ad58e4d667d5d383` 于 `2026-12-29T03:24:06Z` 上线 `10.8.0.4:58180` 并通过健康核对，实测 `/health`、`/api/info`（`parallel_verified: true`、`ui_module: "status-view"`）、`/api/metrics` 与首页 `/` 全部符合预期。
+  - **实测中发现并同步修复 2 项后端缺陷（均已部署至 `10.8.0.88` 并补齐回归）**：
+    - 任务取消时未清理该任务名下托管开发环境与资源预留，导致取消流程长期卡住：通过依赖注入补齐 `TaskApplication.run_control` 的开发环境停止、回收核对与阻塞检查（新增 [development_cancellation.py](modules/sandboxes/development_cancellation.py) 与 [engineering_development_cancellation.py](services/hub-worker/engineering_development_cancellation.py)），新增 `tests.integration.sandboxes.cancel_task_disposes_dev_env` 覆盖 4 组取消场景。
+    - `advance_current_candidate` 及 3 处关联查询未过滤 `work_items.c.required.is_(True)`，导致并行子 Agent 的可选工作项阻塞主候选自动入队（`composition_sources_not_ready`）：统一补齐过滤并在 [dynamic_subagents.py](tests/integration/collaboration/dynamic_subagents.py) 增补回归断言。
+  - **桌面端 Apple HIG 全面打磨、原生打包与 5 页面真机动态核查**：
+    - 对话工作台落地工具活动折叠汇总（`ToolActivityGroup`）、右对齐用户气泡、单条工具沿左侧细引导线原地展开不跳宽、子 Agent 结束态绿色「已完成」标记与本地化异步工具等待文案。
+    - 右侧功能栏（`TaskContextRail`）与多标签子 Agent 侧边栏（`SubagentSidePane`）独立开关且互斥展示（打开子 Agent 侧边栏自动隐藏右侧功能栏，切回右侧功能栏自动隐藏子 Agent 侧边栏并保留已打开标签，功能栏「会话关系」卡与轨道条支持一键恢复，隐藏后回到宽敞双栏；窄屏 `< 1120px` 均为独立浮层抽屉且 `Escape` 分层关闭）。
+    - 工作台（`InboxPanel` 去重分组列表与居中限宽 `960px`）、发布与环境（单行头部、三格概览条、单行已部署应用入口、默认折叠环境运维，并修复展开运维时键值网格长标题溢出重叠）、故障（二行极简列表卡、收敛页头与关联条、已关闭隐藏恢复横幅与空卡、折叠诊断证据）、设置中心（居中限宽 `860px`、Apple 分组表单、模型配置单行空态提示、代码仓库单层对齐）全部按 [desktop-ui-ux-hig-spec.md](docs/implementation/desktop-ui-ux-hig-spec.md) 完成减噪重构。
+    - 原生 WebView2 与前端屏蔽传统浏览器右键、缩放、打印与拖拽跳转行为，同时保留对话正文、气泡、代码与工具输出区域的可划选复制。
+    - 打包产出内嵌前端的 `cloudhelm-desktop.exe` 与 NSIS 安装包 `CloudHelm_0.35.0_x64-setup.exe`（`6.09 MiB`），在最新版原生窗口完成全部 5 个界面在 `1440×900` 浅/深色与 `1100×800` 窄屏的动态真机视觉巡检，`0` 横向溢出，互斥侧边栏、正文选区与快捷键屏蔽断言全过。
+  - **全仓文档刷新、历史测试修复与 Docker 定向清理**：
+    - 删除过时测试 `tests/integration/collaboration/work_item_dependencies.py`，迁移修复 10 个查询、协作、工具网关与 E2E 历史测试与夹具模块。
+    - 同步刷新 [agent-runtime.md](docs/development/agent-runtime.md)、[desktop.md](docs/development/desktop.md)、[apps/desktop/README.md](apps/desktop/README.md)、[hub.md](docs/development/hub.md)、[packages/contracts/README.md](packages/contracts/README.md)、[support-matrix.md](docs/acceptance/support-matrix.md)、[checks.md](docs/development/checks.md)、[PROJECT_PLAN.md](PROJECT_PLAN.md) 与 [PROJECT_PROGRESS.md](PROJECT_PROGRESS.md)。
+    - WSL Docker 定向清理（未执行 `docker system prune`）：删除 7 个已退出的 `cloudhelm-*-postgres-1` 临时测试容器（`044c65967c43`、`603bb1977fe3`、`64f63455ef3b`、`5cf626eede67`、`023afe2332e2`、`b49de3d6dca3`、`38e6845f21db`）和 3 个已确认的悬空开发镜像（`fadf274849b7`、`3562d3899f32`、`a47db306519b`，回收约 `187.7 MiB`），其余 234 个无关镜像完好保留。
+- **进行中**：无（Agent Harness 与对话式协作桌面端改造步骤一～步骤七已全部完成）。
+- **阻塞与风险**：无。
+- **涉及文件**：
+  - 后端修复与回归：`modules/collaboration/{application,engineering_operations,facts,step_commands}.py`、`modules/integration/composition.py`、`modules/orchestration/{deployment_adoption,integration_handlers,integration_rework}.py`、`modules/sandboxes/{development_application,development_cancellation,development_commands,development_queries,development_receipts}.py`、`services/hub-worker/{engineering_development,engineering_development_cancellation,engineering_resources,engineering_runtime,runtime}.py`、`tests/integration/sandboxes/`、删除 `tests/integration/collaboration/work_item_dependencies.py`、迁移修复 10 个历史测试/夹具模块（`tests/fixtures/agent_mock.py`、`tests/e2e/{universal_intake_build,universal_preview_proxy}.py`、`tests/integration/collaboration/{agent_inner_loop_and_proposals,task_resume,writable_paths_and_handoff}.py`、`tests/integration/end_to_end_stack/development_flows.py`、`tests/integration/queries/{_stream_and_workspace_queries,consistency}.py`、`tests/integration/tool_gateway/web_tools.py`）及更新 `tests/integration/collaboration/dynamic_subagents.py`。
+  - 桌面端打磨与单测：`apps/desktop/src-tauri/{tauri.conf.json,src/main.rs}`、`apps/desktop/src/lib/{desktopChrome.ts,errorNotice.ts,routeLabels.ts,status.ts,windowTheme.ts}`、`apps/desktop/src/components/workspace/{ConversationalWorkspace.tsx,SessionRelationsCard.tsx,SubagentSidePane.tsx,TaskContextRail.tsx,TaskThreadSidebar.tsx,index.ts,workspace.css}`、`apps/desktop/src/components/agent-conversation/*`、`apps/desktop/src/{App,DeployHubPanel,InboxPanel,MergeQueuePanel,ModelConfigPanel,ProjectMembersPanel,ProjectSettingsPanel,main}.tsx`、`apps/desktop/src/components/{ArtifactReviewCard,DeployedApp,DeploymentRequirementsPanel,DiffViewer,EnvironmentDeployCard,EnvironmentRuntimeSection,GlobalBanners,Icons,InboxActionCard,InboxDeliveryCards,IncidentEvidenceWindow,IncidentInvestigation,MarkdownView,ProjectIncidents,ReceiptCenter,ServiceLiveLogs,SettingsCenter,ShellHeader}.tsx`、`apps/desktop/src/components/{env-secrets/useEnvironmentSecrets.ts,incident-detail/*,verification/verificationHelpers.ts}`、`apps/desktop/src/styles/{base,components,deploy,inbox-create,merge-test,ops-settings,panels,shell}.css`、`apps/desktop/src/__tests__/{desktopChrome.test.ts,agentComposerAndQueue.test.tsx,conversationalWorkspace.test.tsx,toolCallAndSubagentCards.test.tsx}`。
+  - 文档同步：`docs/development/{agent-runtime,checks,desktop,hub}.md`、`docs/acceptance/support-matrix.md`、`apps/desktop/README.md`、`packages/contracts/README.md`、`PROJECT_PLAN.md`、`PROJECT_PROGRESS.md`。
+- **验证**：
+  - WSL `Ubuntu-24.04`：
+    - 全套契约检查：9 项非文档 `tests.contracts.*` + `uv run --locked --offline --no-sync python -B -m tests.contracts.docs_consistency`（53 份现行文档 / 0 违规）全部通过；
+    - Python 源码语法与全仓内部导入校验：通过；
+    - 示例项目锁文件与前端构建：通过；
+    - 7 项核心集成回归（含新增 `tests.integration.sandboxes.cancel_task_disposes_dev_env` 取消清理 4 组场景与 `tests.integration.collaboration.dynamic_subagents` 子 Agent 候选入队回归）：全部通过；
+    - 此前迁移修复的 9 项历史查询、协作、工具网关与 E2E 测试：全部通过。
+  - Windows 本机：
+    - `node apps/desktop/scripts/generate-hub-contract.mjs --check`：通过（`hub-api-r40`，517 个 TS 模型，218 条 Rust 路由）；
+    - `npm.cmd --prefix apps/desktop run test`：通过（`13` 个 Vitest 测试文件、`96` 条前端用例全绿）；
+    - `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline`：通过（`42` 条 Rust 单元测试全绿）；
+    - `npm.cmd --prefix apps/desktop run build`：通过（`539` 模块 Vite 生产构建）；
+    - `npm.cmd --prefix apps/desktop run desktop:package`：通过，产出内嵌前端的 `cloudhelm-desktop.exe` 与 NSIS 安装包 `CloudHelm_0.35.0_x64-setup.exe`（`6.09 MiB`）；
+    - 最新版原生 `cloudhelm-desktop.exe` 动态真机视觉巡检：全 5 界面在 `1440×900` 浅/深色与 `1100×800` 窄屏 `0` 横向溢出，互斥侧边栏、正文选区与快捷键屏蔽断言全部通过；
+    - `git diff --check`：通过（0 告警）。
+- **下一步**：核对 `dev` 分支最终改动并提交推送，按规范走 PR 合入 `main`。
+
 ## 2026-12-29 完成 Agent Harness 改造步骤六（Desktop 三栏对话工作台、Markdown 高亮与工具卡片重构）
 
 - **已完成**：

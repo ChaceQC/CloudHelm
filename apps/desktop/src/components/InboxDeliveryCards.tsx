@@ -8,7 +8,7 @@ import { useUxMode } from "../lib/uxMode";
 import type { EnvironmentView, InboxConfigNeeded, InboxPendingApproval } from "../types";
 import type { Hub } from "../useHub";
 import { ApproveDeploymentModal } from "./ApproveDeploymentModal";
-import { IconAlert, IconArrowUpRight, IconCheckCircle, IconChevronDown, IconCode, IconRocket } from "./Icons";
+import { IconCheckCircle, IconChevronDown, IconCode } from "./Icons";
 import { MissingConfigForm } from "./MissingConfigForm";
 import { ActionButton, IdChip, StatusBadge, TimeText } from "./Primitives";
 
@@ -77,7 +77,7 @@ export function ApprovalDiffButton({
   return (
     <ActionButton size="sm" variant={variant} className={className} disabled={!!disabledReason || resolving} disabledReason={disabledReason} onClick={() => { void handleOpenDiff(); }}>
       <IconCode size={12} />
-      <span>{resolving ? "读取差异…" : unavailable ? "暂无代码差异" : "查看代码差异"}</span>
+      <span>{resolving ? "读取差异…" : unavailable ? "暂无差异" : "代码差异"}</span>
     </ActionButton>
   );
 }
@@ -102,7 +102,7 @@ export function ApprovalChangeDetails({
   const summaryTitle = summaryParts.length > 0 ? `改动明细（${summaryParts.join(" · ")}）` : "任务说明与构建方式";
 
   return (
-    <details className="ch-disclosure" open={defaultOpen}>
+    <details className="ch-disclosure ch-inbox-disclosure" open={defaultOpen}>
       <summary>
         <span>{summaryTitle}</span>
         <IconChevronDown size={13} />
@@ -147,7 +147,6 @@ export function ApprovalInboxCard({
   const { isExpert } = useUxMode();
   const [approveOpen, setApproveOpen] = useState(false);
 
-  const workerOffline = hub.stackHealth?.worker.online === false;
   const approveLockKey = `plan:${item.plan_id}:approve`;
   const failedChecks = item.readiness?.checks.filter(c => !c.passed) ?? [];
   const displayTitle = item.task_title
@@ -155,67 +154,63 @@ export function ApprovalInboxCard({
   const disabledReason = !item.can_approve
     ? "当前账号没有批准部署的权限"
     : hub.whyCannot("deployment.approve", approveLockKey);
+  const tone = item.has_database_migration ? "warn" : "info";
 
   return (
-    <article className={`ch-inbox-card ${item.has_database_migration ? "accent-warn" : "accent-info"}`}>
-      <div className="ch-inbox-card-head">
-        <div className="ch-inbox-card-title-group">
-          <span className="ch-inbox-kind-pill info"><IconRocket size={12} />待批准上线</span>
-          <h3 className="ch-inbox-card-title">{displayTitle}</h3>
-          <StatusBadge
-            value={item.readiness_ready ? "passed" : item.readiness ? "failed" : "pending"}
-            label={item.readiness_ready ? "预检通过" : item.readiness ? `预检 ${failedChecks.length} 项未通过` : "待预检"}
-            domain="deployment"
-          />
-        </div>
-        <div className="ch-action-with-hint">
-          {workerOffline && (
-            <span className="ch-worker-pill"><span className="ch-worker-pill-dot" />Worker 离线，提交将排队</span>
-          )}
-          <div className="ch-btn-group">
-            <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openPlan(item.plan_id)}>
-              <span>查看计划</span>
-              <IconArrowUpRight size={12} />
-            </button>
-            <ActionButton variant="primary" size="sm" disabled={!!disabledReason} disabledReason={disabledReason} onClick={() => setApproveOpen(true)}>
-              <IconCheckCircle size={13} />
-              <span>{item.readiness_ready ? "批准部署" : "预检并批准"}</span>
-            </ActionButton>
+    <article className="ch-inbox-row">
+      <div className="ch-inbox-row-main">
+        <div className="ch-inbox-row-body">
+          <div className="ch-inbox-row-top">
+            <span className={`ch-inbox-dot ${tone}`} aria-hidden="true" />
+            <span className="ch-inbox-kind-pill info">待批准上线</span>
+            <h3 className="ch-inbox-row-title">{displayTitle}</h3>
+            <StatusBadge
+              value={item.readiness_ready ? "passed" : item.readiness ? "failed" : "pending"}
+              label={item.readiness_ready ? "预检通过" : item.readiness ? `${failedChecks.length} 项未过` : "待预检"}
+              domain="deployment"
+            />
+            {item.has_database_migration && (
+              <span className="ch-code-tag ch-inbox-tag-danger">
+                含迁移 {item.from_database_revision ?? "空"} → {item.target_database_revision}
+              </span>
+            )}
+          </div>
+
+          <div className="ch-inbox-row-sub">
+            <span className="ch-inbox-sub-strong">{item.environment_id}{isExpert ? ` (${item.target_id})` : ""}</span>
+            {item.services && item.services.length > 0 && <span>{item.services.join("、")}</span>}
+            {item.change_summary && <span className="ch-inbox-sub-desc" title={item.change_summary}>{item.change_summary}</span>}
+            <span>截止 <TimeText value={item.start_before} mode="countdown" /></span>
           </div>
         </div>
+
+        <div className="ch-inbox-row-actions">
+          {item.task_id && (
+            <ApprovalDiffButton hub={hub} nav={nav} taskId={item.task_id} title={`${displayTitle} · 代码差异`} variant="ghost" />
+          )}
+          <button type="button" className="ch-btn ch-btn-sm ch-btn-ghost" onClick={() => nav.openPlan(item.plan_id)}>
+            计划
+          </button>
+          <ActionButton variant="primary" size="sm" disabled={!!disabledReason} disabledReason={disabledReason} onClick={() => setApproveOpen(true)}>
+            <IconCheckCircle size={13} />
+            <span>{item.readiness_ready ? "批准部署" : "预检并批准"}</span>
+          </ActionButton>
+        </div>
       </div>
 
-      <p className="ch-inbox-summary">{item.change_summary}</p>
-
-      <div className="ch-inbox-meta-row">
-        <span>环境 <strong>{item.environment_id}</strong>{isExpert ? ` (${item.target_id})` : ""}</span>
-        {item.services && item.services.length > 0 && <span>服务：{item.services.join("、")}</span>}
-        <span className={`ch-code-tag ${item.has_database_migration ? "ch-inbox-tag-danger" : ""}`}>
-          {item.has_database_migration
-            ? `含数据库迁移（${item.from_database_revision ?? "空"} → ${item.target_database_revision}）`
-            : "无数据库迁移"}
-        </span>
-        {item.task_id && (
-          <ApprovalDiffButton hub={hub} nav={nav} taskId={item.task_id} title={`${displayTitle} · 代码差异`} variant="ghost" className="ch-inbox-inline-diff" />
-        )}
-        <span>截止 <TimeText value={item.start_before} mode="countdown" /></span>
-        {isExpert && (
-          <span className="ch-inline-row" style={{ gap: 4 }}>
-            <span>提交</span>
-            <span className="ch-code-inline">{item.source_commit.slice(0, 8)}</span>
-          </span>
-        )}
-        {isExpert && item.delivery_id && (
-          <IdChip value={item.delivery_id} label="交付 ID" onClick={() => nav.openDelivery(item.delivery_id!)} />
-        )}
-      </div>
+      {isExpert && (
+        <div className="ch-inbox-row-extra">
+          <span className="ch-code-inline">{item.source_commit.slice(0, 8)}</span>
+          {item.delivery_id && <IdChip value={item.delivery_id} label="交付 ID" onClick={() => nav.openDelivery(item.delivery_id!)} />}
+        </div>
+      )}
 
       <ApprovalChangeDetails item={item} />
 
       {item.readiness && (
-        <details className="ch-disclosure">
+        <details className="ch-disclosure ch-inbox-disclosure">
           <summary>
-            <span>部署前预检明细（{item.readiness.checks.filter(c => c.passed).length}/{item.readiness.checks.length} 项通过）</span>
+            <span>部署前预检（{item.readiness.checks.filter(c => c.passed).length}/{item.readiness.checks.length} 通过）</span>
             <IconChevronDown size={13} />
           </summary>
           <div className="ch-disclosure-body ch-checklist">
@@ -260,7 +255,6 @@ export function ConfigNeededInboxCard({
     deps: [hub.domainRevs.environmentById[item.binding_id], hub.domainRevs.environments],
   });
 
-  const workerOffline = hub.stackHealth?.worker.online === false;
   const disabledReason = !item.can_manage
     ? "补充环境配置需要项目管理权限"
     : hub.whyCannot("project.manage");
@@ -281,54 +275,51 @@ export function ConfigNeededInboxCard({
   if (missingFiles.length > 0) missingCounts.push(`${missingFiles.length} 个配置文件`);
 
   const displayTitle = item.task_title
-    || (item.source_revision_id ? `源码 ${shortenId(item.source_revision_id, 10)}` : `待配置发布`);
+    || (item.source_revision_id ? `源码 ${shortenId(item.source_revision_id, 10)}` : "待配置发布");
 
   return (
-    <article className="ch-inbox-card accent-warn">
-      <div className="ch-inbox-card-head">
-        <div className="ch-inbox-card-title-group">
-          <span className="ch-inbox-kind-pill warn"><IconAlert size={12} />需补充配置</span>
-          <h3 className="ch-inbox-card-title">{item.environment_id} · {displayTitle}</h3>
-        </div>
-        <div className="ch-action-with-hint">
-          {workerOffline && (
-            <span className="ch-worker-pill"><span className="ch-worker-pill-dot" />Worker 离线，提交将排队</span>
-          )}
-          <div className="ch-btn-group">
-            <button type="button" className="ch-btn ch-btn-sm" onClick={() => nav.openDeploy(item.binding_id, "environments")}>
-              <span>打开环境页</span>
-              <IconArrowUpRight size={12} />
-            </button>
-            <button type="button" className="ch-btn ch-btn-sm ch-btn-primary" onClick={() => setFormOpen(prev => !prev)}>
-              <span>{formOpen ? "收起表单" : "补充配置"}</span>
-            </button>
+    <article className="ch-inbox-row">
+      <div className="ch-inbox-row-main">
+        <div className="ch-inbox-row-body">
+          <div className="ch-inbox-row-top">
+            <span className="ch-inbox-dot warn" aria-hidden="true" />
+            <span className="ch-inbox-kind-pill warn">需补配置</span>
+            <h3 className="ch-inbox-row-title">{item.environment_id} · {displayTitle}</h3>
+            {missingCounts.length > 0 && (
+              <span className="ch-code-tag ch-tag-warn">缺 {missingCounts.join(" · ")}</span>
+            )}
+          </div>
+
+          <div className="ch-inbox-row-sub">
+            {affectedServices.length > 0 && <span className="ch-mono">{affectedServices.join("、")}</span>}
+            {item.summary && <span className="ch-inbox-sub-desc" title={item.summary}>{item.summary}</span>}
           </div>
         </div>
+
+        <div className="ch-inbox-row-actions">
+          <button type="button" className="ch-btn ch-btn-sm ch-btn-ghost" onClick={() => nav.openDeploy(item.binding_id, "environments")}>
+            环境
+          </button>
+          <button
+            type="button"
+            className="ch-btn ch-btn-sm ch-btn-primary"
+            aria-expanded={formOpen}
+            onClick={() => setFormOpen(prev => !prev)}
+          >
+            {formOpen ? "收起表单" : "补充配置"}
+          </button>
+        </div>
       </div>
 
-      <p className="ch-inbox-summary">{item.summary}</p>
+      {isExpert && (
+        <div className="ch-inbox-row-extra">
+          <IdChip value={item.release_id} label="版本 ID" onClick={() => nav.openRelease(item.release_id)} />
+          {item.delivery_id && <IdChip value={item.delivery_id} label="交付 ID" onClick={() => nav.openDelivery(item.delivery_id!)} />}
+        </div>
+      )}
 
-      <div className="ch-inbox-meta-row">
-        <span>环境 <strong>{item.environment_id}</strong>{isExpert ? ` (${item.target_id})` : ""}</span>
-        {affectedServices.length > 0 && <span>服务：{affectedServices.join("、")}</span>}
-        {missingCounts.length > 0 && <span className="ch-code-tag ch-tag-warn">缺少 {missingCounts.join(" · ")}</span>}
-        {isExpert && <IdChip value={item.release_id} label="版本 ID" onClick={() => nav.openRelease(item.release_id)} />}
-        {isExpert && item.delivery_id && <IdChip value={item.delivery_id} label="交付 ID" onClick={() => nav.openDelivery(item.delivery_id!)} />}
-      </div>
-
-      <details
-        className="ch-disclosure"
-        open={formOpen}
-        onToggle={e => { const next = e.currentTarget.open; setFormOpen(prev => (prev === next ? prev : next)); }}
-      >
-        <summary>
-          <span>
-            {item.delivery_id ? "补充缺失配置并继续原交付" : "填写缺失配置并生成部署计划"}
-            {missingCounts.length > 0 ? `（${missingCounts.join("、")}）` : ""}
-          </span>
-          <IconChevronDown size={13} />
-        </summary>
-        <div className="ch-disclosure-body">
+      {formOpen && (
+        <div className="ch-inbox-inline-form">
           <MissingConfigForm
             hub={hub}
             projectId={projectId}
@@ -345,7 +336,7 @@ export function ConfigNeededInboxCard({
             disabledReason={disabledReason}
           />
         </div>
-      </details>
+      )}
     </article>
   );
 }

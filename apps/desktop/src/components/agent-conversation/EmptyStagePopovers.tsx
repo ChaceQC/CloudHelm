@@ -68,6 +68,9 @@ export function EmptyStageChipBar({
   onToggleAdvanced,
 }: EmptyStageChipBarProps) {
   const barRef = useRef<HTMLDivElement | null>(null);
+  const sourceBtnRef = useRef<HTMLButtonElement | null>(null);
+  const modelBtnRef = useRef<HTMLButtonElement | null>(null);
+  const budgetBtnRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!openPopover) return;
@@ -79,7 +82,13 @@ export function EmptyStageChipBar({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
+        const trigger = openPopover === "source"
+          ? sourceBtnRef.current
+          : openPopover === "model"
+            ? modelBtnRef.current
+            : budgetBtnRef.current;
         onTogglePopover(null);
+        trigger?.focus();
       }
     };
     document.addEventListener("mousedown", onMouseDown);
@@ -119,6 +128,7 @@ export function EmptyStageChipBar({
       {/* 代码来源 */}
       <div className="ch-popover-anchor">
         <button
+          ref={sourceBtnRef}
           type="button"
           className="ch-composer-chip"
           aria-expanded={openPopover === "source"}
@@ -189,6 +199,7 @@ export function EmptyStageChipBar({
       {/* 生效默认模型 */}
       <div className="ch-popover-anchor">
         <button
+          ref={modelBtnRef}
           type="button"
           className="ch-composer-chip"
           aria-expanded={openPopover === "model"}
@@ -253,6 +264,7 @@ export function EmptyStageChipBar({
       {/* 预算上限 */}
       <div className="ch-popover-anchor">
         <button
+          ref={budgetBtnRef}
           type="button"
           className="ch-composer-chip"
           aria-expanded={openPopover === "budget"}

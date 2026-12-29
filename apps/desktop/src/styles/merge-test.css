@@ -33,10 +33,11 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--bg-surface);
-  overflow: hidden;
   max-height: 300px;
+  overflow-x: hidden;
   overflow-y: auto;
 }
+.ch-mq-file-list > * { flex-shrink: 0; }
 .ch-mq-file-row {
   display: flex;
   align-items: center;
@@ -55,7 +56,7 @@
 }
 .ch-mq-file-row:last-child { border-bottom: none; }
 .ch-mq-file-row:hover { background: var(--bg-hover); }
-.ch-mq-file-row:focus-visible { outline: none; background: var(--bg-selected); box-shadow: inset 2px 0 0 var(--accent); }
+.ch-mq-file-row:focus-visible { outline: none; background: var(--bg-selected); box-shadow: inset 0 0 0 2px var(--focus-ring); }
 .ch-mq-file-path {
   display: inline-flex;
   align-items: center;

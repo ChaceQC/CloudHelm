@@ -304,6 +304,13 @@ class EngineeringDevelopmentRuntime:
         except self._runner_failure as error:
             raise WorkspaceFileError(error.category, details=error.details) from None
 
+    def cancel_environment(self, environment_id: str, *, control_command_id: str, client=None):
+        from .engineering_development_cancellation import cancel_development_environment
+
+        return cancel_development_environment(
+            self, environment_id, control_command_id=control_command_id, client=client,
+        )
+
     def close(self):
         controller = self._controller
         if controller is not None:

@@ -30,12 +30,12 @@ export function SubagentCard({
 
   const sessionId = item.childSessionId || sessionSummary?.session_id || "";
   const effectiveState = sessionSummary?.state ?? item.state ?? "running";
-  const stateMeta = getSessionStateMeta(effectiveState);
-  const active = isSessionActiveState(effectiveState);
-
   const isWriteMode =
     item.accessMode === "write_isolated"
     || sessionSummary?.session_kind === "subagent_write";
+  const effectiveKind = sessionSummary?.session_kind ?? (isWriteMode ? "subagent_write" : "subagent_readonly");
+  const stateMeta = getSessionStateMeta(effectiveState, effectiveKind);
+  const active = isSessionActiveState(effectiveState);
   const title = sessionSummary?.title?.trim()
     || item.title?.trim()
     || (sessionSummary ? getSessionKindLabel(sessionSummary.session_kind) : "子 Agent");

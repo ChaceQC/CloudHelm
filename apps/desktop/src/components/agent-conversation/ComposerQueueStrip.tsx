@@ -106,6 +106,7 @@ export function ComposerQueueStrip({
                     type="button"
                     className="ch-btn ch-btn-xs ch-btn-ghost"
                     disabled={isRowBusy || disabled}
+                    aria-label="编辑该条消息"
                     title="编辑该条消息"
                     onClick={() => onStartEdit(item)}
                   >

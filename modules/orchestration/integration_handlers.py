@@ -176,6 +176,7 @@ def advance_current_candidate(ctx: AutopilotContext) -> AutopilotOutcome:
             return AutopilotOutcome("completed", "task_not_current")
         rows = uow.connection.execute(select(work_items).where(
             work_items.c.task_id == ctx.subject_id, work_items.c.declaration_id == task["declaration_id"],
+            work_items.c.required.is_(True),
             work_items.c.state != "cancelled",
         )).mappings().all()
         candidate_id, candidate_ids = _candidate_selection(uow.connection, task, rows)

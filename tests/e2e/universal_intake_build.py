@@ -1520,7 +1520,7 @@ def _step_agent_anthropic_develop_and_freeze(
                 {"operation_id": last["operation_id"]},
             )
         if step == 8:
-            # 7) 提交最终 DevelopmentHandoff
+            # 7) 提交最终开发结果
             return _anthropic_sse_tool_call(
                 model, "call_final", "final_result",
                 {

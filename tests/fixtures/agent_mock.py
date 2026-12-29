@@ -114,7 +114,6 @@ _JSON_CONTINUATION_KEYS = (
     "writable_globs",
     "dependency_candidates",
     "collaboration",
-    "interface_change_notices",
     "human_guidance",
     "human_changes",
     "rework",

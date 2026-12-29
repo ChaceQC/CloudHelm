@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { taskPath } from "../../api";
 import type {
   AgentSessionInputMode,
   AgentSessionInputView,
@@ -6,6 +7,7 @@ import type {
   AgentSessionState,
   ModelConfigCatalogView,
   SessionModelOverride,
+  Task,
   TaskAgentPolicySummary,
 } from "../../types";
 import type { Hub } from "../../useHub";
@@ -36,6 +38,7 @@ export interface AgentComposerProps {
   taskTerminal?: boolean;
   readOnly?: boolean;
   readOnlyReason?: string;
+  inputAriaLabel?: string;
   focusSignal?: number;
   onAfterWrite?: () => void;
   onNewTask?: () => void;
@@ -78,6 +81,7 @@ export function AgentComposer({
   taskTerminal = false,
   readOnly = false,
   readOnlyReason,
+  inputAriaLabel = "输入发给 Agent 的消息",
   focusSignal,
   onAfterWrite,
   onNewTask,
@@ -93,10 +97,39 @@ export function AgentComposer({
   const [editingText, setEditingText] = useState("");
   const [errorCode, setErrorCode] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const latestVersionRef = useRef<{
+    taskId: string;
+    control: number;
+    inputValidity: number;
+    version: number;
+  }>({
+    taskId,
+    control: versionTriple.control_revision,
+    inputValidity: versionTriple.input_validity_revision,
+    version: versionTriple.version,
+  });
 
   const isActive = isSessionActiveState(sessionState);
   const isTerminal = taskTerminal || sessionState === "completed";
   const isReadOnlyMode = isTerminal || readOnly;
+
+  useEffect(() => {
+    const prev = latestVersionRef.current;
+    if (
+      prev.taskId !== taskId
+      || prev.control !== versionTriple.control_revision
+      || prev.inputValidity !== versionTriple.input_validity_revision
+    ) {
+      latestVersionRef.current = {
+        taskId,
+        control: versionTriple.control_revision,
+        inputValidity: versionTriple.input_validity_revision,
+        version: versionTriple.version,
+      };
+    } else if (versionTriple.version > prev.version) {
+      prev.version = versionTriple.version;
+    }
+  }, [taskId, versionTriple.version, versionTriple.control_revision, versionTriple.input_validity_revision]);
 
   useEffect(() => {
     setDraft(loadDraft(sessionId));
@@ -121,11 +154,69 @@ export function AgentComposer({
     el.style.height = `${Math.max(44, Math.min(200, el.scrollHeight))}px`;
   }, [draft, sessionId]);
 
-  const versionBody = useCallback(() => ({
-    expected_version: versionTriple.version,
-    expected_control_revision: versionTriple.control_revision,
-    expected_input_validity_revision: versionTriple.input_validity_revision,
-  }), [versionTriple]);
+  const currentVersionTriple = useCallback((): TaskVersionTriple => {
+    const cached = latestVersionRef.current;
+    const sameGuard = cached.taskId === taskId
+      && cached.control === versionTriple.control_revision
+      && cached.inputValidity === versionTriple.input_validity_revision;
+    return {
+      version: sameGuard ? Math.max(versionTriple.version, cached.version) : versionTriple.version,
+      control_revision: versionTriple.control_revision,
+      input_validity_revision: versionTriple.input_validity_revision,
+    };
+  }, [taskId, versionTriple]);
+
+  const executeWithVersionRetry = useCallback(async (
+    path: string,
+    buildExtraBody: () => Record<string, unknown>,
+    method: "POST" | "PATCH" | "DELETE",
+    lockKey: string,
+  ) => {
+    let triple = currentVersionTriple();
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const outcome = await hub.command(
+        path,
+        {
+          expected_version: triple.version,
+          expected_control_revision: triple.control_revision,
+          expected_input_validity_revision: triple.input_validity_revision,
+          ...buildExtraBody(),
+        },
+        method,
+        { lockKey, suppressErrorToast: true },
+      );
+      if (outcome.ok) {
+        return outcome;
+      }
+      if (outcome.error !== "resource_revision_conflict" || attempt >= 2) {
+        return outcome;
+      }
+      try {
+        const fresh = await hub.query<Task>(taskPath(taskId));
+        if (
+          fresh.control_revision !== triple.control_revision
+          || fresh.input_validity_revision !== triple.input_validity_revision
+          || fresh.version <= triple.version
+        ) {
+          return outcome;
+        }
+        triple = {
+          version: fresh.version,
+          control_revision: fresh.control_revision,
+          input_validity_revision: fresh.input_validity_revision,
+        };
+        latestVersionRef.current = {
+          taskId,
+          control: fresh.control_revision,
+          inputValidity: fresh.input_validity_revision,
+          version: fresh.version,
+        };
+      } catch {
+        return outcome;
+      }
+    }
+    return { ok: false, error: "resource_revision_conflict" };
+  }, [currentVersionTriple, hub, taskId]);
 
   const sessionBaseRoute = `/api/tasks/${encodeURIComponent(taskId)}/agent-sessions/${encodeURIComponent(sessionId)}`;
   const sendLockKey = `session:${sessionId}:send`;
@@ -150,18 +241,19 @@ export function AgentComposer({
     setSubmitting(true);
     setErrorCode("");
     const effectiveMode: AgentSessionInputMode = isActive ? sendMode : "queue";
-    const body: Record<string, unknown> = {
-      ...versionBody(),
+    const extraBody: Record<string, unknown> = {
       content: trimmed,
       mode: effectiveMode,
       interrupt_streaming: effectiveMode === "steer" ? interruptStreaming : false,
     };
-    if (modelOverride) body.model_override = modelOverride;
+    if (modelOverride) extraBody.model_override = modelOverride;
     try {
-      const outcome = await hub.command(`${sessionBaseRoute}/messages`, body, "POST", {
-        lockKey: sendLockKey,
-        suppressErrorToast: true,
-      });
+      const outcome = await executeWithVersionRetry(
+        `${sessionBaseRoute}/messages`,
+        () => extraBody,
+        "POST",
+        sendLockKey,
+      );
       if (outcome.ok) {
         setDraft("");
         saveDraft(sessionId, "");
@@ -175,7 +267,7 @@ export function AgentComposer({
     }
   }, [
     draft, submitting, isReadOnlyMode, commandDisabledReason, isActive, sendMode,
-    interruptStreaming, modelOverride, versionBody, hub, sessionBaseRoute,
+    interruptStreaming, modelOverride, executeWithVersionRetry, sessionBaseRoute,
     sendLockKey, sessionId, onAfterWrite,
   ]);
 
@@ -183,11 +275,11 @@ export function AgentComposer({
     if (!isActive || stopping || stopDisabledReason) return;
     setStopping(true);
     setErrorCode("");
-    const outcome = await hub.command(
+    const outcome = await executeWithVersionRetry(
       `${sessionBaseRoute}/stop`,
-      { ...versionBody(), reason: "用户手动请求停止当前会话" },
+      () => ({ reason: "用户手动请求停止当前会话" }),
       "POST",
-      { lockKey: stopLockKey, suppressErrorToast: true },
+      stopLockKey,
     );
     if (outcome.ok) {
       onAfterWrite?.();
@@ -197,7 +289,7 @@ export function AgentComposer({
       setStopping(false);
       if (outcome.error) setErrorCode(outcome.error);
     }
-  }, [isActive, stopping, stopDisabledReason, hub, sessionBaseRoute, versionBody, stopLockKey, onAfterWrite]);
+  }, [isActive, stopping, stopDisabledReason, executeWithVersionRetry, sessionBaseRoute, stopLockKey, onAfterWrite]);
 
   const mutatePending = async (
     item: AgentSessionInputView,
@@ -210,11 +302,11 @@ export function AgentComposer({
     setBusyInputId(item.input_id);
     setErrorCode("");
     try {
-      const outcome = await hub.command(
+      const outcome = await executeWithVersionRetry(
         `${sessionBaseRoute}/messages/${encodeURIComponent(item.input_id)}`,
-        { ...versionBody(), ...extraBody },
+        () => extraBody,
         method,
-        { lockKey: `session:${sessionId}:${lockSuffix}:${item.input_id}`, suppressErrorToast: true },
+        `session:${sessionId}:${lockSuffix}:${item.input_id}`,
       );
       if (outcome.ok || outcome.error === "agent_session_input_not_pending") {
         if (clearEditOnDone && editingInputId === item.input_id) setEditingInputId(null);
@@ -278,7 +370,13 @@ export function AgentComposer({
             code={errorCode}
             prefix="操作未完成"
             action={(
-              <button type="button" className="ch-btn ch-btn-xs ch-btn-ghost" onClick={() => setErrorCode("")}>
+              <button
+                type="button"
+                className="ch-btn ch-btn-xs ch-btn-ghost"
+                aria-label="关闭错误提示"
+                title="关闭错误提示"
+                onClick={() => setErrorCode("")}
+              >
                 <IconClose size={14} />
               </button>
             )}
@@ -322,7 +420,7 @@ export function AgentComposer({
               value={draft}
               maxLength={MAX_CONTENT_CHARS}
               placeholder={placeholder}
-              aria-label="输入发给 Agent 的消息"
+              aria-label={inputAriaLabel}
               onChange={e => updateDraft(e.target.value)}
               onKeyDown={handleKeyDown}
             />

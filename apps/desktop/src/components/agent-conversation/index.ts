@@ -12,6 +12,14 @@ export {
 export { NewTaskEmptyStage, type NewTaskEmptyStageProps } from "./NewTaskEmptyStage";
 export { SessionTrackBar, type SessionTrackBarProps } from "./SessionTrackBar";
 export { SubagentCard, type SubagentCardProps } from "./SubagentCard";
+export {
+  formatActivitySummary,
+  groupFeedItems,
+  ToolActivityGroup,
+  type ActivityItem,
+  type GroupedFeedEntry,
+  type ToolActivityGroupProps,
+} from "./ToolActivityGroup";
 export { ToolCallCard, type ToolCallCardProps } from "./ToolCallCard";
 export {
   cloudhelmPrismTheme,
@@ -64,6 +72,7 @@ export {
 export {
   useAgentSessionThread,
   type SessionStreamConnection,
+  type SessionStreamMode,
   type UseAgentSessionThreadParams,
   type UseAgentSessionThreadResult,
 } from "./useAgentSessionThread";

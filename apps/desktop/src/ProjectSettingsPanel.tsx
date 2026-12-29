@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { EnvironmentAuthorizationPanel } from "./EnvironmentAuthorizationPanel";
 import { IconCheck, IconCode, IconRefresh, IconSettings } from "./components/Icons";
-import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid } from "./components/Primitives";
+import { ActionButton, Callout, ErrorNotice, IdChip } from "./components/Primitives";
 import { ProjectDeliveryFields } from "./components/ProjectDeliveryFields";
 import { SourceImportSelector } from "./components/SourceImportSelector";
 import { useCommandAction } from "./lib/useCommandAction";
 import { useScopedQuery } from "./lib/useScopedQuery";
+import { useUxMode } from "./lib/uxMode";
 import type { Project, ProjectAutomationInput, ProjectAutomationSettings, ProjectAutomationSettingsView } from "./types";
 import type { Hub } from "./useHub";
 import "./styles/ops-settings.css";
@@ -83,10 +84,13 @@ function normalizeAutomation(raw?: ProjectAutomationInput | ProjectAutomationSet
 export function ProjectSettingsPanel({
   hub,
   section = "all",
+  embedded = false,
 }: {
   hub: Hub;
   section?: "all" | "general" | "source";
+  embedded?: boolean;
 }) {
+  const { isExpert } = useUxMode();
   const project = hub.project;
   const projectId = project?.project_id ?? "";
 
@@ -160,16 +164,23 @@ export function ProjectSettingsPanel({
     saveAction.clearError();
   };
 
-  const reloadSettingsFromServer = () => {
+  const resetUnsavedChanges = () => {
     nameDirtyRef.current = false;
     setNameDirty(false);
     formDirtyRef.current = false;
     setAutomationDirty(false);
     if (project) setProjectName(project.name);
+    const baseline = normalizeAutomation(settingsQuery.data?.automation ?? project?.automation);
+    setForm(baseline);
+    setWebDomainsText((baseline.web_allowed_domains ?? []).join("\n"));
     setSavedMessage("");
     setPartialNotice("");
     renameAction.clearError();
     saveAction.clearError();
+  };
+
+  const reloadSettingsFromServer = () => {
+    resetUnsavedChanges();
     settingsQuery.reload();
   };
 
@@ -273,29 +284,24 @@ export function ProjectSettingsPanel({
     }
 
     if (savedName && savedAutomation) {
-      setSavedMessage("项目名称与自动化设置已全部保存，新策略将应用于后续任务和发布。");
+      setSavedMessage("项目设置已保存。");
     } else if (savedName) {
       setSavedMessage("项目名称已保存。");
     } else if (savedAutomation) {
-      setSavedMessage("自动化设置已保存，将应用于后续任务和发布。");
+      setSavedMessage("自动化设置已保存。");
     }
   };
 
   if (section === "source") {
     return (
-      <div className="ch-single-pane">
-        <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
-          <div>
-            <h1 className="ch-list-title" style={{ fontSize: 16 }}>
-              <IconCode size={16} />
-              <span>默认代码来源 · {project.name}</span>
-            </h1>
-            <p className="ch-muted" style={{ margin: "2px 0 0" }}>
-              管理项目默认源码仓库，并检查构建和部署要求。
-            </p>
-          </div>
-        </div>
-        <section className="ch-card">
+      <div className={embedded ? "ch-settings-group" : "ch-single-pane"}>
+        <header className="ch-settings-page-head">
+          <h1 className="ch-settings-page-title">
+            <IconCode size={16} />
+            <span>代码仓库</span>
+          </h1>
+        </header>
+        <section className="ch-settings-group-card ch-settings-card-padded">
           <SourceImportSelector
             hub={hub}
             projectId={project.project_id}
@@ -310,28 +316,23 @@ export function ProjectSettingsPanel({
 
   const changedParts: string[] = [];
   if (hasNameChange) changedParts.push("项目名称");
-  if (automationDirty) changedParts.push("自动化设置");
+  if (automationDirty) changedParts.push("自动化策略");
 
   return (
     <div className="ch-single-pane">
-      <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
-        <div>
-          <h1 className="ch-list-title" style={{ fontSize: 16 }}>
-            <IconSettings size={16} />
-            <span>项目基本信息与自动化 · {project.name}</span>
-          </h1>
-          <p className="ch-muted" style={{ margin: "2px 0 0" }}>
-            设置新需求的默认策略、预算和交付目标。环境预授权在下方单独管理。
-          </p>
-        </div>
-        <button type="button" className="ch-btn ch-btn-sm" disabled={loading || savingAll} onClick={reloadSettingsFromServer}>
+      <header className="ch-settings-page-head">
+        <h1 className="ch-settings-page-title">
+          <IconSettings size={16} />
+          <span>基本与自动化</span>
+        </h1>
+        <button type="button" className="ch-btn ch-btn-sm ch-btn-ghost" disabled={loading || savingAll} onClick={reloadSettingsFromServer}>
           <IconRefresh size={12} />
           <span>{loading ? "读取中…" : "重新读取"}</span>
         </button>
-      </div>
+      </header>
 
       {!hub.availableActions.includes("project.manage") && (
-        <Callout tone="info">修改项目名称和交付设置需要项目管理权限。</Callout>
+        <Callout tone="info">当前账号仅可查看设置，修改需要项目管理权限。</Callout>
       )}
 
       {savedMessage && <Callout tone="success">{savedMessage}</Callout>}
@@ -341,85 +342,106 @@ export function ProjectSettingsPanel({
         <ErrorNotice
           tone="warn"
           code={settingsQuery.refreshError}
-          prefix="后台刷新自动化设置失败（仍显示当前内容）"
+          prefix="后台刷新失败（当前展示已加载内容）"
           action={<button type="button" className="ch-btn ch-btn-sm" onClick={reloadSettingsFromServer}>重试</button>}
         />
       )}
       {renameAction.error && <ErrorNotice code={renameAction.error} prefix="保存项目名称失败" />}
       {saveAction.error && <ErrorNotice code={saveAction.error} prefix="保存自动化设置失败" />}
 
-      <form className="ch-settings-cards" onSubmit={e => void handleSaveAll(e)}>
-        {/* Card 1: Basic Info */}
-        <section className="ch-card">
-          <div className="ch-section-head">
-            <h2 className="ch-section-title">基本信息</h2>
-            <span className="ch-muted ch-mono" style={{ fontSize: 12 }}>修订 r{currentRevision}</span>
+      <form className="ch-settings-form" onSubmit={e => void handleSaveAll(e)}>
+        {/* 分组 1：常规 */}
+        <section className="ch-settings-group" aria-label="常规">
+          <h2 className="ch-settings-group-label">常规</h2>
+          <div className="ch-settings-group-card">
+            <div className="ch-settings-row">
+              <div className="ch-settings-row-info">
+                <label className="ch-settings-row-title" htmlFor="ch-project-name-input">
+                  <span>项目名称</span>
+                  {nameDirty && hasNameChange && <span className="ch-settings-dirty-dot">未保存</span>}
+                </label>
+                <span className="ch-settings-row-desc">1～160 字，用于工作台与导航栏显示</span>
+              </div>
+              <div className="ch-settings-row-control">
+                <input
+                  id="ch-project-name-input"
+                  className="ch-input ch-settings-input-md"
+                  disabled={!canManage || savingAll}
+                  value={projectName}
+                  maxLength={160}
+                  required
+                  onChange={e => {
+                    nameDirtyRef.current = true;
+                    setNameDirty(true);
+                    setProjectName(e.target.value);
+                    setSavedMessage("");
+                    setPartialNotice("");
+                    renameAction.clearError();
+                  }}
+                  placeholder="输入项目名称"
+                />
+              </div>
+            </div>
+
+            {isExpert && (
+              <div className="ch-settings-expert-meta">
+                <IdChip value={project.project_id} label="项目 ID" />
+                <IdChip value={project.owner_user_id} label="所有者" />
+                <span className="ch-code-tag">项目 r{currentRevision}</span>
+                <span className="ch-code-tag">权限 r{project.permission_revision}</span>
+                <span className="ch-code-tag">策略 r{project.policy_revision}</span>
+              </div>
+            )}
           </div>
-          <KeyValueGrid
-            items={[
-              { label: "项目 ID", value: <IdChip value={project.project_id} /> },
-              { label: "所有者", value: <IdChip value={project.owner_user_id} /> },
-              { label: "权限修订", value: <span className="ch-mono">r{project.permission_revision}</span> },
-              { label: "策略修订", value: <span className="ch-mono">r{project.policy_revision}</span> },
-            ]}
-          />
-          <label className="ch-field">
-            <span className="ch-field-label">
-              项目名称（1～160 字）{nameDirty && hasNameChange ? " · 未保存" : ""}
-            </span>
-            <input
-              className="ch-input"
-              disabled={!canManage || savingAll}
-              value={projectName}
-              maxLength={160}
-              required
-              onChange={e => {
-                nameDirtyRef.current = true;
-                setNameDirty(true);
-                setProjectName(e.target.value);
-                setSavedMessage("");
-                setPartialNotice("");
-                renameAction.clearError();
-              }}
-              placeholder="输入项目名称"
-            />
-          </label>
         </section>
 
-        {/* Card 2: Default Dev Strategy */}
-        <section className="ch-card">
-          <h2 className="ch-section-title">研发默认策略</h2>
-
-          <div className="ch-field">
-            <span className="ch-field-label">默认人工测试策略</span>
-            <div className="ch-collab-choices">
-              {([
-                ["disabled", "无需人工测试", "通过自动验收与审查后即可完成任务"],
-                ["required", "必须人工测试", "自动验收后需测试人员核验确认再完成"],
-              ] as const).map(([mode, title, desc]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  disabled={!canManage || savingAll}
-                  className={`ch-choice-card ${humanTestMode === mode ? "selected skip" : ""}`}
-                  onClick={() => {
-                    markAutomationDirty();
-                    setForm(prev => ({
-                      ...prev,
-                      default_human_test: mode,
-                      default_human_test_skip_allowed: mode === "required"
-                        ? Boolean(prev.default_human_test_skip_allowed)
-                        : false,
-                    }));
-                  }}
-                >
-                  <strong>{title}</strong>
-                  <span className="ch-muted" style={{ fontSize: 12 }}>{desc}</span>
-                </button>
-              ))}
+        {/* 分组 2：研发与人工测试 */}
+        <section className="ch-settings-group" aria-label="研发与人工测试">
+          <h2 className="ch-settings-group-label">研发与人工测试</h2>
+          <div className="ch-settings-group-card">
+            <div className="ch-settings-row">
+              <div className="ch-settings-row-info">
+                <span className="ch-settings-row-title">默认人工测试</span>
+                <span className="ch-settings-row-desc">
+                  {humanTestMode === "required" ? "自动验收后需测试人员核验确认再完成" : "自动验收与审查通过后即可完成任务"}
+                </span>
+              </div>
+              <div className="ch-settings-row-control">
+                <div className="ch-segmented" role="group" aria-label="默认人工测试策略">
+                  {([
+                    ["disabled", "无需人工测试"],
+                    ["required", "必须人工测试"],
+                  ] as const).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      disabled={!canManage || savingAll}
+                      aria-pressed={humanTestMode === mode}
+                      className={`ch-segmented-btn ${humanTestMode === mode ? "active" : ""}`}
+                      onClick={() => {
+                        markAutomationDirty();
+                        setForm(prev => ({
+                          ...prev,
+                          default_human_test: mode,
+                          default_human_test_skip_allowed: mode === "required"
+                            ? Boolean(prev.default_human_test_skip_allowed)
+                            : false,
+                        }));
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
+
             {humanTestMode === "required" && (
-              <label className="ch-check" style={{ marginTop: 6 }}>
+              <label className="ch-settings-row ch-settings-row-toggle">
+                <div className="ch-settings-row-info">
+                  <span className="ch-settings-row-title">允许测试人员按需跳过</span>
+                  <span className="ch-settings-row-desc">有权限的测试人员可在确认风险后跳过人测</span>
+                </div>
                 <input
                   type="checkbox"
                   disabled={!canManage || savingAll}
@@ -429,16 +451,56 @@ export function ProjectSettingsPanel({
                     setForm(prev => ({ ...prev, default_human_test_skip_allowed: e.target.checked }));
                   }}
                 />
-                <span>允许有权限的测试人员在必要时跳过人工测试</span>
               </label>
             )}
-          </div>
 
-          <div className="ch-form-row">
-            <div className="ch-field">
-              <span className="ch-field-label">
-                <span>每个任务的模型预算上限（{form.default_budget_currency}）</span>
-                <span className="ch-preset-row">
+            <label className="ch-settings-row ch-settings-row-toggle">
+              <div className="ch-settings-row-info">
+                <span className="ch-settings-row-title">允许 Agent 联网查阅公开网页</span>
+                <span className="ch-settings-row-desc">经 Hub 查阅公开技术文档，开发与构建容器仍保持断网</span>
+              </div>
+              <input
+                type="checkbox"
+                disabled={!canManage || savingAll}
+                checked={form.web_access_enabled}
+                onChange={e => {
+                  markAutomationDirty();
+                  setForm(prev => ({ ...prev, web_access_enabled: e.target.checked }));
+                }}
+              />
+            </label>
+
+            {form.web_access_enabled && (
+              <div className="ch-settings-row ch-settings-row-stack">
+                <div className="ch-settings-row-info">
+                  <label className="ch-settings-row-title" htmlFor="ch-web-domains-input">允许访问的域名（可选）</label>
+                  <span className="ch-settings-row-desc">每行一个或用逗号分隔，最多 32 个；留空表示不限制公开域名</span>
+                </div>
+                <textarea
+                  id="ch-web-domains-input"
+                  className="ch-textarea ch-input-mono"
+                  rows={2}
+                  disabled={!canManage || savingAll}
+                  value={webDomainsText}
+                  onChange={e => {
+                    markAutomationDirty();
+                    setWebDomainsText(e.target.value);
+                  }}
+                  placeholder={"docs.python.org\nfastapi.tiangolo.com"}
+                />
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* 分组 3：预算与自动推进 */}
+        <section className="ch-settings-group" aria-label="预算与自动推进">
+          <h2 className="ch-settings-group-label">预算与自动推进</h2>
+          <div className="ch-settings-group-card">
+            <div className="ch-settings-row">
+              <div className="ch-settings-row-info">
+                <span className="ch-settings-row-title">单任务模型预算上限</span>
+                <div className="ch-preset-row">
                   {BUDGET_PRESETS.map(val => (
                     <button
                       key={val}
@@ -453,203 +515,179 @@ export function ProjectSettingsPanel({
                       {currencySymbol}{val}
                     </button>
                   ))}
-                </span>
-              </span>
-              <input
-                className="ch-input ch-input-mono"
-                disabled={!canManage || savingAll}
-                value={form.default_budget_amount}
-                onChange={e => {
-                  markAutomationDirty();
-                  setForm(prev => ({ ...prev, default_budget_amount: e.target.value }));
-                }}
-                required
-                inputMode="decimal"
-                pattern="(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?"
-              />
+                </div>
+              </div>
+              <div className="ch-settings-budget-control">
+                <input
+                  aria-label="单任务预算金额"
+                  className="ch-input ch-input-mono ch-settings-input-sm"
+                  disabled={!canManage || savingAll}
+                  value={form.default_budget_amount}
+                  onChange={e => {
+                    markAutomationDirty();
+                    setForm(prev => ({ ...prev, default_budget_amount: e.target.value }));
+                  }}
+                  required
+                  inputMode="decimal"
+                  pattern="(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?"
+                />
+                <select
+                  aria-label="默认币种"
+                  className="ch-select ch-settings-select-currency"
+                  disabled={!canManage || savingAll}
+                  value={form.default_budget_currency}
+                  onChange={e => {
+                    markAutomationDirty();
+                    setForm(prev => ({ ...prev, default_budget_currency: e.target.value as "USD" | "CNY" }));
+                  }}
+                >
+                  <option value="USD">USD ($)</option>
+                  <option value="CNY">CNY (¥)</option>
+                </select>
+              </div>
             </div>
 
-            <label className="ch-field">
-              <span className="ch-field-label">默认币种</span>
-              <select
-                className="ch-select"
-                disabled={!canManage || savingAll}
-                value={form.default_budget_currency}
-                onChange={e => {
-                  markAutomationDirty();
-                  setForm(prev => ({ ...prev, default_budget_currency: e.target.value as "USD" | "CNY" }));
-                }}
-              >
-                <option value="USD">USD（美元 $）</option>
-                <option value="CNY">CNY（人民币 ¥）</option>
-              </select>
-            </label>
+            <div className="ch-settings-row">
+              <div className="ch-settings-row-info">
+                <span className="ch-settings-row-title">故障自动调查预算</span>
+                <span className="ch-settings-row-desc">故障触发自动只读诊断的预算，填 0 关闭</span>
+                <div className="ch-preset-row">
+                  {INCIDENT_BUDGET_PRESETS.map(val => (
+                    <button
+                      key={val}
+                      type="button"
+                      disabled={!canManage || savingAll}
+                      className={`ch-preset-btn ${form.incident_investigation_budget_amount === val ? "active" : ""}`}
+                      onClick={() => {
+                        markAutomationDirty();
+                        setForm(prev => ({ ...prev, incident_investigation_budget_amount: val }));
+                      }}
+                    >
+                      {val === "0" ? "关闭" : `${currencySymbol}${val}`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="ch-settings-row-control">
+                <input
+                  aria-label="故障调查预算金额"
+                  className="ch-input ch-input-mono ch-settings-input-sm"
+                  disabled={!canManage || savingAll}
+                  value={form.incident_investigation_budget_amount}
+                  onChange={e => {
+                    markAutomationDirty();
+                    setForm(prev => ({ ...prev, incident_investigation_budget_amount: e.target.value }));
+                  }}
+                  required
+                  inputMode="decimal"
+                  pattern="(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?"
+                />
+              </div>
+            </div>
+
+            <div className="ch-settings-row ch-settings-row-grid">
+              <label className="ch-field">
+                <span className="ch-field-label">会话自动继续轮数（0～32）</span>
+                <input
+                  className="ch-input ch-input-mono ch-settings-input-sm"
+                  type="number"
+                  min={0}
+                  max={32}
+                  disabled={!canManage || savingAll}
+                  value={form.max_auto_continue_rounds}
+                  onChange={e => {
+                    markAutomationDirty();
+                    setForm(prev => ({ ...prev, max_auto_continue_rounds: Number(e.target.value) }));
+                  }}
+                  required
+                />
+                <span className="ch-field-hint">0 为手动继续；工具与子 Agent 返回不计轮数</span>
+              </label>
+
+              <label className="ch-field">
+                <span className="ch-field-label">自动返工上限（0～16）</span>
+                <input
+                  className="ch-input ch-input-mono ch-settings-input-sm"
+                  type="number"
+                  min={0}
+                  max={16}
+                  disabled={!canManage || savingAll}
+                  value={form.max_auto_rework_attempts}
+                  onChange={e => {
+                    markAutomationDirty();
+                    setForm(prev => ({ ...prev, max_auto_rework_attempts: Number(e.target.value) }));
+                  }}
+                  required
+                />
+                <span className="ch-field-hint">验收失败或合并冲突时的最多自动修复次数</span>
+              </label>
+            </div>
           </div>
         </section>
 
-        {/* Card 3: Auto-advance Limits */}
-        <section className="ch-card">
-          <h2 className="ch-section-title">自动推进上限</h2>
-          <label className="ch-field">
-            <span className="ch-field-label">每个会话自动继续的轮数（0～32 轮）</span>
-            <input
-              className="ch-input ch-input-mono"
-              style={{ maxWidth: 260 }}
-              type="number"
-              min={0}
-              max={32}
-              disabled={!canManage || savingAll}
-              value={form.max_auto_continue_rounds}
-              onChange={e => {
-                markAutomationDirty();
-                setForm(prev => ({ ...prev, max_auto_continue_rounds: Number(e.target.value) }));
-              }}
-              required
-            />
-            <span className="ch-field-hint">设为 0 时由你手动继续。收到工具结果或同事回复后继续，不占轮数。</span>
-          </label>
-          <label className="ch-field">
-            <span className="ch-field-label">自动返工次数上限（0～16 次）</span>
-            <input
-              className="ch-input ch-input-mono"
-              style={{ maxWidth: 260 }}
-              type="number"
-              min={0}
-              max={16}
-              disabled={!canManage || savingAll}
-              value={form.max_auto_rework_attempts}
-              onChange={e => {
-                markAutomationDirty();
-                setForm(prev => ({ ...prev, max_auto_rework_attempts: Number(e.target.value) }));
-              }}
-              required
-            />
-            <span className="ch-field-hint">验收失败或合并冲突时，最多自动修复几次。</span>
-          </label>
-
-          <div className="ch-field">
-            <span className="ch-field-label">
-              <span>故障自动调查预算（{form.default_budget_currency}，填 0 关闭）</span>
-              <span className="ch-preset-row">
-                {INCIDENT_BUDGET_PRESETS.map(val => (
-                  <button
-                    key={val}
-                    type="button"
-                    disabled={!canManage || savingAll}
-                    className={`ch-preset-btn ${form.incident_investigation_budget_amount === val ? "active" : ""}`}
-                    onClick={() => {
-                      markAutomationDirty();
-                      setForm(prev => ({ ...prev, incident_investigation_budget_amount: val }));
-                    }}
-                  >
-                    {val === "0" ? "关闭 (0)" : `${currencySymbol}${val}`}
-                  </button>
-                ))}
-              </span>
-            </span>
-            <input
-              className="ch-input ch-input-mono"
-              style={{ maxWidth: 260 }}
-              disabled={!canManage || savingAll}
-              value={form.incident_investigation_budget_amount}
-              onChange={e => {
-                markAutomationDirty();
-                setForm(prev => ({ ...prev, incident_investigation_budget_amount: e.target.value }));
-              }}
-              required
-              inputMode="decimal"
-              pattern="(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?"
-            />
-            <span className="ch-field-hint">触发故障时自动启动运维 Agent 做只读诊断的预算上限。</span>
-          </div>
-        </section>
-
-        <ProjectDeliveryFields
-          hub={hub}
-          settings={form}
-          disabled={!canManage || savingAll}
-          onChange={patch => {
-            markAutomationDirty();
-            setForm(prev => ({ ...prev, ...patch }));
-          }}
-        />
-
-        {/* Card 5: Agent Web Access */}
-        <section className="ch-card">
-          <h2 className="ch-section-title">Agent 联网查阅</h2>
-          <label className="ch-check">
-            <input
-              type="checkbox"
-              disabled={!canManage || savingAll}
-              checked={form.web_access_enabled}
-              onChange={e => {
-                markAutomationDirty();
-                setForm(prev => ({ ...prev, web_access_enabled: e.target.checked }));
-              }}
-            />
-            <span>
-              <strong>允许新建任务联网搜索和读取公开网页</strong>
-              <span className="ch-muted" style={{ display: "block", fontSize: 12, marginTop: 2 }}>
-                开启后，新建任务的 Agent 可通过 Hub 查阅公开技术文档；开发和构建容器仍保持断网。
-              </span>
-            </span>
-          </label>
-          <label className="ch-field" style={{ marginTop: 10 }}>
-            <span className="ch-field-label">允许访问的域名（可选，每行一个或用逗号分隔，最多 32 个）</span>
-            <textarea
-              className="ch-textarea ch-input-mono"
-              rows={3}
-              disabled={!canManage || savingAll || !form.web_access_enabled}
-              value={webDomainsText}
-              onChange={e => {
-                markAutomationDirty();
-                setWebDomainsText(e.target.value);
-              }}
-              placeholder={"docs.python.org\nfastapi.tiangolo.com"}
-            />
-            <span className="ch-field-hint">
-              留空表示不限制公开域名；填写后仅允许访问所列域名及其子域名。
-            </span>
-          </label>
-        </section>
-
-        <div className="ch-settings-save-bar">
-          <span className="ch-save-status">
-            {changedParts.length > 0 ? (
-              <span style={{ color: "var(--warn-fg)", fontWeight: 500 }}>
-                有未保存修改（{changedParts.join("、")}），点击右侧按钮一并保存
-              </span>
-            ) : (
-              <span className="ch-muted">此处保存项目名称与自动化设置，环境预授权单独保存。</span>
-            )}
-          </span>
-          <ActionButton
-            type="submit"
-            variant="primary"
-            disabled={!canManage || savingAll || Boolean(saveAllDisabledReason)}
-            disabledReason={saveAllDisabledReason}
-          >
-            <IconCheck size={13} />
-            <span>{savingAll ? "正在保存…" : "保存项目设置"}</span>
-          </ActionButton>
+        {/* 分组 4：默认交付目标 */}
+        <div className="ch-settings-group">
+          <h2 className="ch-settings-group-label">默认交付目标</h2>
+          <ProjectDeliveryFields
+            hub={hub}
+            settings={form}
+            disabled={!canManage || savingAll}
+            onChange={patch => {
+              markAutomationDirty();
+              setForm(prev => ({ ...prev, ...patch }));
+            }}
+          />
         </div>
+
+        {(hasAnyChange || savingAll) && (
+          <div className="ch-settings-save-bar">
+            <span className="ch-save-status">
+              <span className="ch-settings-save-dot" aria-hidden="true" />
+              <span>有未保存更改（{changedParts.join("、")}）</span>
+            </span>
+            <div className="ch-btn-group">
+              <button
+                type="button"
+                className="ch-btn ch-btn-sm"
+                disabled={savingAll}
+                onClick={resetUnsavedChanges}
+              >
+                重置
+              </button>
+              <ActionButton
+                type="submit"
+                size="sm"
+                variant="primary"
+                disabled={!canManage || savingAll || Boolean(saveAllDisabledReason)}
+                disabledReason={saveAllDisabledReason}
+              >
+                <IconCheck size={13} />
+                <span>{savingAll ? "保存中…" : "保存设置"}</span>
+              </ActionButton>
+            </div>
+          </div>
+        )}
       </form>
 
-      <EnvironmentAuthorizationPanel hub={hub} />
+      {/* 分组 5：环境预授权 */}
+      <div className="ch-settings-group">
+        <h2 className="ch-settings-group-label">环境预授权</h2>
+        <EnvironmentAuthorizationPanel hub={hub} />
+      </div>
 
       {section === "all" && (
-        <section className="ch-card">
-          <div className="ch-section-head">
-            <h2 className="ch-section-title">默认代码来源</h2>
-          </div>
-          <SourceImportSelector
-            hub={hub}
-            projectId={project.project_id}
-            projectRevision={currentRevision}
-            sourceId={sourcePreviewId}
-            onChangeSourceId={setSourcePreviewId}
-          />
-        </section>
+        <div className="ch-settings-group">
+          <h2 className="ch-settings-group-label">默认代码来源</h2>
+          <section className="ch-settings-group-card ch-settings-card-padded">
+            <SourceImportSelector
+              hub={hub}
+              projectId={project.project_id}
+              projectRevision={currentRevision}
+              sourceId={sourcePreviewId}
+              onChangeSourceId={setSourcePreviewId}
+            />
+          </section>
+        </div>
       )}
     </div>
   );

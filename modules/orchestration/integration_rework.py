@@ -396,6 +396,7 @@ def _delivery_config_target(
     rows = uow.connection.execute(select(work_items).where(
         work_items.c.task_id == task["task_id"],
         work_items.c.declaration_id == task["declaration_id"],
+        work_items.c.required.is_(True),
         work_items.c.state != "cancelled",
     ).with_for_update()).mappings().all()
     dev_items: list[tuple[Mapping[str, Any], WorkItemRequirements]] = []

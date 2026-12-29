@@ -264,7 +264,7 @@ function EvidenceResults({ hub, route, reload }: { hub: Hub; route: string; relo
 
       <details className="ch-disclosure">
         <summary>环境事件 · {events.length} 条<IconChevronDown size={14} /></summary>
-        <div className="ch-disclosure-body ch-form-stack" style={{ maxHeight: 280, overflow: "auto" }}>
+        <div className="ch-disclosure-body ch-form-stack ch-scroll-stack" style={{ maxHeight: 280, overflow: "auto" }}>
           {events.map(event => (
             <div key={event.event_id}>
               {formatLocalTime(event.at)} · {event.event_type} <IdChip value={event.event_id} />

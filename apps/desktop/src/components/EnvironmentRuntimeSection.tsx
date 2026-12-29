@@ -148,11 +148,12 @@ export function EnvironmentRuntimeSection({
     if (!releaseId) return <span className="ch-muted">{emptyText}</span>;
     const label = formatShortReleaseLabel(releaseId, releaseMap);
     return (
-      <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+      <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap", minWidth: 0, maxWidth: "100%" }}>
         {label && label !== shortenId(releaseId, 12, 6) && (
           <button
             type="button"
             className="ch-release-btn"
+            title={label}
             onClick={() => nav.openRelease(releaseId)}
           >
             <span className="ch-release-main">{label}</span>
@@ -231,7 +232,7 @@ export function EnvironmentRuntimeSection({
       )}
 
       {prevExec && (
-        <Callout tone="info" title="旧执行器历史追溯（仅供排查参考，不作为当前生效依据）">
+        <Callout tone="info" title="旧执行器历史追溯（仅作排查参考）">
           <KeyValueGrid items={[
             { label: "旧执行器实例", value: <IdChip value={prevExec.executor_instance} /> },
             { label: "旧执行器版本", value: `v${prevExec.generation}` },

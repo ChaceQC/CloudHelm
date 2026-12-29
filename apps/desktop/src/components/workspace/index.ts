@@ -9,6 +9,14 @@ export {
   type ExpertRunInspectorProps,
 } from "./ExpertRunInspector";
 export {
+  SessionRelationsCard,
+  type SessionRelationsCardProps,
+} from "./SessionRelationsCard";
+export {
+  SubagentSidePane,
+  type SubagentSidePaneProps,
+} from "./SubagentSidePane";
+export {
   TaskContextRail,
   type TaskContextRailProps,
 } from "./TaskContextRail";

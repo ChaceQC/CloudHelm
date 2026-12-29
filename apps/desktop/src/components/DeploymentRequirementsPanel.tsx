@@ -425,7 +425,7 @@ function ReportBody({ report }: { report: DeploymentRequirements }) {
 
       {issues.length ? (
         <Callout tone="warn" title={`有 ${issues.length} 项部署问题需要处理`}>
-          <div className="ch-section" style={{ maxHeight: 240, overflowY: "auto" }}>
+          <div className="ch-section ch-scroll-stack" style={{ maxHeight: 240, overflowY: "auto" }}>
             {issues.map((issue, index) => (
               <div key={index}>
                 <div><strong>{issueSource[issue.source]}</strong> · {issue.message}</div>

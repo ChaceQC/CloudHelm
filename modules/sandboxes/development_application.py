@@ -110,12 +110,12 @@ def _guard_environment_control(request, environment):
 
 
 def _accept(uow, actor, task_id, request, *, idempotency_key, command_id, workspace_id,
-            environment_id, spec, resolver_error, enqueue_operation, admit=None):
+            environment_id, spec, resolver_error, enqueue_operation, admit=None, required_action=None):
     if admit is not None:
         admit(uow)
     context, existing = prepare_development_command_context(
         uow, actor, task_id, request, idempotency_key, command_id,
-        workspace_id=workspace_id, environment_id=environment_id,
+        workspace_id=workspace_id, environment_id=environment_id, required_action=required_action,
     )
     if existing is not None:
         return existing
@@ -169,11 +169,12 @@ def _accept(uow, actor, task_id, request, *, idempotency_key, command_id, worksp
     return accepted
 
 
-def _preflight(engine, actor, task_id, request, *, idempotency_key, command_id, workspace_id, environment_id):
+def _preflight(engine, actor, task_id, request, *, idempotency_key, command_id, workspace_id, environment_id,
+               required_action=None):
     with UnitOfWork(engine) as uow:
         context, existing = prepare_development_command_context(
             uow, actor, task_id, request, idempotency_key, command_id,
-            workspace_id=workspace_id, environment_id=environment_id,
+            workspace_id=workspace_id, environment_id=environment_id, required_action=required_action,
         )
         if existing is not None:
             return existing, None, None
@@ -237,7 +238,8 @@ class WorkspaceDevelopmentApplication:
                 resolver_error=resolver_error, enqueue_operation=self.enqueue_operation, admit=admit,
             )
 
-    def control(self, actor, environment_id, request: WorkspaceDevelopmentControlRequest, key, *, admit=None):
+    def control(self, actor, environment_id, request: WorkspaceDevelopmentControlRequest, key, *,
+                admit=None, required_action=None, enqueue=True):
         request = validated_development_request(request, "control")
         validate_actor(actor)
         command_id = uuid4().hex
@@ -247,18 +249,20 @@ class WorkspaceDevelopmentApplication:
             task_id, workspace_id = environment["task_id"], environment["workspace_id"]
         preflight, binding, current = _preflight(
             self.engine, actor, task_id, request, idempotency_key=key, command_id=command_id,
-            workspace_id=workspace_id, environment_id=environment_id,
+            workspace_id=workspace_id, environment_id=environment_id, required_action=required_action,
         )
         if preflight is not None:
             return preflight
         spec, resolver_error = prepared_development_spec(
             self.prepared_spec_for, binding, request, command_id, environment_id, current,
         )
+        enqueue_op = self.enqueue_operation if enqueue else None
         with UnitOfWork(self.engine) as uow:
             return _accept(
                 uow, actor, task_id, request, idempotency_key=key, command_id=command_id,
                 workspace_id=workspace_id, environment_id=environment_id,
-                spec=spec, resolver_error=resolver_error, enqueue_operation=self.enqueue_operation, admit=admit,
+                spec=spec, resolver_error=resolver_error, enqueue_operation=enqueue_op,
+                admit=admit, required_action=required_action,
             )
 
     def query(self, actor, environment_id):
@@ -283,7 +287,7 @@ class WorkspaceDevelopmentApplication:
             assert_schema_ready(uow.connection)
             return read_development_operation(uow, operation_id, reconciliation=reconciliation)
 
-    def register_observation(self, operation_id):
+    def register_observation(self, operation_id, *, actor=None):
         from modules.sandboxes.development_receipts import register_development_observation
 
         if self.runtime_for is None:
@@ -291,7 +295,7 @@ class WorkspaceDevelopmentApplication:
         controller = self.runtime_for(operation_id)
         return register_development_observation(
             self.engine, operation_id, controller,
-            notify=self.notify_observation, notify_disposed=self.notify_disposed,
+            notify=self.notify_observation, notify_disposed=self.notify_disposed, actor=actor,
         )
 
 

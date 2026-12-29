@@ -291,7 +291,7 @@ const LOCAL_CLIENT_ERRORS: Record<string, FallbackNoticeEntry> = {
   command_too_large: { title: "提交的数据超过单次请求体积上限" },
   original_command_unresolved: { title: "该操作已有未确认的同键请求", hint: "请先核对上次请求结果，不要重复提交。" },
   original_command_unavailable: { title: "本机账本中找不到原待确认操作" },
-  original_receipt_conflict: { title: "服务端回执与本机记录不一致", hint: "请刷新项目状态核对实际结果。" },
+  original_receipt_conflict: { title: "服务端返回结果与本机记录不一致", hint: "请刷新项目状态核对实际结果。" },
   preview_route_unavailable: { title: "当前预览环境暂不可打开", hint: "请确认预览环境已就绪且网络策略允许访问。" },
   preview_window_unavailable: { title: "无法打开独立预览窗口", hint: "请确认本机已安装 Microsoft Edge WebView2 运行时。" },
   preview_isolation_unavailable: { title: "无法建立预览窗口隔离保护，已阻止打开" },

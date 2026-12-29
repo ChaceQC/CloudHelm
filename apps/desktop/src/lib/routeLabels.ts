@@ -63,7 +63,7 @@ const ROUTE_RULES: RouteRule[] = [
   r((p, m) => /^\/api\/tasks\/[^/]+\/agent-sessions\/[^/]+\/stop$/.test(p) && m === "POST", "停止会话", "会话已停止", "已提交停止会话请求"),
   r(p => p.includes("/agent-sessions/") && p.endsWith("/delete"), "删除 Agent 会话", "Agent 会话已删除"),
   r(p => p.includes("/agent-sessions/") && p.endsWith("/reply"), "发送人工回复", "人工回复已发送", "人工回复已发送"),
-  r(p => p.includes("/agent-sessions/") && p.endsWith("/runs"), "推进 Agent 会话", "Agent 推进已启动", "Agent 推进已启动"),
+  r(p => p.includes("/agent-sessions/") && p.endsWith("/runs"), "启动 Agent 执行", "Agent 执行已启动", "Agent 执行已启动"),
   r(p => p.includes("/agent-sessions"), "启动 Agent 会话", "Agent 会话已启动", "Agent 会话已启动"),
   r(p => p.includes("/agent-runs/") && p.endsWith("/cancel"), "停止 Agent 执行", "已请求停止 Agent 执行", "已提交停止 Agent 请求"),
   r(p => p.includes("/agent-runs"), "推进 Agent 执行", "Agent 执行已启动", "Agent 执行已受理"),

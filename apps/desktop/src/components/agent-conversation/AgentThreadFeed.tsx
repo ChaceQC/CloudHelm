@@ -6,6 +6,7 @@ import { AssistantTextBlock, ThinkingBlock, UserMessageBlock } from "./FeedMessa
 import { formatDurationMs, isSessionActiveState } from "./sessionFormatters";
 import type { ConversationFeedItem, SessionThreadState } from "./sessionStreamReducer";
 import { SubagentCard } from "./SubagentCard";
+import { groupFeedItems, ToolActivityGroup } from "./ToolActivityGroup";
 import { ToolCallCard } from "./ToolCallCard";
 import type { SessionStreamConnection } from "./useAgentSessionThread";
 
@@ -127,6 +128,8 @@ export function AgentThreadFeed({
     setPinnedToBottom(true);
     setHasUnread(false);
   }, []);
+
+  const groupedEntries = useMemo(() => groupFeedItems(state.items), [state.items]);
 
   const toggleThinking = useCallback((key: string, next: boolean) => {
     setThinkingOverrides(prev => ({ ...prev, [key]: next }));
@@ -312,7 +315,22 @@ export function AgentThreadFeed({
           </div>
         ) : (
           <>
-            {state.items.map(renderItem)}
+            {groupedEntries.map(entry => (
+              entry.kind === "activity_group" ? (
+                <ToolActivityGroup
+                  key={entry.key}
+                  groupKey={entry.key}
+                  items={entry.items}
+                  hasFollowingContent={entry.hasFollowingContent}
+                  thinkingOverrides={thinkingOverrides}
+                  onToggleThinking={toggleThinking}
+                  loadToolIo={loadToolIo}
+                  getCachedToolIo={getCachedToolIo}
+                  onSelectSubagent={onOpenSession}
+                  onOpenOperation={onOpenOperation}
+                />
+              ) : renderItem(entry.item)
+            ))}
             {state.statusHint && (
               <div className="ch-system-notice" role="status">
                 <span className="ch-conv-dot info ch-conv-dot-pulse" aria-hidden="true" />

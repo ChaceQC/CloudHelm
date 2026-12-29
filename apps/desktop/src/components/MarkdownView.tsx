@@ -172,14 +172,7 @@ export const CodeBlock = memo(function CodeBlock({
                       <span
                         aria-hidden="true"
                         className="ch-md-code-ln"
-                        style={{
-                          minWidth: lineNumberWidth,
-                          textAlign: "right",
-                          userSelect: "none",
-                          opacity: 0.55,
-                          fontVariantNumeric: "tabular-nums",
-                          flexShrink: 0,
-                        }}
+                        style={{ minWidth: lineNumberWidth }}
                       >
                         {lineIdx + 1}
                       </span>
@@ -203,18 +196,6 @@ export const CodeBlock = memo(function CodeBlock({
           className="ch-md-code-expand"
           aria-expanded={expanded}
           onClick={() => setExpanded(prev => !prev)}
-          style={{
-            display: "block",
-            width: "100%",
-            padding: "5px 10px",
-            border: "none",
-            borderTop: "1px solid var(--border-subtle)",
-            background: "var(--bg-subtle)",
-            color: "var(--accent-text)",
-            fontSize: "var(--text-xs)",
-            cursor: "pointer",
-            textAlign: "center",
-          }}
         >
           {expanded ? "收起" : `展开全部（共 ${totalLines} 行）`}
         </button>

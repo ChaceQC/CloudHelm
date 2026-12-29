@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import { ShellHeader } from "../components/ShellHeader";
 import { ConversationalWorkspace } from "../components/workspace/ConversationalWorkspace";
 import { TaskContextRail } from "../components/workspace/TaskContextRail";
 import { TaskThreadSidebar } from "../components/workspace/TaskThreadSidebar";
+import { HubClock } from "../lib/hubTime";
 import type { AppNavigation, AppPage } from "../lib/navigation";
 import { INITIAL_DOMAIN_REVS } from "../lib/syncDomains";
 import { UxModeProvider, useUxMode } from "../lib/uxMode";
@@ -951,8 +952,20 @@ function createEmptyStageQueryMock(options?: {
   }) as unknown as Hub["query"];
 }
 
+function setViewportWidth(width: number): void {
+  act(() => {
+    Object.defineProperty(window, "innerWidth", {
+      writable: true,
+      configurable: true,
+      value: width,
+    });
+    window.dispatchEvent(new Event("resize"));
+  });
+}
+
 describe("三栏对话工作台核心交互测试", () => {
   beforeEach(() => {
+    setViewportWidth(1440);
     localStorage.clear();
     sessionStorage.clear();
     tauriBus.clear();
@@ -963,6 +976,7 @@ describe("三栏对话工作台核心交互测试", () => {
   });
 
   afterEach(() => {
+    setViewportWidth(1440);
     localStorage.clear();
     sessionStorage.clear();
     tauriBus.clear();
@@ -1744,6 +1758,196 @@ describe("三栏对话工作台核心交互测试", () => {
         autoQuery: true,
       });
     });
+
+    it("会话关系卡片紧跟状态与控制下方，准确区分运行中与折叠的历史子 Agent，无子 Agent 时隐藏", async () => {
+      const user = userEvent.setup();
+      const nav = createNav();
+      const hub = createMockHub();
+      const onOpenSubagent = vi.fn();
+      const fixedNow = () => Date.parse("2026-12-29T02:00:00Z");
+
+      const mixedAgent = createSampleAgentSummary({
+        sessions: [
+          createSampleSessionSummary({
+            session_id: "sess-main-01",
+            session_kind: "primary",
+            parent_session_id: null,
+            title: "主开发会话",
+          }),
+          createSampleSessionSummary({
+            session_id: "sess-sub-run",
+            parent_session_id: "sess-main-01",
+            session_kind: "subagent_write",
+            title: "补齐支付单测",
+            state: "running",
+            last_activity_at: "2026-12-29T01:59:00Z",
+            runs: [
+              {
+                run_id: "run-sub-run",
+                state: "running",
+                request_count: 1,
+                reserved_cost: "0.10",
+                created_at: "2026-12-29T01:58:50Z",
+                started_at: "2026-12-29T01:58:55Z",
+                deadline_at: null,
+                tool_protocol_revision: "named-subagent-write-r1",
+                reason_code: null,
+                handoff_summary: null,
+                work_item_id: "wi-main-01",
+                work_item_revision: 2,
+              },
+            ],
+          }),
+          createSampleSessionSummary({
+            session_id: "sess-sub-ext",
+            parent_session_id: "sess-main-01",
+            session_kind: "subagent_readonly",
+            title: "排查索引执行计划",
+            state: "waiting_external",
+            last_activity_at: "2026-12-29T01:59:45Z",
+            runs: [],
+          }),
+          createSampleSessionSummary({
+            session_id: "sess-sub-done",
+            parent_session_id: "sess-main-01",
+            session_kind: "subagent_readonly",
+            title: "检查错误码文档",
+            state: "completed",
+            last_activity_at: "2026-12-29T01:55:00Z",
+            runs: [],
+          }),
+          createSampleSessionSummary({
+            session_id: "sess-sub-wait",
+            parent_session_id: "sess-main-01",
+            session_kind: "subagent_write",
+            title: "修复回调幂等测试",
+            state: "waiting_input",
+            last_activity_at: "2026-12-29T01:50:00Z",
+            runs: [],
+          }),
+        ],
+      });
+
+      const baseRailProps = {
+        hub,
+        task: createSampleTask(),
+        summaryItem: createSampleTaskSummary(),
+        mergeView: null,
+        reports: [],
+        reworkIssues: [],
+        humanTests: [],
+        collapsed: false,
+        isOverlay: false,
+        starting: false,
+        toggling: false,
+        canOpenDiff: true,
+        nav,
+        onCloseOverlay: vi.fn(),
+        onStartTask: vi.fn(),
+        onPauseOrResume: vi.fn(),
+        onOpenCancel: vi.fn(),
+        onOpenDelete: vi.fn(),
+        onOpenDiff: vi.fn(),
+        onOpenTakeover: vi.fn(),
+        onOpenVerification: vi.fn(),
+        onOpenHumanTest: vi.fn(),
+        onOpenCompletionReport: vi.fn(),
+        onOpenRework: vi.fn(),
+        onRefreshAgent: vi.fn(),
+        onOpenSubagent,
+      };
+
+      const { rerender } = render(
+        <HubClock value={fixedNow}>
+          <UxModeProvider>
+            <TaskContextRail
+              {...baseRailProps}
+              agent={mixedAgent}
+              activeSession={mixedAgent.sessions[0]}
+            />
+          </UxModeProvider>
+        </HubClock>,
+      );
+
+      // 验证「会话关系」紧跟「任务状态与控制」之后，位于「代码改动与工作区」之前
+      const rail = screen.getByLabelText("任务检查器");
+      const regionLabels = within(rail)
+        .getAllByRole("region")
+        .map(el => el.getAttribute("aria-label"));
+      expect(regionLabels.slice(0, 3)).toEqual(["任务状态与控制", "会话关系", "代码改动与工作区"]);
+
+      // 标题行展示运行中计数，直接列出运行中/活跃子 Agent 与相对时长
+      const relCard = screen.getByRole("region", { name: "会话关系" });
+      expect(within(relCard).getByText("会话关系 · 2 个运行中")).toBeInTheDocument();
+
+      const activeList = within(relCard).getByRole("list", { name: "运行中的子 Agent" });
+      expect(within(activeList).getByText("补齐支付单测")).toBeInTheDocument();
+      expect(within(activeList).getByText("1 分钟")).toBeInTheDocument();
+      expect(within(activeList).getByText("排查索引执行计划")).toBeInTheDocument();
+      expect(within(activeList).getByText("刚刚")).toBeInTheDocument();
+
+      // 历史子 Agent 默认收拢在折叠行内
+      const prevToggle = within(relCard).getByRole("button", { name: /之前的子 Agent/ });
+      expect(prevToggle).toHaveAttribute("aria-expanded", "false");
+      expect(within(prevToggle).getByText("2")).toBeInTheDocument();
+      expect(within(relCard).queryByText("检查错误码文档")).not.toBeInTheDocument();
+      expect(within(relCard).queryByText("修复回调幂等测试")).not.toBeInTheDocument();
+
+      // 点击运行中子 Agent 行触发打开侧边栏
+      await user.click(within(activeList).getByRole("button", { name: /补齐支付单测/ }));
+      expect(onOpenSubagent).toHaveBeenLastCalledWith("sess-sub-run");
+
+      // 展开「之前的子 Agent」并点击历史子 Agent 行
+      await user.click(prevToggle);
+      expect(prevToggle).toHaveAttribute("aria-expanded", "true");
+      const prevList = within(relCard).getByRole("list", { name: "之前的子 Agent" });
+      expect(within(prevList).getByText("检查错误码文档")).toBeInTheDocument();
+      expect(within(prevList).getByText("5 分钟")).toBeInTheDocument();
+      expect(within(prevList).getByText("修复回调幂等测试")).toBeInTheDocument();
+
+      await user.click(within(prevList).getByRole("button", { name: /检查错误码文档/ }));
+      expect(onOpenSubagent).toHaveBeenLastCalledWith("sess-sub-done");
+
+      // 无运行中子 Agent 时标题切换为「会话关系 · 共 M 个」
+      const allPreviousAgent = createSampleAgentSummary({
+        sessions: [
+          mixedAgent.sessions[0],
+          mixedAgent.sessions[3],
+          mixedAgent.sessions[4],
+        ],
+      });
+      rerender(
+        <HubClock value={fixedNow}>
+          <UxModeProvider>
+            <TaskContextRail
+              {...baseRailProps}
+              agent={allPreviousAgent}
+              activeSession={allPreviousAgent.sessions[0]}
+            />
+          </UxModeProvider>
+        </HubClock>,
+      );
+      const updatedRelCard = screen.getByRole("region", { name: "会话关系" });
+      expect(within(updatedRelCard).getByText("会话关系 · 共 2 个")).toBeInTheDocument();
+      expect(within(updatedRelCard).queryByRole("list", { name: "运行中的子 Agent" })).not.toBeInTheDocument();
+
+      // 无任何子 Agent 时不渲染「会话关系」卡片
+      const primaryOnlyAgent = createSampleAgentSummary({
+        sessions: [mixedAgent.sessions[0]],
+      });
+      rerender(
+        <HubClock value={fixedNow}>
+          <UxModeProvider>
+            <TaskContextRail
+              {...baseRailProps}
+              agent={primaryOnlyAgent}
+              activeSession={primaryOnlyAgent.sessions[0]}
+            />
+          </UxModeProvider>
+        </HubClock>,
+      );
+      expect(screen.queryByRole("region", { name: "会话关系" })).not.toBeInTheDocument();
+    });
   });
 
   describe("4. 多轨道切换、三栏主对话整合与顶栏控制（ConversationalWorkspace & ShellHeader）", () => {
@@ -1751,7 +1955,7 @@ describe("三栏对话工作台核心交互测试", () => {
       const mainTimeline: AgentSessionTimelinePage = {
         session_id: "sess-main-01",
         task_id: task.task_id,
-        next_cursor: 1,
+        next_cursor: 2,
         has_more: false,
         pending_inputs: [],
         items: [
@@ -1765,6 +1969,24 @@ describe("三栏对话工作台核心交互测试", () => {
             child_session_id: null,
             payload: { text: "主会话正在拆分并发锁模块改动" },
             created_at: "2026-12-29T01:41:00Z",
+          },
+          {
+            session_id: "sess-main-01",
+            turn_seq: 2,
+            run_id: "run-primary-01",
+            kind: "subagent_event",
+            input_id: null,
+            tool_call_id: "tc-spawn-01",
+            child_session_id: "sess-sub-01",
+            payload: {
+              event: "spawned",
+              child_session_id: "sess-sub-01",
+              title: "补齐支付单测",
+              access_mode: "write_isolated",
+              state: "running",
+              branch: "refs/heads/sub/pay-tests",
+            },
+            created_at: "2026-12-29T01:42:00Z",
           },
         ],
       };
@@ -1785,6 +2007,46 @@ describe("三栏对话工作台核心交互测试", () => {
             child_session_id: null,
             payload: { text: "子 Agent 已补齐 5 条支付边界单测" },
             created_at: "2026-12-29T01:51:00Z",
+          },
+        ],
+      };
+      const sub2Timeline: AgentSessionTimelinePage = {
+        session_id: "sess-sub-02",
+        task_id: task.task_id,
+        next_cursor: 1,
+        has_more: false,
+        pending_inputs: [],
+        items: [
+          {
+            session_id: "sess-sub-02",
+            turn_seq: 1,
+            run_id: "run-sub-02",
+            kind: "assistant_text",
+            input_id: null,
+            tool_call_id: null,
+            child_session_id: null,
+            payload: { text: "已完成订单表索引基数核查" },
+            created_at: "2026-12-29T01:52:00Z",
+          },
+        ],
+      };
+      const sub3Timeline: AgentSessionTimelinePage = {
+        session_id: "sess-sub-03",
+        task_id: task.task_id,
+        next_cursor: 1,
+        has_more: false,
+        pending_inputs: [],
+        items: [
+          {
+            session_id: "sess-sub-03",
+            turn_seq: 1,
+            run_id: "run-sub-03",
+            kind: "assistant_text",
+            input_id: null,
+            tool_call_id: null,
+            child_session_id: null,
+            payload: { text: "错误码文档核对无遗漏" },
+            created_at: "2026-12-29T01:53:00Z",
           },
         ],
       };
@@ -1810,11 +2072,13 @@ describe("三栏对话工作台核心交互测试", () => {
         if (route === `/api/tasks/${task.task_id}/merge-queue`) return mergeView;
         if (route.includes("/agent-sessions/sess-main-01/timeline")) return mainTimeline;
         if (route.includes("/agent-sessions/sess-sub-01/timeline")) return subTimeline;
+        if (route.includes("/agent-sessions/sess-sub-02/timeline")) return sub2Timeline;
+        if (route.includes("/agent-sessions/sess-sub-03/timeline")) return sub3Timeline;
         throw new Error(`未预期的工作台只读路由：${route}`);
       }) as unknown as Hub["query"];
     }
 
-    it("存在主会话与子 Agent 会话时展示 SessionTrackBar，点击子轨道切换订阅 session_id 并显示「返回主会话」", async () => {
+    it("宽屏下点击 SessionTrackBar 子会话会展开独立子 Agent 侧边栏并自动隐藏功能栏，收起侧边栏立即交还主会话实时流", async () => {
       const user = userEvent.setup();
       const nav = createNav();
       const task = createSampleTask({ task_id: "task-ws-01", delivery_id: null });
@@ -1838,33 +2102,44 @@ describe("三栏对话工作台核心交互测试", () => {
       const query = createWorkspaceQueryMock(task, agent);
       const hub = createMockHub({ query });
 
-      render(
-        <UxModeProvider>
-          <ConversationalWorkspace
-            hub={hub}
-            nav={nav}
-            taskId="task-ws-01"
-            summaryItem={createSampleTaskSummary({ task_id: "task-ws-01" })}
-            creatingMode={false}
-            createFocusSignal={0}
-            inspectorCollapsed={false}
-            inspectorIsOverlay={false}
-            onTaskCreated={vi.fn()}
-            onStartNewTask={vi.fn()}
-            onOpenRawDeclaration={vi.fn()}
-            onCloseInspectorOverlay={vi.fn()}
-          />
-        </UxModeProvider>,
-      );
+      function Host() {
+        const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+        return (
+          <UxModeProvider>
+            <ConversationalWorkspace
+              hub={hub}
+              nav={nav}
+              taskId="task-ws-01"
+              summaryItem={createSampleTaskSummary({ task_id: "task-ws-01" })}
+              creatingMode={false}
+              createFocusSignal={0}
+              inspectorCollapsed={inspectorCollapsed}
+              inspectorIsOverlay={false}
+              onTaskCreated={vi.fn()}
+              onStartNewTask={vi.fn()}
+              onOpenRawDeclaration={vi.fn()}
+              onCloseInspectorOverlay={() => setInspectorCollapsed(true)}
+              onHideInspector={() => setInspectorCollapsed(true)}
+            />
+          </UxModeProvider>
+        );
+      }
 
-      // 主会话时间线与 SessionTrackBar 正确渲染
-      expect(await screen.findByText("主会话正在拆分并发锁模块改动")).toBeInTheDocument();
+      render(<Host />);
+
+      // 主会话时间线、SessionTrackBar 与功能栏（任务检查器）正确渲染
+      const mainStage = screen.getByRole("main", { name: "对话工作区" });
+      expect(await within(mainStage).findByText("主会话正在拆分并发锁模块改动")).toBeInTheDocument();
+      expect(screen.getByLabelText("任务检查器")).toBeInTheDocument();
+      expect(screen.queryByLabelText("子 Agent 侧边栏")).not.toBeInTheDocument();
+
       const trackBar = screen.getByRole("navigation", { name: "会话轨道切换" });
       const primaryTab = within(trackBar).getByRole("tab", { name: "主开发会话" });
       const subTab = within(trackBar).getByRole("tab", { name: "补齐支付单测" });
+      const trackToggleBtn = within(trackBar).getByRole("button", { name: "展开子 Agent 侧边栏" });
       expect(primaryTab).toHaveAttribute("aria-selected", "true");
       expect(subTab).toHaveAttribute("aria-selected", "false");
-      expect(within(trackBar).queryByRole("button", { name: "返回主会话" })).not.toBeInTheDocument();
+      expect(trackToggleBtn).toHaveAttribute("aria-pressed", "false");
 
       // 确认初始实时流订阅指向主会话 sess-main-01
       await waitFor(() => {
@@ -1878,14 +2153,20 @@ describe("三栏对话工作台核心交互测试", () => {
         );
       });
 
-      // 点击子 Agent 轨道 -> 取消旧订阅并订阅 sess-sub-01，展示「返回主会话」快捷按钮
+      // 点击子 Agent 胶囊 -> 独立子 Agent 侧边栏展开并自动隐藏功能栏（不叠放），主会话保持不动，实时流切到 sess-sub-01
       await user.click(subTab);
 
       expect(subTab).toHaveAttribute("aria-selected", "true");
       expect(primaryTab).toHaveAttribute("aria-selected", "false");
-      const backBtn = within(trackBar).getByRole("button", { name: "返回主会话" });
-      expect(backBtn).toBeInTheDocument();
-      expect(await screen.findByText("子 Agent 已补齐 5 条支付边界单测")).toBeInTheDocument();
+      const collapseToggleBtn = within(trackBar).getByRole("button", { name: "收起子 Agent 侧边栏" });
+      expect(collapseToggleBtn).toHaveAttribute("aria-pressed", "true");
+
+      expect(within(mainStage).getByText("主会话正在拆分并发锁模块改动")).toBeInTheDocument();
+      const sidePane = screen.getByLabelText("子 Agent 侧边栏");
+      expect(sidePane).not.toHaveClass("is-overlay");
+      expect(await within(sidePane).findByText("子 Agent 已补齐 5 条支付边界单测")).toBeInTheDocument();
+      expect(screen.queryByLabelText("任务检查器")).not.toBeInTheDocument();
+      expect(within(sidePane).queryByRole("button", { name: "切回任务检查器" })).not.toBeInTheDocument();
 
       await waitFor(() => {
         expect(invokeMock).toHaveBeenCalledWith(
@@ -1902,13 +2183,18 @@ describe("三栏对话工作台核心交互测试", () => {
         );
       });
 
-      // 点击「返回主会话」快捷按钮 -> 切回主会话并隐藏返回按钮
-      await user.click(backBtn);
+      // 点击轨道栏主会话胶囊 -> 聚焦主会话，不关闭子 Agent 侧边栏
+      await user.click(primaryTab);
       expect(primaryTab).toHaveAttribute("aria-selected", "true");
-      expect(within(trackBar).queryByRole("button", { name: "返回主会话" })).not.toBeInTheDocument();
-      expect(await screen.findByText("主会话正在拆分并发锁模块改动")).toBeInTheDocument();
+      expect(screen.getByLabelText("子 Agent 侧边栏")).toBeInTheDocument();
 
-      // 确认切换轨迹依次经过主会话 -> 子 Agent -> 主会话
+      // 点击轨道条独立「收起子 Agent 侧边栏」按钮 -> 收起侧边栏（不强行弹回功能栏），实时流立即交还主会话
+      await user.click(collapseToggleBtn);
+      expect(screen.queryByLabelText("子 Agent 侧边栏")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("任务检查器")).not.toBeInTheDocument();
+      expect(within(mainStage).getByText("主会话正在拆分并发锁模块改动")).toBeInTheDocument();
+
+      // 确认流订阅轨迹依次经过主会话 -> 子 Agent -> 主会话
       await waitFor(() => {
         const subscribed = invokeMock.mock.calls
           .filter(([cmd]) => cmd === "hub_subscribe_agent_session")
@@ -1916,6 +2202,263 @@ describe("三栏对话工作台核心交互测试", () => {
         const transitions = subscribed.filter((id, idx) => idx === 0 || id !== subscribed[idx - 1]);
         expect(transitions).toEqual(["sess-main-01", "sess-sub-01", "sess-main-01"]);
       });
+    });
+
+    it("右侧功能栏与子 Agent 侧边栏独立开关且互斥显示：打开其一自动隐藏另一侧，互不叠放，并保留多标签与独立恢复入口", async () => {
+      const user = userEvent.setup();
+      const nav = createNav();
+      const task = createSampleTask({ task_id: "task-multi-sub", delivery_id: null });
+      const agent = createSampleAgentSummary({ task_id: "task-multi-sub" });
+      const query = createWorkspaceQueryMock(task, agent);
+      const command = vi.fn<Hub["command"]>(async () => ({
+        ok: true,
+        receipt: { command_id: "cmd-sub-msg", idempotency_key: "idem-sub", status: 202, result: { state: "queued" } },
+      }));
+      const hub = createMockHub({ query, command });
+
+      function WorkspaceWithInspectorToggle() {
+        const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+        return (
+          <UxModeProvider>
+            <button type="button" onClick={() => setInspectorCollapsed(v => !v)}>
+              顶栏功能栏开关
+            </button>
+            <ConversationalWorkspace
+              hub={hub}
+              nav={nav}
+              taskId="task-multi-sub"
+              summaryItem={createSampleTaskSummary({ task_id: "task-multi-sub" })}
+              creatingMode={false}
+              createFocusSignal={0}
+              inspectorCollapsed={inspectorCollapsed}
+              inspectorIsOverlay={false}
+              onTaskCreated={vi.fn()}
+              onStartNewTask={vi.fn()}
+              onOpenRawDeclaration={vi.fn()}
+              onCloseInspectorOverlay={() => setInspectorCollapsed(true)}
+              onHideInspector={() => setInspectorCollapsed(true)}
+            />
+          </UxModeProvider>
+        );
+      }
+
+      render(<WorkspaceWithInspectorToggle />);
+
+      // 1. 初始主会话在中间，右侧是功能栏（任务检查器）并展示「会话关系」卡片，子 Agent 侧边栏默认未展开
+      const mainStage = screen.getByRole("main", { name: "对话工作区" });
+      expect(await within(mainStage).findByText("主会话正在拆分并发锁模块改动")).toBeInTheDocument();
+      const relCard = screen.getByRole("region", { name: "会话关系" });
+      expect(within(relCard).getByText("会话关系 · 2 个运行中")).toBeInTheDocument();
+      expect(screen.queryByLabelText("子 Agent 侧边栏")).not.toBeInTheDocument();
+
+      // 2. 点击「会话关系」中的第 1 个运行中子 Agent -> 子 Agent 侧边栏展开并自动隐藏功能栏（不叠放），主会话保持不动
+      await user.click(within(relCard).getByRole("button", { name: /补齐支付单测/ }));
+
+      expect(within(mainStage).getByText("主会话正在拆分并发锁模块改动")).toBeInTheDocument();
+      expect(screen.queryByLabelText("任务检查器")).not.toBeInTheDocument();
+      const sidePane = screen.getByLabelText("子 Agent 侧边栏");
+      expect(await within(sidePane).findByText("子 Agent 已补齐 5 条支付边界单测")).toBeInTheDocument();
+
+      // 验证隶属来源条显示任务名、隔离写分支徽标与状态胶囊
+      const originBar = within(sidePane).getByLabelText("子 Agent 隶属信息");
+      expect(originBar).toHaveTextContent("隶属于 · 重构结算并发锁");
+      expect(within(originBar).getByText("隔离写")).toBeInTheDocument();
+      expect(within(originBar).getByText("· sub/pay-tests")).toBeInTheDocument();
+      expect(within(originBar).getByText("运行中")).toBeInTheDocument();
+
+      // 3. 点击标签栏右侧「+」弹出列表，按 Escape 关闭并把焦点归还给「+」按钮
+      const addBtn = within(sidePane).getByRole("button", { name: "添加子 Agent 标签" });
+      await user.click(addBtn);
+      expect(within(sidePane).getByRole("menu", { name: "选择要打开的子 Agent" })).toBeInTheDocument();
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(within(sidePane).queryByRole("menu", { name: "选择要打开的子 Agent" })).not.toBeInTheDocument();
+      expect(addBtn).toHaveFocus();
+
+      // 4. 再次点击「+」追加第 2 个子 Agent，确认两个标签同时存在且主会话不动
+      await user.click(addBtn);
+      const pickerMenu = within(sidePane).getByRole("menu", { name: "选择要打开的子 Agent" });
+      await user.click(within(pickerMenu).getByRole("menuitem", { name: /核查订单表索引/ }));
+
+      const tabList = within(sidePane).getByRole("tablist", { name: "已打开的子 Agent 标签页" });
+      const tab1 = within(tabList).getByRole("tab", { name: "补齐支付单测" });
+      const tab2 = within(tabList).getByRole("tab", { name: "核查订单表索引" });
+      expect(tab1).toHaveAttribute("aria-selected", "false");
+      expect(tab2).toHaveAttribute("aria-selected", "true");
+      expect(await within(sidePane).findByText("已完成订单表索引基数核查")).toBeInTheDocument();
+      expect(within(originBar).getByText("只读")).toBeInTheDocument();
+      expect(within(mainStage).getByText("主会话正在拆分并发锁模块改动")).toBeInTheDocument();
+      expect(screen.queryByLabelText("任务检查器")).not.toBeInTheDocument();
+
+      // 5. 点击第 1 个标签切换回第 1 个子 Agent，并通过主对话 SubagentCard「继续发消息」聚焦输入框发消息
+      await user.click(tab1);
+      expect(tab1).toHaveAttribute("aria-selected", "true");
+      expect(await within(sidePane).findByText("子 Agent 已补齐 5 条支付边界单测")).toBeInTheDocument();
+
+      const subagentCard = within(mainStage).getByLabelText("子 Agent 补齐支付单测");
+      await user.click(within(subagentCard).getByRole("button", { name: "继续发消息" }));
+      const subInput = within(sidePane).getByLabelText("输入发给子 Agent 的消息");
+      expect(subInput).toHaveFocus();
+      await user.type(subInput, "请顺带覆盖退款幂等场景");
+      await user.click(within(sidePane).getByRole("button", { name: "加入队列" }));
+      await waitFor(() => {
+        expect(command).toHaveBeenCalledWith(
+          "/api/tasks/task-multi-sub/agent-sessions/sess-sub-01/messages",
+          expect.objectContaining({ content: "请顺带覆盖退款幂等场景", mode: "queue" }),
+          "POST",
+          expect.any(Object),
+        );
+      });
+
+      // 6. 点击顶栏功能栏开关 -> 展开功能栏并自动隐藏子 Agent 侧边栏（保留已打开 2 个标签），功能栏出现「展开侧边栏（2）」
+      const inspectorToggle = screen.getByRole("button", { name: "顶栏功能栏开关" });
+      await user.click(inspectorToggle);
+      expect(screen.queryByLabelText("子 Agent 侧边栏")).not.toBeInTheDocument();
+      const reopenedRail = screen.getByLabelText("任务检查器");
+      expect(reopenedRail).toBeInTheDocument();
+
+      // 通过功能栏内「展开侧边栏（2）」重新展开 -> 自动隐藏功能栏并完整保留两个原标签与激活态
+      await user.click(within(reopenedRail).getByRole("button", { name: "展开侧边栏（2）" }));
+      const reopenedByRail = screen.getByLabelText("子 Agent 侧边栏");
+      expect(reopenedByRail).toBeInTheDocument();
+      expect(screen.queryByLabelText("任务检查器")).not.toBeInTheDocument();
+      expect(within(reopenedByRail).getByRole("tab", { name: "补齐支付单测" })).toHaveAttribute("aria-selected", "true");
+      expect(within(reopenedByRail).getByRole("tab", { name: "核查订单表索引" })).toBeInTheDocument();
+
+      // 7. 点击侧边栏隐藏按钮 -> 仅隐藏子 Agent 侧边栏（不强行弹回功能栏），再通过轨道条独立按钮一键恢复原 2 个标签
+      await user.click(within(reopenedByRail).getByRole("button", { name: "隐藏子 Agent 侧边栏" }));
+      expect(screen.queryByLabelText("子 Agent 侧边栏")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("任务检查器")).not.toBeInTheDocument();
+
+      const trackBar = screen.getByRole("navigation", { name: "会话轨道切换" });
+      await user.click(within(trackBar).getByRole("button", { name: "展开子 Agent 侧边栏" }));
+      const reopenedByTrack = screen.getByLabelText("子 Agent 侧边栏");
+      expect(reopenedByTrack).toBeInTheDocument();
+      expect(screen.queryByLabelText("任务检查器")).not.toBeInTheDocument();
+      expect(within(reopenedByTrack).getByRole("tab", { name: "补齐支付单测" })).toHaveAttribute("aria-selected", "true");
+      expect(within(reopenedByTrack).getByRole("tab", { name: "核查订单表索引" })).toBeInTheDocument();
+
+      // 8. 关闭单个标签自动切到剩余标签，关闭最后一个标签自动隐藏子 Agent 侧边栏
+      await user.click(within(reopenedByTrack).getByRole("button", { name: "关闭标签：补齐支付单测" }));
+      const remainingTab = within(reopenedByTrack).getByRole("tab", { name: "核查订单表索引" });
+      expect(remainingTab).toHaveAttribute("aria-selected", "true");
+      expect(within(reopenedByTrack).queryByRole("tab", { name: "补齐支付单测" })).not.toBeInTheDocument();
+
+      await user.click(within(reopenedByTrack).getByRole("button", { name: "关闭标签：核查订单表索引" }));
+      expect(screen.queryByLabelText("子 Agent 侧边栏")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("任务检查器")).not.toBeInTheDocument();
+    });
+
+    it("窄屏下打开子 Agent 侧边栏自动收起功能栏浮层并以独立浮层展示，Escape 分层关闭菜单与侧边栏", async () => {
+      setViewportWidth(1080);
+      const user = userEvent.setup();
+      const nav = createNav();
+      const task = createSampleTask({ task_id: "task-narrow-sub", delivery_id: null });
+      const agent = createSampleAgentSummary({ task_id: "task-narrow-sub" });
+      const query = createWorkspaceQueryMock(task, agent);
+      const hub = createMockHub({ query });
+      const onHideInspector = vi.fn();
+
+      function NarrowWorkspace() {
+        const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+        return (
+          <UxModeProvider>
+            <ConversationalWorkspace
+              hub={hub}
+              nav={nav}
+              taskId="task-narrow-sub"
+              summaryItem={createSampleTaskSummary({ task_id: "task-narrow-sub" })}
+              creatingMode={false}
+              createFocusSignal={0}
+              inspectorCollapsed={inspectorCollapsed}
+              inspectorIsOverlay
+              onTaskCreated={vi.fn()}
+              onStartNewTask={vi.fn()}
+              onOpenRawDeclaration={vi.fn()}
+              onCloseInspectorOverlay={() => setInspectorCollapsed(true)}
+              onHideInspector={() => {
+                onHideInspector();
+                setInspectorCollapsed(true);
+              }}
+            />
+          </UxModeProvider>
+        );
+      }
+
+      render(<NarrowWorkspace />);
+
+      // 初始功能栏浮层打开
+      const mainStage = screen.getByRole("main", { name: "对话工作区" });
+      expect(await within(mainStage).findByText("主会话正在拆分并发锁模块改动")).toBeInTheDocument();
+      const rail = screen.getByLabelText("任务检查器");
+      expect(rail).toHaveClass("is-overlay");
+
+      // 在功能栏内点击子 Agent -> 自动收起功能栏浮层，子 Agent 侧边栏以独立浮层打开，不叠放两层抽屉
+      const relCard = within(rail).getByRole("region", { name: "会话关系" });
+      await user.click(within(relCard).getByRole("button", { name: /补齐支付单测/ }));
+
+      const sidePane = screen.getByLabelText("子 Agent 侧边栏");
+      expect(sidePane).toHaveClass("is-overlay");
+      expect(screen.queryByLabelText("任务检查器")).not.toBeInTheDocument();
+      expect(onHideInspector).toHaveBeenCalledTimes(1);
+
+      // 在浮层内打开「+」菜单后按 Escape -> 仅关闭菜单并把焦点归还「+」按钮，不关浮层
+      const addBtn = within(sidePane).getByRole("button", { name: "添加子 Agent 标签" });
+      await user.click(addBtn);
+      expect(within(sidePane).getByRole("menu", { name: "选择要打开的子 Agent" })).toBeInTheDocument();
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(within(sidePane).queryByRole("menu", { name: "选择要打开的子 Agent" })).not.toBeInTheDocument();
+      expect(addBtn).toHaveFocus();
+      expect(screen.getByLabelText("子 Agent 侧边栏")).toBeInTheDocument();
+
+      // 再次按 Escape -> 关闭子 Agent 侧边栏浮层
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.queryByLabelText("子 Agent 侧边栏")).not.toBeInTheDocument();
+    });
+
+    it("1200px 视口打开子 Agent 侧边栏自动隐藏功能栏后可直接停靠并排展示（无双右栏挤占）", async () => {
+      setViewportWidth(1200);
+      const user = userEvent.setup();
+      const nav = createNav();
+      const task = createSampleTask({ task_id: "task-mid-sub", delivery_id: null });
+      const agent = createSampleAgentSummary({ task_id: "task-mid-sub" });
+      const query = createWorkspaceQueryMock(task, agent);
+      const hub = createMockHub({ query });
+
+      function MidHost() {
+        const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+        return (
+          <UxModeProvider>
+            <ConversationalWorkspace
+              hub={hub}
+              nav={nav}
+              taskId="task-mid-sub"
+              summaryItem={createSampleTaskSummary({ task_id: "task-mid-sub" })}
+              creatingMode={false}
+              createFocusSignal={0}
+              inspectorCollapsed={inspectorCollapsed}
+              inspectorIsOverlay={false}
+              onTaskCreated={vi.fn()}
+              onStartNewTask={vi.fn()}
+              onOpenRawDeclaration={vi.fn()}
+              onCloseInspectorOverlay={() => setInspectorCollapsed(true)}
+              onHideInspector={() => setInspectorCollapsed(true)}
+            />
+          </UxModeProvider>
+        );
+      }
+
+      render(<MidHost />);
+
+      const mainStage = screen.getByRole("main", { name: "对话工作区" });
+      expect(await within(mainStage).findByText("主会话正在拆分并发锁模块改动")).toBeInTheDocument();
+
+      const relCard = screen.getByRole("region", { name: "会话关系" });
+      await user.click(within(relCard).getByRole("button", { name: /补齐支付单测/ }));
+
+      const sidePane = screen.getByLabelText("子 Agent 侧边栏");
+      expect(sidePane).not.toHaveClass("is-overlay");
+      expect(screen.queryByLabelText("任务检查器")).not.toBeInTheDocument();
     });
 
     it("SessionTrackBar 仅有主会话时隐藏，多轨道支持 Ctrl+Alt+ArrowRight / ArrowLeft 快捷切换", () => {

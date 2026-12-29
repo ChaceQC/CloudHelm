@@ -1,4 +1,4 @@
-"""研发协作端到端验证：无部署目标非默认分支流式暂停恢复，以及上下游依赖、接管交还与返工复测。"""
+"""研发协作端到端验证：无部署目标非默认分支流式暂停恢复，以及主会话动态子 Agent 合并、接管交还与返工复测。"""
 
 from __future__ import annotations
 
@@ -11,19 +11,17 @@ from unittest.mock import patch
 from sqlalchemy import func, select
 
 from modules.agent_runtime.registration import read_agent_workspace
+from modules.agent_runtime.subagents import SubagentGateway
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.collaboration.application import TaskApplication
 from modules.common.errors import TaskBoundaryError
-from modules.tasks.guards import read_task
 from modules.collaboration.rework import ReworkApplication
 from modules.tasks.tables import task_completion_reports, tasks as tasks_tbl
 from modules.delivery.deployment_tables import deployment_plans
 from modules.integration import final_verification
 from modules.orchestration.integration_handlers import register_integration_autopilot_handlers
 from modules.integration.check_execution import execute_check
-from modules.integration.composition_runtime import execute_composition
 from modules.integration.human_tests import HumanTestApplication
-from modules.integration.merge_validity import merge_composition
 from modules.integration.product_checks import last_check
 from modules.projects.commands import ProjectApplication
 from modules.orchestration.deployment_adoption import create_project_task
@@ -35,15 +33,14 @@ from modules.workflow.autopilot import AutopilotRuntime, run_autopilot_job
 from modules.workflow.tables import autopilot_jobs
 from modules.common.git_objects import managed_repository_slot
 from modules.workspaces.tables import workspaces as workspaces_tbl
-from packages.contracts.agent.sessions import CancelAgentRunRequest, StartTaskAgentRequest
-from packages.contracts.integration.composition import ComposeCandidatesRequest
+from packages.contracts.agent.sessions import StartTaskAgentRequest, StopAgentSessionRequest
+from packages.contracts.agent.subagents import AgentIntegrateRequest, AgentSpawnRequest
 from packages.contracts.integration.human_tests import HumanTestConclusionRequest, HumanTestFeedback, StartHumanTestRequest
 from packages.contracts.integration.merge_queue import EnqueueMergeRequest
 from packages.contracts.integration.verification import VerificationReport
 from packages.contracts.projects.settings import DeliveryPolicy, ProjectAutomationSettings, UpdateProjectAutomationRequest
 from packages.contracts.tasks.requests import CompleteTaskRequest, PauseTaskRequest, ResumeTaskRequest
 from packages.contracts.tasks.rework import ResolveReworkRequest
-from packages.contracts.tasks.work_plan import SetWorkPlanRequest
 from packages.contracts.workspaces.git import RegisteredGitSource
 from packages.contracts.workspaces.handoffs import WorkspaceHandoffInputConfirmationRequest, WorkspaceHandoffRequest
 from packages.contracts.workspaces.requests import MaterializeWorkspaceRequest, SubmitWorkspaceCandidateRequest
@@ -168,26 +165,52 @@ def _freeze_ws(hub, worker, workspace_id: str, inputs, key: str, op_ids: list[st
     return execute(hub, worker, accepted).snapshot
 
 
-def _checkout_dev_ws(hub, worker, task_id: str, dev_key: str, inputs, tag: str, op_ids: list[str]):
-    task = hub.tasks.query(hub.actor, task_id)
-    item = next(wi for wi in task.work_items if wi.assignment and wi.assignment.key == dev_key)
-    existing = next((s for s in hub.agents.summary(hub.actor, task_id).sessions if s.work_item_id == item.work_item_id), None)
-    extra = {"session_id": existing.session_id, "expected_session_version": existing.version} if existing else {}
-    code, run = hub.agents.start(hub.actor, task_id, StartTaskAgentRequest(**guard(task), work_item_id=item.work_item_id, **extra),
-                                 idempotency_key=f"start-{dev_key}-{tag}")
-    assert code == 202, run.code
-    code, stopped = hub.agents.cancel_run(
-        hub.actor, task_id, run.run_id, CancelAgentRunRequest(**guard(hub.tasks.query(hub.actor, task_id)), reason="本地协作验证"),
-        idempotency_key=f"stop-{dev_key}-{tag}",
+def _subagent_gateway(hub, worker) -> SubagentGateway:
+    return SubagentGateway(
+        hub.worker.normal,
+        hub.client,
+        subagent_bridge=worker.subagent_bridge(),
+        stage_workspace_content=worker.stage_mutation_content,
+        apply_workspace_edit=worker.apply_workspace_mutation_sync,
     )
-    assert code == 200, stopped.code
+
+
+def _start_primary_ws(hub, worker, task_id: str, inputs, tag: str, op_ids: list[str]):
+    """启动或续跑主开发会话并物化当前主工作区，返回 (session_id, run_id, binding)。"""
+    task = hub.tasks.query(hub.actor, task_id)
+    item = next(wi for wi in task.work_items if wi.required)
+    existing = next((s for s in hub.agents.summary(hub.actor, task_id).sessions if s.session_kind == "primary"), None)
+    extra = {"session_id": existing.session_id, "expected_session_version": existing.version} if existing else {}
+    code, run = hub.agents.start(
+        hub.actor,
+        task_id,
+        StartTaskAgentRequest(**guard(task), work_item_id=item.work_item_id, **extra),
+        idempotency_key=f"start-primary-{tag}",
+    )
+    assert code == 202 and run.session_id and run.run_id, run
     with hub.api.normal.connect() as db:
         binding = read_agent_workspace(db, task_id, item.work_item_id)
-    accepted = hub.spaces.materialize(hub.actor, binding.workspace_id, MaterializeWorkspaceRequest(**workspace_guard(hub, binding, inputs)),
-                                      idempotency_key=f"mat-{dev_key}-{tag}")
+    assert binding is not None
+    accepted = hub.spaces.materialize(
+        hub.actor,
+        binding.workspace_id,
+        MaterializeWorkspaceRequest(**workspace_guard(hub, binding, inputs)),
+        idempotency_key=f"mat-primary-{tag}",
+    )
     op_ids.append(accepted.body.operation_id)
     execute(hub, worker, accepted)
-    return binding
+    return run.session_id, run.run_id, binding
+
+
+def _stop_session(hub, task_id: str, session_id: str, tag: str, reason: str) -> None:
+    code, stopped = hub.agents.stop_session(
+        hub.actor,
+        task_id,
+        session_id,
+        StopAgentSessionRequest(**guard(hub.tasks.query(hub.actor, task_id)), reason=reason),
+        idempotency_key=f"stop-{tag}",
+    )
+    assert code == 200 and stopped.state == "stopped", (code, stopped)
 
 
 def _ap_runtime(hub, worker) -> AutopilotRuntime:
@@ -196,18 +219,9 @@ def _ap_runtime(hub, worker) -> AutopilotRuntime:
                             engineering=worker, agent_runtime=hub.agents)
 
 
-def _compose_and_merge_round(hub, worker, task_id: str, candidates: dict[str, str], tag: str, op_ids: list[str]):
-    queued = hub.tasks.compose_candidates(
-        hub.actor, task_id, ComposeCandidatesRequest(**guard(hub.tasks.query(hub.actor, task_id)), candidate_ids=candidates),
-        idempotency_key=f"compose-{tag}",
-    )
-    assert queued.status_code == 202, queued.body.code
-    plan = hub.tasks.query(hub.actor, task_id).latest_composition
-    op_ids.append(plan.operation_id)
-    assert execute_composition(worker, plan.operation_id)["state"] == "ready"
-    comp_cand = hub.tasks.query(hub.actor, task_id).latest_composition.candidate_id
+def _merge_and_verify_round(hub, worker, task_id: str, candidate_id: str, tag: str, op_ids: list[str]):
     entry = queue_for(hub).enqueue(
-        hub.actor, task_id, EnqueueMergeRequest(**guard(hub.tasks.query(hub.actor, task_id)), candidate_id=comp_cand),
+        hub.actor, task_id, EnqueueMergeRequest(**guard(hub.tasks.query(hub.actor, task_id)), candidate_id=candidate_id),
         idempotency_key=f"enq-{tag}",
     )
     assert worker.merge_operation("merge-prepare-" + entry.attempt_id)["state"] == "awaiting_evidence"
@@ -279,54 +293,94 @@ def _conclude_human_test(hub, task_id: str, report: VerificationReport, *, feedb
     return session.session_id
 
 
-def _run_round1_dependency_and_handoff(hub, worker, task_id: str, inputs, op_ids: list[str]):
-    plan_req = SetWorkPlanRequest(**guard(hub.tasks.query(hub.actor, task_id)), plan={
-        "contract": "a 提供版本名，b 渲染首页并引用版本名",
-        "developers": [dict(key="a", goal="更新版本名", deliverable="edition", writable_globs=[EDITION]),
-                       dict(key="b", goal="更新首页", deliverable="page", writable_globs=[PAGE, APP_JS], depends_on=["a"])],
-    })
-    assert hub.tasks.set_work_plan(hub.actor, task_id, plan_req, idempotency_key="scen-b-plan").status_code == 200
-    ws_a = _checkout_dev_ws(hub, worker, task_id, "a", inputs, "r1", op_ids).workspace_id
-    edit(hub, worker, ws_a, inputs, EDITION, b"export default 'v1';\n")
-    cand_a1 = _freeze_ws(hub, worker, ws_a, inputs, "a1", op_ids).candidate_id
-    ws_b = _checkout_dev_ws(hub, worker, task_id, "b", inputs, "r1", op_ids).workspace_id
-    edit(hub, worker, ws_b, inputs, APP_JS, b"import e from './edition.js'; console.log(e);\n")
-    cand_b1 = _freeze_ws(hub, worker, ws_b, inputs, "b1", op_ids).candidate_id
-    q_c1 = hub.tasks.compose_candidates(
-        hub.actor, task_id, ComposeCandidatesRequest(**guard(hub.tasks.query(hub.actor, task_id)), candidate_ids={"a": cand_a1, "b": cand_b1}),
-        idempotency_key="compose-init")
-    assert q_c1.status_code == 202 and execute_composition(worker, hub.tasks.query(hub.actor, task_id).latest_composition.operation_id)["state"] == "ready"
-    edit(hub, worker, ws_a, inputs, EDITION, b"export default 'v2';\n")
-    cand_a2 = _freeze_ws(hub, worker, ws_a, inputs, "a2", op_ids).candidate_id
-    items = {w.assignment.key: w for w in hub.tasks.query(hub.actor, task_id).work_items}
-    assert items["b"].state == "ready" and items["b"].dependency_candidates == {"a": cand_a2} and items["b"].submitted_candidate_id is None
-    with hub.api.normal.begin() as db:
-        try:
-            merge_composition(db, read_task(db, task_id))
-        except TaskBoundaryError as err:
-            assert err.code == "merge_inputs_not_current", err.code
-        else:
-            raise AssertionError("上游更新后旧组合必须失效")
-    _run_human_handoff(hub, worker, task_id, ws_b, inputs, op_ids)
-    cand_a3, cand_b2 = _freeze_ws(hub, worker, ws_a, inputs, "a3", op_ids).candidate_id, _freeze_ws(hub, worker, ws_b, inputs, "b2", op_ids).candidate_id
-    return _compose_and_merge_round(hub, worker, task_id, {"a": cand_a3, "b": cand_b2}, "r1", op_ids)
+def _run_round1_subagent_and_handoff(hub, worker, task_id: str, inputs, op_ids: list[str]):
+    subagent_gw = _subagent_gateway(hub, worker)
+    primary_sid, primary_run_id, main_binding = _start_primary_ws(hub, worker, task_id, inputs, "r1", op_ids)
+    ws_main = main_binding.workspace_id
+
+    # 主会话动态派生写代码子 Agent 更新 edition.js，主工作区同步修改 app.js，再通过三方合并汇入主工作区。
+    spawned = subagent_gw.spawn(
+        primary_run_id,
+        "scen-b-spawn-r1",
+        AgentSpawnRequest(
+            title="版本名写代码子代理",
+            goal="更新 site/src/edition.js 导出版本名",
+            access_mode="write_isolated",
+            writable_globs=(EDITION,),
+            base_from="parent_current",
+        ),
+    )
+    assert spawned.get("status") == "spawned", spawned
+    child_sid, child_ws = spawned["child_session_id"], spawned["workspace_id"]
+
+    # 子 Agent 仍有未结束 Run 时合并必须被拒绝。
+    still_running = subagent_gw.integrate(
+        primary_run_id,
+        "scen-b-int-busy",
+        AgentIntegrateRequest(child_session_id=child_sid),
+    )
+    assert still_running.get("status") == "rejected" and still_running.get("code") == "subagent_still_running", still_running
+
+    edit(hub, worker, child_ws, inputs, EDITION, b"export default 'v2';\n")
+    _stop_session(hub, task_id, child_sid, "child-r1", "子代理完成本地修改")
+    edit(hub, worker, ws_main, inputs, APP_JS, b"import e from './edition.js'; console.log(e);\n")
+
+    merged_r1 = subagent_gw.integrate(
+        primary_run_id,
+        "scen-b-int-r1",
+        AgentIntegrateRequest(child_session_id=child_sid),
+    )
+    assert merged_r1.get("merged") is True and EDITION in merged_r1.get("changed_files", ()), merged_r1
+
+    _stop_session(hub, task_id, primary_sid, "primary-r1", "准备人工接管核对页面")
+    _run_human_handoff(hub, worker, task_id, ws_main, inputs, op_ids)
+    cand_main = _freeze_ws(hub, worker, ws_main, inputs, "main-r1", op_ids).candidate_id
+    return _merge_and_verify_round(hub, worker, task_id, cand_main, "r1", op_ids), list(merged_r1["changed_files"])
 
 
 def _run_round2_rework_and_complete(hub, worker, task_id: str, inputs, report1: VerificationReport, op_ids: list[str]):
     first_sha = report1.source_ref.revision
     _conclude_human_test(hub, task_id, report1, feedback="请将首页标题更新为返工终版", tag="r1")
-    rw_a = _checkout_dev_ws(hub, worker, task_id, "a", inputs, "r2", op_ids)
-    assert rw_a.base_commit == first_sha
-    edit(hub, worker, rw_a.workspace_id, inputs, EDITION, b"export default 'v3-rework';\n")
-    snap_a = _freeze_ws(hub, worker, rw_a.workspace_id, inputs, "a-rw", op_ids)
-    rw_b = _checkout_dev_ws(hub, worker, task_id, "b", inputs, "r2", op_ids)
-    assert rw_b.base_commit == first_sha and snap_a.parent_commit == first_sha
+
+    subagent_gw = _subagent_gateway(hub, worker)
+    rw_sid, rw_run_id, rw_main = _start_primary_ws(hub, worker, task_id, inputs, "r2", op_ids)
+    assert rw_main.base_commit == first_sha
+
+    # 返工轮动态派生的写代码子 Agent 同样基于首轮合入提交创建隔离工作区。
+    spawned_r2 = subagent_gw.spawn(
+        rw_run_id,
+        "scen-b-spawn-r2",
+        AgentSpawnRequest(
+            title="返工版本名写代码子代理",
+            goal="将 site/src/edition.js 更新为返工版本名",
+            access_mode="write_isolated",
+            writable_globs=(EDITION,),
+            base_from="parent_current",
+        ),
+    )
+    assert spawned_r2.get("status") == "spawned", spawned_r2
+    child_r2_sid, child_r2_ws = spawned_r2["child_session_id"], spawned_r2["workspace_id"]
+    with hub.api.control.connect() as db:
+        child_r2_base = db.scalar(select(workspaces_tbl.c.base_commit).where(workspaces_tbl.c.workspace_id == child_r2_ws))
+    assert child_r2_base == first_sha, (child_r2_base, first_sha)
+
+    edit(hub, worker, child_r2_ws, inputs, EDITION, b"export default 'v3-rework';\n")
+    _stop_session(hub, task_id, child_r2_sid, "child-r2", "返工子代理完成修改")
+    merged_r2 = subagent_gw.integrate(
+        rw_run_id,
+        "scen-b-int-r2",
+        AgentIntegrateRequest(child_session_id=child_r2_sid),
+    )
+    assert merged_r2.get("merged") is True and EDITION in merged_r2.get("changed_files", ()), merged_r2
+
     raw = (hub.directory / "static-site" / PAGE).read_text(encoding="utf-8")
     old_h1 = next(line.strip() for line in raw.splitlines() if "<h1>" in line)
-    edit(hub, worker, rw_b.workspace_id, inputs, PAGE, raw.replace(old_h1, REVISED_H1, 1).encode("utf-8"))
-    snap_b = _freeze_ws(hub, worker, rw_b.workspace_id, inputs, "b-rw", op_ids)
-    assert snap_b.parent_commit == first_sha
-    report2 = _compose_and_merge_round(hub, worker, task_id, {"a": snap_a.candidate_id, "b": snap_b.candidate_id}, "r2", op_ids)
+    edit(hub, worker, rw_main.workspace_id, inputs, PAGE, raw.replace(old_h1, REVISED_H1, 1).encode("utf-8"))
+    _stop_session(hub, task_id, rw_sid, "primary-r2", "返工修改完成，准备提交候选")
+
+    snap_rw = _freeze_ws(hub, worker, rw_main.workspace_id, inputs, "main-r2", op_ids)
+    assert snap_rw.parent_commit == first_sha
+    report2 = _merge_and_verify_round(hub, worker, task_id, snap_rw.candidate_id, "r2", op_ids)
     assert report2.report_id != report1.report_id and report2.source_ref.revision != first_sha
     ht2_id = _conclude_human_test(hub, task_id, report2, feedback=None, tag="r2")
 
@@ -349,13 +403,13 @@ def _run_round2_rework_and_complete(hub, worker, task_id: str, inputs, report1: 
     assert again.status_code == 200 and again.body.outcome == "already_completed"
     with hub.api.control.connect() as db:
         reports_cnt = int(db.scalar(select(func.count()).select_from(task_completion_reports)) or 0)
-        ws_base = db.scalar(select(workspaces_tbl.c.base_commit).where(workspaces_tbl.c.workspace_id == rw_a.workspace_id))
+        ws_base = db.scalar(select(workspaces_tbl.c.base_commit).where(workspaces_tbl.c.workspace_id == rw_main.workspace_id))
     assert reports_cnt == 1 and ws_base == first_sha
     return report2.source_ref.revision, reports_cnt
 
 
 def run_dev_dependencies_and_rework() -> dict[str, object]:
-    """上下游依赖失效重核、人工接管交还、测试退回返工沿用父提交并仅生成 1 份完成报告。"""
+    """主会话动态子 Agent 合并、人工接管交还、测试退回返工沿用父提交并仅生成 1 份完成报告。"""
     started_mono, started_at, op_ids = time.monotonic(), utc_now_iso(), []
     register_integration_autopilot_handlers()
     with TemporaryDirectory(prefix="ch-e2e-dev-rework-") as root, patch.dict(os.environ, CLOUDHELM_STATE_ROOT=root):
@@ -366,11 +420,12 @@ def run_dev_dependencies_and_rework() -> dict[str, object]:
                 created = create_project_task(hub.agents, hub.actor, PROJECT, body.model_copy(update={"writable_globs": ("site/**",), "human_test": "required"}), "scen-b-task")
                 assert TaskApplication(hub.worker.normal, hub.worker.control, hub.client).run_initial(created.task.command_id).outcome == "ready"
                 task_id, inputs = created.task.task_id, created.input_set_ref
-                report1 = _run_round1_dependency_and_handoff(hub, worker, task_id, inputs, op_ids)
+                report1, integrated_files = _run_round1_subagent_and_handoff(hub, worker, task_id, inputs, op_ids)
                 second_sha, reports_cnt = _run_round2_rework_and_complete(hub, worker, task_id, inputs, report1, op_ids)
-                return make_result(group="dev_dependencies_and_rework", title="上下游依赖重核、人工接管交还与测试退回返工复测",
+                return make_result(group="dev_dependencies_and_rework", title="主会话动态子 Agent 合并、人工接管交还与测试退回返工复测",
                                    started_monotonic=started_mono, started_at=started_at, operation_ids=op_ids,
                                    details={"task_id": task_id, "first_merged_sha": report1.source_ref.revision, "second_merged_sha": second_sha,
+                                            "subagent_integrated_files": integrated_files,
                                             "rework_ws_bases_match_first_merge": True, "stale_verification_rejected_code": "rework_verification_not_current",
                                             "completion_reports": reports_cnt})
 

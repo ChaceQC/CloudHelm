@@ -183,7 +183,7 @@ export function DiffToolView({ item, io }: { item: ToolCallFeedItem; io?: AgentT
           <span className="ch-msg-badge">{opLabel}</span>
           <span className="ch-tool-path" title={filePath}>{filePath}</span>
         </div>
-        <div className="ch-row" style={{ gap: 8 }}>
+        <div className="ch-tool-subhead-right">
           <span className="ch-tool-diff-stats">
             <span className="ch-tool-diff-add">+{diff.additions}</span>
             <span className="ch-tool-diff-del">-{diff.deletions}</span>
@@ -212,7 +212,7 @@ export function DiffToolView({ item, io }: { item: ToolCallFeedItem; io?: AgentT
           })}
         </div>
       ) : (
-        <div className="ch-muted" style={{ padding: "8px 10px" }}>
+        <div className="ch-tool-empty-note ch-tool-empty-padded">
           {item.outputSummary || (opLabel === "删除" ? "文件已删除" : "暂无差异正文")}
         </div>
       )}
@@ -274,7 +274,7 @@ export function TerminalToolView({ item, io }: { item: ToolCallFeedItem; io?: Ag
       <div className={`ch-tool-term-body${wrap ? " wrap" : ""}`}>
         {stdout && <pre className="ch-tool-term-pre">{stdout}</pre>}
         {stderr && <pre className="ch-tool-term-pre ch-tool-term-stderr">{stderr}</pre>}
-        {!stdout && !stderr && <span style={{ color: "var(--term-muted)" }}>无标准输出</span>}
+        {!stdout && !stderr && <span className="ch-tool-term-empty">无标准输出</span>}
       </div>
     </div>
   );
@@ -324,7 +324,7 @@ export function CodeToolView({ item, io }: { item: ToolCallFeedItem; io?: AgentT
           )}
           {rangeLabel && <span className="ch-code-tag">{rangeLabel}</span>}
         </div>
-        <div className="ch-row" style={{ gap: 6 }}>
+        <div className="ch-tool-subhead-right">
           {isLong && (
             <button type="button" className="ch-btn ch-btn-xs ch-btn-ghost" onClick={() => setExpandedAll(v => !v)}>
               {expandedAll ? "收起" : `展开全部 (${allLines.length} 行)`}

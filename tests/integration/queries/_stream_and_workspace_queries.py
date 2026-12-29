@@ -1,4 +1,4 @@
-"""流式日志与工作区摘要验证：日志 SSE 25 秒空闲实测、活跃日志与撤权停发、任务摘要 1 vs 8 工作区对比。"""
+"""会话级流式日志与工作区摘要验证：25 秒空闲实测、活跃流与消息/停止/撤权、任务摘要 1 vs 8 工作区对比。"""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from database.connection import create_engine_from_settings
 from database.notifications import AGENT_STREAM_CHANNEL, PostgresNotificationHub, notify_in_uow
 from database.uow import UnitOfWork
+from modules.agent_runtime.subagents import SubagentGateway
 from modules.agent_runtime.tables import agent_run_stream_chunks
 from modules.collaboration.task_entry import TaskAgentApplication
 from modules.workspaces.workspace_views import read_task_workspace_descriptor
@@ -32,7 +33,13 @@ from modules.projects.tables import projects
 from modules.queries.application import QueryApplication
 from modules.workspaces.application import WorkspaceApplication
 from modules.workspaces.tables import current_workspaces as workspaces_tbl
-from packages.contracts.agent.sessions import StartTaskAgentRequest
+from packages.contracts.agent.sessions import (
+    AGENT_SESSION_STREAM_SCHEMA_REVISION,
+    SendSessionMessageRequest,
+    StartTaskAgentRequest,
+    StopAgentSessionRequest,
+)
+from packages.contracts.agent.subagents import AgentSpawnRequest
 from packages.contracts.identity.sessions import (
     CreateUserRequest,
     GrantProjectRoleRequest,
@@ -40,7 +47,6 @@ from packages.contracts.identity.sessions import (
     RevokeProjectRoleRequest,
 )
 from packages.contracts.tasks.requests import CancelTaskRequest
-from packages.contracts.tasks.work_plan import DeveloperAssignment, SetWorkPlanRequest, WorkPlan
 from packages.contracts.workspaces.candidates import workspace_runtime_scope_id
 from packages.contracts.workspaces.git import WorkspaceBinding
 from packages.contracts.workspaces.requests import MaterializeWorkspaceRequest
@@ -57,8 +63,8 @@ from tests.integration.queries._support import (
 )
 
 
-def _append_chunk_in_tx(engine, run_id: str, seq: int, text_value: str) -> float:
-    """用独立事务写入单条展示日志片段并通过 pg_notify 唤醒订阅者，返回提交完成时间戳。"""
+def _append_chunk_in_tx(engine, session_id: str, run_id: str, seq: int, text_value: str) -> float:
+    """用独立事务写入单条展示日志片段并通过 pg_notify 唤醒会话流订阅者，返回提交完成时间戳。"""
     with UnitOfWork(engine) as uow:
         uow.connection.execute(
             pg_insert(agent_run_stream_chunks).values(
@@ -69,6 +75,7 @@ def _append_chunk_in_tx(engine, run_id: str, seq: int, text_value: str) -> float
             ).on_conflict_do_nothing()
         )
         notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, run_id)
+        notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, session_id)
     return time.perf_counter()
 
 
@@ -83,11 +90,12 @@ def run_stream_and_workspace_queries(fixture, hub) -> dict[str, object]:
         reader_cred = fixture.runtime_dir / "stream-reader-session"
         maintenance.issue_session(IssueSessionRequest(user_id="stream-reader", credential_file=str(reader_cred)))
         reader_bearer = SecretStr(Path(reader_cred).read_text(encoding="utf-8").strip())
+        owner_bearer = SecretStr((fixture.runtime_dir / "owner-session").read_text(encoding="utf-8").strip())
         with UnitOfWork(hub.api.control) as uow:
             reader_actor = authenticate_current(uow, reader_bearer)
 
         with task_project(hub) as body, engineering(hub) as executor:
-            # 1) 创建任务 1 并启动一轮保持 queued 的真实 AgentRun
+            # 1) 创建任务 1 并启动主会话的一轮保持 queued 的真实 AgentRun
             created_main = create_project_task(hub.agents, hub.actor, PROJECT, body, "stream-main-task")
             worker_tasks = TaskApplication(hub.worker.normal, hub.worker.control, hub.client)
             assert worker_tasks.run_initial(created_main.task.command_id).outcome == "ready"
@@ -100,7 +108,9 @@ def run_stream_and_workspace_queries(fixture, hub) -> dict[str, object]:
                 idempotency_key="stream-start-run",
             )
             assert code == 202, run_res
+            session_id = run_res.session_id
             run_id = run_res.run_id
+            assert session_id and run_id, run_res
 
             # 创建任务 2（仅用于第 2 秒并发控制命令 POST /cancel，避免改动被测任务的 run）
             created_cancel_target = create_project_task(hub.agents, hub.actor, PROJECT, body, "stream-cancel-target")
@@ -190,7 +200,7 @@ def run_stream_and_workspace_queries(fixture, hub) -> dict[str, object]:
                     with httpx.Client(base_url=base_url, timeout=40.0, trust_env=False) as http:
                         with http.stream(
                             "GET",
-                            f"/api/tasks/{main_task.task_id}/agent-runs/{run_id}/stream",
+                            f"/api/tasks/{main_task.task_id}/agent-sessions/{session_id}/stream",
                             headers={"X-CloudHelm-Api-Schema": API_SCHEMA},
                         ) as resp:
                             assert resp.status_code == 200, resp.status_code
@@ -218,6 +228,8 @@ def run_stream_and_workspace_queries(fixture, hub) -> dict[str, object]:
                 assert sse_normal_sql <= 120, f"25 秒空闲日志 SQL 数超标：{sse_normal_sql} > 120"
                 assert total_audit_all <= 25, f"25 秒空闲日志审计行数超标：{total_audit_all} > 25"
                 assert all(ev == "status" for ev, _ in idle_frames) and len(idle_frames) >= 1, idle_frames
+                assert idle_frames[0][1].get("schema_revision") == AGENT_SESSION_STREAM_SCHEMA_REVISION, idle_frames[0]
+                assert idle_frames[0][1].get("session_id") == session_id, idle_frames[0]
 
                 idle_metrics = {
                     "wall_seconds": idle_raw["wall_seconds"],
@@ -257,6 +269,10 @@ def run_stream_and_workspace_queries(fixture, hub) -> dict[str, object]:
                     "Authorization": "Bearer " + reader_bearer.get_secret_value(),
                     "X-CloudHelm-Api-Schema": API_SCHEMA,
                 }
+                owner_headers = {
+                    "Authorization": "Bearer " + owner_bearer.get_secret_value(),
+                    "X-CloudHelm-Api-Schema": API_SCHEMA,
+                }
 
                 # 2.2a 活跃写入 6 条日志：测首条可见延迟 < 1.5s 且按 seq 1..6 顺序无漏
                 active_chunks: list[dict] = []
@@ -268,7 +284,7 @@ def run_stream_and_workspace_queries(fixture, hub) -> dict[str, object]:
                     with httpx.Client(base_url=base_url, timeout=20.0, trust_env=False) as s_http:
                         with s_http.stream(
                             "GET",
-                            f"/api/tasks/{main_task.task_id}/agent-runs/{run_id}/stream",
+                            f"/api/tasks/{main_task.task_id}/agent-sessions/{session_id}/stream",
                             headers=reader_headers,
                         ) as resp:
                             assert resp.status_code == 200
@@ -285,21 +301,28 @@ def run_stream_and_workspace_queries(fixture, hub) -> dict[str, object]:
 
                 t_active = threading.Thread(target=_consume_active, daemon=True)
                 t_active.start()
-                assert stream_ready.wait(timeout=5.0), "活跃日志 SSE 首帧超时"
-                first_write_ts = _append_chunk_in_tx(hub.worker.normal, run_id, 1, "chunk-1")
+                assert stream_ready.wait(timeout=5.0), "活跃会话流 SSE 首帧超时"
+                first_write_ts = _append_chunk_in_tx(hub.worker.normal, session_id, run_id, 1, "chunk-1")
                 for seq in range(2, 7):
-                    _append_chunk_in_tx(hub.worker.normal, run_id, seq, f"chunk-{seq}")
+                    _append_chunk_in_tx(hub.worker.normal, session_id, run_id, seq, f"chunk-{seq}")
                 assert stop_active.wait(timeout=8.0), f"未在超时内收齐 6 条日志：{active_chunks}"
                 t_active.join(timeout=5.0)
                 first_chunk_latency_s = first_chunk_at[0] - first_write_ts
                 assert first_chunk_latency_s < 1.5, f"首条日志可见延迟过高：{first_chunk_latency_s:.3f}s >= 1.5s"
                 assert [c["seq"] for c in active_chunks] == [1, 2, 3, 4, 5, 6], active_chunks
+                assert all(
+                    c.get("schema_revision") == AGENT_SESSION_STREAM_SCHEMA_REVISION
+                    and c.get("session_id") == session_id
+                    and c.get("run_id") == run_id
+                    for c in active_chunks
+                ), active_chunks
 
-                # 2.2b 断线重连补读 ?after=3，再追加 7..8，验证精准收到 [4, 5, 6, 7, 8]
+                # 2.2b 断线重连补读 ?after=3，追加 7..8 并通过 POST /messages 入队消息验证实时推送
                 # 2.2c 订阅活跃期间撤销权限，再追加 9..10，验证收到 access_revoked 且撤权后 0 条日志帧
                 resume_chunks: list[dict] = []
                 revoke_frames: list[tuple[str, dict]] = []
                 caught_up_8 = threading.Event()
+                saw_pending_input = threading.Event()
                 revoked_done = threading.Event()
                 revoked_at_seq_count: list[int] = []
 
@@ -307,7 +330,7 @@ def run_stream_and_workspace_queries(fixture, hub) -> dict[str, object]:
                     with httpx.Client(base_url=base_url, timeout=20.0, trust_env=False) as s_http:
                         with s_http.stream(
                             "GET",
-                            f"/api/tasks/{main_task.task_id}/agent-runs/{run_id}/stream",
+                            f"/api/tasks/{main_task.task_id}/agent-sessions/{session_id}/stream",
                             headers=reader_headers,
                             params={"after": 3},
                         ) as resp:
@@ -317,6 +340,9 @@ def run_stream_and_workspace_queries(fixture, hub) -> dict[str, object]:
                                     resume_chunks.append(payload)
                                     if len(resume_chunks) >= 5:
                                         caught_up_8.set()
+                                elif ev_name == "status":
+                                    if int(payload.get("pending_input_count") or 0) >= 1:
+                                        saw_pending_input.set()
                                 elif ev_name == "access_revoked":
                                     revoke_frames.append((ev_name, payload))
                                     revoked_at_seq_count.append(len(resume_chunks))
@@ -326,10 +352,27 @@ def run_stream_and_workspace_queries(fixture, hub) -> dict[str, object]:
                 t_resume = threading.Thread(target=_consume_resume_and_revoke, daemon=True)
                 t_resume.start()
                 time.sleep(0.2)
-                _append_chunk_in_tx(hub.worker.normal, run_id, 7, "chunk-7")
-                _append_chunk_in_tx(hub.worker.normal, run_id, 8, "chunk-8")
+                _append_chunk_in_tx(hub.worker.normal, session_id, run_id, 7, "chunk-7")
+                _append_chunk_in_tx(hub.worker.normal, session_id, run_id, 8, "chunk-8")
                 assert caught_up_8.wait(timeout=8.0), f"断线补读未收齐 4..8：{resume_chunks}"
                 assert [c["seq"] for c in resume_chunks] == [4, 5, 6, 7, 8], resume_chunks
+
+                # 在活跃会话流订阅期间发送一条排队消息，验证 POST /messages 受理并实时推送 pending_inputs
+                cur_main = hub.tasks.query(hub.actor, main_task.task_id)
+                with httpx.Client(base_url=base_url, timeout=5.0, trust_env=False) as o_http:
+                    msg_resp = o_http.post(
+                        f"/api/tasks/{main_task.task_id}/agent-sessions/{session_id}/messages",
+                        headers={**owner_headers, "Idempotency-Key": "stream-queue-message"},
+                        json=SendSessionMessageRequest(
+                            **guard(cur_main),
+                            content="补充流式验证排队说明",
+                            mode="queue",
+                        ).model_dump(mode="json"),
+                    )
+                assert msg_resp.status_code == 202 and msg_resp.json()["state"] == "queued", (
+                    msg_resp.status_code, msg_resp.text,
+                )
+                assert saw_pending_input.wait(timeout=5.0), "POST /messages 后会话流未实时推送 pending_inputs"
 
                 # 撤销权限 -> 立即触发 access_revoked，之后继续写 9..10 必须 0 条送达
                 revoked = projects_app.revoke_role(
@@ -343,30 +386,43 @@ def run_stream_and_workspace_queries(fixture, hub) -> dict[str, object]:
                     idempotency_key="stream-revoke-reader",
                 )
                 assert revoked.status_code == 200, revoked.body
-                assert revoked_done.wait(timeout=8.0), "撤权后日志 SSE 未收到 access_revoked"
+                assert revoked_done.wait(timeout=8.0), "撤权后会话流 SSE 未收到 access_revoked"
                 t_resume.join(timeout=5.0)
-                _append_chunk_in_tx(hub.worker.normal, run_id, 9, "chunk-9-after-revoke")
-                _append_chunk_in_tx(hub.worker.normal, run_id, 10, "chunk-10-after-revoke")
+                _append_chunk_in_tx(hub.worker.normal, session_id, run_id, 9, "chunk-9-after-revoke")
+                _append_chunk_in_tx(hub.worker.normal, session_id, run_id, 10, "chunk-10-after-revoke")
                 assert len(revoke_frames) == 1 and revoke_frames[0][0] == "access_revoked"
                 assert [c["seq"] for c in resume_chunks] == [4, 5, 6, 7, 8], "撤权后不得收到后续日志帧"
 
-                # 撤权后新连接立即 403
+                # 撤权后新连接立即 403，随后由所有者通过 POST /stop 停止该会话的排队执行与待消费消息
                 with httpx.Client(base_url=base_url, timeout=5.0, trust_env=False) as s_http:
                     denied_stream = s_http.get(
-                        f"/api/tasks/{main_task.task_id}/agent-runs/{run_id}/stream",
+                        f"/api/tasks/{main_task.task_id}/agent-sessions/{session_id}/stream",
                         headers=reader_headers,
                     )
-                assert denied_stream.status_code == 403, denied_stream.status_code
+                    assert denied_stream.status_code == 403, denied_stream.status_code
 
-                # ---- 2.3 任务摘要 1 个工作区 vs 8 个工作区测量（真实物化工作区与 cloudhelm.project.json）----
-                # 切回 baseline.md 口径的已认证所有者覆盖，确保聚焦于 agent-summary 自身业务 SQL 与权限查询
+                    cur_main_stop = hub.tasks.query(hub.actor, main_task.task_id)
+                    stop_resp = s_http.post(
+                        f"/api/tasks/{main_task.task_id}/agent-sessions/{session_id}/stop",
+                        headers={**owner_headers, "Idempotency-Key": "stream-stop-session"},
+                        json=StopAgentSessionRequest(
+                            **guard(cur_main_stop),
+                            reason="会话流测试完成并停止排队执行",
+                        ).model_dump(mode="json"),
+                    )
+                assert stop_resp.status_code == 200 and stop_resp.json()["state"] == "stopped", (
+                    stop_resp.status_code, stop_resp.text,
+                )
+
+                # ---- 2.3 任务摘要 1 个工作区 vs 8 个工作区测量（主工作区 + 7 个动态写代码子 Agent 工作区）----
+                # 切回已认证所有者覆盖，确保聚焦于 agent-summary 自身业务 SQL 与权限查询
                 app.dependency_overrides[auth.normal_actor] = lambda: hub.actor
                 app.dependency_overrides[auth.control_actor] = lambda: hub.actor
                 with hub.api.control.connect() as db:
                     latest_proj_rev = int(db.scalar(select(projects.c.revision).where(projects.c.project_id == PROJECT)))
                 body_ws = body.model_copy(update={"expected_project_revision": latest_proj_rev})
 
-                # 创建任务 A（1 个工作区：通过 agents.start 自动建工作区并真实物化到磁盘）
+                # 创建任务 A（1 个工作区：通过 agents.start 自动建主工作区并真实物化到磁盘）
                 t1_created = create_project_task(hub.agents, hub.actor, PROJECT, body_ws, "stream-ws1-task")
                 t1_id = t1_created.task.task_id
                 assert worker_tasks.run_initial(t1_created.task.command_id).outcome == "ready"
@@ -393,62 +449,54 @@ def run_stream_and_workspace_queries(fixture, hub) -> dict[str, object]:
                     ),
                 )
 
-                # 创建任务 B（通过 SetWorkPlanRequest 设 8 个工作项，并全部通过 agents.start + materialize 真实物化 8 个工作区）
+                # 创建任务 B（1 个主工作区 + 通过 agent_spawn 动态派生 7 个隔离写代码子 Agent，共真实物化 8 个工作区）
                 t8_created = create_project_task(hub.agents, hub.actor, PROJECT, body_ws, "stream-ws8-task")
                 t8_id = t8_created.task.task_id
                 assert worker_tasks.run_initial(t8_created.task.command_id).outcome == "ready"
                 t8_view = hub.tasks.query(hub.actor, t8_id)
-                plan_req = SetWorkPlanRequest(
-                    **guard(t8_view),
-                    plan=WorkPlan(
-                        contract="8 个工作区并行摘要开销验证计划",
-                        developers=tuple(
-                            DeveloperAssignment(
-                                key=f"dev{i}",
-                                goal=f"负责第 {i} 个模块改动",
-                                deliverable=f"模块 {i} 产出",
-                                writable_globs=(f"site/src/mod_{i}.js",),
-                            )
-                            for i in range(1, 9)
-                        ),
+                st8_code, st8_res = hub.agents.start(
+                    hub.actor,
+                    t8_id,
+                    StartTaskAgentRequest(**guard(t8_view), work_item_id=t8_view.work_items[0].work_item_id),
+                    idempotency_key="stream-ws8-start-primary",
+                )
+                assert st8_code == 202 and st8_res.run_id, (st8_code, st8_res)
+                with hub.api.control.connect() as db:
+                    t8_primary_ws = WorkspaceBinding.model_validate(
+                        db.scalars(select(workspaces_tbl.c.binding_json).where(
+                            workspaces_tbl.c.task_id == t8_id,
+                            workspaces_tbl.c.work_item_id == t8_view.work_items[0].work_item_id,
+                        )).one()
+                    )
+                execute(
+                    hub,
+                    executor,
+                    hub.spaces.materialize(
+                        hub.actor,
+                        t8_primary_ws.workspace_id,
+                        MaterializeWorkspaceRequest(**workspace_guard(hub, t8_primary_ws, t8_created.input_set_ref)),
+                        idempotency_key="stream-ws8-mat-primary",
                     ),
                 )
-                set_plan_res = hub.tasks.set_work_plan(
-                    hub.actor, t8_id, plan_req, idempotency_key="stream-ws8-plan",
+
+                subagent_gw = SubagentGateway(
+                    hub.worker.normal,
+                    hub.client,
+                    subagent_bridge=executor.subagent_bridge(),
                 )
-                assert set_plan_res.status_code == 200, set_plan_res.body
-                t8_view = hub.tasks.query(hub.actor, t8_id)
-                dev_items = [
-                    wi for wi in t8_view.work_items
-                    if wi.assignment is not None and wi.assignment.key.startswith("dev")
-                ]
-                assert len(dev_items) == 8, f"预期 8 个开发工作项，实际 {len(dev_items)}"
-                for idx, wi in enumerate(dev_items, start=1):
-                    cur_t8 = hub.tasks.query(hub.actor, t8_id)
-                    st8_code, st8_res = hub.agents.start(
-                        hub.actor,
-                        t8_id,
-                        StartTaskAgentRequest(**guard(cur_t8), work_item_id=wi.work_item_id),
-                        idempotency_key=f"stream-ws8-start-{idx}",
-                    )
-                    assert st8_code == 202, (idx, st8_code, st8_res)
-                    with hub.api.control.connect() as db:
-                        ws_b = WorkspaceBinding.model_validate(
-                            db.scalars(select(workspaces_tbl.c.binding_json).where(
-                                workspaces_tbl.c.task_id == t8_id,
-                                workspaces_tbl.c.work_item_id == wi.work_item_id,
-                            )).one()
-                        )
-                    execute(
-                        hub,
-                        executor,
-                        hub.spaces.materialize(
-                            hub.actor,
-                            ws_b.workspace_id,
-                            MaterializeWorkspaceRequest(**workspace_guard(hub, ws_b, t8_created.input_set_ref)),
-                            idempotency_key=f"stream-ws8-mat-{idx}",
+                for idx in range(1, 8):
+                    spawn_res = subagent_gw.spawn(
+                        st8_res.run_id,
+                        f"stream-ws8-spawn-{idx}",
+                        AgentSpawnRequest(
+                            title=f"模块 {idx} 写代码子代理",
+                            goal=f"负责第 {idx} 个模块改动",
+                            access_mode="write_isolated",
+                            writable_globs=(f"site/src/mod_{idx}.js",),
+                            base_from="parent_current",
                         ),
                     )
+                    assert spawn_res.get("status") == "spawned", (idx, spawn_res)
 
                 with httpx.Client(base_url=base_url, timeout=15.0, trust_env=False) as http:
                     with probe.measure() as summary_1_metrics:
@@ -457,7 +505,7 @@ def run_stream_and_workspace_queries(fixture, hub) -> dict[str, object]:
                             headers={"X-CloudHelm-Api-Schema": API_SCHEMA},
                         )
                     assert s1_resp.status_code == 200, s1_resp.text
-                    assert len(s1_resp.json()["work_items"]) >= 1
+                    assert len(s1_resp.json()["work_items"]) == 1
 
                     with probe.measure() as summary_8_metrics:
                         s8_resp = http.get(
@@ -465,7 +513,9 @@ def run_stream_and_workspace_queries(fixture, hub) -> dict[str, object]:
                             headers={"X-CloudHelm-Api-Schema": API_SCHEMA},
                         )
                     assert s8_resp.status_code == 200, s8_resp.text
-                    assert len(s8_resp.json()["work_items"]) >= 8
+                    s8_body = s8_resp.json()
+                    assert len(s8_body["work_items"]) == 8, len(s8_body["work_items"])
+                    assert len(s8_body["sessions"]) == 8, len(s8_body["sessions"])
 
                 auth_sql_1 = int(summary_1_metrics["normal"]["auth_sql_count"]) + int(summary_1_metrics["control"]["auth_sql_count"])
                 auth_sql_8 = int(summary_8_metrics["normal"]["auth_sql_count"]) + int(summary_8_metrics["control"]["auth_sql_count"])
@@ -490,9 +540,11 @@ def run_stream_and_workspace_queries(fixture, hub) -> dict[str, object]:
                         "first_chunk_latency_seconds": round(first_chunk_latency_s, 4),
                         "initial_seqs": [c["seq"] for c in active_chunks],
                         "resumed_after_3_seqs": [c["seq"] for c in resume_chunks],
+                        "pending_input_pushed": True,
                         "access_revoked_received": True,
                         "post_revoke_chunks": 0,
                         "post_revoke_http_status": denied_stream.status_code,
+                        "stop_session_state": stop_resp.json()["state"],
                     },
                     "agent_summary_1_vs_8": {
                         "workspaces_1": {

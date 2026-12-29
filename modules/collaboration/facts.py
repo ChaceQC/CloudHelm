@@ -107,7 +107,11 @@ def _read_task_operation_projection(
         task_operations = read_operation_facts(
             connection, task, input_set_ref, for_cancellation=for_cancellation,
         )
-        engineering_operations = read_engineering_operation_blockers(connection, task["task_id"])
+        engineering_operations = read_engineering_operation_blockers(
+            connection,
+            task["task_id"],
+            for_cancellation=for_cancellation and task["cancel_requested_at"] is not None,
+        )
         operations = merge_operation_facts(task_operations, engineering_operations)
         return merge_resource_operation_blockers(connection, task["task_id"], operations)
     except TaskBoundaryError as error:

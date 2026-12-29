@@ -7,6 +7,10 @@ export interface SessionTrackBarProps {
   sessions: readonly TaskAgentSessionSummary[];
   activeSessionId: string;
   onSelectSession: (sessionId: string) => void;
+  subagentPaneOpen?: boolean;
+  openSubagentCount?: number;
+  activeSubagentCount?: number;
+  onToggleSubagentPane?: () => void;
   className?: string;
 }
 
@@ -27,6 +31,10 @@ export function SessionTrackBar({
   sessions,
   activeSessionId,
   onSelectSession,
+  subagentPaneOpen = false,
+  openSubagentCount = 0,
+  activeSubagentCount = 0,
+  onToggleSubagentPane,
   className = "",
 }: SessionTrackBarProps) {
   const hasSecondaryTrack = useMemo(
@@ -69,6 +77,14 @@ export function SessionTrackBar({
   if (!hasSecondaryTrack || ordered.length === 0) return null;
 
   const viewingSecondary = Boolean(primarySession && activeSessionId !== primarySession.session_id);
+  const secondaryCount = ordered.filter(item => item.session_id !== primarySession?.session_id).length;
+  const subpaneBadgeCount = openSubagentCount > 0 ? openSubagentCount : secondaryCount;
+  const subpaneLabel = subagentPaneOpen ? "收起子 Agent 侧边栏" : "展开子 Agent 侧边栏";
+  const subpaneTitle = subagentPaneOpen
+    ? "收起子 Agent 侧边栏（保留已打开标签）"
+    : openSubagentCount > 0
+      ? `展开子 Agent 侧边栏（已打开 ${openSubagentCount} 个标签）`
+      : `展开子 Agent 侧边栏（共 ${secondaryCount} 个子 Agent）`;
 
   return (
     <nav className={`ch-track-bar ${className}`.trim()} aria-label="会话轨道切换">
@@ -79,7 +95,7 @@ export function SessionTrackBar({
           const kindLabel = getSessionKindLabel(session.session_kind);
           const fullTitle = session.title?.trim() || kindLabel;
           const displayTitle = truncateTitle(fullTitle, 18);
-          const stateMeta = getSessionStateMeta(session.state);
+          const stateMeta = getSessionStateMeta(session.state, session.session_kind);
           const dotClass = [
             "ch-conv-dot",
             stateMeta.tone,
@@ -106,7 +122,25 @@ export function SessionTrackBar({
         })}
       </div>
 
-      {viewingSecondary && primarySession && (
+      {onToggleSubagentPane ? (
+        <button
+          type="button"
+          className={`ch-track-subpane-toggle${subagentPaneOpen ? " active" : ""}`}
+          aria-pressed={subagentPaneOpen}
+          aria-label={subpaneLabel}
+          title={subpaneTitle}
+          onClick={onToggleSubagentPane}
+        >
+          {activeSubagentCount > 0 && (
+            <span className="ch-conv-dot subagent ch-conv-dot-pulse" aria-hidden="true" />
+          )}
+          <IconBot size={14} />
+          <span>子 Agent 侧边栏</span>
+          {subpaneBadgeCount > 0 && (
+            <span className="ch-track-subpane-count">{subpaneBadgeCount}</span>
+          )}
+        </button>
+      ) : viewingSecondary && primarySession ? (
         <button
           type="button"
           className="ch-track-back-btn"
@@ -115,7 +149,7 @@ export function SessionTrackBar({
           <IconCornerDownLeft size={14} />
           <span>返回主会话</span>
         </button>
-      )}
+      ) : null}
     </nav>
   );
 }

@@ -8,11 +8,16 @@ import type {
   RestartListView,
 } from "../../types";
 import type { Hub } from "../../useHub";
+import { IconChevronDown } from "../Icons";
 import { IncidentInvestigation, type Investigation } from "../IncidentInvestigation";
 import { IncidentRepair, RepairProgress, type Progress } from "../IncidentRepair";
 import { IncidentRestarts } from "../IncidentRestarts";
 import { ActionButton, Callout, ErrorNotice } from "../Primitives";
-import { IncidentResponseTimeline, RemediationCard } from "./IncidentResponseTimeline";
+import {
+  hasActiveOrUsedRemediation,
+  IncidentResponseTimeline,
+  RemediationCard,
+} from "./IncidentResponseTimeline";
 
 export function IncidentDiagnosisTab({
   hub,
@@ -57,17 +62,22 @@ export function IncidentDiagnosisTab({
   onJumpSection: (sectionId: "incident-restarts" | "incident-repair" | "incident-investigation") => void;
   onJumpInvestigationTarget: (target: "restarts" | "rollback" | "repair" | "evidence" | "probes") => void;
 }) {
-  const { isExpert, toggleMode } = useUxMode();
+  const { isExpert } = useUxMode();
   const { incident, recovery, services } = data;
+  const isClosed = incident.status === "closed";
   const hasBusinessProbes = data.has_business_probes ?? incident.has_business_probes ?? true;
   const currentRuntime = data.current_runtime ?? null;
   const responses = data.responses ?? [];
   const remediation = data.remediation ?? null;
   const scope = { incident, hub, nav, route, reload };
 
+  const showRemediation = Boolean(remediation && (isExpert || hasActiveOrUsedRemediation(remediation)));
+  const hasActionRecords = (restarts.data?.items.length ?? 0) > 0 || (repairs.data?.items.length ?? 0) > 0;
+  const collapseClosedActions = isClosed && !isExpert && !hasActionRecords;
+
   return (
     <div className="ch-form-stack">
-      {!hasBusinessProbes && (
+      {!isClosed && !hasBusinessProbes && (
         <Callout
           tone="warn"
           title="当前环境未配置业务探针"
@@ -77,18 +87,23 @@ export function IncidentDiagnosisTab({
             </ActionButton>
           )}
         >
-          {data.recovery_note || "环境没有启用的业务健康探针，系统无法自动确认业务已经恢复。请人工确认服务状态或为环境补配健康探针。"}
+          {data.recovery_note || "环境没有启用的业务健康探针，无法自动确认业务恢复。"}
         </Callout>
       )}
-      {hasBusinessProbes && data.recovery_note && (
-        <Callout tone="warn" title="恢复观察说明">{data.recovery_note}</Callout>
+      {!isClosed && hasBusinessProbes && data.recovery_note && (
+        <Callout
+          tone={incident.status === "resolved" && recovery.length === 0 ? "success" : "warn"}
+          title="恢复观察说明"
+        >
+          {data.recovery_note}
+        </Callout>
       )}
-      {incident.status !== "closed" && recovery.length > 0 && (
+      {!isClosed && recovery.length > 0 && (
         <Callout tone="warn" title="待满足的恢复条件">
           {recovery.map(line => <div key={line}>{line}</div>)}
         </Callout>
       )}
-      {remediation && <RemediationCard remediation={remediation} nav={nav} />}
+      {showRemediation && remediation && <RemediationCard remediation={remediation} nav={nav} />}
 
       <IncidentResponseTimeline
         responses={responses}
@@ -124,37 +139,66 @@ export function IncidentDiagnosisTab({
         onReview={onJumpInvestigationTarget}
       />
 
-      <IncidentRestarts
-        hub={hub}
-        nav={nav}
-        incident={incident}
-        environmentRevision={environmentRevision}
-        envDetail={envDetail}
-        reload={reload}
-        services={restartServices}
-        restartsQuery={restarts}
-        responses={responses}
-        onChanged={onRefreshAll}
-      />
+      {collapseClosedActions ? (
+        <details className="ch-diag-disclosure">
+          <summary>
+            <span>重启与代码修复记录（无记录）</span>
+            <IconChevronDown size={13} />
+          </summary>
+          <div className="ch-diag-disclosure-body ch-form-stack">
+            <IncidentRestarts
+              hub={hub}
+              nav={nav}
+              incident={incident}
+              environmentRevision={environmentRevision}
+              envDetail={envDetail}
+              reload={reload}
+              services={restartServices}
+              restartsQuery={restarts}
+              responses={responses}
+              onChanged={onRefreshAll}
+            />
+            <IncidentRepair
+              {...scope}
+              canRequest={canRequest}
+              canQuickStart={canQuickStartRepair}
+              releaseMissing={releaseMissing}
+              availableServices={services}
+              currentRuntime={currentRuntime}
+              repairsQuery={repairs}
+              onChanged={onRefreshAll}
+            />
+          </div>
+        </details>
+      ) : (
+        <>
+          <IncidentRestarts
+            hub={hub}
+            nav={nav}
+            incident={incident}
+            environmentRevision={environmentRevision}
+            envDetail={envDetail}
+            reload={reload}
+            services={restartServices}
+            restartsQuery={restarts}
+            responses={responses}
+            onChanged={onRefreshAll}
+          />
+          <IncidentRepair
+            {...scope}
+            canRequest={canRequest}
+            canQuickStart={canQuickStartRepair}
+            releaseMissing={releaseMissing}
+            availableServices={services}
+            currentRuntime={currentRuntime}
+            repairsQuery={repairs}
+            onChanged={onRefreshAll}
+          />
+        </>
+      )}
 
-      <IncidentRepair
-        {...scope}
-        canRequest={canRequest}
-        canQuickStart={canQuickStartRepair}
-        releaseMissing={releaseMissing}
-        availableServices={services}
-        currentRuntime={currentRuntime}
-        repairsQuery={repairs}
-        onChanged={onRefreshAll}
-      />
-
-      {!isExpert && (
-        <div className="ch-expert-banner">
-          <span>当前为日常模式：通知底层尝试记录、运行态快照与应急预算优先排队默认收起在对应页签的专家区。</span>
-          <button type="button" className="ch-btn ch-btn-sm" onClick={toggleMode}>
-            切换专家模式全展开
-          </button>
-        </div>
+      {responses.length === 0 && !isClosed && (
+        <p className="ch-inc-empty-footnote">暂未记录处置动作。</p>
       )}
     </div>
   );

@@ -24,9 +24,10 @@ export interface SessionStateMeta {
 const RETRY_SUMMARY_PREFIX = "model_request_retry:";
 
 const TOOL_ACTION_LABELS: Record<string, string> = {
+  tool: "等待外部操作",
   "task.read": "读取任务信息",
   task_read: "读取任务信息",
-  submit_operation: "物化工作区",
+  submit_operation: "同步工作区",
   query_operation: "查询异步操作",
   await_operation: "等待异步操作",
   "workspace.list_directory": "列出目录",
@@ -142,7 +143,7 @@ const SESSION_STATE_META: Record<AgentSessionState, SessionStateMeta> = {
   waiting_input: { label: "等待回复", tone: "warn" },
   paused: { label: "已暂停", tone: "warn" },
   failed: { label: "已失败", tone: "danger" },
-  completed: { label: "已结束", tone: "success" },
+  completed: { label: "已完成", tone: "success" },
 };
 
 export function formatDurationMs(ms?: number | null): string {
@@ -281,7 +282,16 @@ export function getSessionKindLabel(kind: AgentSessionKind): string {
   return SESSION_KIND_LABELS[kind] ?? kind;
 }
 
-export function getSessionStateMeta(state: AgentSessionState): SessionStateMeta {
+export function getSessionStateMeta(
+  state: AgentSessionState,
+  sessionKind?: AgentSessionKind | null,
+): SessionStateMeta {
+  if (
+    (sessionKind === "subagent_write" || sessionKind === "subagent_readonly")
+    && (state === "waiting_input" || state === "idle" || state === "completed")
+  ) {
+    return { label: "已完成", tone: "success" };
+  }
   return SESSION_STATE_META[state] ?? { label: state, tone: "neutral" };
 }
 

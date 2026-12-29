@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { objectPath } from "../api";
 import type { ReadonlyAgentRunDetail } from "../hub-contract.generated";
+import { shortenId } from "../lib/format";
 import { amountPattern, type IncidentQueryResult, useIncidentQuery } from "../lib/incidents";
 import type { AppNavigation } from "../lib/navigation";
 import {
@@ -8,6 +9,7 @@ import {
   INVESTIGATION_ACTION_LABELS,
 } from "../lib/status";
 import { useCommandAction } from "../lib/useCommandAction";
+import { useUxMode } from "../lib/uxMode";
 import "../styles/ops-settings.css";
 import type {
   BudgetCurrency,
@@ -21,6 +23,7 @@ import type {
   RestartListView,
 } from "../types";
 import type { Hub } from "../useHub";
+import { IconChevronDown } from "./Icons";
 import { resolveRestartStatus, RESTART_STATUS_LABELS } from "./incident-detail/restartStatus";
 import { MarkdownView } from "./MarkdownView";
 import { ActionButton, Callout, ErrorNotice, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
@@ -31,6 +34,17 @@ export type Investigation = InvestigationView;
 const INVESTIGATION_BUDGET_PRESETS = ["0.5", "1", "2", "5"] as const;
 const DECIMAL_SCALE = 8;
 const DECIMAL_FACTOR = 10n ** BigInt(DECIMAL_SCALE);
+
+const LONG_PREFIXED_ID_RE = /\b([a-z][a-z0-9_]{1,20}[-:])([a-f0-9]{16,})\b/gi;
+const LONG_HEX_RE = /\b([a-f0-9]{32,})\b/gi;
+
+function compactDiagnosticText(text: string): string {
+  return text
+    .replace(LONG_PREFIXED_ID_RE, (_m, prefix: string, hex: string) =>
+      `${prefix}${hex.slice(0, 4)}…${hex.slice(-4)}`,
+    )
+    .replace(LONG_HEX_RE, hex => `${hex.slice(0, 8)}…${hex.slice(-4)}`);
+}
 
 function parseScaledDecimal(raw: string): bigint | null {
   const trimmed = raw.trim();
@@ -157,9 +171,6 @@ function InvestigationUsageSummary({ run }: { run: ReadonlyAgentRunDetail }) {
           ),
         },
       ]} />
-      <p className="ch-field-hint">
-        发起调查前会按单次上限预扣预算，调查结束后按实际用量结算并退还差额。
-      </p>
     </div>
   );
 }
@@ -183,6 +194,7 @@ interface InvestigationProps extends BaseIncidentScope {
 
 export function IncidentInvestigation(props: InvestigationProps) {
   const { hub, nav, route, reload, investigation, onReview } = props;
+  const { isExpert } = useUxMode();
   const fallback = useIncidentQuery<Investigation>(hub, route + "/investigation", reload, investigation === undefined);
   const query = investigation ?? fallback;
   const { data, error, refreshError, reload: reloadInvestigation } = query;
@@ -202,12 +214,29 @@ export function IncidentInvestigation(props: InvestigationProps) {
   const { release_id, recommendation } = report;
   const historyItems = data.items ?? [];
 
-  const diagSections: ReadonlyArray<{ label: string; lines: string[] }> = [
+  const formatLine = (line: string) => (isExpert ? line : compactDiagnosticText(line));
+
+  const primaryConclusions = report.inferences.length > 0
+    ? report.inferences.slice(0, 2)
+    : report.suggestions.length > 0
+      ? report.suggestions.slice(0, 2)
+      : report.evidence.slice(0, 1);
+  const primarySuggestion = report.inferences.length > 0 && report.suggestions.length > 0
+    ? report.suggestions[0]
+    : null;
+
+  const extraInferences = report.inferences.length > 2 ? report.inferences.slice(2) : [];
+  const extraSuggestions = report.inferences.length > 0
+    ? report.suggestions.slice(1)
+    : report.suggestions.slice(2);
+
+  const detailGroups: ReadonlyArray<{ label: string; lines: string[] }> = [
     { label: "证据", lines: report.evidence },
-    { label: "推断", lines: report.inferences },
     { label: "待查事项", lines: report.unknowns },
-    { label: "建议", lines: report.suggestions },
-  ];
+    ...(extraInferences.length > 0 ? [{ label: "更多推断", lines: extraInferences }] : []),
+    ...(extraSuggestions.length > 0 ? [{ label: "更多建议", lines: extraSuggestions }] : []),
+  ].filter(group => group.lines.length > 0);
+  const detailCount = detailGroups.reduce((sum, group) => sum + group.lines.length, 0);
 
   const presetJumpCards: ReadonlyArray<{
     key: "evidence" | "probes" | "restarts" | "rollback" | "repair";
@@ -217,30 +246,30 @@ export function IncidentInvestigation(props: InvestigationProps) {
   }> = [
     {
       key: "evidence",
-      title: "排查容器日志与指标",
+      title: "容器日志与指标",
       desc: "查看故障前后的脱敏日志、实时输出与 7 天突刺",
       recommended: recommendation === "inspect" || recommendation === "inspect_entry",
     },
     {
       key: "probes",
-      title: "查看探针与通知记录",
+      title: "探针与通知",
       desc: "核对探针历史失败时间线与告警确认情况",
     },
     {
       key: "restarts",
-      title: "核对并重启受影响服务",
+      title: "重启服务",
       desc: "按原镜像重启异常服务并追踪节点上报",
       recommended: recommendation === "request_restart" || agent_requested_action === "request_restart",
     },
     {
       key: "rollback",
-      title: "核对并回滚历史版本",
+      title: "回滚历史版本",
       desc: "前往环境部署页核对可回滚版本与数据库兼容性",
       recommended: recommendation === "request_rollback" || agent_requested_action === "request_rollback",
     },
     {
       key: "repair",
-      title: "基于线上版本发起修复",
+      title: "代码修复",
       desc: "核对当前提交并创建维护分支修复任务",
       recommended: recommendation === "request_repair" || agent_requested_action === "request_repair",
     },
@@ -250,6 +279,16 @@ export function IncidentInvestigation(props: InvestigationProps) {
     recommendation === "request_restart"
     || recommendation === "request_rollback"
     || recommendation === "request_repair";
+
+  const showAgentSection = Boolean(
+    isExpert
+    || historyItems.length > 0
+    || run
+    || agent_summary
+    || reason_code
+    || agent_requested_action
+    || data.can_start,
+  );
 
   return (
     <>
@@ -264,41 +303,89 @@ export function IncidentInvestigation(props: InvestigationProps) {
 
       <section className="ch-card">
         <div className="ch-events-toolbar">
-          <h3 className="ch-section-title">预设诊断</h3>
-          <TimeText value={report.generated_at} />
-          {release_id && <IdChip label="当时版本" value={release_id} onClick={() => nav.openRelease(release_id)} />}
+          <div className="ch-row ch-gap-sm ch-row-wrap">
+            <h3 className="ch-section-title">预设诊断</h3>
+            <span className="ch-field-hint">
+              <TimeText value={report.generated_at} relativeOnly={!isExpert} />
+            </span>
+          </div>
+          {release_id && (
+            isExpert ? (
+              <IdChip label="当时版本" value={release_id} onClick={() => nav.openRelease(release_id)} />
+            ) : (
+              <button
+                type="button"
+                className="ch-inc-inline-link"
+                title={`点击查看版本 ${release_id}`}
+                onClick={() => nav.openRelease(release_id)}
+              >
+                版本 {shortenId(release_id, 8, 4)}
+              </button>
+            )
+          )}
         </div>
 
-        <div className="ch-diag-grid">
-          {diagSections.map(section => (
-            <div className="ch-diag-card" key={section.label}>
-              <div className="ch-diag-card-head">
-                <span>{section.label}</span>
-                <span className="ch-muted">{section.lines.length} 项</span>
-              </div>
-              {section.lines.length > 0 ? (
-                <ul className="ch-diag-list">
-                  {section.lines.map((line, index) => (
-                    <li key={`${section.label}-${index}`}>
-                      <MarkdownView content={line} />
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <span className="ch-field-hint">暂无</span>
+        <div className="ch-diag-summary">
+          {primaryConclusions.length > 0 ? (
+            <div className="ch-stack-xs">
+              {primaryConclusions.map((line, index) => (
+                <div key={`conclusion-${index}`} className="ch-diag-summary-line">
+                  <MarkdownView content={formatLine(line)} />
+                </div>
+              ))}
+              {primarySuggestion && (
+                <div className="ch-diag-summary-suggestion">
+                  <span className="ch-diag-summary-tag">建议</span>
+                  <div className="ch-flex-1 ch-min-w-0">
+                    <MarkdownView content={formatLine(primarySuggestion)} />
+                  </div>
+                </div>
               )}
             </div>
-          ))}
+          ) : (
+            <span className="ch-muted">暂无自动诊断结论。</span>
+          )}
         </div>
 
-        <div className="ch-preset-cards" aria-label="快捷排查与处置入口">
-          {presetJumpCards.map(card => (
-            <button key={card.key} type="button" className="ch-preset-card" onClick={() => onReview(card.key)}>
-              <div className="ch-row-between ch-w-full">
-                <strong>{card.title}</strong>
-                {card.recommended && <StatusBadge value="info" label="推荐" />}
+        {detailCount > 0 && (
+          <details className="ch-diag-disclosure" open={isExpert}>
+            <summary>
+              <span>查看诊断证据（{detailCount} 项）</span>
+              <IconChevronDown size={13} />
+            </summary>
+            <div className="ch-diag-disclosure-body">
+              <div className="ch-diag-evidence-groups">
+                {detailGroups.map(group => (
+                  <div className="ch-diag-evidence-group" key={group.label}>
+                    <div className="ch-diag-card-head">
+                      <span>{group.label}</span>
+                      <span className="ch-muted">{group.lines.length} 项</span>
+                    </div>
+                    <ul className="ch-diag-list">
+                      {group.lines.map((line, index) => (
+                        <li key={`${group.label}-${index}`}>
+                          <MarkdownView content={formatLine(line)} />
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
               </div>
-              <span className="ch-preset-card-desc">{card.desc}</span>
+            </div>
+          </details>
+        )}
+
+        <div className="ch-preset-strip" aria-label="快捷排查与处置入口">
+          {presetJumpCards.map(card => (
+            <button
+              key={card.key}
+              type="button"
+              title={card.desc}
+              className={`ch-preset-pill${card.recommended ? " recommended" : ""}`}
+              onClick={() => onReview(card.key)}
+            >
+              <span>{card.title}</span>
+              {card.recommended && <span className="ch-preset-rec-tag">推荐</span>}
             </button>
           ))}
         </div>
@@ -308,62 +395,62 @@ export function IncidentInvestigation(props: InvestigationProps) {
         )}
       </section>
 
-      <section className="ch-card" id="incident-investigation">
-        <div className="ch-events-toolbar" aria-live="polite">
-          <h3 className="ch-section-title">
-            运维 Agent 调查{historyItems.length > 0 ? `（共 ${historyItems.length} 轮）` : ""}
-          </h3>
-          {run && <StatusBadge value={run.state} domain="run" />}
-          {data.latest_response_id && <IdChip label="最新轮次" value={data.latest_response_id} />}
-        </div>
-        <p className="ch-muted">
-          运维 Agent 只读取故障资料并提出建议，可随时发起新一轮调查。同一故障的手动与自动调查共用首次设置的总预算。
-        </p>
-
-        {historyItems.length > 0 ? (
-          <div className="ch-form-stack">
-            {historyItems.map((item, idx) => (
-              <InvestigationRoundCard
-                key={item.response_id}
-                item={item}
-                roundNumber={historyItems.length - idx}
-                isLatest={idx === 0 || item.response_id === data.latest_response_id}
-                nav={nav}
-              />
-            ))}
+      {showAgentSection && (
+        <section className="ch-card" id="incident-investigation">
+          <div className="ch-events-toolbar" aria-live="polite">
+            <h3 className="ch-section-title">
+              运维 Agent 调查{historyItems.length > 0 ? `（共 ${historyItems.length} 轮）` : ""}
+            </h3>
+            {run && <StatusBadge value={run.state} domain="run" />}
+            {isExpert && data.latest_response_id && <IdChip label="最新轮次" value={data.latest_response_id} />}
           </div>
-        ) : (
-          <>
-            {run && <InvestigationUsageSummary run={run} />}
-            {run && <ReadonlyRunCosts run={run} />}
-            {agent_summary && (
-              <Callout title="调查结论">
-                <MarkdownView content={agent_summary} />
-              </Callout>
-            )}
-            {!agent_summary && reason_code && <ErrorNotice tone="warn" prefix="调查结果" code={reason_code} />}
-          </>
-        )}
 
-        {agent_requested_action && <ActionReview {...props} action={agent_requested_action} fromAgent />}
-        {agent_summary && !agent_requested_action && (
-          <p className="ch-muted">最新一轮调查未提出重启、回滚或修复建议。</p>
-        )}
-        {!report.release_id && (
-          <p className="ch-muted">故障发生时未关联上线版本，可通过日志与指标排查。</p>
-        )}
-        {data.can_start && (
-          <InvestigationForm
-            {...props}
-            budget={budget}
-            hasHistory={historyItems.length > 0 || Boolean(budget)}
-            onStarted={() => {
-              reloadInvestigation();
-              props.onInvestigationStarted?.();
-            }}
-          />
-        )}
-      </section>
+          {historyItems.length > 0 ? (
+            <div className="ch-form-stack">
+              {historyItems.map((item, idx) => (
+                <InvestigationRoundCard
+                  key={item.response_id}
+                  item={item}
+                  roundNumber={historyItems.length - idx}
+                  isLatest={idx === 0 || item.response_id === data.latest_response_id}
+                  isExpert={isExpert}
+                  nav={nav}
+                />
+              ))}
+            </div>
+          ) : (
+            <>
+              {run && <InvestigationUsageSummary run={run} />}
+              {run && <ReadonlyRunCosts run={run} />}
+              {agent_summary && (
+                <Callout title="调查结论">
+                  <MarkdownView content={agent_summary} />
+                </Callout>
+              )}
+              {!agent_summary && reason_code && <ErrorNotice tone="warn" prefix="调查结果" code={reason_code} />}
+            </>
+          )}
+
+          {agent_requested_action && <ActionReview {...props} action={agent_requested_action} fromAgent />}
+          {agent_summary && !agent_requested_action && (
+            <p className="ch-muted">最新一轮调查未提出重启、回滚或修复建议。</p>
+          )}
+          {!report.release_id && data.can_start && (
+            <p className="ch-muted">故障发生时未关联上线版本，可通过日志与指标排查。</p>
+          )}
+          {data.can_start && (
+            <InvestigationForm
+              {...props}
+              budget={budget}
+              hasHistory={historyItems.length > 0 || Boolean(budget)}
+              onStarted={() => {
+                reloadInvestigation();
+                props.onInvestigationStarted?.();
+              }}
+            />
+          )}
+        </section>
+      )}
     </>
   );
 }
@@ -372,21 +459,34 @@ function InvestigationRoundCard({
   item,
   roundNumber,
   isLatest,
+  isExpert,
   nav,
 }: {
   item: InvestigationRunItemView;
   roundNumber: number;
   isLatest: boolean;
+  isExpert: boolean;
   nav: AppNavigation;
 }) {
   const state = item.run_state ?? item.run?.state ?? null;
   const body = (
     <div className="ch-form-stack ch-mt-sm">
       <div className="ch-incident-meta">
-        <IdChip label="处置" value={item.response_id} />
-        <IdChip label="Run" value={item.run_id} />
+        {isExpert && <IdChip label="处置" value={item.response_id} />}
+        {isExpert && <IdChip label="Run" value={item.run_id} />}
         {item.release_id && (
-          <IdChip label="版本" value={item.release_id} onClick={() => nav.openRelease(item.release_id!)} />
+          isExpert ? (
+            <IdChip label="版本" value={item.release_id} onClick={() => nav.openRelease(item.release_id!)} />
+          ) : (
+            <button
+              type="button"
+              className="ch-inc-inline-link"
+              title={item.release_id}
+              onClick={() => nav.openRelease(item.release_id!)}
+            >
+              版本 {shortenId(item.release_id, 8, 4)}
+            </button>
+          )
         )}
         <span>预算上限 {item.budget.amount} {item.budget.currency}</span>
         {item.created_by && <span>发起人 {item.created_by}</span>}
@@ -711,7 +811,7 @@ function InvestigationForm({
         )}
       </div>
       <p className="ch-field-hint">
-        发起调查前会按单次上限预扣预算，调查结束后按实际用量结算并退还差额。
+        按单次上限预扣预算，结束后按实际用量结算。
       </p>
       {startAction.error && (
         <ErrorNotice

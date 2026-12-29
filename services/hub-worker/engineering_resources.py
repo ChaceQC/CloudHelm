@@ -14,7 +14,7 @@ from modules.execution.operation_index import read_operation, register_operation
 from modules.execution.registry import read_runner
 from modules.execution.reservations import engineering_storage_reservation_id
 from modules.execution.resource_envelopes import ENVELOPE, PREVIEW_ENVELOPE
-from modules.execution.tables import resource_reservations
+from modules.execution.tables import resource_reservations, resource_runners
 from modules.identity.actors import actor_for_command
 from modules.operations.priority import build_deadline
 from packages.contracts.execution.protocol import (
@@ -210,6 +210,46 @@ class EngineeringResources:
         return self.binding(operation_id=prepare_id,
             deadline=environment["created_at"] + timedelta(hours=2), storage=storage, start=start,
             preview=preview, conflict_keys=(scope,))
+
+    def development_reservation(self, prepare_operation_id: str):
+        """按开发环境 prepare 操作编号查找已有资源预留，不申请新预留也不触发执行器 I/O。"""
+        from modules.sandboxes.development_cancellation import verified_released_reservation
+        from modules.sandboxes.development_queries import WorkspaceDevelopmentError
+
+        resource = resource_reservations.c
+        with UnitOfWork(self.application.control_engine) as uow:
+            row = uow.connection.execute(select(
+                resource_reservations,
+                resource_runners.c.registration_json.label("runner_json"),
+            ).select_from(resource_reservations.outerjoin(resource_runners)).where(
+                resource.operation_id == prepare_operation_id,
+            )).mappings().one_or_none()
+            if row is None:
+                return None
+            process = read_runner(uow, row["executor_instance_id"])
+            request = ReserveResourcesRequest.model_validate(row["request_json"])
+            allocation = ResourceAllocation.model_validate(row["allocation_json"])
+            bound = request.resources.identity
+            if (
+                row["reservation_id"] != bound.reservation_id
+                or bound.operation_id != prepare_operation_id
+                or bound.resource_group_id != engineering_group_id(prepare_operation_id)
+                or allocation.identity != bound
+                or allocation.creation_request_digest != request.resources.request_digest
+                or process.backend != DEVELOPMENT_BACKEND
+            ):
+                raise ValueError("engineering_development_resource_binding_mismatch")
+            released = False
+            if allocation.state == "released":
+                try:
+                    verified_released_reservation(uow.connection, row)
+                    released = True
+                except WorkspaceDevelopmentError:
+                    released = False
+            if not released:
+                match_runner(process, request.resources, request.backend)
+        context = import_module(runner_module + "resource_context")
+        return context.BoundGroup(request, process, self._dispatcher(process), stopped=released)
 
     def build(self, record):
         """Find the original operation's group without admission or executor I/O."""

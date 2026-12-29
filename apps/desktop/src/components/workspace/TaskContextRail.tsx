@@ -43,6 +43,7 @@ import { useBackdropGuard, useFocusTrap, useOverlayLayer } from "../ModalShell";
 import { ActionButton, IdChip, StatusBadge } from "../Primitives";
 import { ResizablePane } from "../ResizablePane";
 import { ExpertRunInspector } from "./ExpertRunInspector";
+import { SessionRelationsCard } from "./SessionRelationsCard";
 
 export interface TaskContextRailProps {
   hub: Hub;
@@ -58,6 +59,7 @@ export interface TaskContextRailProps {
   delivery?: DeliveryProgressView | null;
   collapsed: boolean;
   isOverlay: boolean;
+  isTopOverlay?: boolean;
   starting: boolean;
   toggling: boolean;
   canOpenDiff: boolean;
@@ -76,6 +78,11 @@ export interface TaskContextRailProps {
   onOpenCompletionReport: () => void;
   onOpenRework: () => void;
   onRefreshAgent: () => void;
+  openSubagentIds?: readonly string[];
+  activeSubagentId?: string;
+  subagentPaneOpen?: boolean;
+  onOpenSubagent?: (sessionId: string) => void;
+  onShowSubagentPane?: () => void;
 }
 
 type PipelineTone = "done" | "active" | "warn" | "danger" | "pending";
@@ -160,6 +167,7 @@ export function TaskContextRail({
   delivery,
   collapsed,
   isOverlay,
+  isTopOverlay = false,
   starting,
   toggling,
   canOpenDiff,
@@ -178,6 +186,11 @@ export function TaskContextRail({
   onOpenCompletionReport,
   onOpenRework,
   onRefreshAgent,
+  openSubagentIds,
+  activeSubagentId,
+  subagentPaneOpen = false,
+  onOpenSubagent,
+  onShowSubagentPane,
 }: TaskContextRailProps) {
   const { isExpert } = useUxMode();
   const railRef = useRef<HTMLElement | null>(null);
@@ -491,6 +504,17 @@ export function TaskContextRail({
             </div>
           )}
         </section>
+
+        {/* 1.5 会话关系分组列表（仅存在子 Agent 时渲染） */}
+        <SessionRelationsCard
+          taskId={task.task_id}
+          sessions={agent?.sessions ?? []}
+          openSubagentIds={openSubagentIds}
+          activeSubagentId={activeSubagentId}
+          subagentPaneOpen={subagentPaneOpen}
+          onOpenSubagent={sessionId => onOpenSubagent?.(sessionId)}
+          onShowSubagentPane={onShowSubagentPane}
+        />
 
         {/* 2. 代码改动与工作区卡 */}
         <section className="ch-rail-card" aria-label="代码改动与工作区">
@@ -832,7 +856,7 @@ export function TaskContextRail({
     return (
       <>
         <div
-          className="ch-ws-overlay-backdrop"
+          className={`ch-ws-overlay-backdrop${isTopOverlay ? " is-top-overlay" : ""}`}
           aria-hidden="true"
           onMouseDown={backdrop.onMouseDown}
           onMouseUp={backdrop.onMouseUp}
@@ -840,7 +864,7 @@ export function TaskContextRail({
         <aside
           ref={railRef}
           tabIndex={-1}
-          className="ch-ws-rail is-overlay"
+          className={`ch-ws-rail is-overlay${isTopOverlay ? " is-top-overlay" : ""}`}
           aria-label="任务检查器"
         >
           {content}
@@ -855,9 +879,9 @@ export function TaskContextRail({
       className="ch-ws-rail"
       ariaLabel="任务检查器"
       storageKey="cloudhelm-inspector-width"
-      defaultWidth={320}
+      defaultWidth={300}
       minWidth={260}
-      maxWidth={420}
+      maxWidth={380}
       side="left"
     >
       {content}

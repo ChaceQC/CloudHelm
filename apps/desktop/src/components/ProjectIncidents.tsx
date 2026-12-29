@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { formatLocalTime } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
-import { INCIDENT_SOURCE_LABELS } from "../lib/status";
 import { usePaginatedQuery } from "../lib/usePaginatedQuery";
+import { useUxMode } from "../lib/uxMode";
 import "../styles/ops-settings.css";
 import type { IncidentPage, IncidentView, Project } from "../types";
 import type { Hub } from "../useHub";
 import { IconCheckCircle, IconRefresh, IconSearch, IconShieldAlert } from "./Icons";
 import { buildIncidentCorrelationMap } from "./incident-detail/relatedIncidents";
 import { IncidentDetailPane, type IncidentListData } from "./IncidentDetailPane";
-import { ActionButton, EmptyState, ErrorNotice, StatusBadge } from "./Primitives";
+import { ActionButton, EmptyState, ErrorNotice, StatusBadge, TimeText } from "./Primitives";
 import { ResizablePane } from "./ResizablePane";
 
 type IncidentStatusFilter = "all" | "open" | "investigating" | "observing" | "resolved" | "closed";
@@ -23,16 +23,22 @@ function ownerLabel(item: IncidentView): string {
   return item.owner_display_name ?? item.owner_id ?? "未认领";
 }
 
+function formatServiceSummary(services: string[] | null | undefined): string {
+  if (!services || services.length === 0) return "";
+  if (services.length <= 2) return services.join("、");
+  return `${services.slice(0, 2).join("、")} +${services.length - 2}`;
+}
+
 export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
   hub: Hub; nav: AppNavigation; project: Project; initialId: string; onBack?: () => void;
 }) {
+  const { isExpert } = useUxMode();
   const [id, select] = useState(initialId);
   const [reload, setReload] = useState(0);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<IncidentStatusFilter>("all");
   const [bindingFilter, setBindingFilter] = useState("");
   const [groupFilter, setGroupFilter] = useState<RelatedGroupFilter | null>(null);
-  const [expandedClusters, setExpandedClusters] = useState<Record<string, boolean>>({});
   const rowRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   const route = `/api/projects/${encodeURIComponent(project.project_id)}/incidents`;
@@ -158,10 +164,6 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
     setReload(n => n + 1);
   };
 
-  const toggleClusterExpand = (incidentId: string) => {
-    setExpandedClusters(prev => ({ ...prev, [incidentId]: !prev[incidentId] }));
-  };
-
   return (
     <div className="ch-split">
       <ResizablePane
@@ -173,41 +175,43 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
         minWidth={248}
         maxWidth={480}
       >
-        <div className="ch-list-header">
+        <div className="ch-list-header ch-inc-list-header">
           <div className="ch-list-title-row">
-            <div className="ch-row">
-              <h1 className="ch-list-title">运维与故障</h1>
+            <div className="ch-row ch-gap-xs">
+              <h1 className="ch-list-title">故障</h1>
               {hasLoaded && <span className="ch-list-count">{items.length}/{totalCount}</span>}
             </div>
             <div className="ch-btn-group">
               {onBack && <ActionButton size="sm" onClick={onBack}>返回</ActionButton>}
               <ActionButton
                 size="sm"
+                className="ch-btn-icon"
+                title={incidentsQuery.refreshing ? "刷新中…" : "刷新故障列表"}
+                aria-label="刷新故障列表"
                 disabled={incidentsQuery.loading || incidentsQuery.refreshing}
                 onClick={handleManualRefresh}
               >
-                <IconRefresh size={12} />
-                <span>{incidentsQuery.refreshing ? "刷新中…" : "刷新"}</span>
+                <IconRefresh size={13} />
               </ActionButton>
             </div>
           </div>
 
-          <div className="ch-list-controls">
-            <div className="ch-search-box">
+          <div className="ch-inc-filter-row">
+            <div className="ch-search-box ch-flex-1">
               <IconSearch size={13} />
               <input
                 className="ch-search-input"
                 value={search}
                 onChange={e => setSearch(e.target.value)}
                 onKeyDown={handleSearchKeyDown}
-                placeholder="筛选当前列表影响、环境或服务…"
+                placeholder="搜索故障、服务…"
                 aria-label="筛选故障"
               />
             </div>
 
             {hub.environments.length > 0 && (
               <select
-                className="ch-select ch-select-sm"
+                className="ch-select ch-select-sm ch-inc-env-select"
                 aria-label="按环境筛选故障"
                 value={bindingFilter}
                 onChange={e => {
@@ -218,51 +222,51 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
                 <option value="">全部环境</option>
                 {hub.environments.map(env => (
                   <option key={env.binding_id} value={env.binding_id}>
-                    {env.environment_id}{env.target_id ? ` · ${env.target_id}` : ""}
+                    {env.environment_id}
                   </option>
                 ))}
               </select>
             )}
-
-            <div className="ch-incident-filter-chips" role="group" aria-label="按状态筛选故障">
-              {filterChips.map(chip => (
-                <button
-                  key={chip.key}
-                  type="button"
-                  className={`ch-incident-filter-chip ${statusFilter === chip.key ? "active" : ""}`}
-                  aria-pressed={statusFilter === chip.key}
-                  onClick={() => {
-                    setStatusFilter(chip.key);
-                    setGroupFilter(null);
-                  }}
-                >
-                  <span>{chip.label}</span>
-                </button>
-              ))}
-            </div>
-
-            {groupFilter && (
-              <div className="ch-channel-banner">
-                <span>仅看「{groupFilter.envName}」同窗关联故障（{groupFilter.ids.size} 条）</span>
-                <button type="button" className="ch-btn ch-btn-xs" onClick={() => setGroupFilter(null)}>
-                  显示全部
-                </button>
-              </div>
-            )}
-
-            {hasLoaded && !channelsConfigured && (
-              <div className="ch-channel-banner">
-                <span>未配置通知渠道，故障仅在桌面端展示</span>
-                <button
-                  type="button"
-                  className="ch-btn ch-btn-sm"
-                  onClick={() => nav.openDeploy(channelJumpBindingId, "environments")}
-                >
-                  去配置渠道
-                </button>
-              </div>
-            )}
           </div>
+
+          <div className="ch-inc-status-bar" role="group" aria-label="按状态筛选故障">
+            {filterChips.map(chip => (
+              <button
+                key={chip.key}
+                type="button"
+                className={`ch-inc-status-seg ${statusFilter === chip.key ? "active" : ""}`}
+                aria-pressed={statusFilter === chip.key}
+                onClick={() => {
+                  setStatusFilter(chip.key);
+                  setGroupFilter(null);
+                }}
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+
+          {groupFilter && (
+            <div className="ch-channel-banner">
+              <span className="ch-truncate">仅看「{groupFilter.envName}」关联组（{groupFilter.ids.size}）</span>
+              <button type="button" className="ch-btn ch-btn-xs" onClick={() => setGroupFilter(null)}>
+                显示全部
+              </button>
+            </div>
+          )}
+
+          {hasLoaded && !channelsConfigured && (
+            <div className="ch-channel-banner">
+              <span className="ch-truncate">未配置通知渠道，仅桌面端展示</span>
+              <button
+                type="button"
+                className="ch-btn ch-btn-xs"
+                onClick={() => nav.openDeploy(channelJumpBindingId, "environments")}
+              >
+                去配置
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="ch-list-scroll">
@@ -279,130 +283,67 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
 
           {filteredItems.map((item, idx) => {
             const corr = correlationMap.get(item.incident_id);
-            const hasPeers = Boolean(corr && corr.relatedPeers.length > 0);
-            const linkedContainer = corr?.linkedContainerIncident ?? null;
-            const linkedProbes = corr?.linkedProbeIncidents ?? [];
-            const clusterExpanded = Boolean(expandedClusters[item.incident_id]);
+            const peerCount = corr?.relatedPeers.length ?? 0;
+            const servicesText = formatServiceSummary(item.affected_services);
+            const timestamp = item.last_observed_at ?? item.first_failed_at;
+            const tooltipLines = [
+              item.impact,
+              `环境：${item.environment_id}${servicesText ? ` · ${servicesText}` : ""} · 处理人：${ownerLabel(item)}`,
+              `首次异常：${formatLocalTime(item.first_failed_at)}`,
+              item.last_observed_at ? `最近观测：${formatLocalTime(item.last_observed_at)}` : null,
+            ].filter(Boolean).join("\n");
 
             return (
-              <div key={item.incident_id} className="ch-stack-xs">
-                <button
-                  ref={el => {
-                    if (el) rowRefs.current.set(item.incident_id, el);
-                    else rowRefs.current.delete(item.incident_id);
-                  }}
-                  type="button"
-                  onClick={() => select(item.incident_id)}
-                  onKeyDown={e => handleRowKeyDown(e, idx)}
-                  className={`ch-list-row ch-incident-row sev-${item.severity} ${item.status === "closed" ? "is-closed" : ""} ${id === item.incident_id ? "selected" : ""}`}
-                  aria-pressed={id === item.incident_id}
-                >
-                  <div className="ch-row-top">
-                    <span className={`ch-sev-badge ${item.severity}`}>
-                      {item.severity === "critical" ? "严重" : "告警"}
-                    </span>
-                    <span className="ch-row-title ch-flex-1">{item.impact}</span>
-                    <StatusBadge value={item.status} domain="incident" />
-                  </div>
-                  <div className="ch-row-meta">
-                    <span className="ch-row-sub">{item.environment_id}</span>
-                    <span title={item.owner_id ?? undefined}>处理人：{ownerLabel(item)}</span>
-                  </div>
-                  {(item.previous_id || item.acknowledged_at || linkedContainer || linkedProbes.length > 0 || (item.affected_services && item.affected_services.length > 0)) && (
-                    <div className="ch-row-meta ch-row-wrap">
-                      {linkedContainer && (
-                        <span className="ch-sev-badge warning">关联容器异常</span>
-                      )}
-                      {linkedProbes.length > 0 && (
-                        <span className="ch-code-tag">同窗触发 {linkedProbes.length} 条探针告警</span>
-                      )}
-                      {!linkedContainer && linkedProbes.length === 0 && hasPeers && (
-                        <span className="ch-code-tag">同环境并发 {corr!.relatedPeers.length} 条</span>
-                      )}
-                      {item.previous_id && (
-                        <span className="ch-code-tag" title={`复发自 ${item.previous_id}`}>复发</span>
-                      )}
-                      {item.acknowledged_at && (
-                        <span
-                          className="ch-code-tag"
-                          title={`由 ${item.acknowledged_by_display_name ?? item.acknowledged_by ?? "成员"} 于 ${formatLocalTime(item.acknowledged_at)} 确认已收到告警`}
-                        >
-                          已确认告警
-                        </span>
-                      )}
-                      {item.affected_services && item.affected_services.length > 0 && (
-                        <span className="ch-mono">{item.affected_services.slice(0, 2).join("、")}</span>
-                      )}
-                    </div>
-                  )}
-                  <div className="ch-row-meta">
-                    <span title={`首次异常：${formatLocalTime(item.first_failed_at)}`}>
-                      首次 {formatLocalTime(item.first_failed_at)}
-                    </span>
-                    {item.last_observed_at && (
-                      <span title={`最后观测：${formatLocalTime(item.last_observed_at)}`}>
-                        最近观测 {formatLocalTime(item.last_observed_at)}
+              <button
+                ref={el => {
+                  if (el) rowRefs.current.set(item.incident_id, el);
+                  else rowRefs.current.delete(item.incident_id);
+                }}
+                key={item.incident_id}
+                type="button"
+                title={tooltipLines}
+                onClick={() => select(item.incident_id)}
+                onKeyDown={e => handleRowKeyDown(e, idx)}
+                className={`ch-list-row ch-incident-row ${item.status === "closed" ? "is-closed" : ""} ${id === item.incident_id ? "selected" : ""}`}
+                aria-pressed={id === item.incident_id}
+              >
+                <div className="ch-inc-row-top">
+                  <span
+                    className={`ch-inc-sev-dot ${item.severity}${item.status === "closed" ? " is-closed" : ""}`}
+                    aria-label={item.severity === "critical" ? "严重" : "告警"}
+                  />
+                  <span className="ch-inc-row-title">{item.impact}</span>
+                  <StatusBadge value={item.status} domain="incident" />
+                </div>
+                <div className="ch-inc-row-meta">
+                  <span className="ch-inc-row-sub">
+                    <span>{item.environment_id}</span>
+                    {servicesText && (
+                      <>
+                        <span>·</span>
+                        <span className="ch-mono">{servicesText}</span>
+                      </>
+                    )}
+                  </span>
+                  <span className="ch-inc-row-tail">
+                    {item.previous_id && (
+                      <span className="ch-inc-mini-pill" title={`复发自 ${item.previous_id}`}>复发</span>
+                    )}
+                    {peerCount > 0 && (
+                      <span className="ch-inc-mini-pill info" title={`5 分钟内同环境有 ${peerCount} 条关联故障`}>
+                        关联 {peerCount}
                       </span>
                     )}
-                  </div>
-                </button>
-
-                {hasPeers && corr && (
-                  <div className="ch-card-subtle ch-stack-xs">
-                    <div className="ch-row-between ch-row-wrap">
-                      <span className="ch-field-hint">
-                        {linkedContainer
-                          ? "5 分钟内同环境出现容器停机，建议优先排查主故障"
-                          : linkedProbes.length > 0
-                            ? `5 分钟内并发产生 ${linkedProbes.length} 条探针异常`
-                            : `5 分钟内同环境另有 ${corr.relatedPeers.length} 条相关故障`}
-                      </span>
-                      <div className="ch-btn-group">
-                        {linkedContainer && (
-                          <button
-                            type="button"
-                            className="ch-btn ch-btn-xs"
-                            onClick={() => select(linkedContainer.incident_id)}
-                          >
-                            跳往容器主故障
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="ch-btn ch-btn-xs"
-                          onClick={() => toggleClusterExpand(item.incident_id)}
-                        >
-                          {clusterExpanded ? "收起关联" : `展开关联 (${corr.relatedPeers.length})`}
-                        </button>
-                        <button
-                          type="button"
-                          className="ch-btn ch-btn-xs"
-                          onClick={() => setGroupFilter({ envName: item.environment_id, ids: new Set(corr.clusterIds) })}
-                        >
-                          仅看同组
-                        </button>
-                      </div>
-                    </div>
-                    {clusterExpanded && (
-                      <div className="ch-stack-xs">
-                        {corr.relatedPeers.map(peer => (
-                          <button
-                            key={peer.incident_id}
-                            type="button"
-                            className="ch-btn ch-btn-xs ch-row-between ch-w-full"
-                            onClick={() => select(peer.incident_id)}
-                          >
-                            <span className="ch-truncate">
-                              [{INCIDENT_SOURCE_LABELS[peer.source] ?? peer.source}] {peer.impact}
-                            </span>
-                            <StatusBadge value={peer.status} domain="incident" />
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
+                    <span className="ch-inc-row-time">
+                      {isExpert ? (
+                        <span className="ch-mono">{formatLocalTime(timestamp)}</span>
+                      ) : (
+                        <TimeText value={timestamp} relativeOnly />
+                      )}
+                    </span>
+                  </span>
+                </div>
+              </button>
             );
           })}
 
@@ -480,6 +421,7 @@ export function ProjectIncidents({ hub, nav, project, initialId, onBack }: {
           list={listData}
           onSelect={select}
           onRefresh={handleManualRefresh}
+          onFilterRelatedGroup={(envName, clusterIds) => setGroupFilter({ envName, ids: new Set(clusterIds) })}
           route={`${route}/${encodeURIComponent(id)}`}
           reload={reload}
         />

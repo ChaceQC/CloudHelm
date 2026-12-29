@@ -142,7 +142,7 @@ def _operation_state(request, observation):
     return "succeeded" if observation.state == target else "unknown"
 
 
-def register_verified_observation_in_uow(uow, operation_id, verified):
+def register_verified_observation_in_uow(uow, operation_id, verified, *, actor=None):
     require_transaction(uow.connection)
     if type(verified) is not _VerifiedDevelopmentObservation or verified._proof is not _VERIFIED:
         raise WorkspaceDevelopmentError("workspace_development_verified_observation_required")
@@ -150,8 +150,15 @@ def register_verified_observation_in_uow(uow, operation_id, verified):
         raise WorkspaceDevelopmentError("workspace_development_observation_binding_mismatch")
     intent, _, operation, _, _ = read_development_operation_record(uow.connection, operation_id)
     observation = _check_observation(intent, verified)
-    actor = actor_for_command(uow, operation["command_id"])
-    task, authorization = lock_task_access(uow, actor, operation["task_id"], "workspace.write")
+    command = get_by_id(uow.connection, operation["command_id"])
+    if actor is None:
+        actor = actor_for_command(uow, operation["command_id"])
+        task, authorization = lock_task_access(uow, actor, operation["task_id"], command.envelope.action)
+    else:
+        task, authorization = lock_task_access(uow, actor, operation["task_id"], "operation.stop")
+        authorize_current(uow, actor, AuthoritativeResource(
+            operation["project_id"], "operation", operation_id, task_id=operation["task_id"],
+        ), "fact.archive")
     authorize_current(uow, actor, AuthoritativeResource(
         operation["project_id"], "operation", operation_id, task_id=operation["task_id"],
     ), "operation.query")
@@ -300,10 +307,11 @@ def apply_synced_observation_in_uow(uow, environment, spec, observation):
     return read_development_environment(uow.connection, environment["environment_id"], for_update=True)
 
 
-def register_development_observation(engine, operation_id, runtime, *, notify=None, notify_disposed=None):
+def register_development_observation(engine, operation_id, runtime, *,
+                                     notify=None, notify_disposed=None, actor=None):
     verified = verify_development_observation(operation_id, runtime)
     with UnitOfWork(engine) as uow:
-        observation = register_verified_observation_in_uow(uow, operation_id, verified)
+        observation = register_verified_observation_in_uow(uow, operation_id, verified, actor=actor)
         if notify is not None:
             notify(uow, operation_id)
         if notify_disposed is not None and observation.state == "disposed":

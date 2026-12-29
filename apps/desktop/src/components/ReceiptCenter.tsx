@@ -196,7 +196,7 @@ export function ReceiptCenter({
         <IdChip
           value={fields.runId}
           onClick={!actions && fields.taskId ? () => { nav.openTask(fields.taskId!, "agent"); onOpenChange(false); } : undefined}
-          jumpTitle={!actions && fields.taskId ? "跳转到 Agent 推进查看" : undefined}
+          jumpTitle={!actions && fields.taskId ? "跳转到任务对话查看" : undefined}
         />
       ),
     }] : []),
@@ -401,12 +401,14 @@ export function ReceiptCenter({
 export function ReceiptToast({
   feedback,
   open,
+  activeTaskId,
   onDismiss,
   onOpenDrawer,
   nav,
 }: {
   feedback: CommandFeedback | null;
   open: boolean;
+  activeTaskId?: string;
   onDismiss: () => void;
   onOpenDrawer: () => void;
   nav: AppNavigation;
@@ -420,8 +422,17 @@ export function ReceiptToast({
     setHovered(false);
   }, [feedback?.seq]);
 
+  const route = feedback?.route ?? "";
+  const viewingSameTask = Boolean(activeTaskId && fields?.taskId && fields.taskId === activeTaskId);
+  const isSameTaskSessionChatSuccess = Boolean(
+    !fields?.rejected
+    && viewingSameTask
+    && /\/agent-sessions\/[^/]+\/(?:messages(?:\/[^/]+)?|stop)$/.test(route.split("?")[0]),
+  );
+
   const shouldSuppress = Boolean(
-    fields?.rejected && (feedback?.suppressErrorToast || hasInlineSameError),
+    isSameTaskSessionChatSuccess
+    || (fields?.rejected && (feedback?.suppressErrorToast || hasInlineSameError)),
   );
 
   useEffect(() => {
@@ -433,7 +444,7 @@ export function ReceiptToast({
 
   if (!open || !feedback || !receipt || !fields || shouldSuppress) return null;
 
-  const { route, method } = feedback;
+  const { method } = feedback;
   const actions = route.includes("/github-actions/");
   const isAcceptedAsync = receipt.status === 202;
   const tone = fields.rejected ? "rejected" : isAcceptedAsync ? "accepted" : "success";
@@ -457,8 +468,8 @@ export function ReceiptToast({
         ? { label: "查看合并队列", run: () => nav.openMergeQueue(fields.entryId!, fields.taskId ?? undefined) }
         : fields.reportId && fields.taskId
           ? { label: "查看验收报告", run: () => nav.openVerification(fields.taskId!, fields.reportId!) }
-          : fields.runId && fields.taskId
-            ? { label: "查看 Agent 推进", run: () => nav.openTask(fields.taskId!, "agent") }
+          : fields.runId && fields.taskId && !viewingSameTask
+            ? { label: "查看任务对话", run: () => nav.openTask(fields.taskId!, "agent") }
             : fields.operationId
               ? {
                 label: "核对进度",

@@ -22,7 +22,7 @@ GitHub Actions 工作流 [.github/workflows/check.yml](../../.github/workflows/c
 | `uv lock --check --directory examples/standalone-project/backend` | 校验独立示例后端依赖锁未漂移 |
 | `npm --prefix examples/standalone-project/frontend run build` | 构建独立示例前端 |
 | `node apps/desktop/scripts/generate-hub-contract.mjs --check` | 校验 Desktop 生成的 TS 契约类型与 Rust 路由白名单与 `hub.json` 一致 |
-| `npm --prefix apps/desktop run test` | 运行 Desktop 前端单元测试与组件集成测试（Vitest + Testing Library） |
+| `npm --prefix apps/desktop run test` | 运行 Desktop 前端单元测试与组件集成测试（Vitest + Testing Library，13 个测试文件 / 96 条用例） |
 | `npm --prefix apps/desktop run build` | 运行 Desktop TypeScript 类型检查与 Vite 构建 |
 | `git show --format= --check HEAD` | 检查提交空白字符与换行差异格式 |
 
@@ -49,7 +49,11 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | 研发协作 | `tests.integration.collaboration.autopilot_development` | 单/多 Agent 自动推进、验收、返工、合入完成、发布预检与故障处置 |
 | 研发协作 | `tests.integration.collaboration.task_start` / `task_resume` / `task_cleanup` | 任务启动、暂停恢复、接管交还后自动续跑与软删除清理 |
 | 研发协作 | `tests.integration.collaboration.task_source_branch` / `git_push` | 源分支切换、跟踪最新提交、托管仓库推送与自动推送核对 |
-| 研发协作 | `tests.integration.collaboration.work_item_dependencies` / `writable_paths_and_handoff` | 多 Agent 工作项依赖、可写路径隔离、人工接管交还与文件来源追踪 |
+| 研发协作 | `tests.integration.collaboration.session_steer_and_queue` | 连续会话、运行中引导（`steer`）与流式立即打断、排队消息（`queue`）编辑/撤回/转引导、同会话切模型与多会话并发 |
+| 研发协作 | `tests.integration.collaboration.dynamic_subagents` | 动态子 Agent 编排（`write_isolated` / `read_only`）、隔离工作区并行、三方合并与冲突处理、并行子 Agent 后主候选直接入队回归验证、单子 Agent 停止与任务取消级联 |
+| 研发协作 | `tests.integration.collaboration.tool_io_and_session_stream` | 工具 64 KiB 完整脱敏 IO 落盘与按需查询、会话时间线分页、会话级实时流（`agent-session-stream-r1`）与定期清理 |
+| 研发协作 | `tests.integration.collaboration.writable_paths_and_handoff` | 可写路径隔离、人工接管交还与文件来源追踪 |
+| 开发环境清理 | `tests.integration.sandboxes.cancel_task_disposes_dev_env` | 任务取消时自动停止并销毁托管开发环境、核对 ResourceHost 执行结果并确认资源预留释放 |
 | 研发协作 | `tests.integration.collaboration.rework_feedback` / `human_retest` / `merge_queue` | 返工闭环、人工测试打回复测与按分支合并队列 |
 | 研发协作 | `tests.integration.collaboration.sse_usage_parsing` | SSE 与 JSON 模型用量解析回归，覆盖 OpenAI Responses/Chat Completions 透传 `cache_creation_input_tokens: 0` 防重复计费、Anthropic 原生累加及 20 轮真实缓存原始用量零误差校验 |
 | 研发协作 | `tests.integration.collaboration.github_actions` | GitHub Actions 获批工作流只读关联、二次核对触发与原操作查询 |
@@ -102,17 +106,20 @@ node apps/desktop/scripts/generate-hub-contract.mjs --check
 # 若提示过期，重新生成后再核对一次
 node apps/desktop/scripts/generate-hub-contract.mjs
 
-# 前端单元测试与组件测试（Vitest + Testing Library）
+# 前端单元测试与组件测试（Vitest + Testing Library，当前 13 个测试文件 / 96 条用例）
 npm.cmd --prefix apps/desktop run test
 
 # TypeScript 类型检查与 Vite 构建
 npm.cmd --prefix apps/desktop run build
 
-# Tauri / Rust 原生层单元测试（锁依赖离线模式）
+# Tauri / Rust 原生层单元测试（锁依赖离线模式，当前 42 条用例）
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline
+
+# 校验正式包内嵌前端资源编译时（先完成上面的前端 build 生成 apps/desktop/dist），加上 --features custom-protocol
+cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline --features custom-protocol
 
 # 构建 Windows NSIS 正式安装包
 npm.cmd --prefix apps/desktop run desktop:package
 ```
 
-CI 在 Linux 环境中执行 Desktop 全量契约核对、前端自动化测试与前端构建；Rust/Tauri 编译、正式安装包打包及原生窗口验证须在 Windows 本机完成，详见[Desktop 客户端说明](desktop.md)。
+CI 在 Linux 环境中执行 Desktop 全量契约核对、前端自动化测试（13 个文件 / 96 条用例）与前端构建；Rust/Tauri 编译（含 `--features custom-protocol` 正式包内嵌模式检查）、42 条 Rust 单元测试、正式安装包打包及原生窗口验证须在 Windows 本机完成，详见[Desktop 客户端说明](desktop.md)。

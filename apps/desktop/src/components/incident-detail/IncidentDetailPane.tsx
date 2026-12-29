@@ -1,5 +1,6 @@
 import type { AppNavigation } from "../../lib/navigation";
 import { useUxMode } from "../../lib/uxMode";
+import { preferredScrollBehavior } from "../../lib/windowTheme";
 import "../../styles/ops-settings.css";
 import type { PendingCommand } from "../../types";
 import type { Hub } from "../../useHub";
@@ -25,6 +26,7 @@ export function IncidentDetailPane({
   list,
   onSelect,
   onRefresh,
+  onFilterRelatedGroup,
   route,
   reload,
 }: {
@@ -33,6 +35,7 @@ export function IncidentDetailPane({
   list: IncidentListData;
   onSelect: (id: string) => void;
   onRefresh: () => void;
+  onFilterRelatedGroup?: (envName: string, clusterIds: string[]) => void;
   route: string;
   reload: number;
 }) {
@@ -108,7 +111,7 @@ export function IncidentDetailPane({
   const scrollToSection = (sectionId: "incident-restarts" | "incident-repair" | "incident-investigation") => {
     setTab("diagnosis");
     requestAnimationFrame(() => {
-      document.getElementById(sectionId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      document.getElementById(sectionId)?.scrollIntoView({ behavior: preferredScrollBehavior(), block: "start" });
     });
   };
 
@@ -138,6 +141,14 @@ export function IncidentDetailPane({
         onToggleProbes={() => setProbesOpen(v => !v)}
         relatedIncidents={relatedIncidents}
         onSelectIncident={onSelect}
+        onFilterRelatedGroup={
+          onFilterRelatedGroup && relatedIncidents.length > 0
+            ? () => onFilterRelatedGroup(
+              incident.environment_id,
+              [incident.incident_id, ...relatedIncidents.map(item => item.incident_id)],
+            )
+            : undefined
+        }
         releaseId={rules.releaseId}
         repairTaskIds={repairTaskIds}
         suggested={rules.suggested}

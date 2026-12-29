@@ -1,10 +1,11 @@
-"""DEV-02。在临时 Hub 中按项目任务入口检查暂停、等待和自动续跑。"""
+"""DEV-02。在临时 Hub 中按项目任务入口检查暂停、等待、人工接管与自动续跑。"""
 
 import asyncio
 from functools import partial
 import json
 import os
 from tempfile import TemporaryDirectory
+import time
 from unittest.mock import patch
 
 import httpx
@@ -32,6 +33,18 @@ from tests.fixtures.task_project import PROJECT, task_project
 from tests.fixtures.hub import guard, isolated_hub, services
 from tests.fixtures.workspace import edit, engineering, status, workspace_guard
 from tests.fixtures.agent_mock import _sse_tool_call, _tool_returns
+
+
+def _sse_length_truncated(model: str, tag: str) -> httpx.Response:
+    """构造单次思考输出触发长度上限截断（finish_reason=length）的 SSE 响应。"""
+    chunk = {"id": f"mock-len-{tag}", "object": "chat.completion.chunk", "created": int(time.time()), "model": model}
+    frames = [
+        {**chunk, "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_content": "已读取任务要求，继续梳理修改方案……"}, "finish_reason": None}]},
+        {**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]},
+        {**chunk, "choices": [], "usage": {"prompt_tokens": 120, "completion_tokens": 40, "total_tokens": 160}},
+    ]
+    data = "".join("data: " + json.dumps(frame, ensure_ascii=False) + "\n\n" for frame in frames) + "data: [DONE]\n\n"
+    return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=data)
 
 
 def _dispatch(hub, task_id, reason):
@@ -72,10 +85,10 @@ def _check_wait(hub, task_id, executor):
     result = agents.advance_session(run.run_id)
     assert result["turn"]["reason_code"] == "agent_workspace_preparing", result["turn"]["reason_code"]
     wait, = hub.agents.summary(hub.actor, task_id).waits
-    status, deletion = ModelConfigApplication(hub.api.normal, hub.api.control).delete_config(
+    code, deletion = ModelConfigApplication(hub.api.normal, hub.api.control).delete_config(
         hub.actor, "start-check", DeleteModelConfigRequest(), project_id=PROJECT, idempotency_key="delete-waiting",
     )
-    assert (status, deletion.code) == (409, "model_config_in_use")
+    assert (code, deletion.code) == (409, "model_config_in_use")
     finish = executor.workspaces.finish_materialization
 
     def finish_while_paused(operation_id, store):
@@ -121,14 +134,30 @@ def _check_model_pause(hub, task_id):
     print("模型请求中暂停后，开发任务在原会话中继续。", flush=True)
 
 
+def _check_history(hub, task_id):
+    def fail_after_read(request):
+        messages = json.loads(request.content)["messages"]
+        if not _tool_returns(messages):
+            return _sse_tool_call("offline", "read", "task_read", {})
+        return httpx.Response(
+            400,
+            json={"error": {"type": "invalid_request_error", "message": "simulated invalid request after tool return"}},
+        )
+
+    run = _queued(hub, task_id, 0)
+    turn = partial(sdk.run_turn, transport=httpx.MockTransport(fail_after_read))
+    with patch.object(application, "run_turn", turn):
+        result = hub.runtime.agent_runtime.advance_session(run.run_id)
+    assert result["turn"]["reason_code"] == "model_request_failed", result["turn"]["reason_code"]
+    _pause(hub, task_id, "history")
+    _resume(hub, task_id, "history", "developer_continuation_queued")
+
+
 def _check_limit(hub, task_id, revision):
     def continue_request(request):
         messages = json.loads(request.content)["messages"]
-        assert any(name == "task_read" for name, _ in _tool_returns(messages))
-        assert not any(call["id"].startswith("invalid") for msg in messages for call in msg.get("tool_calls", ()))
-        return _sse_tool_call("offline", f"continue-{limit}-{rounds}", "final_result", {
-            "reason": "continue_required", "summary": "已读取任务要求。", "next_action": "继续更新首页。",
-        })
+        assert any(name == "task_read" for name, _ in _tool_returns(messages)), messages
+        return _sse_length_truncated("offline", f"continue-{limit}-{rounds}")
 
     project = ProjectApplication(hub.api.normal)
     for limit in (1, 0):
@@ -142,81 +171,19 @@ def _check_limit(hub, task_id, revision):
             turn = partial(sdk.run_turn, transport=httpx.MockTransport(continue_request))
             with patch.object(application, "run_turn", turn):
                 result = hub.runtime.agent_runtime.advance_session(run.run_id)
-            assert result["turn"]["reason_code"] == "agent_continue_required", result["turn"]["reason_code"]
+            assert result["turn"]["reason_code"] == "agent_output_token_limit", result["turn"]["reason_code"]
             _dispatch(hub, task_id, "auto_continue_limit_reached" if rounds == limit else "developer_continuation_queued")
         summary = hub.agents.summary(hub.actor, task_id)
         session, = summary.sessions
         assert session.state == "idle" and session.session_id == run.session_id
         if limit:
-            status, manual = hub.agents.start(hub.actor, task_id, StartTaskAgentRequest(
+            code, manual = hub.agents.start(hub.actor, task_id, StartTaskAgentRequest(
                 **guard(summary), work_item_id=session.work_item_id, session_id=session.session_id,
                 expected_session_version=session.version,
             ), idempotency_key="manual-continue")
-            assert status == 202, manual.code
+            assert code == 202, manual.code
     print("自动继续上限为 1 和 0 时都能停下，手动继续清零计数。", flush=True)
     return revision
-
-
-def _check_parallel_wait(hub, body, executor):
-    def plan(request):
-        return _sse_tool_call("offline", "parallel-plan", "final_result", {
-            "reason": "plan_ready", "summary": "页面和脚本可分别修改。", "next_action": "并行开发。",
-            "plan": {"contract": "页面和脚本都显示观测地点。", "developers": [
-                dict(key="page", goal="更新首页", deliverable="页面", writable_globs=["site/src/index.html"]),
-                dict(key="script", goal="更新脚本", deliverable="脚本", writable_globs=["site/src/app.js"]),
-            ]},
-        })
-
-    created = create_project_task(hub.agents, hub.actor, PROJECT, body, "parallel")
-    assert hub.runtime.tasks.run_initial(created.task.command_id).outcome == "ready"
-    task_id = created.task.task_id
-    _dispatch(hub, task_id, "initial_coordinator_queued")
-    agents = hub.runtime.agent_runtime
-    turn = partial(sdk.run_turn, transport=httpx.MockTransport(plan))
-    with patch.object(application, "run_turn", turn):
-        result = agents.advance_session(_queued(hub, task_id, 0).run_id)
-    assert result["turn"]["reason_code"] == "agent_plan_ready", result["turn"]["reason_code"]
-    _dispatch(hub, task_id, "developers_queued")
-    a, b = [s for s in hub.agents.summary(hub.actor, task_id).sessions if s.state == "queued"]
-    assert agents.advance_session(a.runs[0].run_id)["turn"]["reason_code"] == "agent_workspace_preparing"
-    wait, = hub.agents.summary(hub.actor, task_id).waits
-    _pause(hub, task_id, "pending")
-    assert agents.advance_session(b.runs[0].run_id)["turn"]["reason_code"] == "task_paused"
-    _resume(hub, task_id, "pending", "developers_queued")
-    restarted = _queued(hub, task_id, 0)
-    assert restarted.session_id == b.session_id
-    finish = executor.workspaces.finish_materialization
-
-    def pause_before_finish(operation_id, store):
-        _pause(hub, task_id, "parallel")
-        return finish(operation_id, store)
-
-    with patch.object(executor.workspaces, "finish_materialization", pause_before_finish):
-        assert executor.workspace_operation(wait.operation_id)["registration"]["applicable"]
-    assert agents.advance_session(restarted.run_id)["turn"]["reason_code"] == "task_paused"
-    _resume(hub, task_id, "parallel", "developers_queued")
-    summary = hub.agents.summary(hub.actor, task_id)
-    queued = {session.session_id: session.runs[0].run_id for session in summary.sessions if session.state == "queued"}
-    assert set(queued) == {a.session_id, b.session_id} and not summary.waits
-    closed, = hub.agents.run_detail(hub.actor, task_id, a.runs[0].run_id).waits
-    assert closed.continuation_run_id == queued[a.session_id] and queued[b.session_id] != restarted.run_id
-    print("并行开发时，一方等待工作区或刚收到结果，另一方都能在原会话继续。", flush=True)
-
-
-def _check_history(hub, task_id):
-    def invalid_handoff(request):
-        messages = json.loads(request.content)["messages"]
-        if not _tool_returns(messages):
-            return _sse_tool_call("offline", "read", "task_read", {})
-        return _sse_tool_call("offline", f"invalid-{len(messages)}", "final_result", {})
-
-    run = _queued(hub, task_id, 0)
-    turn = partial(sdk.run_turn, transport=httpx.MockTransport(invalid_handoff))
-    with patch.object(application, "run_turn", turn):
-        result = hub.runtime.agent_runtime.advance_session(run.run_id)
-    assert result["turn"]["reason_code"] == "model_request_failed", result["turn"]["reason_code"]
-    _pause(hub, task_id, "history")
-    _resume(hub, task_id, "history", "developer_continuation_queued")
 
 
 def _check_interrupted_wait(hub, body, executor):
@@ -251,9 +218,7 @@ def _check_interrupted_wait(hub, body, executor):
             return _sse_tool_call("offline", "wait", "await_operation", {"operation_id": operation_id})
         reply = tools["await_operation"]
         assert reply["operation_id"] == operation_id and reply["registration"]["applicable"]
-        return _sse_tool_call("offline", "done", "final_result", {
-            "reason": "continue_required", "summary": "地点已保存并冻结候选。", "next_action": "继续核对首页。",
-        })
+        return _sse_length_truncated("offline", "interrupted-wait-limit")
 
     async def pause_before_commit(**kwargs):
         output = await sdk.run_turn(**kwargs, transport=httpx.MockTransport(write_and_wait))
@@ -281,7 +246,7 @@ def _check_interrupted_wait(hub, body, executor):
     turn = partial(sdk.run_turn, transport=httpx.MockTransport(write_and_wait))
     with patch.object(application, "run_turn", turn):
         result = agents.advance_session(resumed.run_id)
-    assert result["turn"]["reason_code"] == "agent_continue_required", result["turn"]["reason_code"]
+    assert result["turn"]["reason_code"] == "agent_output_token_limit", result["turn"]["reason_code"]
     _dispatch(hub, task_id, "auto_continue_limit_reached")
     print("登记等待前、工具续跑出队前分别暂停，恢复后模型收到原候选结果，自动继续上限仍为 0。", flush=True)
 
@@ -296,8 +261,11 @@ def _check_handoff(hub, task_id, executor, inputs):
 
     def transfer(action, handoff_id=None):
         current = status(hub, workspace)
-        body = WorkspaceHandoffRequest(**workspace_guard(hub, current.binding, inputs),
-            action=action, handoff_id=handoff_id, reason="核对首页文案", expected_manifest_digest=current.current_manifest_digest)
+        body = WorkspaceHandoffRequest(
+            **workspace_guard(hub, current.binding, inputs),
+            action=action, handoff_id=handoff_id, reason="核对首页文案",
+            expected_manifest_digest=current.current_manifest_digest,
+        )
         accepted = hub.handoffs.request(hub.actor, workspace, body, idempotency_key=action)
         registered = executor.workspace_operation(f"workspace-handoff-{action}-{accepted.command_id}")
         assert registered["state"] == "registered", registered["code"]
@@ -314,9 +282,11 @@ def _check_handoff(hub, task_id, executor, inputs):
     assert returned.state == "agent_owned" and [change.path for change in returned.changes] == [path]
     task = hub.tasks.query(hub.actor, task_id)
     assert task.input_status == "needs_review"
-    confirmed = hub.handoffs.confirm_input(hub.actor, workspace, taken.handoff_id,
+    confirmed = hub.handoffs.confirm_input(
+        hub.actor, workspace, taken.handoff_id,
         WorkspaceHandoffInputConfirmationRequest(**guard(task), returned_snapshot=returned.returned.snapshot),
-        idempotency_key="confirm")
+        idempotency_key="confirm",
+    )
     _dispatch(hub, task_id, "developer_continuation_queued")
     resumed = _queued(hub, task_id, 0)
     request, _, _ = RuntimeAdmission(hub.worker.normal, resumed.run_id).begin()
@@ -344,12 +314,14 @@ if __name__ == "__main__":
     register_development_autopilot_handlers()
     with TemporaryDirectory(prefix="ch-dev02-") as root, patch.dict(os.environ, CLOUDHELM_STATE_ROOT=root):
         with isolated_hub() as source, services(*source) as hub, task_project(hub) as body, engineering(hub) as executor:
-            agents = application.AgentRuntimeApplication(hub.worker.normal, hub.client, control_engine=hub.worker.control,
+            agents = application.AgentRuntimeApplication(
+                hub.worker.normal, hub.client, control_engine=hub.worker.control,
                 source_loader=executor.load_source_context, code_reader=executor.read_source_code,
                 workspace_reader=executor.read_workspace_code,
                 workspace_editor=executor.read_workspace_code, stage_workspace_content=executor.stage_mutation_content,
                 apply_workspace_edit=executor.apply_workspace_mutation_sync,
-                sync_workspace_environment=executor._development.sync_workspace_development_source)
+                sync_workspace_environment=executor._development.sync_workspace_development_source,
+            )
             tasks = TaskApplication(hub.worker.normal, hub.worker.control, hub.client)
             hub.runtime = AutopilotRuntime(hub.worker.normal, hub.worker.control, hub.client, tasks, executor, agents)
             created = create_project_task(hub.agents, hub.actor, PROJECT, body, "dev02")
@@ -360,12 +332,9 @@ if __name__ == "__main__":
             _check_model_pause(hub, task_id)
             _check_history(hub, task_id)
             revision = _check_limit(hub, task_id, body.expected_project_revision)
-            print("final_result 校验失败后能继续发出模型请求，历史中保留了 task_read 的结果。")
+            print("请求失败后能继续发出模型请求，历史中保留了 task_read 的结果。")
             run_id = _check_handoff(hub, task_id, executor, created.input_set_ref)
             _check_cancel(hub, task_id, run_id)
-            _check_parallel_wait(hub, body.model_copy(update={
-                "expected_project_revision": revision, "collaboration_mode": "multi",
-            }), executor)
             _check_interrupted_wait(hub, body.model_copy(update={
                 "expected_project_revision": revision,
             }), executor)
