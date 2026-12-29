@@ -128,13 +128,16 @@ export function InboxPanel({
   const setupIncomplete = hasModel === false || hasSource === false || !hasEnvironment;
   const completedSteps = (hasModel === true ? 1 : 0) + (hasSource === true ? 1 : 0) + (hasEnvironment ? 1 : 0);
 
-  const pipelines = inbox?.running_pipelines ?? [];
+  const deletedTaskIds = hub.deletedIdsOf("task");
+  const pipelines = (inbox?.running_pipelines ?? []).filter(item => !deletedTaskIds.has(item.task_id));
   const incidents = inbox?.incident_actions ?? [];
   const approvals = inbox?.pending_approvals ?? [];
   const configs = inbox?.config_needed ?? [];
-  const attentions = inbox?.task_attentions ?? [];
-  const humanTests = inbox?.human_tests ?? [];
-  const actionCount = inbox?.action_required_count ?? 0;
+  const attentions = (inbox?.task_attentions ?? []).filter(item => !deletedTaskIds.has(item.task_id));
+  const humanTests = (inbox?.human_tests ?? []).filter(item => !deletedTaskIds.has(item.task_id));
+  const hiddenActionCount = ((inbox?.task_attentions?.length ?? 0) - attentions.length)
+    + ((inbox?.human_tests?.length ?? 0) - humanTests.length);
+  const actionCount = Math.max(0, (inbox?.action_required_count ?? 0) - hiddenActionCount);
   const workerOffline = hub.stackHealth?.worker.online === false;
 
   // 已在待处理列表中出现的任务或交付链，不再重复塞进下方进行中列表
@@ -191,7 +194,16 @@ export function InboxPanel({
   ];
   const firstPendingStepKey = setupSteps.find(step => !step.done && !step.pendingCheck)?.key;
 
-  const expertIds = isExpert ? pickExpertFocusIds(inbox) : null;
+  const filteredInbox: ProjectInbox | null = inbox
+    ? {
+      ...inbox,
+      running_pipelines: pipelines,
+      task_attentions: attentions,
+      human_tests: humanTests,
+      action_required_count: actionCount,
+    }
+    : null;
+  const expertIds = isExpert ? pickExpertFocusIds(filteredInbox) : null;
   const hasExpertIds = Boolean(
     expertIds && (
       expertIds.deliveryId || expertIds.taskId || expertIds.planId

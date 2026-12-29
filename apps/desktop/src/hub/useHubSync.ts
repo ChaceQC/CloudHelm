@@ -21,6 +21,40 @@ interface UseHubSyncParams {
   onRevokeSession: () => void;
 }
 
+export function shouldRefreshInboxAfterOverview(
+  options: RefreshOptions | undefined,
+  flags: { permissionChanged: boolean; streamChanged: boolean; hasInbox: boolean },
+): boolean {
+  if (options?.skipInbox === true) return false;
+  if (options?.skipInbox === false) return true;
+  return !options?.silent || Boolean(options?.manual) || flags.permissionChanged || flags.streamChanged || !flags.hasInbox;
+}
+
+export function pruneDeletedTasksFromInbox(
+  current: ProjectInbox | null,
+  deletedTaskIds: ReadonlySet<string>,
+): ProjectInbox | null {
+  if (!current || deletedTaskIds.size === 0) return current;
+  const nextAttentions = (current.task_attentions ?? []).filter(item => !deletedTaskIds.has(item.task_id));
+  const nextPipelines = (current.running_pipelines ?? []).filter(item => !deletedTaskIds.has(item.task_id));
+  const nextHumanTests = (current.human_tests ?? []).filter(item => !deletedTaskIds.has(item.task_id));
+  const removedActions = ((current.task_attentions?.length ?? 0) - nextAttentions.length)
+    + ((current.human_tests?.length ?? 0) - nextHumanTests.length);
+  if (
+    removedActions === 0
+    && nextPipelines.length === (current.running_pipelines?.length ?? 0)
+  ) {
+    return current;
+  }
+  return {
+    ...current,
+    task_attentions: nextAttentions,
+    running_pipelines: nextPipelines,
+    human_tests: nextHumanTests,
+    action_required_count: Math.max(0, (current.action_required_count ?? 0) - removedActions),
+  };
+}
+
 export function useHubSync({
   refs, setError, setProjects, onResetFeedback, onRevokeSession,
 }: UseHubSyncParams) {
@@ -96,6 +130,10 @@ export function useHubSync({
 
   const recordDeleted = useCallback((entries: Array<{ kind: string; id: string; version: number }>) => {
     if (entries.length === 0) return;
+    const deletedTaskIds = new Set<string>();
+    for (const entry of entries) {
+      if (entry.kind === "task") deletedTaskIds.add(entry.id);
+    }
     setDeletedObjects(prev => {
       const next = { ...prev };
       for (const entry of entries) {
@@ -114,6 +152,9 @@ export function useHubSync({
       }
       return next;
     });
+    if (deletedTaskIds.size > 0) {
+      setInbox(prev => pruneDeletedTasksFromInbox(prev, deletedTaskIds));
+    }
   }, []);
 
   const scheduleEffectsFlush = useCallback((projectId: string, generation: string) => {
@@ -158,14 +199,17 @@ export function useHubSync({
     const applies = () => selected() && sequence === refs.revisionRef.current;
     try {
       const sentAt = performance.now();
+      const requestCursor = Math.max(
+        refs.scopeRef.current?.consumedCursor ?? 0,
+        refs.lastOverviewCursorRef.current,
+      );
       const route = objectPath(id, "inbox", "").replace(/\/$/, "");
       const next = await read<ProjectInbox>(generation, route, { force: true });
       if (!applies()) return;
       syncClock(next.captured_at, sentAt);
       refs.lastInboxCursorRef.current = Math.max(
         refs.lastInboxCursorRef.current,
-        refs.scopeRef.current?.consumedCursor ?? 0,
-        refs.lastOverviewCursorRef.current,
+        requestCursor,
       );
       setInbox(next);
       setInboxError("");
@@ -264,8 +308,11 @@ export function useHubSync({
         });
       }
 
-      const needInbox = !options?.skipInbox
-        && (!options?.silent || options?.manual || permissionChanged || streamChanged || !refs.inboxRef.current);
+      const needInbox = shouldRefreshInboxAfterOverview(options, {
+        permissionChanged,
+        streamChanged,
+        hasInbox: Boolean(refs.inboxRef.current),
+      });
       if (needInbox) void refreshInbox(id, generation);
       if (value.live) setConnection("live");
       if (!value.subscriptionId) stream.subscribe(value, generation);

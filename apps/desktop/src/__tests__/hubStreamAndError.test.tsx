@@ -27,6 +27,7 @@ import {
   RESTART_STATUS_LABELS,
 } from "../components/incident-detail/restartStatus";
 import { IncidentRestarts } from "../components/IncidentRestarts";
+import { pruneDeletedTasksFromInbox, shouldRefreshInboxAfterOverview } from "../hub/useHubSync";
 import type { AppNavigation } from "../lib/navigation";
 import { INITIAL_DOMAIN_REVS } from "../lib/syncDomains";
 import type {
@@ -37,6 +38,7 @@ import type {
   IncidentDetailView,
   IncidentResponseItemView,
   IncidentView,
+  ProjectInbox,
   RestartListView,
   RestartOperationView,
   TaskAgentSessionSummary,
@@ -1000,6 +1002,153 @@ describe("Agent 实时流归并、重启终态一致性与关联故障识别", (
 
       await user.click(screen.getByRole("button", { name: /容器主故障 · api 容器异常退出/ }));
       expect(onSelectIncident).toHaveBeenCalledWith("inc-container-01");
+    });
+  });
+
+  describe("工作台实时同步与已删除任务清理", () => {
+    it("静默刷新且显式要求刷新工作台（skipInbox: false）时不得跳过工作台拉取", () => {
+      // 回归测试：SSE 批事件和命令回执都会以 { silent: true, skipInbox: false } 触发刷新
+      expect(
+        shouldRefreshInboxAfterOverview(
+          { silent: true, skipInbox: false },
+          { permissionChanged: false, streamChanged: false, hasInbox: true },
+        ),
+      ).toBe(true);
+      expect(
+        shouldRefreshInboxAfterOverview(
+          { silent: true, skipInbox: true },
+          { permissionChanged: true, streamChanged: true, hasInbox: false },
+        ),
+      ).toBe(false);
+      expect(
+        shouldRefreshInboxAfterOverview(
+          { silent: true },
+          { permissionChanged: false, streamChanged: false, hasInbox: true },
+        ),
+      ).toBe(false);
+      expect(
+        shouldRefreshInboxAfterOverview(
+          { silent: true },
+          { permissionChanged: false, streamChanged: false, hasInbox: false },
+        ),
+      ).toBe(true);
+      expect(
+        shouldRefreshInboxAfterOverview(
+          { silent: true, manual: true },
+          { permissionChanged: false, streamChanged: false, hasInbox: true },
+        ),
+      ).toBe(true);
+      expect(
+        shouldRefreshInboxAfterOverview(
+          undefined,
+          { permissionChanged: false, streamChanged: false, hasInbox: true },
+        ),
+      ).toBe(true);
+    });
+
+    it("任务删除后立即从工作台移除正在取消、进行中与人工测试项并修正待处理计数", () => {
+      const baseInbox: ProjectInbox = {
+        schema_revision: "inbox-r1",
+        project_id: "proj-1",
+        captured_at: "2026-12-29T07:22:00Z",
+        action_required_count: 3,
+        truncated: false,
+        truncated_sections: {
+          tasks: false,
+          pending_approvals: false,
+          config_needed: false,
+          incident_actions: false,
+          human_tests: false,
+        },
+        running_pipelines: [
+          {
+            task_id: "task-del-1",
+            delivery_id: "del-1",
+            title: "简单小游戏框架请求",
+            state: "active",
+            stage: "developing",
+            step_index: 2,
+            step_total: 5,
+            progress_summary: "正在自动编写代码",
+            work_item_total: 1,
+            work_item_done: 0,
+          },
+          {
+            task_id: "task-keep-2",
+            delivery_id: "del-2",
+            title: "继续完善小游戏框架开发",
+            state: "active",
+            stage: "developing",
+            step_index: 2,
+            step_total: 5,
+            progress_summary: "正在自动编写代码并提交候选",
+            work_item_total: 1,
+            work_item_done: 0,
+          },
+        ],
+        pending_approvals: [],
+        config_needed: [],
+        incident_actions: [],
+        task_attentions: [
+          {
+            task_id: "task-del-1",
+            delivery_id: "del-1",
+            title: "简单小游戏框架请求",
+            state: "active",
+            version: 50,
+            control_revision: 2,
+            input_validity_revision: 1,
+            input_status: "valid",
+            attention: {
+              kind: "cancelling",
+              code: "task_cancelling",
+              summary: "已收到取消请求，正在等待后台核对原有操作全部停止。",
+              next_action: "等待后台核对完成",
+            },
+          },
+          {
+            task_id: "task-keep-3",
+            delivery_id: null,
+            title: "保留任务",
+            state: "paused",
+            version: 3,
+            control_revision: 1,
+            input_validity_revision: 1,
+            input_status: "valid",
+            attention: {
+              kind: "paused",
+              code: "task_paused",
+              summary: "任务已暂停。",
+              next_action: "恢复任务",
+            },
+          },
+        ],
+        human_tests: [
+          {
+            task_id: "task-del-1",
+            delivery_id: "del-1",
+            title: "简单小游戏框架请求",
+            session_id: "ht-1",
+            session_state: "awaiting_human",
+            summary: "等待人工测试结论",
+            next_action: "提交测试结论",
+            can_conclude: true,
+          },
+        ],
+      };
+
+      const pruned = pruneDeletedTasksFromInbox(baseInbox, new Set(["task-del-1"]));
+      expect(pruned).not.toBeNull();
+      expect(pruned!.task_attentions.map(item => item.task_id)).toEqual(["task-keep-3"]);
+      expect(pruned!.running_pipelines.map(item => item.task_id)).toEqual(["task-keep-2"]);
+      expect(pruned!.human_tests).toEqual([]);
+      // 移除了 1 条 task_attention + 1 条 human_test（pipeline 不计入 action_required_count）
+      expect(pruned!.action_required_count).toBe(1);
+
+      // 无命中或空集合时保持原引用
+      expect(pruneDeletedTasksFromInbox(baseInbox, new Set(["task-other"]))).toBe(baseInbox);
+      expect(pruneDeletedTasksFromInbox(baseInbox, new Set())).toBe(baseInbox);
+      expect(pruneDeletedTasksFromInbox(null, new Set(["task-del-1"]))).toBeNull();
     });
   });
 });
