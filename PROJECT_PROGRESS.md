@@ -9,12 +9,11 @@
   - [TaskContextRail.tsx](apps/desktop/src/components/workspace/TaskContextRail.tsx) 与 [workspace.css](apps/desktop/src/components/workspace/workspace.css)：去掉进度条上方冗余的「当前上下文窗口」标签；2×2 卡片统一收紧字号（标签 `11px`、数值 `12.5px`、副文 `10.5px` 单行省略），左侧「会话累计消耗」展示 `总计 + 入/出`（待核对明细收纳至 `title` 提示，避免折成三行），右侧「累计缓存命中」改为 `命中率% + 命中量` 与左侧对齐，「最新生成速度」流式态改用行内小圆点。
   - 同步更新 [agentComposerAndQueue.test.tsx](apps/desktop/src/__tests__/agentComposerAndQueue.test.tsx) 与 [conversationalWorkspace.test.tsx](apps/desktop/src/__tests__/conversationalWorkspace.test.tsx) 断言。
 - **进行中**：无。
-- **阻塞与风险**：本机正在运行的 `cloudhelm-desktop.exe` 占用发布产物文件，待用户关闭窗口后重新执行 `desktop:package` 替换可执行文件与安装包（本次为纯前端样式改动，无需重部署远端服务）。
+- **阻塞与风险**：无（本次为纯前端样式改动，无需重部署远端服务）。
 - **涉及文件**：`apps/desktop/src/components/agent-conversation/{ComposerModelPopover.tsx,agent-conversation.css}`、`apps/desktop/src/components/workspace/{TaskContextRail.tsx,workspace.css}`、`apps/desktop/src/__tests__/{agentComposerAndQueue,conversationalWorkspace}.test.tsx`、`PROJECT_PROGRESS.md`。
 - **验证**：
-  - Windows 本机：`npm.cmd --prefix apps/desktop run test`（14 文件 / 116 用例全部通过）、`npm.cmd --prefix apps/desktop run build`（`tsc --noEmit` + `vite build` 通过）、`git diff --check` 通过。
-  - `desktop:package`：未执行（避免强行关闭用户正在使用的 `cloudhelm-desktop.exe`）。
-- **下一步**：用户关闭当前客户端窗口后重新打包替换。
+  - Windows 本机：`npm.cmd --prefix apps/desktop run test`（14 文件 / 116 用例全部通过）、`npm.cmd --prefix apps/desktop run build`（`tsc --noEmit` + `vite build` 通过）、`npm.cmd --prefix apps/desktop run desktop:package`（重新产出 `cloudhelm-desktop.exe` 与 `CloudHelm_0.35.0_x64-setup.exe`，`6.27 MiB`）、`git diff --check` 通过。
+- **下一步**：无。
 
 ## 2026-12-29 完成无上限会话流与本地加密缓存、旧对话上滑分页、4 MiB 上下文连续累加与双口径 Token、多文件批量写及等待回复阶段（0006 / hub-api-r42）
 
