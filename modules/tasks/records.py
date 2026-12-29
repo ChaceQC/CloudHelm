@@ -5,7 +5,9 @@ accepts their records. Source bytes are checked in memory and are never persiste
 or logged; the stored data is the bounded, schema-validated producer metadata.
 """
 
+from collections.abc import Mapping
 import hashlib
+from typing import Any
 
 import rfc8785
 from pydantic import ValidationError
@@ -30,11 +32,46 @@ from packages.contracts.tasks.facts import (
     RegisteredReference,
     TaskFactSource,
 )
+from packages.contracts.tasks.control import TaskCompletionReport
 from packages.contracts.tasks.requests import TaskDeclaration
 
 
+def json_digest(value: Any) -> str:
+    return "sha256:" + hashlib.sha256(rfc8785.dumps(value)).hexdigest()
+
+
 def contract_digest(value: Contract) -> str:
-    return "sha256:" + hashlib.sha256(rfc8785.dumps(value.model_dump(mode="json"))).hexdigest()
+    return json_digest(value.model_dump(mode="json"))
+
+
+def declaration_digest_matches(raw: Any, declaration: TaskDeclaration, expected_digest: str) -> bool:
+    """校验任务声明摘要；兼容新增默认 workflow 字段前的历史不可变声明记录。"""
+    if contract_digest(declaration) == expected_digest:
+        return True
+    if isinstance(raw, Mapping) and "workflow" not in raw:
+        dumped = declaration.model_dump(mode="json")
+        dumped.pop("workflow", None)
+        return json_digest(dumped) == expected_digest
+    return False
+
+
+def completion_report_digest_matches(raw: Any, report: TaskCompletionReport, expected_digest: str) -> bool:
+    """校验任务完成报告摘要；兼容新增默认流程完成字段前的历史只读报告。"""
+    if contract_digest(report) == expected_digest:
+        return True
+    if isinstance(raw, Mapping) and isinstance(raw.get("basis"), Mapping):
+        raw_basis = raw["basis"]
+        dumped = report.model_dump(mode="json")
+        dumped_basis = dumped.get("basis")
+        if isinstance(dumped_basis, dict):
+            changed = False
+            for field in ("workflow_mode", "completion_stage"):
+                if field not in raw_basis and field in dumped_basis:
+                    dumped_basis.pop(field, None)
+                    changed = True
+            if changed:
+                return json_digest(dumped) == expected_digest
+    return False
 
 
 def reference_key(project_id: str, reference: EngineeringRef) -> str:

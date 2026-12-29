@@ -11,7 +11,10 @@ from sqlalchemy.engine import Connection
 from database.uow import require_transaction
 from modules.common.errors import TaskBoundaryError
 from modules.identity.actors import AuthoritativeResource
-from modules.tasks.records import contract_digest
+from modules.tasks.records import (
+    completion_report_digest_matches,
+    declaration_digest_matches,
+)
 from modules.tasks.tables import task_completion_reports, task_declarations, tasks
 from packages.contracts.identity.auth import Principal
 from packages.contracts.tasks.control import CancellationIntent, TaskCompletionReport, TaskControlFacts
@@ -47,7 +50,7 @@ def read_declaration(connection: Connection, task: Mapping[str, Any]) -> TaskDec
         declaration = TaskDeclaration.model_validate(row["declaration_json"])
     except ValidationError:
         raise TaskBoundaryError("task_declaration_invalid") from None
-    if contract_digest(declaration) != row["declaration_digest"]:
+    if not declaration_digest_matches(row["declaration_json"], declaration, row["declaration_digest"]):
         raise TaskBoundaryError("task_declaration_invalid")
     return declaration
 
@@ -70,7 +73,7 @@ def read_completion_report(
         raise TaskBoundaryError("completion_report_invalid") from None
     if (report.task_id != task["task_id"] or report.report_id != row["report_id"]
             or report.completion_command.envelope.command_id != row["command_id"]
-            or contract_digest(report) != row["report_digest"]):
+            or not completion_report_digest_matches(row["report_json"], report, row["report_digest"])):
         raise TaskBoundaryError("completion_report_invalid")
     return report
 

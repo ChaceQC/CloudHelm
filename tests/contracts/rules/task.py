@@ -1,5 +1,7 @@
 """Task completion eligibility and cancellation ownership projections."""
 
+from datetime import UTC, datetime
+
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.identity.auth import (
     CommandEnvelope,
@@ -99,16 +101,47 @@ def run_checks() -> dict[str, bool]:
         else:
             raise AssertionError(f"expected validation error for {bad_kwargs}")
 
-    legacy_decl = TaskDeclaration.model_validate({
+    legacy_decl_raw = {
         "title": "旧声明", "goal": "验证无 workflow 字段回退默认 full",
         "requirement_ref": _ref("requirement").model_dump(mode="json"),
         "acceptance_assets_ref": _ref("acceptance_assets").model_dump(mode="json"),
         "source_ref": _ref("source", "a" * 40).model_dump(mode="json"),
+        "source_prefix": None,
+        "target_branch": None,
         "budget": {"amount": "1", "currency": "USD"},
         "resource_scope_ref": _ref("policy").model_dump(mode="json"),
         "human_test_policy_ref": _ref("policy").model_dump(mode="json"),
-    })
+    }
+    legacy_decl = TaskDeclaration.model_validate(legacy_decl_raw)
     assert legacy_decl.workflow == default_wf
+    from modules.tasks.records import (
+        completion_report_digest_matches,
+        declaration_digest_matches,
+        json_digest,
+    )
+    from packages.contracts.tasks.control import TaskCompletionReport
+    legacy_decl_digest = json_digest(legacy_decl_raw)
+    assert declaration_digest_matches(legacy_decl_raw, legacy_decl, legacy_decl_digest)
+    tampered_decl = legacy_decl.model_copy(update={"goal": "被篡改的目标"})
+    assert not declaration_digest_matches(legacy_decl_raw, tampered_decl, legacy_decl_digest)
+
+    full_report = TaskCompletionReport(
+        report_id="rep-legacy-1",
+        task_id="task",
+        completion_command=command,
+        committed_version=4,
+        committed_control_revision=6,
+        committed_at_utc=datetime(2026, 12, 29, 12, 0, tzinfo=UTC),
+        basis=basis,
+    )
+    legacy_report_raw = full_report.model_dump(mode="json")
+    legacy_report_raw["basis"].pop("workflow_mode")
+    legacy_report_raw["basis"].pop("completion_stage")
+    legacy_report = TaskCompletionReport.model_validate(legacy_report_raw)
+    legacy_report_digest = json_digest(legacy_report_raw)
+    assert completion_report_digest_matches(legacy_report_raw, legacy_report, legacy_report_digest)
+    tampered_report = legacy_report.model_copy(update={"committed_version": 99})
+    assert not completion_report_digest_matches(legacy_report_raw, tampered_report, legacy_report_digest)
     assert basis.workflow_mode == "full" and basis.completion_stage == "integrated"
     assert resolve_workflow_stages(code_only_wf) == ("start", "develop", "merge")
     assert resolve_workflow_stages(keep_wf) == ("start", "develop")

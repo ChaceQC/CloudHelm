@@ -22,7 +22,12 @@ from modules.builds.queries import (
 )
 from modules.builds.tables import build_runs
 from modules.common.errors import TaskBoundaryError
-from modules.tasks.records import check_reference_producer, contract_digest, reference_key
+from modules.tasks.records import (
+    check_reference_producer,
+    contract_digest,
+    declaration_digest_matches,
+    reference_key,
+)
 from modules.tasks.tables import task_declarations, task_fact_sources, task_inputs, task_reference_records, tasks
 from modules.execution.tables import resource_reservations
 from modules.projects.tables import projects
@@ -468,7 +473,7 @@ def _load_task_merge_batch(
             ).mappings():
                 try:
                     decl = TaskDeclaration.model_validate(drow["declaration_json"])
-                    if contract_digest(decl) != drow["declaration_digest"]:
+                    if not declaration_digest_matches(drow["declaration_json"], decl, drow["declaration_digest"]):
                         raise ValueError
                     declarations_by_id[drow["declaration_id"]] = decl
                     all_ref_keys.append(reference_key(project_id, decl.acceptance_assets_ref))
