@@ -213,3 +213,120 @@ def build_head_observation(obs_list: list[dict[str, Any]]) -> dict[str, Any] | N
     superseded = {o.get("previous_observation_id") for o in obs_list if o.get("previous_observation_id")}
     heads = [o for o in obs_list if o.get("observation_id") not in superseded]
     return max(heads or obs_list, key=lambda o: str(o.get("observed_at") or ""))
+
+
+_DEVELOPMENT_ACTION_LABELS: dict[str, str] = {
+    "prepare": "准备开发环境",
+    "suspend": "暂停开发环境",
+    "resume": "恢复开发环境",
+    "reset_data": "重置开发环境数据",
+    "dispose": "销毁开发环境",
+}
+
+_DEVELOPMENT_PHASE_LABELS: dict[str, str] = {
+    "access": "读取操作与权限核对",
+    "storage_admission": "接入开发工作盘",
+    "journal_check": "核对本地执行记录",
+    "gate": "执行前状态核对",
+    "resource_admission": "预留与接入宿主资源",
+    "controller_init": "初始化开发环境控制器",
+    "apply": "启动与配置开发容器",
+    "queued": "排队等待执行器",
+    "running": "容器启动与健康检查",
+    "completed": "已完成",
+}
+
+_DEVELOPMENT_ERROR_HINTS: dict[str, str] = {
+    "engineering_backing_ownership_unconfirmed": "开发工作盘资源预留未确认，请检查本地 ResourceHost 是否运行正常或需要重启",
+    "engineering_shared_resources_not_configured": "尚未配置本地共享资源宿主",
+    "engineering_resource_registration_mismatch": "本地资源宿主登记信息与开发工作盘不匹配",
+    "engineering_resource_start_unconfirmed": "宿主资源组启动结果未确认",
+    "resource_channel_request_rejected": "本地 ResourceHost 拒绝了资源请求，可能基线版本落后或需要重启",
+    "resource_channel_response_unavailable": "本地 ResourceHost 连接中断或无响应",
+    "resource_channel_socket_missing": "找不到本地 ResourceHost 控制套接字",
+    "resource_channel_connection_refused": "无法连接到本地 ResourceHost",
+    "resource_channel_permission_denied": "无权限访问本地 ResourceHost 控制套接字",
+    "resource_channel_timeout": "等待本地 ResourceHost 响应超时",
+    "resource_channel_unavailable": "本地 ResourceHost 通道不可用",
+    "shared_host_capacity_exceeded": "宿主机可用资源容量不足",
+    "resource_conflict": "宿主机资源冲突，等待超时",
+    "workspace_development_storage_not_registered": "工作区开发盘未登记或与当前环境不匹配",
+    "workspace_development_binding_stale": "工作区版本已更新，原开发环境操作已过期",
+    "workspace_development_resources_unsettled": "开发环境资源准备状态未确认",
+    "task_cancelled_before_start": "任务在开发环境启动前已取消",
+    "task_cancelled": "任务已取消",
+}
+
+
+def format_development_operation_presentation(
+    *,
+    action: str,
+    profile_revision: str,
+    operation_state: str,
+    environment_state: str | None = None,
+    failure_code: str | None = None,
+    diagnostic: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """统一组装开发环境操作的中文摘要、阶段、错误码与脱敏说明。"""
+    diag_phase = clean_text(diagnostic.get("phase"), 64) if isinstance(diagnostic, Mapping) else None
+    diag_code = (
+        clean_text(diagnostic.get("error_code") or diagnostic.get("failure_code"), 128)
+        if isinstance(diagnostic, Mapping)
+        else None
+    )
+    diag_detail = clean_text(diagnostic.get("detail"), 240) if isinstance(diagnostic, Mapping) else None
+    raw_code = clean_text(failure_code, 128) or diag_code
+
+    action_label = _DEVELOPMENT_ACTION_LABELS.get(action, f"开发环境 {action}")
+    base = f"{action_label}（{profile_revision}）"
+
+    if operation_state == "pending":
+        phase = diag_phase or "queued"
+        phase_label = _DEVELOPMENT_PHASE_LABELS.get(phase, phase)
+        code = raw_code or "workspace_development_pending"
+        summary = f"{base}：等待执行器分配资源并执行（{phase_label}）"
+        error_code = raw_code
+        error_summary = None
+    elif operation_state == "running":
+        phase = diag_phase or "running"
+        phase_label = _DEVELOPMENT_PHASE_LABELS.get(phase, phase)
+        code = raw_code or "workspace_development_running"
+        summary = f"{base}：正在执行（{phase_label}）"
+        error_code = raw_code
+        error_summary = None
+    elif operation_state == "succeeded":
+        phase = "completed"
+        phase_label = _DEVELOPMENT_PHASE_LABELS["completed"]
+        code = raw_code
+        summary = f"{base}：已完成"
+        error_code = None
+        error_summary = None
+    elif operation_state == "failed":
+        phase = diag_phase or "apply"
+        phase_label = _DEVELOPMENT_PHASE_LABELS.get(phase, phase)
+        code = raw_code or "workspace_development_failed"
+        hint = diag_detail or _DEVELOPMENT_ERROR_HINTS.get(code)
+        reason = f"{hint}（{code}）" if hint and hint != code else code
+        summary = f"{base}失败（{phase_label}）：{reason}"
+        error_code = code
+        error_summary = clean_text(reason, 320)
+    else:
+        phase = diag_phase or "resource_admission"
+        phase_label = _DEVELOPMENT_PHASE_LABELS.get(phase, phase)
+        code = raw_code or "workspace_development_operation_unsettled"
+        hint = diag_detail or _DEVELOPMENT_ERROR_HINTS.get(code)
+        reason = f"{hint}（{code}）" if hint and hint != code else code
+        summary = f"{base}结果待核对（{phase_label}）：{reason}"
+        error_code = code
+        error_summary = clean_text(reason, 320)
+
+    return {
+        "state": operation_state,
+        "environment_state": environment_state,
+        "code": clean_text(code, 128),
+        "phase": phase,
+        "phase_label": phase_label,
+        "summary": clean_text(summary, 512),
+        "error_code": clean_text(error_code, 128),
+        "error_summary": error_summary,
+    }

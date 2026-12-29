@@ -1,9 +1,15 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { HubError } from "../api";
 import {
+  AgentThreadFeed,
+  buildInitialThreadState,
+  describeOperationId,
+  extractOperationIdFromToolItem,
   formatActivitySummary,
+  formatElapsedSeconds,
+  formatOperationStateLabel,
   SubagentCard,
   ToolActivityGroup,
   ToolCallCard,
@@ -11,7 +17,8 @@ import {
   type ToolCallFeedItem,
 } from "../components/agent-conversation";
 import { UxModeProvider } from "../lib/uxMode";
-import type { AgentToolIoView, TaskAgentSessionSummary } from "../types";
+import type { AgentToolIoView, ProjectOperationDetailView, TaskAgentSessionSummary } from "../types";
+import type { Hub } from "../useHub";
 
 const invokeMock = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined);
 const isTauriMock = vi.fn(() => false);
@@ -763,5 +770,420 @@ describe("ToolCallCard 与 SubagentCard", () => {
 
     await user.click(screen.getByRole("button", { name: "复制 JSON" }));
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining('"stage": "developing"'));
+  });
+});
+
+function createOpDetail(
+  overrides: {
+    operation_id?: string;
+    state?: string;
+    code?: string | null;
+    summary?: string | null;
+    created_at?: string;
+    updated_at?: string | null;
+    detail?: Record<string, unknown>;
+  } = {},
+): ProjectOperationDetailView {
+  return {
+    summary: {
+      operation_id: overrides.operation_id ?? "workspace-dev-env-prepare-8a2a0920abcdef1234567890abcdef12",
+      kind: "development",
+      owner_kind: "task",
+      owner_id: "task-01",
+      command_id: "cmd-01",
+      record_id: overrides.operation_id ?? "workspace-dev-env-prepare-8a2a0920abcdef1234567890abcdef12",
+      authorization_action: "operation.request",
+      input_version: "1",
+      control_revision: 1,
+      owner_name: "修复支付回调",
+      object_id: "ws-01",
+      object_name: "dev-env-8a2a",
+      task_id: "task-01",
+      delivery_id: null,
+      action: "prepare",
+      state: overrides.state ?? "running",
+      code: overrides.code ?? null,
+      summary: overrides.summary === undefined ? "开发环境 prepare（profile-rev-1）" : overrides.summary,
+      created_at: overrides.created_at ?? "2026-12-29T02:00:00Z",
+      updated_at: overrides.updated_at ?? null,
+    },
+    detail: overrides.detail ?? {},
+  };
+}
+
+function createOperationQueryHub(
+  queryMock: ReturnType<typeof vi.fn>,
+  availableActions: string[] = ["resource.read", "operation.query"],
+): Hub {
+  return {
+    project: { project_id: "proj-demo" },
+    availableActions,
+    query: queryMock,
+  } as unknown as Hub;
+}
+
+describe("异步操作格式化与实时进展条", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    localStorage.clear();
+  });
+
+  it("describeOperationId、extractOperationIdFromToolItem、formatOperationStateLabel 与 formatElapsedSeconds 正确解析各类输入", () => {
+    expect(describeOperationId("workspace-dev-env-prepare-8a2a0920")).toBe("准备开发环境");
+    expect(describeOperationId("workspace-dev-env-dispose-11223344")).toBe("销毁开发环境");
+    expect(describeOperationId("workspace-dev-env-resume-11223344")).toBe("恢复开发环境");
+    expect(describeOperationId("workspace-dev-env-suspend-11223344")).toBe("暂停开发环境");
+    expect(describeOperationId("workspace-candidate-aabbccdd")).toBe("冻结候选版本");
+    expect(describeOperationId("workspace-materialize-aabbccdd")).toBe("准备工作区");
+    expect(describeOperationId("build-operation-aabbccdd")).toBe("构建容器镜像");
+    expect(describeOperationId("subagent-wait-aabbccdd")).toBe("等待子 Agent");
+    expect(describeOperationId("custom-op-1234")).toBe("异步操作");
+
+    // 按优先级提取 operation_id
+    expect(extractOperationIdFromToolItem(
+      { operationId: "op-direct", argumentsSummary: "operation_id=op-summary" },
+      { arguments: { operation_id: "op-arg" }, output: { operation_id: "op-out" } },
+    )).toBe("op-direct");
+    expect(extractOperationIdFromToolItem(
+      { operationId: null, argumentsSummary: "operation_id=op-summary" },
+      { arguments: { operation_id: "op-arg" }, output: { operation_id: "op-out" } },
+    )).toBe("op-arg");
+    expect(extractOperationIdFromToolItem(
+      { operationId: null, argumentsSummary: "operation_id=op-summary" },
+      { arguments: {}, output: { operation_id: "op-out" } },
+    )).toBe("op-out");
+    expect(extractOperationIdFromToolItem(
+      { operationId: null, argumentsSummary: "operation_id=workspace-dev-env-prepare-8a2a0920 timeout=300" },
+      null,
+    )).toBe("workspace-dev-env-prepare-8a2a0920");
+    expect(extractOperationIdFromToolItem({ operationId: null, argumentsSummary: "path=a.py" }, null)).toBeNull();
+
+    // 操作状态与色调映射
+    expect(formatOperationStateLabel("pending")).toEqual({ label: "排队等待中", tone: "info" });
+    expect(formatOperationStateLabel("queued")).toEqual({ label: "排队等待中", tone: "info" });
+    expect(formatOperationStateLabel("running")).toEqual({ label: "后台执行中", tone: "info" });
+    expect(formatOperationStateLabel("preparing")).toEqual({ label: "准备环境中", tone: "info" });
+    expect(formatOperationStateLabel("succeeded")).toEqual({ label: "已完成", tone: "success" });
+    expect(formatOperationStateLabel("registered")).toEqual({ label: "已登记完成", tone: "success" });
+    expect(formatOperationStateLabel("failed")).toEqual({ label: "执行失败", tone: "danger" });
+    expect(formatOperationStateLabel("unknown")).toEqual({ label: "结果待核对", tone: "warn" });
+    expect(formatOperationStateLabel("cancelled")).toEqual({ label: "已取消", tone: "neutral" });
+
+    // 已耗时格式化
+    expect(formatElapsedSeconds(0)).toBe("0s");
+    expect(formatElapsedSeconds(12)).toBe("12s");
+    expect(formatElapsedSeconds(125)).toBe("2m 05s");
+    expect(formatElapsedSeconds(135)).toBe("2m 15s");
+    expect(formatElapsedSeconds(3780)).toBe("1h 03m");
+  });
+
+  it("等待中的 await_operation 自动轮询真实操作状态，展示中文名、阶段、摘要、实时已耗时及日常视图查看详情入口，终态后停止轮询", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-29T02:00:15Z"));
+
+    const opId = "workspace-dev-env-prepare-8a2a0920abcdef1234567890abcdef12";
+    const onOpenOperation = vi.fn();
+    const queryMock = vi.fn()
+      .mockResolvedValueOnce(createOpDetail({
+        operation_id: opId,
+        state: "running",
+        summary: "开发环境 prepare（profile-rev-1）",
+        created_at: "2026-12-29T02:00:00Z",
+      }))
+      .mockResolvedValueOnce(createOpDetail({
+        operation_id: opId,
+        state: "succeeded",
+        summary: "开发环境 prepare（profile-rev-1）",
+        created_at: "2026-12-29T02:00:00Z",
+        updated_at: "2026-12-29T02:00:18Z",
+      }));
+    const hub = createOperationQueryHub(queryMock);
+
+    render(
+      <UxModeProvider>
+        <ToolCallCard
+          hub={hub}
+          item={createToolItem({
+            toolCallId: "call-await-01",
+            toolName: "await_operation",
+            action: "await_operation",
+            displayKind: "json",
+            toolStatus: "executing",
+            operationId: null,
+            argumentsSummary: `operation_id=${opId}`,
+            ok: null,
+            durationMs: null,
+            createdAt: "2026-12-29T02:00:00Z",
+          })}
+          onOpenOperation={onOpenOperation}
+        />
+      </UxModeProvider>,
+    );
+
+    // 折叠行内摘要人性化显示短标签，不裸露整串长 ID
+    expect(screen.getByText("准备开发环境 · 8a2a0920")).toBeInTheDocument();
+    expect(screen.queryByText(`operation_id=${opId}`)).not.toBeInTheDocument();
+
+    // 立即发起首次查询
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(queryMock).toHaveBeenCalledTimes(1);
+    expect(queryMock).toHaveBeenCalledWith(
+      `/api/projects/proj-demo/operations/${encodeURIComponent(opId)}`,
+    );
+
+    expect(screen.getByText("准备开发环境")).toBeInTheDocument();
+    expect(screen.getByText("后台执行中")).toBeInTheDocument();
+    expect(screen.getByText("开发环境 prepare（profile-rev-1）")).toBeInTheDocument();
+    expect(screen.getByText("已进行 15s")).toBeInTheDocument();
+
+    // 推进 1 秒，实时已耗时更新
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(screen.getByText("已进行 16s")).toBeInTheDocument();
+
+    // 日常视图下进度条右侧直接可点「查看详情」和手动刷新
+    fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
+    expect(onOpenOperation).toHaveBeenCalledWith(opId);
+
+    // 展开卡片后日常视图底部也直接可见「查看操作详情」
+    fireEvent.click(screen.getByRole("button", { name: /等待异步操作/ }));
+    const detailFootBtn = screen.getByRole("button", { name: "查看操作详情" });
+    fireEvent.click(detailFootBtn);
+    expect(onOpenOperation).toHaveBeenCalledTimes(2);
+    expect(onOpenOperation).toHaveBeenLastCalledWith(opId);
+
+    // 点击手动刷新按钮立即查询一次，且如果返回终态 succeeded 则停止后续轮询
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "刷新操作状态" }));
+      await Promise.resolve();
+    });
+    expect(queryMock).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("已完成")).toBeInTheDocument();
+
+    // 终态后继续推进 9 秒，不再发起任何轮询请求
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9000);
+    });
+    expect(queryMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("操作失败与排队超 90 秒时展示清晰警示提示，且失败终态后停止轮询", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-29T02:02:00Z"));
+
+    const opId = "workspace-dev-env-prepare-9b3c4d5e11223344";
+    const queryMock = vi.fn()
+      .mockResolvedValueOnce(createOpDetail({
+        operation_id: opId,
+        state: "queued",
+        summary: "开发环境 prepare（profile-rev-1）",
+        created_at: "2026-12-29T02:00:00Z",
+        updated_at: null,
+      }))
+      .mockResolvedValueOnce(createOpDetail({
+        operation_id: opId,
+        state: "failed",
+        code: "image_pull_failed",
+        summary: "开发环境 prepare（profile-rev-1）",
+        created_at: "2026-12-29T02:00:00Z",
+        updated_at: "2026-12-29T02:02:03Z",
+        detail: {
+          observation: {
+            failure_message: "拉取基础镜像超时",
+          },
+        },
+      }));
+    const hub = createOperationQueryHub(queryMock);
+
+    const { container } = render(
+      <UxModeProvider>
+        <ToolCallCard
+          hub={hub}
+          item={createToolItem({
+            toolCallId: "call-await-02",
+            toolName: "await_operation",
+            action: "await_operation",
+            displayKind: "json",
+            toolStatus: "executing",
+            operationId: opId,
+            argumentsSummary: `operation_id=${opId}`,
+            ok: null,
+            durationMs: null,
+            createdAt: "2026-12-29T02:00:00Z",
+          })}
+          onOpenOperation={vi.fn()}
+        />
+      </UxModeProvider>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // 已在 queued 状态超过 90 秒（120s），展示温和黄色提示
+    expect(container.querySelector(".ch-op-progress")).toHaveClass("is-warn");
+    expect(screen.getByText("排队等待中")).toBeInTheDocument();
+    expect(screen.getByText("已等待 2m 00s")).toBeInTheDocument();
+    expect(
+      screen.getByText("等待时间较长，可能正在拉取镜像、等待宿主机资源或发生阻塞，可点右侧查看详情"),
+    ).toBeInTheDocument();
+
+    // 3 秒后查询返回 failed，切换为警示态并展示具体报错原因与错误码，同时停止轮询
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(queryMock).toHaveBeenCalledTimes(2);
+    expect(container.querySelector(".ch-op-progress")).toHaveClass("is-danger");
+    expect(screen.getByText("执行失败")).toBeInTheDocument();
+    expect(
+      screen.getByText(/后台操作未正常完成（.*拉取基础镜像超时.*image_pull_failed.*）/),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9000);
+    });
+    expect(queryMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("AgentThreadFeed 中 await_operation 与紧随的 waiting_external 系统等待项不重复渲染进度条或发双份轮询", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-29T02:00:10Z"));
+
+    const opId = "workspace-dev-env-prepare-8a2a0920ff001122";
+    const queryMock = vi.fn().mockResolvedValue(createOpDetail({
+      operation_id: opId,
+      state: "preparing",
+      summary: "正在创建开发环境容器",
+      created_at: "2026-12-29T02:00:00Z",
+    }));
+    const hub = createOperationQueryHub(queryMock);
+    const onOpenOperation = vi.fn();
+
+    const feedState = {
+      ...buildInitialThreadState(null, "sess-main"),
+      sessionState: "waiting_external" as const,
+      items: [
+        createToolItem({
+          key: "tool:call-await-03",
+          toolCallId: "call-await-03",
+          toolName: "await_operation",
+          action: "await_operation",
+          displayKind: "json",
+          toolStatus: "executing",
+          operationId: null,
+          argumentsSummary: `operation_id=${opId}`,
+          ok: null,
+          durationMs: null,
+          createdAt: "2026-12-29T02:00:00Z",
+        }),
+        createToolItem({
+          key: "tool:stream-tool-42",
+          toolCallId: "stream-tool-42",
+          toolName: "tool",
+          action: null,
+          displayKind: "json",
+          toolStatus: "deferred",
+          operationId: opId,
+          summary: "agent_operation_waiting",
+          argumentsSummary: null,
+          ok: null,
+          durationMs: null,
+          createdAt: "2026-12-29T02:00:01Z",
+        }),
+      ],
+    };
+
+    const { container } = render(
+      <UxModeProvider>
+        <AgentThreadFeed
+          state={feedState}
+          hub={hub}
+          onOpenOperation={onOpenOperation}
+        />
+      </UxModeProvider>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // 仅渲染一套实时进展条、仅发起一份轮询请求
+    expect(container.querySelectorAll(".ch-op-progress")).toHaveLength(1);
+    expect(queryMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("准备环境中")).toBeInTheDocument();
+    expect(screen.getByText("正在创建开发环境容器")).toBeInTheDocument();
+  });
+
+  it("subagent-wait- 操作与查询报错静默降级均按预期处理", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-29T02:00:08Z"));
+
+    const queryMock = vi.fn().mockRejectedValue(new HubError("operation_not_found", 404));
+    const hub = createOperationQueryHub(queryMock);
+
+    // 1. subagent-wait- 不渲染异步操作进展条，也不发轮询请求
+    const { container, unmount } = render(
+      <UxModeProvider>
+        <ToolCallCard
+          hub={hub}
+          item={createToolItem({
+            toolCallId: "call-sub-wait",
+            toolName: "await_operation",
+            action: "await_operation",
+            displayKind: "json",
+            toolStatus: "executing",
+            operationId: "subagent-wait-12345678",
+            argumentsSummary: "operation_id=subagent-wait-12345678",
+            ok: null,
+            durationMs: null,
+          })}
+          onOpenOperation={vi.fn()}
+        />
+      </UxModeProvider>,
+    );
+    expect(container.querySelector(".ch-op-progress")).toBeNull();
+    expect(queryMock).not.toHaveBeenCalled();
+    unmount();
+
+    // 2. 真实操作查询报错时静默降级，仍展示中文操作名、已耗时与查看详情入口
+    const opId = "build-operation-aabbccdd11223344";
+    const onOpenOperation = vi.fn();
+    render(
+      <UxModeProvider>
+        <ToolCallCard
+          hub={hub}
+          item={createToolItem({
+            toolCallId: "call-build-wait",
+            toolName: "await_operation",
+            action: "await_operation",
+            displayKind: "json",
+            toolStatus: "executing",
+            operationId: opId,
+            argumentsSummary: `operation_id=${opId}`,
+            ok: null,
+            durationMs: null,
+            createdAt: "2026-12-29T02:00:00Z",
+          })}
+          onOpenOperation={onOpenOperation}
+        />
+      </UxModeProvider>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(queryMock).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("构建容器镜像")).toBeInTheDocument();
+    expect(screen.getByText("已等待 8s")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
+    expect(onOpenOperation).toHaveBeenCalledWith(opId);
   });
 });

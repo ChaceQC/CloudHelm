@@ -267,7 +267,7 @@ def check_readonly_concurrency_and_sync_edits(hub, executor) -> dict[str, object
     base_rev = ws_after_ro.binding.workspace_revision
     base_gen = ws_after_ro.binding.write_generation
 
-    # 缺父目录且 create_parents=False -> 返回 storage_path_unavailable + missing_parent + hint
+    # 缺父目录且显式 create_parents=False -> 返回 storage_path_unavailable + missing_parent + hint
     nested_path = "site/src/nested/sub/note.js"
     no_parent = edit_gw.submit(
         run2.run_id, "edit-no-parent", "workspace.create_file",
@@ -276,17 +276,17 @@ def check_readonly_concurrency_and_sync_edits(hub, executor) -> dict[str, object
     assert no_parent["status"] == "rejected" and no_parent["code"] == "storage_path_unavailable", no_parent
     assert no_parent.get("missing_parent") == "site/src/nested/sub" and no_parent.get("hint"), no_parent
 
-    # 带 create_parents=True 同步创建 -> 直接返回 status="applied"、行数、摘要、递增版本号
+    # 默认 create_parents=True 同步创建 -> 不必显式传 create_parents，直接返回 status="applied"、行数、摘要、递增版本号
     create_req = WorkspaceCreateFile(
         workspace_id=workspace_id,
         path=nested_path,
-        content_utf8="const alpha = 1;\nconst beta = 2;\nconst dup = 0;\nconst dup = 0;\n",
-        create_parents=True,
+        content_utf8="const alpha = 1;\nconst old_line = 0;\n",
     )
+    assert create_req.create_parents is True and create_req.overwrite is False
     created = edit_gw.submit(run2.run_id, "edit-create-1", "workspace.create_file", create_req)
     assert created["status"] == "applied", created
     assert created["workspace_revision"] == base_rev + 1 and created["write_generation"] == base_gen + 1, created
-    assert created["lines_added"] == 4 and created["lines_removed"] == 0 and created["total_lines"] == 4, created
+    assert created["lines_added"] == 2 and created["lines_removed"] == 0 and created["total_lines"] == 2, created
     assert created["file_digest"].startswith("sha256:") and created["manifest_digest"].startswith("sha256:"), created
 
     # 相同 tool_call_id + 相同参数幂等重放 -> 返回一致结果，不再递增版本号
@@ -296,6 +296,48 @@ def check_readonly_concurrency_and_sync_edits(hub, executor) -> dict[str, object
     assert replayed["workspace_revision"] == created["workspace_revision"]
     assert replayed["manifest_digest"] == created["manifest_digest"]
     assert replayed["file_digest"] == created["file_digest"]
+
+    # 写已有文件且默认 overwrite=False -> 返回 workspace_file_already_exists 并提示 apply_patch 与 overwrite=true
+    exists_err = edit_gw.submit(
+        run2.run_id, "edit-create-exists", "workspace.create_file",
+        WorkspaceCreateFile(workspace_id=workspace_id, path=nested_path, content_utf8="const replaced = 1;\n"),
+    )
+    assert exists_err["status"] == "rejected" and exists_err["code"] == "workspace_file_already_exists", exists_err
+    assert "workspace_apply_patch" in exists_err.get("hint", "") and "overwrite=true" in exists_err.get("hint", ""), exists_err
+
+    # overwrite=True 且内容完全一致 -> 返回 workspace_edit_unchanged
+    unchanged_err = edit_gw.submit(
+        run2.run_id, "edit-overwrite-unchanged", "workspace.create_file",
+        WorkspaceCreateFile(
+            workspace_id=workspace_id,
+            path=nested_path,
+            content_utf8=create_req.content_utf8,
+            overwrite=True,
+        ),
+    )
+    assert unchanged_err["status"] == "rejected" and unchanged_err["code"] == "workspace_edit_unchanged", unchanged_err
+
+    # overwrite=True 指向已有目录 -> 严格拒绝 workspace_path_conflict
+    dir_err = edit_gw.submit(
+        run2.run_id, "edit-overwrite-dir", "workspace.create_file",
+        WorkspaceCreateFile(workspace_id=workspace_id, path="site/src/nested", content_utf8="nope\n", overwrite=True),
+    )
+    assert dir_err["status"] == "rejected" and dir_err["code"] == "workspace_path_conflict", dir_err
+
+    # overwrite=True 覆写已有普通文件 -> 准确统计增删行数并原子落盘
+    overwritten = edit_gw.submit(
+        run2.run_id, "edit-overwrite-1", "workspace.create_file",
+        WorkspaceCreateFile(
+            workspace_id=workspace_id,
+            path=nested_path,
+            content_utf8="const alpha = 1;\nconst beta = 2;\nconst dup = 0;\nconst dup = 0;\n",
+            overwrite=True,
+        ),
+    )
+    assert overwritten["status"] == "applied", overwritten
+    assert overwritten["workspace_revision"] == base_rev + 2 and overwritten["write_generation"] == base_gen + 2, overwritten
+    assert overwritten["lines_added"] == 3 and overwritten["lines_removed"] == 1 and overwritten["total_lines"] == 4, overwritten
+    assert overwritten["file_digest"] != created["file_digest"]
 
     # 单 hunk 补丁
     single_patch = edit_gw.submit(
@@ -310,7 +352,7 @@ def check_readonly_concurrency_and_sync_edits(hub, executor) -> dict[str, object
     assert single_patch["status"] == "applied", single_patch
     assert single_patch["hunks_applied"] == 1
     assert single_patch["lines_added"] == 2 and single_patch["lines_removed"] == 1 and single_patch["total_lines"] == 5
-    assert single_patch["workspace_revision"] == base_rev + 2
+    assert single_patch["workspace_revision"] == base_rev + 3
 
     # 多 hunk 补丁（2 处原子替换）
     multi_patch = edit_gw.submit(
@@ -326,7 +368,7 @@ def check_readonly_concurrency_and_sync_edits(hub, executor) -> dict[str, object
     )
     assert multi_patch["status"] == "applied", multi_patch
     assert multi_patch["hunks_applied"] == 2
-    assert multi_patch["workspace_revision"] == base_rev + 3
+    assert multi_patch["workspace_revision"] == base_rev + 4
     read_back = code_gw.query(run2.run_id, "workspace.read_file", WorkspaceReadFile(workspace_id=workspace_id, path=nested_path))
     assert "const alpha = 100;" in read_back["content"] and "const beta = 20;" in read_back["content"]
 
@@ -390,7 +432,7 @@ def check_readonly_concurrency_and_sync_edits(hub, executor) -> dict[str, object
         WorkspaceDeleteFile(workspace_id=workspace_id, path=nested_path),
     )
     assert deleted["status"] == "applied" and deleted["file_digest"] is None and deleted["size_bytes"] == 0, deleted
-    assert deleted["workspace_revision"] == base_rev + 4
+    assert deleted["workspace_revision"] == base_rev + 5
     missing_after_del = code_gw.query(
         run2.run_id, "workspace.read_file",
         WorkspaceReadFile(workspace_id=workspace_id, path=nested_path),

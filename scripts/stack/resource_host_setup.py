@@ -23,12 +23,14 @@ from typing import Any
 from database.connection import create_engine_from_settings
 from database.readiness import assert_schema_ready, require_maintenance_role
 from database.settings import load_database_settings
+from database.tables import BUSINESS_REVISION
 from database.uow import UnitOfWork
 from modules.execution import development_storage as dev_storage_mod
 from modules.execution import engineering_registry as eng_registry_mod
 from modules.execution.registry import register_pool_in_uow, register_runner_in_uow
 from modules.execution.tables import resource_pools, resource_runners
 from modules.platform_paths import observed_host_id
+from modules.workflow.version import APPLICATION_VERSION
 from packages.contracts.execution.protocol import (
     DEVELOPMENT_BACKEND,
     LIFECYCLE_PROTOCOL,
@@ -125,6 +127,10 @@ class SetupContext:
     @property
     def log_file(self) -> Path:
         return self.log_dir / "resource-host.log"
+
+    @property
+    def revision_file(self) -> Path:
+        return self.run_dir / "resource-host.revision"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -560,7 +566,14 @@ def _write_setup_json(ctx: SetupContext) -> Path:
     return path
 
 
-def _privileged_command(ctx: SetupContext, action: str, config_json: Path, *, non_interactive: bool) -> list[str]:
+def _privileged_command(
+    ctx: SetupContext,
+    action: str,
+    config_json: Path,
+    *,
+    non_interactive: bool,
+    restart_if_running: bool = False,
+) -> list[str]:
     prefix = ["sudo", "-n"] if non_interactive else ["sudo"]
     env_args = [
         "/usr/bin/env",
@@ -571,7 +584,7 @@ def _privileged_command(ctx: SetupContext, action: str, config_json: Path, *, no
         f"CLOUDHELM_RESOURCE_CONTROL_SOCKET={ctx.resource_control_socket}",
     ]
     env_args.extend(f"{key}={value}" for key, value in _optional_runtime_env(ctx).items())
-    return [
+    cmd = [
         *prefix,
         *env_args,
         sys.executable,
@@ -582,17 +595,26 @@ def _privileged_command(ctx: SetupContext, action: str, config_json: Path, *, no
         "--config-json",
         str(config_json),
     ]
+    if restart_if_running and action in {"start", "up"}:
+        cmd.append("--restart-if-running")
+    return cmd
 
 
-def _run_privileged(ctx: SetupContext, action: str) -> dict[str, Any]:
+def _run_privileged(ctx: SetupContext, action: str, *, restart_if_running: bool = False) -> dict[str, Any]:
     config_json = _write_setup_json(ctx)
-    manual_cmd = shlex.join(_privileged_command(ctx, action, config_json, non_interactive=False))
+    manual_cmd = shlex.join(
+        _privileged_command(
+            ctx, action, config_json, non_interactive=False, restart_if_running=restart_if_running,
+        )
+    )
     if not shutil.which("sudo"):
         raise RootPrivilegeRequiredError(
             f"执行 ResourceHost {action} 需要 root 权限，但当前环境未安装 sudo。请以 root 运行：{manual_cmd}",
             command=manual_cmd,
         )
-    cmd = _privileged_command(ctx, action, config_json, non_interactive=True)
+    cmd = _privileged_command(
+        ctx, action, config_json, non_interactive=True, restart_if_running=restart_if_running,
+    )
     sudo_env = {**os.environ, "LC_ALL": "C", "LANG": "C"}
     res = subprocess.run(
         cmd, cwd=ROOT, env=sudo_env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
@@ -861,12 +883,88 @@ def _systemd_unit_pid(unit: str) -> int | None:
     return None
 
 
-def _start_as_root(ctx: SetupContext) -> dict[str, Any]:
+def _resource_host_running(ctx: SetupContext) -> bool:
+    return (
+        socket_reachable(ctx.resource_control_socket)
+        or _systemd_unit_active(ctx.systemd_unit)
+        or pid_alive(read_pid(ctx.pid_file))
+    )
+
+
+def _read_recorded_revision(ctx: SetupContext) -> dict[str, str] | None:
+    if not ctx.revision_file.is_file():
+        return None
+    try:
+        raw = json.loads(ctx.revision_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    business_rev = raw.get("business_revision")
+    app_ver = raw.get("application_version")
+    if not isinstance(business_rev, str):
+        return None
+    return {
+        "business_revision": business_rev,
+        "application_version": app_ver if isinstance(app_ver, str) else "",
+    }
+
+
+def _recorded_revision_stale(ctx: SetupContext) -> bool:
+    recorded = _read_recorded_revision(ctx)
+    if recorded is None:
+        return False
+    if recorded["business_revision"] != BUSINESS_REVISION:
+        return True
+    if recorded["application_version"] and recorded["application_version"] != APPLICATION_VERSION:
+        return True
+    return False
+
+
+def _write_recorded_revision(ctx: SetupContext) -> None:
+    payload = json.dumps(
+        {
+            "business_revision": BUSINESS_REVISION,
+            "application_version": APPLICATION_VERSION,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    ) + "\n"
+    _write_owned_private_file(ctx.revision_file, payload, ctx.runtime_uid, ctx.runtime_gid)
+
+
+def _wait_socket_closed(socket_path: str, *, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not socket_reachable(socket_path):
+            return True
+        time.sleep(0.15)
+    return not socket_reachable(socket_path)
+
+
+def _assert_stopped_for_restart(ctx: SetupContext, stop_res: dict[str, Any]) -> None:
+    if stop_res.get("status") == "external_running" or not _wait_socket_closed(ctx.resource_control_socket):
+        raise RuntimeError(
+            "检测到需要重启 ResourceHost 以同步当前代码与数据库基线版本，"
+            f"但套接字 {ctx.resource_control_socket} 仍由非当前实例托管的外部进程监听，"
+            "请先手动停止该旧进程后再重新执行启动。"
+        )
+
+
+def _start_as_root(ctx: SetupContext, *, restart_if_running: bool = False) -> dict[str, Any]:
     _apply_runtime_env(ctx)
-    if socket_reachable(ctx.resource_control_socket):
+    should_restart = restart_if_running or _recorded_revision_stale(ctx)
+    restarted = False
+    previous_stop: dict[str, Any] | None = None
+    if should_restart and _resource_host_running(ctx):
+        previous_stop = _stop_as_root(ctx)
+        _assert_stopped_for_restart(ctx, previous_stop)
+        restarted = True
+    elif socket_reachable(ctx.resource_control_socket):
         return {
             "status": "running",
             "already_running": True,
+            "restarted": False,
             "socket": ctx.resource_control_socket,
             "unit": ctx.systemd_unit,
             "pid": read_pid(ctx.pid_file) or _systemd_unit_pid(ctx.systemd_unit),
@@ -941,9 +1039,11 @@ def _start_as_root(ctx: SetupContext) -> dict[str, Any]:
                 pid = _systemd_unit_pid(ctx.systemd_unit) or pid
             if pid:
                 _write_owned_private_file(ctx.pid_file, f"{pid}\n", ctx.runtime_uid, ctx.runtime_gid)
-            return {
+            _write_recorded_revision(ctx)
+            out: dict[str, Any] = {
                 "status": "running",
                 "already_running": False,
+                "restarted": restarted,
                 "mode": mode,
                 "socket": ctx.resource_control_socket,
                 "unit": ctx.systemd_unit if mode == "systemd" else None,
@@ -951,6 +1051,9 @@ def _start_as_root(ctx: SetupContext) -> dict[str, Any]:
                 "log": str(ctx.log_file),
                 "storage": storage_state,
             }
+            if previous_stop is not None:
+                out["previous_stop"] = previous_stop
+            return out
         if mode == "daemon" and not pid_alive(pid):
             break
         if mode == "systemd" and not _systemd_unit_active(ctx.systemd_unit):
@@ -965,21 +1068,30 @@ def _start_as_root(ctx: SetupContext) -> dict[str, Any]:
     raise RuntimeError(f"ResourceHost 未能在超时内监听套接字 {ctx.resource_control_socket}{tail}")
 
 
-def start_resource_host(cfg: StackConfig) -> dict[str, Any]:
-    """确保开发盘已挂载并以受管后台进程启动 ResourceHost。"""
+def start_resource_host(cfg: StackConfig, *, restart_if_running: bool = False) -> dict[str, Any]:
+    """确保开发盘已挂载并以受管后台进程启动 ResourceHost；按需先停旧进程再按当前代码重启。"""
     ctx = context_from_stack(cfg)
-    if socket_reachable(ctx.resource_control_socket):
+    should_restart = restart_if_running or _recorded_revision_stale(ctx)
+    if not should_restart and socket_reachable(ctx.resource_control_socket):
         return {
             "status": "running",
             "already_running": True,
+            "restarted": False,
             "socket": ctx.resource_control_socket,
             "unit": ctx.systemd_unit if _systemd_unit_active(ctx.systemd_unit) else None,
             "pid": read_pid(ctx.pid_file) or _systemd_unit_pid(ctx.systemd_unit),
             "log": str(ctx.log_file),
         }
     if os.geteuid() != 0:
-        return _run_privileged(ctx, "start")
-    return _start_as_root(ctx)
+        return _run_privileged(ctx, "start", restart_if_running=should_restart)
+    if should_restart and _resource_host_running(ctx):
+        stop_res = stop_resource_host(cfg)
+        _assert_stopped_for_restart(ctx, stop_res)
+        started = _start_as_root(ctx, restart_if_running=False)
+        started["restarted"] = True
+        started["previous_stop"] = stop_res
+        return started
+    return _start_as_root(ctx, restart_if_running=False)
 
 
 def _stop_as_root(ctx: SetupContext) -> dict[str, Any]:
@@ -1008,6 +1120,7 @@ def _stop_as_root(ctx: SetupContext) -> dict[str, Any]:
         stopped_via = stopped_via or "pid"
 
     ctx.pid_file.unlink(missing_ok=True)
+    ctx.revision_file.unlink(missing_ok=True)
     if stopped_via is None:
         if socket_reachable(ctx.resource_control_socket):
             return {
@@ -1032,11 +1145,12 @@ def stop_resource_host(cfg: StackConfig) -> dict[str, Any]:
     pid = read_pid(ctx.pid_file)
     running = unit_active or pid_alive(pid)
     if not running:
-        if ctx.pid_file.is_file():
-            try:
-                ctx.pid_file.unlink(missing_ok=True)
-            except OSError:
-                pass
+        for path in (ctx.pid_file, ctx.revision_file):
+            if path.is_file():
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
         if socket_reachable(ctx.resource_control_socket):
             return {
                 "status": "external_running",
@@ -1049,9 +1163,9 @@ def stop_resource_host(cfg: StackConfig) -> dict[str, Any]:
     return _stop_as_root(ctx)
 
 
-def _up_as_root(ctx: SetupContext) -> dict[str, Any]:
+def _up_as_root(ctx: SetupContext, *, restart_if_running: bool = False) -> dict[str, Any]:
     init_res = _init_as_root(ctx)
-    start_res = _start_as_root(ctx)
+    start_res = _start_as_root(ctx, restart_if_running=restart_if_running)
     return {
         "status": "running",
         "init": init_res,
@@ -1069,6 +1183,7 @@ def ensure_resource_host_ready(
     storage_gib_override: int | None = None,
     enable_preview_slot_override: bool | None = None,
     preview_proxy_cgroup_override: str | None = None,
+    restart_if_running: bool = False,
 ) -> dict[str, Any]:
     """组合执行幂等初始化、挂载核对与启动；非 root 时合并为单次提权。"""
     ctx = context_from_stack(
@@ -1078,13 +1193,23 @@ def ensure_resource_host_ready(
         enable_preview_slot_override=enable_preview_slot_override,
         preview_proxy_cgroup_override=preview_proxy_cgroup_override,
     )
+    should_restart = restart_if_running or _recorded_revision_stale(ctx)
     if os.geteuid() == 0:
-        return _up_as_root(ctx)
+        init_res = _init_as_root(ctx)
+        start_res = start_resource_host(cfg, restart_if_running=should_restart)
+        return {
+            "status": "running",
+            "init": init_res,
+            "service": start_res,
+            "socket": ctx.resource_control_socket,
+            "engineering_registry_file": str(ctx.engineering_registry_file),
+            "resource_host_config": str(ctx.resource_host_config),
+        }
 
-    # 非 root 下若已完成初始化且服务已在运行，直接返回，零 sudo 调用
+    # 非 root 下若已完成初始化、服务已在运行且无需重启，直接返回，零 sudo 调用
     _apply_runtime_env(ctx)
     existing = _load_existing_pair(ctx)
-    if existing is not None and socket_reachable(ctx.resource_control_socket):
+    if not should_restart and existing is not None and socket_reachable(ctx.resource_control_socket):
         engine = _migrator_engine(ctx)
         try:
             incarnation = _read_db_incarnation(engine)
@@ -1107,6 +1232,7 @@ def ensure_resource_host_ready(
                     "service": {
                         "status": "running",
                         "already_running": True,
+                        "restarted": False,
                         "socket": ctx.resource_control_socket,
                         "unit": ctx.systemd_unit if _systemd_unit_active(ctx.systemd_unit) else None,
                         "pid": read_pid(ctx.pid_file) or _systemd_unit_pid(ctx.systemd_unit),
@@ -1119,7 +1245,7 @@ def ensure_resource_host_ready(
         finally:
             engine.dispose()
 
-    return _run_privileged(ctx, "up")
+    return _run_privileged(ctx, "up", restart_if_running=should_restart)
 
 
 def resource_host_status(cfg: StackConfig) -> dict[str, Any]:
@@ -1141,6 +1267,7 @@ def resource_host_status(cfg: StackConfig) -> dict[str, Any]:
             storage_id = None
             storage_mounted = None
     pid = read_pid(ctx.pid_file) or _systemd_unit_pid(ctx.systemd_unit)
+    recorded_rev = _read_recorded_revision(ctx)
     return {
         "socket": ctx.resource_control_socket,
         "reachable": socket_reachable(ctx.resource_control_socket),
@@ -1155,6 +1282,8 @@ def resource_host_status(cfg: StackConfig) -> dict[str, Any]:
         "unit_active": _systemd_unit_active(ctx.systemd_unit),
         "pid": pid,
         "pid_alive": pid_alive(pid),
+        "recorded_business_revision": recorded_rev["business_revision"] if recorded_rev else None,
+        "revision_stale": _recorded_revision_stale(ctx),
     }
 
 
@@ -1162,6 +1291,12 @@ def _main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="CloudHelm ResourceHost 内部维护入口")
     parser.add_argument("action", choices=("init", "prepare-storage", "start", "stop", "up", "status"))
     parser.add_argument("--config-json", type=Path, required=True, help="运行栈生成的非机密配置描述 JSON")
+    parser.add_argument(
+        "--restart-if-running",
+        action="store_true",
+        default=False,
+        help="若 ResourceHost 已在运行则先停止旧进程，再按当前代码重新启动",
+    )
     args = parser.parse_args(argv)
     try:
         if not args.config_json.is_file():
@@ -1193,11 +1328,11 @@ def _main(argv: list[str] | None = None) -> int:
             elif args.action == "prepare-storage":
                 out = _prepare_storage_ctx(ctx)
             elif args.action == "start":
-                out = _start_as_root(ctx)
+                out = _start_as_root(ctx, restart_if_running=args.restart_if_running)
             elif args.action == "stop":
                 out = _stop_as_root(ctx)
             else:
-                out = _up_as_root(ctx)
+                out = _up_as_root(ctx, restart_if_running=args.restart_if_running)
         print(json.dumps(out, ensure_ascii=False), flush=True)
         return 0
     except Exception as exc:

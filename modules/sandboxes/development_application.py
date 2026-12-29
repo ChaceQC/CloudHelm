@@ -298,6 +298,29 @@ class WorkspaceDevelopmentApplication:
             notify=self.notify_observation, notify_disposed=self.notify_disposed, actor=actor,
         )
 
+    def record_preflight_failure(
+        self,
+        operation_id: str,
+        *,
+        target_state: str,
+        error_code: str,
+        phase: str,
+        error_type: str,
+        detail: str | None = None,
+    ) -> bool:
+        from modules.sandboxes.development_receipts import record_development_preflight_failure
+
+        return record_development_preflight_failure(
+            self.engine,
+            operation_id,
+            target_state=target_state,
+            error_code=error_code,
+            phase=phase,
+            error_type=error_type,
+            detail=detail,
+            notify=self.notify_observation,
+        )
+
 
 def _initial_workspace_task(uow, workspace_id):
     return read_workspace_row(uow.connection, workspace_id)["task_id"]

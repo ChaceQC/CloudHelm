@@ -1,5 +1,23 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { AgentSessionKind, AgentSessionMetrics, AgentSessionState } from "../../types";
+import type {
+  AgentSessionKind,
+  AgentSessionMetrics,
+  AgentSessionState,
+  AgentToolIoView,
+  ProjectOperationDetailView,
+} from "../../types";
+
+export interface OperationStateBadgeMeta {
+  label: string;
+  tone: "info" | "warn" | "danger" | "success" | "neutral";
+}
+
+export interface ToolItemOperationSource {
+  operationId?: string | null;
+  argumentsSummary?: string | null;
+  outputSummary?: string | null;
+  summary?: string | null;
+}
 
 export interface FormattedContextAndTps {
   compact: string;
@@ -319,4 +337,230 @@ export function openSafeExternalUrl(url: string): void {
   } else {
     window.open(safe, "_blank", "noopener,noreferrer");
   }
+}
+
+const OPERATION_ID_PREFIX_LABELS: ReadonlyArray<readonly [string, string]> = [
+  ["workspace-dev-env-prepare-", "准备开发环境"],
+  ["workspace-dev-env-dispose-", "销毁开发环境"],
+  ["workspace-dev-env-resume-", "恢复开发环境"],
+  ["workspace-dev-env-suspend-", "暂停开发环境"],
+  ["workspace-dev-env-reset_data-", "重置开发环境数据"],
+  ["workspace-dev-env-reset-", "重置开发环境数据"],
+  ["workspace-dev-env-", "管理开发环境"],
+  ["workspace-candidate-", "冻结候选版本"],
+  ["workspace-materialize-", "准备工作区"],
+  ["workspace-mutate-", "同步工作区变更"],
+  ["workspace-", "工作区操作"],
+  ["build-operation-", "构建容器镜像"],
+  ["subagent-wait-", "等待子 Agent"],
+  ["preview-stop-", "停止预览环境"],
+  ["preview-", "准备预览环境"],
+  ["source-push-", "推送代码到远端"],
+  ["source-", "导入源码"],
+  ["final-check-", "执行集成验收"],
+  ["release-check-", "执行发布验证"],
+  ["merge-", "合入代码变更"],
+  ["deployment-", "执行环境部署"],
+  ["deploy-", "执行环境部署"],
+  ["restart-", "重启服务"],
+  ["backup-", "备份环境数据"],
+  ["restore-", "还原环境数据"],
+  ["runner-warmup-", "预热 Runner"],
+  ["storage-", "准备工作盘"],
+];
+
+const OPERATION_STATE_LABELS: Record<string, OperationStateBadgeMeta> = {
+  pending: { label: "排队等待中", tone: "info" },
+  queued: { label: "排队等待中", tone: "info" },
+  accepted: { label: "已受理，等待执行", tone: "info" },
+  preparing: { label: "准备环境中", tone: "info" },
+  running: { label: "后台执行中", tone: "info" },
+  in_progress: { label: "后台执行中", tone: "info" },
+  executing: { label: "后台执行中", tone: "info" },
+  applying: { label: "正在应用变更", tone: "info" },
+  cleanup: { label: "清理资源中", tone: "info" },
+  succeeded: { label: "已完成", tone: "success" },
+  completed: { label: "已完成", tone: "success" },
+  registered: { label: "已登记完成", tone: "success" },
+  passed: { label: "已通过", tone: "success" },
+  merged: { label: "已合入", tone: "success" },
+  finished: { label: "已结束", tone: "success" },
+  ended_reconciled: { label: "已核对结束", tone: "success" },
+  failed: { label: "执行失败", tone: "danger" },
+  failed_known: { label: "执行失败", tone: "danger" },
+  rejected: { label: "已拒绝", tone: "danger" },
+  conflict: { label: "存在冲突", tone: "danger" },
+  unknown: { label: "结果待核对", tone: "warn" },
+  needs_reconciliation: { label: "结果待核对", tone: "warn" },
+  timed_out: { label: "等待超时", tone: "warn" },
+  blocked: { label: "已阻塞", tone: "warn" },
+  partially_applied: { label: "部分完成", tone: "warn" },
+  cancelled: { label: "已取消", tone: "neutral" },
+  safely_stopped: { label: "已停止", tone: "neutral" },
+  closed: { label: "已关闭", tone: "neutral" },
+  closed_unstarted: { label: "未启动已关闭", tone: "neutral" },
+  closed_retained: { label: "已停止（数据保留）", tone: "neutral" },
+  disposed: { label: "已销毁", tone: "neutral" },
+  withdrawn: { label: "已撤回", tone: "neutral" },
+  expired: { label: "已过期", tone: "neutral" },
+  skipped: { label: "已跳过", tone: "neutral" },
+  deleted: { label: "已删除", tone: "neutral" },
+};
+
+const TERMINAL_OP_STATES = new Set([
+  "succeeded",
+  "completed",
+  "registered",
+  "failed",
+  "failed_known",
+  "cancelled",
+  "safely_stopped",
+  "closed",
+  "closed_unstarted",
+  "closed_retained",
+  "ended_reconciled",
+  "rejected",
+  "invalidated",
+  "expired",
+  "revoked",
+  "merged",
+  "withdrawn",
+  "conflict",
+  "passed",
+  "changes_requested",
+  "skipped",
+  "disposed",
+  "deleted",
+]);
+
+function readCleanOperationId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = value.trim().replace(/^['"`]+|['"`,;)\]}]+$/g, "");
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function extractOperationIdFromText(text?: string | null): string | null {
+  if (!text) return null;
+  const match = /(?:^|[\s,{])operation_id=([^\s]+)/.exec(text);
+  return match ? readCleanOperationId(match[1]) : null;
+}
+
+export function extractOperationIdFromToolItem(
+  item?: ToolItemOperationSource | null,
+  io?: Pick<AgentToolIoView, "arguments" | "output"> | null,
+): string | null {
+  if (!item && !io) return null;
+  const direct = readCleanOperationId(item?.operationId);
+  if (direct) return direct;
+  if (io?.arguments && typeof io.arguments === "object" && !Array.isArray(io.arguments)) {
+    const argOp = readCleanOperationId((io.arguments as Record<string, unknown>).operation_id);
+    if (argOp) return argOp;
+  }
+  if (io?.output && typeof io.output === "object" && !Array.isArray(io.output)) {
+    const outOp = readCleanOperationId((io.output as Record<string, unknown>).operation_id);
+    if (outOp) return outOp;
+  }
+  return (
+    extractOperationIdFromText(item?.argumentsSummary)
+    ?? extractOperationIdFromText(item?.outputSummary)
+    ?? extractOperationIdFromText(item?.summary)
+  );
+}
+
+export function isQueryableAsyncOperationId(operationId?: string | null): operationId is string {
+  if (!operationId) return false;
+  const normalized = operationId.trim();
+  if (!normalized) return false;
+  return (
+    !normalized.startsWith("subagent-wait-")
+    && !normalized.startsWith("msg-")
+    && !normalized.startsWith("prop-")
+  );
+}
+
+export function describeOperationId(operationId: string): string {
+  const normalized = operationId.trim();
+  if (!normalized) return "异步操作";
+  for (const [prefix, label] of OPERATION_ID_PREFIX_LABELS) {
+    if (normalized.startsWith(prefix)) return label;
+  }
+  return "异步操作";
+}
+
+export function shortOperationIdTail(operationId: string): string {
+  const normalized = operationId.trim();
+  if (!normalized) return "";
+  const dashIdx = normalized.lastIndexOf("-");
+  const segment = dashIdx >= 0 && dashIdx < normalized.length - 1
+    ? normalized.slice(dashIdx + 1)
+    : normalized;
+  return segment.length > 8 ? segment.slice(0, 8) : segment;
+}
+
+export function formatOperationShortLabel(operationId: string): string {
+  const label = describeOperationId(operationId);
+  const tail = shortOperationIdTail(operationId);
+  return tail ? `${label} · ${tail}` : label;
+}
+
+export function formatOperationStateLabel(state: string): OperationStateBadgeMeta {
+  const normalized = state.trim().toLowerCase();
+  if (!normalized) return { label: "等待状态同步", tone: "neutral" };
+  return OPERATION_STATE_LABELS[normalized] ?? { label: state.trim(), tone: "neutral" };
+}
+
+export function isAsyncOperationTerminalState(state?: string | null): boolean {
+  if (!state) return false;
+  return TERMINAL_OP_STATES.has(state.trim().toLowerCase());
+}
+
+export function isAsyncOperationQueuedState(state?: string | null): boolean {
+  if (!state) return false;
+  const normalized = state.trim().toLowerCase();
+  return normalized === "pending" || normalized === "queued" || normalized === "accepted";
+}
+
+export function formatElapsedSeconds(seconds: number): string {
+  const safe = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+  if (safe < 60) return `${safe}s`;
+  if (safe < 3600) {
+    const minutes = Math.floor(safe / 60);
+    const secs = safe % 60;
+    return `${minutes}m ${String(secs).padStart(2, "0")}s`;
+  }
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  return `${hours}h ${String(minutes).padStart(2, "0")}m`;
+}
+
+function readNestedNote(record: unknown): string | null {
+  if (!record || typeof record !== "object" || Array.isArray(record)) return null;
+  const obj = record as Record<string, unknown>;
+  for (const key of ["failure_message", "error_message", "error", "message", "reason", "detail"]) {
+    const val = obj[key];
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  return null;
+}
+
+export function extractOperationDetailMessage(detail?: ProjectOperationDetailView | null): string | null {
+  if (!detail) return null;
+  const raw = detail.detail;
+  const obs = raw?.observation;
+  const execObs = raw?.execution && typeof raw.execution === "object" && !Array.isArray(raw.execution)
+    ? (raw.execution as Record<string, unknown>).observation
+    : null;
+  const nestedNote = readNestedNote(obs) ?? readNestedNote(execObs) ?? readNestedNote(raw);
+  const summaryText = detail.summary.summary?.trim() || null;
+  const codeText = detail.summary.code?.trim() || null;
+
+  const parts: string[] = [];
+  if (summaryText) parts.push(summaryText);
+  if (nestedNote && (!summaryText || !summaryText.includes(nestedNote))) {
+    parts.push(nestedNote);
+  }
+  if (codeText && !parts.some(p => p.includes(codeText))) {
+    parts.push(codeText);
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
 }

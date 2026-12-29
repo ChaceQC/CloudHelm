@@ -22,7 +22,9 @@ from modules.builds.queries import build_view, read_build_intent
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from modules.workspaces.commands import accept_workspace_command_in_uow
 from modules.sandboxes.development_queries import (
-    query_development_operation_in_uow, read_development_operation_record,
+    parse_development_diagnostic,
+    query_development_operation_in_uow,
+    read_development_operation_record,
 )
 from modules.workspaces.operations import read_workspace_operation, read_workspace_row
 from modules.workspaces.queries import query_workspace_in_uow, query_workspace_operation_in_uow
@@ -110,7 +112,7 @@ def _result_in_uow(uow, source_command_id, request, operation_id, *, run=None, s
         return {"operation_id": operation_id, "request_digest": record.request_digest,
                 "state": "registered", "registration": view.model_dump(mode="json")}
     if operation_id.startswith("workspace-dev-env-"):
-        intent, _, _, accepted, _ = read_development_operation_record(uow.connection, operation_id)
+        intent, _, row, accepted, _ = read_development_operation_record(uow.connection, operation_id)
         operation_actor = actor_for_command(uow, accepted.command_id)
         if (accepted.task_id != request.runtime_input.task_id
                 or intent.request.binding.work_item_id != request.context.work_item_id
@@ -119,10 +121,26 @@ def _result_in_uow(uow, source_command_id, request, operation_id, *, run=None, s
         view = query_development_operation_in_uow(uow, actor, accepted.environment_id, operation_id)
         if view.operation_state not in {"succeeded", "failed"}:
             return None
-        return {"operation_id": operation_id, "request_digest": accepted.request_digest,
-                "state": "registered", "registration": {
-                    "environment_id": accepted.environment_id, "state": view.operation_state,
-                    "observation": view.observation.model_dump(mode="json")}}
+        registration = {
+            "environment_id": accepted.environment_id,
+            "state": view.operation_state,
+            "observation": (
+                None if view.observation is None else view.observation.model_dump(mode="json")
+            ),
+        }
+        if view.observation is None:
+            diagnostic = parse_development_diagnostic(row["observation_json"])
+            if diagnostic is not None:
+                registration["error_code"] = diagnostic.get("error_code") or diagnostic.get("failure_code")
+                registration["phase"] = diagnostic.get("phase")
+                if diagnostic.get("detail"):
+                    registration["detail"] = diagnostic["detail"]
+        return {
+            "operation_id": operation_id,
+            "request_digest": accepted.request_digest,
+            "state": "registered",
+            "registration": registration,
+        }
     intent, _ = read_workspace_operation(uow.connection, operation_id)
     operation_actor = actor_for_command(uow, intent.result.command_id)
     if (intent.result.kind not in {"materialize", "mutate", "candidate"} or intent.result.task_id != request.runtime_input.task_id

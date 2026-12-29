@@ -16,6 +16,7 @@ from modules.queries.project_operation_support import (
     build_head_observation,
     clean_identifier,
     clean_text,
+    format_development_operation_presentation,
     latest_utc,
     operation_fields,
     to_utc,
@@ -23,6 +24,7 @@ from modules.queries.project_operation_support import (
 from modules.releases.tables import release_validations
 from modules.repositories.push import read_push_views
 from modules.repositories.tables import repository_operations
+from modules.sandboxes.development_queries import PREFLIGHT_EVENT_TYPE, parse_development_diagnostic
 from modules.sandboxes.development_tables import (
     workspace_development_environment_operations as dev_ops,
     workspace_development_environments as dev_envs,
@@ -194,26 +196,65 @@ def collect_development_operations(db, ctx: CollectorContext, records: Operation
             op.operation_state,
             op.accepted_at,
             op.closed_at,
-            op.observation_json["failure_code"].astext.label("failure_code"),
+            op.observation_json,
             env.profile_revision,
+            env.state.label("environment_state"),
         )
         .select_from(dev_ops.join(dev_envs, env.environment_id == op.environment_id))
         .where(op.project_id == ctx.project_id, op.operation_id.in_(records.keys()))
     ).mappings().all()
-    return [
-        ProjectOperationSummary(
-            **operation_fields(records[row["operation_id"]]),
-            object_id=row["workspace_id"],
-            object_name=clean_text(row["environment_id"], 160),
-            action=clean_text(row["action"], 64),
-            state=row["operation_state"],
-            code=clean_text(row["failure_code"], 128),
-            summary=clean_text(f"开发环境 {row['action']}（{row['profile_revision']}）", 512),
-            created_at=to_utc(row["accepted_at"]),
-            updated_at=to_utc(row["closed_at"]),
+    if not rows:
+        return []
+    ev = event_log.c
+    env_ids = tuple(dict.fromkeys(row["environment_id"] for row in rows))
+    diag_by_op: dict[str, dict[str, Any]] = {}
+    for ev_row in db.execute(
+        select(ev.payload).where(
+            ev.project_id == ctx.project_id,
+            ev.aggregate_kind == "workspace_development_environment",
+            ev.aggregate_id.in_(env_ids),
+            ev.event_type == PREFLIGHT_EVENT_TYPE,
+        ).order_by(ev.created_at.desc())
+    ).mappings().all():
+        diag = parse_development_diagnostic(ev_row["payload"])
+        if diag is not None and isinstance(diag.get("operation_id"), str):
+            diag_by_op.setdefault(diag["operation_id"], diag)
+
+    items: list[ProjectOperationSummary] = []
+    for row in rows:
+        obs_json = row["observation_json"]
+        inline_diag = parse_development_diagnostic(obs_json)
+        diagnostic = inline_diag or diag_by_op.get(row["operation_id"])
+        failure_code = (
+            obs_json.get("failure_code")
+            if isinstance(obs_json, dict) and isinstance(obs_json.get("failure_code"), str)
+            else None
         )
-        for row in rows
-    ]
+        presentation = format_development_operation_presentation(
+            action=row["action"],
+            profile_revision=row["profile_revision"],
+            operation_state=row["operation_state"],
+            environment_state=row["environment_state"],
+            failure_code=failure_code,
+            diagnostic=diagnostic,
+        )
+        items.append(
+            ProjectOperationSummary(
+                **operation_fields(records[row["operation_id"]]),
+                object_id=row["workspace_id"],
+                object_name=clean_text(row["environment_id"], 160),
+                action=clean_text(row["action"], 64),
+                state=row["operation_state"],
+                code=presentation["code"],
+                summary=presentation["summary"],
+                created_at=to_utc(row["accepted_at"]),
+                updated_at=latest_utc(
+                    row["closed_at"],
+                    diagnostic.get("recorded_at") if diagnostic else None,
+                ),
+            )
+        )
+    return items
 
 
 def collect_source_operations(db, ctx: CollectorContext, records: OperationRecords) -> list[ProjectOperationSummary]:

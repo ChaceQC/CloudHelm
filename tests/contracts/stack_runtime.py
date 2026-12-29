@@ -782,6 +782,198 @@ def _check_cli_and_static_hygiene(checks: list[str]) -> None:
     checks.append("static-hygiene-and-no-legacy-hardcode")
 
 
+def _check_resource_host_restart_on_db_upgrade(root: Path, checks: list[str]) -> None:
+    from database.tables import BUSINESS_REVISION
+    from modules.workflow.version import APPLICATION_VERSION
+
+    state = root / "state-rh-upgrade"
+    state.mkdir(mode=0o700)
+    l2_env = root / "l2-upgrade.env"
+    l2_env.write_text(
+        "CLOUDHELM_INSTANCE_NAME=upgrade-lab\n"
+        "CLOUDHELM_PROFILE=L2\n",
+        encoding="utf-8",
+    )
+    with patch.dict(os.environ, _clean_env_dict({"CLOUDHELM_STATE_ROOT": str(state)}), clear=True):
+        cfg = load_stack_config(env_file=l2_env)
+
+    # 1. cmd_up 在 db_action == "upgrade" 时传递 restart_if_running=True，普通 status 时为 False
+    recorded_restart_flags: list[bool] = []
+
+    def fake_prepare(inner_cfg, inst_id, *, restart_if_running: bool = False):
+        recorded_restart_flags.append(restart_if_running)
+        return inner_cfg, {"status": "ready", "restarted": restart_if_running}
+
+    compose_ok = subprocess.CompletedProcess(args=["docker", "compose"], returncode=0, stdout="", stderr="")
+    for action, expected_flag in (("upgrade", True), ("status", False)):
+        with (
+            patch.object(stack_cli.sys, "platform", "linux"),
+            patch.object(stack_cli.os, "geteuid", return_value=1000, create=True),
+            patch.object(stack_cli, "materialize_secrets", return_value={"migrator_url": root / "m"}),
+            patch.object(stack_cli, "_compose", return_value=compose_ok),
+            patch.object(stack_cli, "_bootstrap_postgres_roles"),
+            patch.object(
+                stack_cli,
+                "_ensure_database_ready",
+                return_value=(action, {"installation_id": "inst-01", "business_revision": BUSINESS_REVISION}),
+            ),
+            patch.object(stack_cli, "_prepare_l2_engineering", side_effect=fake_prepare),
+            patch.object(stack_cli, "_start_hub", return_value={"status": "ready"}),
+        ):
+            stack_cli.cmd_up(cfg)
+        assert recorded_restart_flags[-1] is expected_flag, f"db_action={action} 时 restart_if_running 不符"
+    checks.append("cli-cmd-up-restarts-resource-host-only-on-upgrade")
+
+    # 2. _prepare_l2_engineering 透传 restart_if_running 给 ensure_resource_host_ready；手动模式下给出重启提示
+    with (
+        patch.object(
+            stack_cli,
+            "ensure_resource_host_ready",
+            return_value={
+                "engineering_registry_file": str(cfg.engineering_registry_file),
+                "resource_host_config": str(cfg.resource_host_config),
+                "init": {"status": "already_initialized"},
+                "service": {"status": "running", "restarted": True},
+            },
+        ) as mock_ensure,
+        patch.object(stack_cli, "socket_reachable", return_value=True),
+        patch.object(stack_cli, "_resolve_mounted_l3_artifact_dir", side_effect=lambda c: c),
+    ):
+        _, eng_info = stack_cli._prepare_l2_engineering(cfg, "inst-01", restart_if_running=True)
+        assert mock_ensure.call_args.kwargs["restart_if_running"] is True
+        assert eng_info["service"]["restarted"] is True
+
+    manual_cfg = replace(cfg, resource_host_auto_manage=False)
+    with patch.object(
+        stack_cli,
+        "resource_host_status",
+        return_value={
+            "reachable": True,
+            "engineering_registry_file": str(manual_cfg.engineering_registry_file),
+            "resource_host_config": str(manual_cfg.resource_host_config),
+            "revision_stale": False,
+        },
+    ):
+        _, manual_info = stack_cli._prepare_l2_engineering(manual_cfg, "inst-01", restart_if_running=True)
+        assert manual_info["status"] == "restart_required"
+        assert "手动重启" in (manual_info["hint"] or "")
+    checks.append("cli-prepare-l2-engineering-restart-passthrough")
+
+    # 3. _privileged_command 仅在 restart_if_running=True 且 action in {start, up} 时附加 --restart-if-running
+    ctx = context_from_stack(cfg)
+    cmd_no_restart = resource_host_setup._privileged_command(
+        ctx, "up", root / "setup.json", non_interactive=True, restart_if_running=False,
+    )
+    cmd_restart = resource_host_setup._privileged_command(
+        ctx, "up", root / "setup.json", non_interactive=True, restart_if_running=True,
+    )
+    assert "--restart-if-running" not in cmd_no_restart
+    assert "--restart-if-running" in cmd_restart
+    checks.append("resource-host-privileged-restart-flag")
+
+    # 4. start_resource_host 在 root 下 restart_if_running=True 会先 stop_resource_host 再重新启动
+    with (
+        patch.object(resource_host_setup.os, "geteuid", return_value=0, create=True),
+        patch.object(resource_host_setup, "socket_reachable", return_value=True),
+        patch.object(resource_host_setup, "_systemd_unit_active", return_value=False),
+        patch.object(resource_host_setup, "_systemd_unit_pid", return_value=None),
+        patch.object(resource_host_setup, "read_pid", return_value=50001),
+        patch.object(resource_host_setup, "stop_resource_host") as mock_stop,
+    ):
+        reused = resource_host_setup.start_resource_host(cfg, restart_if_running=False)
+        assert reused["already_running"] is True and reused["restarted"] is False
+        assert not mock_stop.called
+
+    with (
+        patch.object(resource_host_setup.os, "geteuid", return_value=0, create=True),
+        patch.object(resource_host_setup, "_resource_host_running", return_value=True),
+        patch.object(resource_host_setup, "stop_resource_host", return_value={"status": "stopped"}) as mock_stop,
+        patch.object(resource_host_setup, "_wait_socket_closed", return_value=True),
+        patch.object(
+            resource_host_setup,
+            "_start_as_root",
+            return_value={"status": "running", "already_running": False, "restarted": False, "pid": 50002},
+        ) as mock_start,
+    ):
+        restarted = resource_host_setup.start_resource_host(cfg, restart_if_running=True)
+        assert mock_stop.call_count == 1
+        assert mock_start.call_count == 1
+        assert restarted["restarted"] is True
+        assert restarted["previous_stop"] == {"status": "stopped"}
+    checks.append("resource-host-start-root-restart-stops-old-first")
+
+    # 5. 非 root 下 ensure_resource_host_ready(restart_if_running=True) 跳过零 sudo 复用并带重启标志提权
+    with (
+        patch.object(resource_host_setup.os, "geteuid", return_value=1000, create=True),
+        patch.object(resource_host_setup, "_load_existing_pair", return_value=(object(), object())),
+        patch.object(resource_host_setup, "socket_reachable", return_value=True),
+        patch.object(
+            resource_host_setup,
+            "_run_privileged",
+            return_value={"status": "running", "service": {"restarted": True}},
+        ) as mock_priv,
+    ):
+        ensure_res = resource_host_setup.ensure_resource_host_ready(cfg, restart_if_running=True)
+        assert mock_priv.call_count == 1
+        assert mock_priv.call_args.args[1] == "up"
+        assert mock_priv.call_args.kwargs["restart_if_running"] is True
+        assert ensure_res["service"]["restarted"] is True
+    checks.append("resource-host-ensure-ready-non-root-restart")
+
+    # 6. _start_as_root(restart_if_running=True) 在运行中时调用 _stop_as_root 并写入最新 revision 标记
+    ctx.instance_dir.mkdir(parents=True, exist_ok=True)
+    ctx.secrets_dir.mkdir(parents=True, exist_ok=True)
+    ctx.run_dir.mkdir(parents=True, exist_ok=True)
+    ctx.log_dir.mkdir(parents=True, exist_ok=True)
+    ctx.resource_host_config.write_text("{}\n", encoding="utf-8")
+    (ctx.secrets_dir / "worker_database_url").write_text("postgresql://worker@127.0.0.1/cloudhelm\n", encoding="utf-8")
+
+    with (
+        patch.object(resource_host_setup, "_resource_host_running", return_value=True),
+        patch.object(resource_host_setup, "_stop_as_root", return_value={"status": "stopped"}) as mock_stop_root,
+        patch.object(resource_host_setup, "_wait_socket_closed", return_value=True),
+        patch.object(resource_host_setup, "socket_reachable", return_value=True),
+        patch.object(resource_host_setup, "_prepare_storage_ctx", return_value={"status": "mounted"}),
+        patch.object(resource_host_setup, "_ensure_owned_private_dir", side_effect=lambda p, *_a: p),
+        patch.object(resource_host_setup, "_systemd_available", return_value=False),
+        patch.object(resource_host_setup, "pid_alive", return_value=True),
+        patch.object(resource_host_setup.subprocess, "Popen", return_value=SimpleNamespace(pid=50009)),
+    ):
+        started_root = resource_host_setup._start_as_root(ctx, restart_if_running=True)
+        assert mock_stop_root.call_count == 1
+        assert started_root["restarted"] is True
+        recorded = resource_host_setup._read_recorded_revision(ctx)
+        assert recorded == {
+            "business_revision": BUSINESS_REVISION,
+            "application_version": APPLICATION_VERSION,
+        }
+        assert resource_host_setup._recorded_revision_stale(ctx) is False
+
+    # 7. 记录旧 BUSINESS_REVISION 时自动识别为 stale 并触发重启；外部监听无法停止时拒绝假装成功
+    ctx.revision_file.write_text('{"business_revision":"0001","application_version":"0.0.1"}\n', encoding="utf-8")
+    assert resource_host_setup._recorded_revision_stale(ctx) is True
+    with (
+        patch.object(resource_host_setup.os, "geteuid", return_value=1000, create=True),
+        patch.object(resource_host_setup, "socket_reachable", return_value=True),
+        patch.object(resource_host_setup, "_run_privileged", return_value={"status": "running", "restarted": True}) as mock_priv,
+    ):
+        resource_host_setup.start_resource_host(cfg, restart_if_running=False)
+        assert mock_priv.call_args.kwargs["restart_if_running"] is True
+
+    with (
+        patch.object(resource_host_setup.os, "geteuid", return_value=0, create=True),
+        patch.object(resource_host_setup, "_resource_host_running", return_value=True),
+        patch.object(resource_host_setup, "stop_resource_host", return_value={"status": "external_running"}),
+    ):
+        _expect_error(
+            checks,
+            "resource-host-restart-rejects-external-listener",
+            RuntimeError,
+            lambda: resource_host_setup.start_resource_host(cfg, restart_if_running=True),
+        )
+    checks.append("resource-host-revision-stale-triggers-restart")
+
+
 def main() -> None:
     checks: list[str] = []
     with tempfile.TemporaryDirectory(prefix="cloudhelm-stack-runtime-") as temporary:
@@ -791,6 +983,7 @@ def main() -> None:
         _check_shared_ca_and_tls(root, checks)
         _check_resource_host_env_passthrough(root, checks)
         _check_cmd_up_rejects_root(root, checks)
+        _check_resource_host_restart_on_db_upgrade(root, checks)
     _check_resource_host_builder(checks)
     _check_candidate_stack_authority(checks)
     _check_cli_and_static_hygiene(checks)

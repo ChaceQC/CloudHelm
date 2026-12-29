@@ -13,6 +13,7 @@ from modules.queries.project_operation_support import (
     clean_text,
     fetch_project_name,
     fetch_task_titles,
+    format_development_operation_presentation,
     latest_utc,
     operation_fields,
     to_utc,
@@ -21,7 +22,12 @@ from modules.releases.tables import release_validations
 from modules.repositories.operations import import_view, read_import_intent
 from modules.repositories.push import read_push_views
 from modules.repositories.receipts import read_source_registration
-from modules.sandboxes.development_queries import read_development_operation_record
+from modules.sandboxes.development_queries import (
+    PREFLIGHT_EVENT_TYPE,
+    parse_development_diagnostic,
+    parse_development_observation,
+    read_development_operation_record,
+)
 from modules.sandboxes.development_tables import (
     workspace_development_environment_operations as dev_ops,
     workspace_development_environments as dev_envs,
@@ -33,7 +39,6 @@ from modules.workspaces.receipts import read_workspace_registration
 from packages.contracts.integration.actions import ActionsOperation
 from packages.contracts.queries.project_operations import ProjectOperationDetailView, ProjectOperationSummary
 from packages.contracts.releases.validations import ReleaseValidationRecord
-from packages.contracts.sandboxes.development import WorkspaceDevelopmentEnvironmentObservation
 from packages.contracts.sandboxes.development_requests import WorkspaceDevelopmentOperationView
 
 
@@ -121,18 +126,33 @@ def detail_workspace(db, operation) -> ProjectOperationDetailView:
 def detail_development(db, operation) -> ProjectOperationDetailView | None:
     project_id, operation_id = operation["project_id"], operation["record_id"]
     target = db.execute(
-        select(dev_envs.c.profile_revision)
+        select(
+            dev_envs.c.profile_revision,
+            dev_envs.c.state.label("environment_state"),
+        )
         .select_from(dev_ops.join(dev_envs, dev_envs.c.environment_id == dev_ops.c.environment_id))
         .where(dev_ops.c.project_id == project_id, dev_ops.c.operation_id == operation_id)
     ).mappings().one_or_none()
     if target is None:
         return None
     intent, _, row, result, accepted_at = read_development_operation_record(db, operation_id)
-    observation = (
-        None
-        if row["observation_json"] is None
-        else WorkspaceDevelopmentEnvironmentObservation.model_validate(row["observation_json"])
-    )
+    observation = parse_development_observation(row["observation_json"])
+    diagnostic = parse_development_diagnostic(row["observation_json"])
+    if diagnostic is None:
+        ev = event_log.c
+        for ev_payload in db.scalars(
+            select(ev.payload).where(
+                ev.project_id == project_id,
+                ev.aggregate_kind == "workspace_development_environment",
+                ev.aggregate_id == row["environment_id"],
+                ev.aggregate_version == intent.accepted_environment_revision,
+                ev.event_type == PREFLIGHT_EVENT_TYPE,
+            ).order_by(ev.created_at.desc()).limit(4)
+        ).all():
+            parsed = parse_development_diagnostic(ev_payload)
+            if parsed is not None and parsed.get("operation_id") == operation_id:
+                diagnostic = parsed
+                break
     view = WorkspaceDevelopmentOperationView(
         result=result,
         accepted_environment_revision=intent.accepted_environment_revision,
@@ -140,6 +160,14 @@ def detail_development(db, operation) -> ProjectOperationDetailView | None:
         accepted_at=to_utc(accepted_at),
         closed_at=to_utc(row["closed_at"]),
         observation=observation,
+    )
+    presentation = format_development_operation_presentation(
+        action=row["action"],
+        profile_revision=target["profile_revision"],
+        operation_state=row["operation_state"],
+        environment_state=target["environment_state"],
+        failure_code=observation.failure_code if observation else None,
+        diagnostic=diagnostic,
     )
     titles = fetch_task_titles(db, project_id, (row["task_id"],))
     summary = ProjectOperationSummary(
@@ -149,12 +177,25 @@ def detail_development(db, operation) -> ProjectOperationDetailView | None:
         object_name=clean_text(row["environment_id"], 160),
         action=clean_text(row["action"], 64),
         state=row["operation_state"],
-        code=clean_text(observation.failure_code, 128) if observation else None,
-        summary=clean_text(f"开发环境 {row['action']}（{target['profile_revision']}）", 512),
+        code=presentation["code"],
+        summary=presentation["summary"],
         created_at=to_utc(accepted_at),
-        updated_at=to_utc(row["closed_at"]),
+        updated_at=latest_utc(
+            row["closed_at"],
+            diagnostic.get("recorded_at") if diagnostic else None,
+        ),
     )
-    return ProjectOperationDetailView(summary=summary, detail=view.model_dump(mode="json"))
+    detail_payload = view.model_dump(mode="json")
+    detail_payload.update({
+        "environment_state": target["environment_state"],
+        "phase": presentation["phase"],
+        "phase_label": presentation["phase_label"],
+        "error_code": presentation["error_code"],
+        "error_summary": presentation["error_summary"],
+    })
+    if diagnostic is not None:
+        detail_payload["diagnostic"] = diagnostic
+    return ProjectOperationDetailView(summary=summary, detail=detail_payload)
 
 
 def detail_source(db, operation) -> ProjectOperationDetailView:

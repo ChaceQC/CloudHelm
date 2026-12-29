@@ -28,12 +28,19 @@
   }
 }
 
+@keyframes ch-op-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ch-conv-dot-pulse,
   .ch-conv-stream-caret,
   .ch-conv-skeleton-line,
   .ch-tool-skeleton-bar,
-  .ch-tool-body {
+  .ch-tool-body,
+  .ch-op-progress-icon-btn.is-spinning svg {
     animation: none !important;
   }
   .ch-activity-group,
@@ -1097,6 +1104,228 @@
   background: var(--warn-bg);
   color: var(--warn-fg);
   font-size: var(--text-xs);
+}
+
+.ch-tool-op-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+  font-size: var(--text-xs);
+}
+.ch-tool-op-foot-meta {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.ch-tool-card.is-compact .ch-tool-op-foot {
+  border-top: none;
+  padding-top: var(--space-1);
+}
+
+/* 异步操作实时进展条（AsyncOperationProgressBar） */
+.ch-op-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+}
+.ch-op-progress.is-info {
+  background: var(--info-bg);
+  border-top-color: var(--info-border);
+}
+.ch-op-progress.is-warn {
+  background: var(--warn-bg);
+  border-top-color: var(--warn-border);
+}
+.ch-op-progress.is-danger {
+  background: var(--danger-bg);
+  border-top-color: var(--danger-border);
+}
+.ch-op-progress.is-success {
+  background: var(--success-bg);
+  border-top-color: var(--success-border);
+}
+.ch-op-progress.is-neutral {
+  background: var(--neutral-bg);
+  border-top-color: var(--neutral-border);
+}
+
+.ch-tool-card.is-compact > .ch-op-progress {
+  margin: var(--space-1) 0 var(--space-2) 15px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+.ch-tool-card.is-compact > .ch-op-progress.is-info {
+  border-color: var(--info-border);
+}
+.ch-tool-card.is-compact > .ch-op-progress.is-warn {
+  border-color: var(--warn-border);
+}
+.ch-tool-card.is-compact > .ch-op-progress.is-danger {
+  border-color: var(--danger-border);
+}
+.ch-tool-card.is-compact > .ch-op-progress.is-success {
+  border-color: var(--success-border);
+}
+.ch-tool-card.is-compact > .ch-op-progress.is-neutral {
+  border-color: var(--neutral-border);
+}
+
+.ch-op-progress-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.ch-op-progress-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+}
+.ch-op-progress-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.ch-op-progress-indicator.is-info { color: var(--info-fg); }
+.ch-op-progress-indicator.is-warn { color: var(--warn-fg); }
+.ch-op-progress-indicator.is-danger { color: var(--danger-fg); }
+.ch-op-progress-indicator.is-success { color: var(--success-fg); }
+.ch-op-progress-indicator.is-neutral { color: var(--text-muted); }
+
+.ch-op-progress-title {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold, 600);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.ch-op-progress-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: var(--text-2xs, 11px);
+  font-weight: var(--weight-semibold, 600);
+  white-space: nowrap;
+}
+.ch-op-progress-badge.is-info {
+  border-color: var(--info-border);
+  color: var(--info-fg);
+}
+.ch-op-progress-badge.is-warn {
+  border-color: var(--warn-border);
+  color: var(--warn-fg);
+}
+.ch-op-progress-badge.is-danger {
+  border-color: var(--danger-border);
+  color: var(--danger-fg);
+}
+.ch-op-progress-badge.is-success {
+  border-color: var(--success-border);
+  color: var(--success-fg);
+}
+.ch-op-progress-badge.is-neutral {
+  border-color: var(--neutral-border);
+  color: var(--neutral-fg);
+}
+
+.ch-op-progress-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.ch-op-progress-elapsed {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.ch-op-progress-icon-btn,
+.ch-op-progress-detail-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium, 500);
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+.ch-op-progress-icon-btn {
+  width: 24px;
+  padding: 0;
+}
+.ch-op-progress-detail-btn {
+  padding: 0 8px;
+  white-space: nowrap;
+}
+.ch-op-progress-icon-btn:hover:not(:disabled),
+.ch-op-progress-detail-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.ch-op-progress-icon-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.ch-op-progress-icon-btn.is-spinning svg {
+  animation: ch-op-spin 0.9s linear infinite;
+}
+.ch-op-progress-icon-btn:focus-visible,
+.ch-op-progress-detail-btn:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: 2px;
+}
+
+.ch-op-progress-summary {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal, 1.5);
+  overflow-wrap: anywhere;
+}
+.ch-op-progress-note {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium, 500);
+  line-height: var(--leading-normal, 1.5);
+  overflow-wrap: anywhere;
+}
+.ch-op-progress-note.is-warn {
+  color: var(--warn-fg);
+}
+.ch-op-progress-note.is-danger {
+  color: var(--danger-fg);
 }
 
 .ch-tool-expert-foot {

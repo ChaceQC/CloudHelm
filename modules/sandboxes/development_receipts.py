@@ -1,20 +1,33 @@
 """向 Runner 查询开发环境的实际状态并登记结果。"""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 import hashlib
+import re
+from typing import Annotated, Literal
+from uuid import uuid4
 
+from pydantic import Field
 import rfc8785
 from sqlalchemy import func, select, update
 
 from database.commands import get_by_id
 from database.uow import UnitOfWork, require_transaction
+from modules.common.errors import IdentityError
+from modules.common.text_safety import safe_context_text
 from modules.tasks.command_support import TaskCommandContext, lock_task_access, update_task
+from modules.tasks.guards import read_task
 from modules.identity.actors import AuthoritativeResource, actor_for_command
 from modules.identity.authorization import authorize_current
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
 from modules.sandboxes.development_queries import (
-    WorkspaceDevelopmentError, read_development_environment,
+    PREFLIGHT_DIAGNOSTIC_SCHEMA,
+    PREFLIGHT_EVENT_TYPE,
+    WorkspaceDevelopmentError,
+    is_development_preflight_diagnostic,
+    read_development_environment,
     read_development_operation_record,
 )
 from modules.sandboxes.development_tables import (
@@ -22,12 +35,41 @@ from modules.sandboxes.development_tables import (
     workspace_development_environments as environment_table,
 )
 from modules.workspaces.operations import read_workspace_row
+from packages.contracts.common.primitives import Contract, Digest, Identifier
+from packages.contracts.common.references import UtcTimestamp
+from packages.contracts.execution.storage import DevelopmentStorageRef
 from packages.contracts.sandboxes.development import WorkspaceDevelopmentEnvironmentObservation
 from packages.contracts.workspaces.records import workspace_metadata_digest
 
 OBSERVATION_SCHEMA = "workspace-development-observation-event-r1"
+_PREFLIGHT_PHASES = frozenset({
+    "access",
+    "storage_admission",
+    "journal_check",
+    "gate",
+    "resource_admission",
+    "controller_init",
+    "apply",
+})
+_CODE_RE = re.compile(r"^[a-z][a-z0-9_.:-]{0,159}$")
 _VERIFIED = object()
 _TRUSTED_CONTROLLER_TYPES: set[type] = set()
+
+
+class DevelopmentPreflightDiagnostic(Contract):
+    """开发环境前置阶段失败或状态不明时的脱敏诊断记录。"""
+
+    schema_revision: Literal["workspace-development-admission-diagnostic-r1"] = PREFLIGHT_DIAGNOSTIC_SCHEMA
+    operation_id: Identifier
+    environment_id: Identifier
+    request_digest: Digest
+    operation_state: Literal["failed", "unknown"]
+    phase: Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+    error_code: Identifier
+    failure_code: Identifier
+    error_type: Annotated[str, Field(min_length=1, max_length=128)]
+    detail: Annotated[str, Field(max_length=240)] | None = None
+    recorded_at: UtcTimestamp
 
 
 def register_trusted_controller_type(controller_type: type) -> None:
@@ -317,3 +359,225 @@ def register_development_observation(engine, operation_id, runtime, *,
         if notify_disposed is not None and observation.state == "disposed":
             notify_disposed(uow, operation_id, observation)
         return observation
+
+
+def _normalize_preflight_code(code: str | None) -> str:
+    if isinstance(code, str) and _CODE_RE.fullmatch(code):
+        return code
+    return "workspace_development_resources_unsettled"
+
+
+def _normalize_preflight_phase(phase: str | None) -> str:
+    return phase if phase in _PREFLIGHT_PHASES else "resource_admission"
+
+
+def _normalize_preflight_detail(detail: str | None) -> str | None:
+    if not isinstance(detail, str):
+        return None
+    cleaned = " ".join(safe_context_text(detail).split())
+    return cleaned[:240] if cleaned else None
+
+
+def _prepare_spec_metadata(connection, environment_id: str) -> tuple[tuple[str, ...], str | None, tuple[tuple[str, ...], ...]]:
+    prepare_req = connection.scalar(select(operation_table.c.request_json).where(
+        operation_table.c.environment_id == environment_id,
+        operation_table.c.action == "prepare",
+    ).limit(1))
+    raw_spec = prepare_req.get("spec") if isinstance(prepare_req, Mapping) else None
+    if not isinstance(raw_spec, Mapping):
+        return (), None, ()
+    services = tuple(str(item) for item in (raw_spec.get("services") or ()) if isinstance(item, str))
+    dev_image = raw_spec.get("dev_image") if isinstance(raw_spec.get("dev_image"), str) else None
+    setup_commands = tuple(
+        tuple(str(arg) for arg in cmd)
+        for cmd in (raw_spec.get("setup_commands") or ())
+        if isinstance(cmd, (list, tuple)) and cmd
+    )
+    return services, dev_image, setup_commands
+
+
+def _build_preflight_failed_observation(
+    connection,
+    intent,
+    operation: Mapping[str, object],
+    environment: Mapping[str, object],
+    failure_code: str,
+) -> WorkspaceDevelopmentEnvironmentObservation:
+    services, dev_image, setup_commands = _prepare_spec_metadata(connection, str(operation["environment_id"]))
+    return WorkspaceDevelopmentEnvironmentObservation(
+        environment_id=str(operation["environment_id"]),
+        operation_id=str(operation["operation_id"]),
+        request_digest=str(operation["request_digest"]),
+        profile_revision=environment["profile_revision"],
+        binding=intent.request.binding,
+        storage_ref=DevelopmentStorageRef.model_validate(environment["storage_ref_json"]),
+        source_manifest_digest=intent.request.source_manifest_digest,
+        services=services,
+        dev_image=dev_image,
+        setup_commands=setup_commands,
+        migration_revision=environment["migration_revision"],
+        data_revision=environment["data_revision"],
+        data_generation=environment["data_generation"],
+        state="failed",
+        runtime_fact=None,
+        health_probe=None,
+        ready_probe=None,
+        stop_fact=None,
+        failure_code=failure_code,
+    )
+
+
+def _lock_preflight_scope(uow: UnitOfWork, operation: Mapping[str, object], command, actor):
+    try:
+        task, authorization = lock_task_access(uow, actor, str(operation["task_id"]), command.envelope.action)
+        authorize_current(uow, actor, AuthoritativeResource(
+            str(operation["project_id"]), "operation", str(operation["operation_id"]),
+            task_id=str(operation["task_id"]),
+        ), "operation.query")
+    except IdentityError:
+        task = read_task(uow.connection, str(operation["task_id"]), for_update=True)
+        authorization = None
+    workspace = read_workspace_row(uow.connection, str(operation["workspace_id"]), for_update=True)
+    environment = read_development_environment(uow.connection, str(operation["environment_id"]), for_update=True)
+    if (
+        task["project_id"] != operation["project_id"]
+        or workspace["task_id"] != task["task_id"]
+        or environment["task_id"] != task["task_id"]
+        or environment["workspace_id"] != workspace["workspace_id"]
+    ):
+        raise WorkspaceDevelopmentError("workspace_development_scope_mismatch")
+    return task, authorization, environment
+
+
+def record_preflight_failure_in_uow(
+    uow: UnitOfWork,
+    operation_id: str,
+    *,
+    target_state: Literal["failed", "unknown"],
+    error_code: str,
+    phase: str,
+    error_type: str,
+    detail: str | None = None,
+) -> bool:
+    """将尚未进入物理观测的开发环境前置异常写入数据库，避免操作永久停留在 pending。"""
+    require_transaction(uow.connection)
+    if target_state not in {"failed", "unknown"}:
+        raise WorkspaceDevelopmentError("workspace_development_preflight_state_invalid")
+    intent, _, operation, _, _ = read_development_operation_record(uow.connection, operation_id)
+    if operation["operation_state"] in {"succeeded", "failed"}:
+        return False
+    existing_obs = operation["observation_json"]
+    if existing_obs is not None and not is_development_preflight_diagnostic(existing_obs):
+        return False
+
+    command = get_by_id(uow.connection, operation["command_id"])
+    actor = actor_for_command(uow, operation["command_id"])
+    task, authorization, environment = _lock_preflight_scope(uow, operation, command, actor)
+    if environment["environment_revision"] != intent.accepted_environment_revision:
+        return False
+
+    safe_code = _normalize_preflight_code(error_code)
+    safe_phase = _normalize_preflight_phase(phase)
+    safe_error_type = (error_type or "Exception").strip()[:128] or "Exception"
+    safe_detail = _normalize_preflight_detail(detail)
+    if (
+        target_state == "unknown"
+        and operation["operation_state"] == "unknown"
+        and isinstance(existing_obs, Mapping)
+        and existing_obs.get("phase") == safe_phase
+        and existing_obs.get("error_code") == safe_code
+        and existing_obs.get("detail") == safe_detail
+    ):
+        return False
+
+    diagnostic = DevelopmentPreflightDiagnostic(
+        operation_id=operation_id,
+        environment_id=operation["environment_id"],
+        request_digest=operation["request_digest"],
+        operation_state=target_state,
+        phase=safe_phase,
+        error_code=safe_code,
+        failure_code=safe_code,
+        error_type=safe_error_type,
+        detail=safe_detail,
+        recorded_at=datetime.now(UTC),
+    )
+    if target_state == "failed":
+        failed_obs = _build_preflight_failed_observation(uow.connection, intent, operation, environment, safe_code)
+        obs_payload = failed_obs.model_dump(mode="json")
+        obs_digest = observation_digest(failed_obs)
+        closed_at = func.now()
+    else:
+        obs_payload = diagnostic.model_dump(mode="json")
+        obs_digest = "sha256:" + hashlib.sha256(rfc8785.dumps(obs_payload)).hexdigest()
+        closed_at = None
+
+    updated_op = uow.connection.execute(update(operation_table).where(
+        operation_table.c.operation_id == operation_id,
+        operation_table.c.operation_state.in_(("pending", "unknown")),
+    ).values(
+        operation_state=target_state,
+        observation_json=obs_payload,
+        observation_digest=obs_digest,
+        closed_at=closed_at,
+    ))
+    if updated_op.rowcount != 1:
+        return False
+
+    if target_state == "failed" and operation["action"] == "prepare" and environment["state"] == "preparing":
+        uow.connection.execute(update(environment_table).where(
+            environment_table.c.environment_id == operation["environment_id"],
+            environment_table.c.environment_revision == intent.accepted_environment_revision,
+            environment_table.c.state == "preparing",
+        ).values(state="failed", updated_at=func.now()))
+
+    context = TaskCommandContext(uow, actor, task, authorization, command.envelope)
+    update_task(context, operation_set_revision=task["operation_set_revision"] + 1)
+
+    event_id = (
+        f"workspace-development-preflight-{operation_id}-failed"
+        if target_state == "failed"
+        else f"workspace-development-preflight-{operation_id}-{uuid4().hex[:12]}"
+    )
+    existing_event = uow.connection.scalar(select(event_log.c.event_id).where(event_log.c.event_id == event_id))
+    if existing_event is None:
+        append_event(
+            uow.connection,
+            command_id=operation["command_id"],
+            project_id=operation["project_id"],
+            aggregate_kind="workspace_development_environment",
+            aggregate_id=operation["environment_id"],
+            aggregate_version=intent.accepted_environment_revision,
+            event_type=PREFLIGHT_EVENT_TYPE,
+            schema_version=PREFLIGHT_DIAGNOSTIC_SCHEMA,
+            event_id=event_id,
+            payload=diagnostic,
+        )
+    return True
+
+
+def record_development_preflight_failure(
+    engine,
+    operation_id: str,
+    *,
+    target_state: Literal["failed", "unknown"],
+    error_code: str,
+    phase: str,
+    error_type: str,
+    detail: str | None = None,
+    notify=None,
+) -> bool:
+    """在单事务内持久化前置失败或待核对诊断，确认失败时同步唤醒等待中的 Agent。"""
+    with UnitOfWork(engine) as uow:
+        updated = record_preflight_failure_in_uow(
+            uow,
+            operation_id,
+            target_state=target_state,
+            error_code=error_code,
+            phase=phase,
+            error_type=error_type,
+            detail=detail,
+        )
+        if notify is not None and updated and target_state == "failed":
+            notify(uow, operation_id)
+        return updated

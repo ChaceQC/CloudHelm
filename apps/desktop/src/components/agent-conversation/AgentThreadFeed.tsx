@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentToolIoView, TaskAgentSessionSummary } from "../../types";
+import type { Hub } from "../../useHub";
 import { IconAlert, IconArrowDown, IconInfo, IconRefresh } from "../Icons";
 import { ErrorNotice } from "../Primitives";
 import { AssistantTextBlock, ThinkingBlock, UserMessageBlock } from "./FeedMessageBlocks";
-import { formatDurationMs, isSessionActiveState } from "./sessionFormatters";
+import {
+  extractOperationIdFromToolItem,
+  formatDurationMs,
+  isQueryableAsyncOperationId,
+  isSessionActiveState,
+} from "./sessionFormatters";
 import type { ConversationFeedItem, SessionThreadState } from "./sessionStreamReducer";
 import { SubagentCard } from "./SubagentCard";
 import { groupFeedItems, ToolActivityGroup } from "./ToolActivityGroup";
-import { ToolCallCard } from "./ToolCallCard";
+import { ToolCallCard, ToolCallThreadContext } from "./ToolCallCard";
 import type { SessionStreamConnection } from "./useAgentSessionThread";
 
 export interface AgentThreadFeedProps {
   state: SessionThreadState;
+  hub?: Hub;
   loading?: boolean;
   timelineError?: string;
   streamConnection?: SessionStreamConnection;
@@ -34,6 +41,7 @@ const STICKY_THRESHOLD_PX = 64;
 
 export function AgentThreadFeed({
   state,
+  hub,
   loading = false,
   timelineError = "",
   streamConnection = "idle",
@@ -131,6 +139,41 @@ export function AgentThreadFeed({
 
   const groupedEntries = useMemo(() => groupFeedItems(state.items), [state.items]);
 
+  const waitingOpOwnerByOpId = useMemo(() => {
+    const owners = new Map<string, { toolCallId: string; priority: number }>();
+    for (const item of state.items) {
+      if (item.kind !== "tool_call") continue;
+      const isWaiting = item.toolStatus === "streaming"
+        || item.toolStatus === "executing"
+        || item.toolStatus === "deferred";
+      if (!isWaiting) continue;
+      const opId = extractOperationIdFromToolItem(item, getCachedToolIo?.(item.toolCallId));
+      if (!isQueryableAsyncOperationId(opId)) continue;
+      const isAwait = item.toolName === "await_operation" || item.action === "await_operation";
+      const priority = isAwait && item.toolStatus !== "deferred"
+        ? 3
+        : item.toolStatus !== "deferred"
+          ? 2
+          : isAwait
+            ? 1
+            : 0;
+      const existing = owners.get(opId);
+      if (!existing || priority > existing.priority) {
+        owners.set(opId, { toolCallId: item.toolCallId, priority });
+      }
+    }
+    const result = new Map<string, string>();
+    for (const [opId, entry] of owners) {
+      result.set(opId, entry.toolCallId);
+    }
+    return result;
+  }, [state.items, getCachedToolIo]);
+
+  const toolCallThreadContext = useMemo(
+    () => ({ hub, waitingOpOwnerByOpId }),
+    [hub, waitingOpOwnerByOpId],
+  );
+
   const toggleThinking = useCallback((key: string, next: boolean) => {
     setThinkingOverrides(prev => ({ ...prev, [key]: next }));
   }, []);
@@ -156,6 +199,7 @@ export function AgentThreadFeed({
           <ToolCallCard
             key={item.key}
             item={item}
+            hub={hub}
             loadToolIo={loadToolIo}
             cachedIo={getCachedToolIo?.(item.toolCallId)}
             onSelectSubagent={onOpenSession}
@@ -204,6 +248,7 @@ export function AgentThreadFeed({
   const showBanners = showReconnectBanner || showRevokedBanner || state.streamTruncated || Boolean(state.retryNotice);
 
   return (
+    <ToolCallThreadContext.Provider value={toolCallThreadContext}>
     <div className="ch-feed-shell">
       {showBanners && (
         <div className="ch-feed-banners">
@@ -352,5 +397,6 @@ export function AgentThreadFeed({
         </div>
       )}
     </div>
+    </ToolCallThreadContext.Provider>
   );
 }

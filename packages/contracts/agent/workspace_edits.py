@@ -34,15 +34,19 @@ class WorkspaceEditRequest(Contract):
 
 
 class WorkspaceCreateFile(WorkspaceEditRequest):
-    """Create one UTF-8 file; set create_parents=True to safely create missing subdirectories."""
+    """Create one UTF-8 file (auto-creating missing parent directories by default), or overwrite an existing regular file when overwrite=True."""
 
     content_utf8: str = Field(
         strict=True, max_length=131072, repr=False, description="UTF-8 content, at most 131072 bytes."
     )
     mode: Literal["100644", "100755"] = "100644"
     create_parents: bool = Field(
+        default=True,
+        description="When true (default), create missing parent directories under the workspace root before publishing the file; set false to reject missing parent directories.",
+    )
+    overwrite: bool = Field(
         default=False,
-        description="When true, create missing parent directories under the workspace root before publishing the file.",
+        description="When true, replace an existing regular file's full content cleanly; keep false (default) to avoid accidental overwrite.",
     )
 
     @field_validator("content_utf8")

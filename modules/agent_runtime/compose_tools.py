@@ -25,6 +25,16 @@ from packages.contracts.workspaces.git import WorkspaceBinding, content_digest
 from modules.common.errors import RunDisqualified
 from modules.agent_runtime.admission import current_run
 
+COMPOSE_SCHEMA_HINT = (
+    "CloudHelm Compose（cloudhelm.compose-r3）规范要点：\n"
+    "- 顶层允许字段：name、services、networks、volumes、configs、secrets、x-cloudhelm（不要写 version）。\n"
+    "- 每个服务只写 build 或 image 其一（不可同时填写，不支持 container_name）；build 仅支持相对路径或 {context, dockerfile, target?, args?}。\n"
+    "- 端口映射仅允许绑定本机回环：'127.0.0.1:<host>:<container>'（宿主机端口避开常用端口，优先 18080～28080）。\n"
+    "- 无动态参数、密钥或托管配置文件时可直接省略整个 x-cloudhelm 段；"
+    "需要时 x-cloudhelm 顶层仅允许 contract（'cloudhelm.compose-r3'）、parameters、secret_refs、config_files、workloads（没有 services/entry_service/project 字段）。\n"
+    "- parameters/secret_refs/config_files 槽位内用 services: [<服务名>, ...] 绑定服务；敏感环境变量使用 ${VAR} 并在 secret_refs 声明，禁止明文。"
+)
+
 
 def _read_optional_file(files: int, observed, path: str, limit: int = 65536) -> tuple[bytes | None, str | None]:
     entry = next((item for item in observed.manifest.files if item.path == path), None)
@@ -101,7 +111,10 @@ def inspect_workspace_tool(files: int, binding: WorkspaceBinding, name: str, que
             descriptor=descriptor,
             template_hints=tuple(template_hints),
         )
-        return {**base, "path": target_path, "report": report.model_dump(mode="json", exclude={"spec"})}
+        result = {**base, "path": target_path, "report": report.model_dump(mode="json", exclude={"spec"})}
+        if not report.valid:
+            result["compose_schema_hint"] = COMPOSE_SCHEMA_HINT
+        return result
     if name == "workspace.dependency_plan":
         items = []
         for entry in descriptor.dependency_manifests:

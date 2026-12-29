@@ -62,6 +62,40 @@ DEVELOPMENT_OPERATION_EVENT = "workspace.development_operation_accepted"
 DEVELOPMENT_OPERATION_EVENT_PREFIX = "workspace-development-intent-"
 DEVELOPMENT_OPERATION_ACTION = "workspace.write"
 DEVELOPMENT_STOP_ACTION = "operation.stop"
+PREFLIGHT_DIAGNOSTIC_SCHEMA = "workspace-development-admission-diagnostic-r1"
+PREFLIGHT_EVENT_TYPE = "workspace.development_admission_failed"
+
+
+def is_development_preflight_diagnostic(raw: Any) -> bool:
+    return isinstance(raw, Mapping) and raw.get("schema_revision") == PREFLIGHT_DIAGNOSTIC_SCHEMA
+
+
+def parse_development_diagnostic(raw: Any) -> dict[str, Any] | None:
+    if not is_development_preflight_diagnostic(raw):
+        return None
+    return {
+        key: raw[key]
+        for key in (
+            "schema_revision",
+            "operation_id",
+            "environment_id",
+            "request_digest",
+            "operation_state",
+            "phase",
+            "error_code",
+            "failure_code",
+            "error_type",
+            "detail",
+            "recorded_at",
+        )
+        if key in raw
+    }
+
+
+def parse_development_observation(raw: Any) -> WorkspaceDevelopmentEnvironmentObservation | None:
+    if raw is None or is_development_preflight_diagnostic(raw):
+        return None
+    return WorkspaceDevelopmentEnvironmentObservation.model_validate(raw)
 
 
 def allowed_development_command_actions(action: str) -> tuple[str, ...]:
@@ -373,13 +407,16 @@ def pending_development_cancellation_blockers(
 
 def _build_environment_view(connection: Connection, row: Mapping[str, Any]) -> WorkspaceDevelopmentEnvironmentView:
     environment_id = row["environment_id"]
-    latest = connection.execute(select(operation_table).where(
+    recent_observations = connection.execute(select(operation_table.c.observation_json).where(
         operation_table.c.environment_id == environment_id,
         operation_table.c.observation_json.is_not(None),
-    ).order_by(operation_table.c.accepted_environment_revision.desc()).limit(1)).mappings().one_or_none()
-    observation = None if latest is None else WorkspaceDevelopmentEnvironmentObservation.model_validate(
-        latest["observation_json"],
-    )
+    ).order_by(operation_table.c.accepted_environment_revision.desc()).limit(16)).scalars().all()
+    observation = None
+    for raw_obs in recent_observations:
+        parsed = parse_development_observation(raw_obs)
+        if parsed is not None:
+            observation = parsed
+            break
     pending = connection.execute(select(operation_table.c.operation_id).where(
         operation_table.c.environment_id == environment_id,
         operation_table.c.operation_state.in_(("pending", "unknown")),
@@ -445,9 +482,7 @@ def query_development_operation_in_uow(uow, actor, environment_id, operation_id)
     if target["task_id"] != task["task_id"]:
         raise WorkspaceDevelopmentError("workspace_development_operation_not_found", status_code=404)
     intent, _, row, result, accepted_at = read_development_operation_record(uow.connection, operation_id)
-    observation = None if row["observation_json"] is None else WorkspaceDevelopmentEnvironmentObservation.model_validate(
-        row["observation_json"],
-    )
+    observation = parse_development_observation(row["observation_json"])
     return WorkspaceDevelopmentOperationView(
         result=result, accepted_environment_revision=intent.accepted_environment_revision,
         operation_state=row["operation_state"], accepted_at=accepted_at, closed_at=row["closed_at"],

@@ -669,13 +669,25 @@ def diagnose_project_descriptor_bytes(raw: bytes) -> list[dict[str, str]]:
 
 
 PROJECT_DESCRIPTOR_SCHEMA_HINT = (
-    "ProjectDescriptor (project-descriptor-r2) fields: "
-    "schema_revision='project-descriptor-r2', project_kind, compose_path, entry_service?, "
-    "services{<name>:{build?{context,dockerfile,target?,args?},image?,ports[],healthcheck{kind('http'|'tcp'|'exec'|'none'),path?,port?,status_min?,status_max?,command?},depends_on[],volumes[]}}, "
-    "dev_environment?{image?,dockerfile?,setup_commands[][],start_services[],test_commands[{id,command[],working_dir,service?,timeout_seconds}],lint_commands[],build_commands[],http_probe_services[{service,host,port,allowed_methods}],sandbox_exec_enabled,allowed_executables[]}, "
-    "preview{mode('web_http'|'api_http'|'none'),entry_service?,container_port?,health_path?,docs_path?,entries?[],resources?{},default_resources?,env_binding_id?,parameters?{},seed_command?}, "
-    "acceptance{mode('none'|'commands'|'http_checks'),commands[],http_checks[{id,service?,url?,path,method,headers?,expected_statuses[],body_contains?,json_path?,json_equals?}],protected_paths[]}, "
-    "migrations?{service,command[],version_command?,database_service?}, "
-    "mutable_path_globs[], protected_path_globs[], dependency_manifests[{ecosystem,manifest_path,lock_path?}], sandbox_exec_enabled. "
-    "Runtime environment variables, secrets, and config files must be declared in Compose rather than in ProjectServiceSpec."
+    "cloudhelm.project.json（schema_revision='project-descriptor-r2'）关键字段与类型：\n"
+    "- schema_revision: 固定字符串 'project-descriptor-r2'\n"
+    "- project_kind: 字符串标识（常见值：'static-web'、'generic-web'、'api-service'、'fullstack-web'）\n"
+    "- compose_path: 相对路径字符串，默认 'compose.yaml'\n"
+    "- entry_service?: 入口服务名（须存在于 services 中）\n"
+    "- services: {<服务名>: {build?{context,dockerfile,target?,args?}, image?, ports:[int]（容器整数端口列表如 [80]，不可写字符串）, "
+    "healthcheck{kind('http'|'tcp'|'exec'|'none'),path?,port?:int,status_min?:int,status_max?:int,command?:[str]}, "
+    "depends_on?:[str], volumes?:[str]}}（build 与 image 至少填一项）\n"
+    "- dev_environment?: {image?,dockerfile?,setup_commands?:[[str]],start_services?:[str],"
+    "test_commands?:[{id,command:[str],working_dir?,service?,timeout_seconds?:int}],lint_commands?:[],build_commands?:[],"
+    "http_probe_services?:[{service,host,port:int,allowed_methods?}],sandbox_exec_enabled?:bool,allowed_executables?:[str]}\n"
+    "- preview: {mode('web_http'|'api_http'|'none'), entry_service?, container_port?:int, health_path?, docs_path?(仅 api_http), "
+    "entries?:[], resources?:{}, default_resources?, env_binding_id?, parameters?:{}, seed_command?}（mode 非 none 时须填 entry_service 与整数 container_port）\n"
+    "- acceptance: {mode('none'|'commands'|'http_checks'), commands?:[], http_checks?:[{id,service?,url?,path,method,headers?,expected_statuses?:[int],body_contains?,json_path?,json_equals?}], protected_paths?:[str]}\n"
+    "- migrations?: {service,command:[str],version_command?:[str],database_service?}; mutable_path_globs?:[str]; protected_path_globs?:[str]; "
+    "dependency_manifests?:[{ecosystem,manifest_path,lock_path?}]; sandbox_exec_enabled?:bool\n"
+    "- 运行时环境变量、密钥与配置文件槽位须声明在 compose.yaml 中，不能写在 ProjectServiceSpec 内。\n"
+    "最小静态/Web 服务示例：\n"
+    '{"schema_revision":"project-descriptor-r2","project_kind":"static-web","compose_path":"compose.yaml","entry_service":"web",'
+    '"services":{"web":{"build":{"context":".","dockerfile":"Dockerfile"},"ports":[80],"healthcheck":{"kind":"http","path":"/","port":80}}},'
+    '"preview":{"mode":"web_http","entry_service":"web","container_port":80,"health_path":"/"},"acceptance":{"mode":"none"}}'
 )

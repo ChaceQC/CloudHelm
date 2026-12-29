@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import difflib
+import os
+import stat
 from typing import Any
 
 from modules.agent_runtime.code_reading import nearby_manifest_files
 from modules.common.text_safety import has_high_entropy_secret, safe_context_text, secret_context_path
 from modules.common.errors import WorkspaceFileError
-from modules.common.safe_paths import exists_at, read_regular
+from modules.common.safe_paths import read_regular
 from modules.workspaces.workspace_views import file_parent, observe
 from packages.contracts.agent.workspace_edits import WorkspaceApplyPatch, WorkspaceCreateFile, WorkspaceDeleteFile
 from packages.contracts.workspaces.git import WorkspaceBinding, WorkspaceFile, content_digest
@@ -165,23 +167,112 @@ def _check_parent_file_conflict(manifest_files, path: str) -> None:
             )
 
 
+_ALREADY_EXISTS_HINT = "文件已存在；局部修改请用 workspace_apply_patch，整文件重写可传入 overwrite=true。"
+
+
+def _read_existing_editable_text(files: int, entry: WorkspaceFile, path: str) -> str:
+    """校验已有普通文件的大小、非二进制、摘要一致及无明文高熵密钥后返回文本。"""
+    if entry.size_bytes > _MAX_PATCH_BYTES:
+        raise WorkspaceFileError(
+            "workspace_code_file_too_large",
+            details={"path": path, "size_bytes": entry.size_bytes, "max_bytes": _MAX_PATCH_BYTES},
+        )
+    with file_parent(files, path) as (parent, leaf):
+        original = read_regular(parent, leaf, _MAX_PATCH_BYTES)
+    if content_digest(original) != entry.content_digest:
+        raise WorkspaceFileError("workspace_file_changed", details={"path": path})
+    try:
+        original_text = original.decode("utf-8")
+    except UnicodeDecodeError:
+        raise WorkspaceFileError("workspace_code_not_text", details={"path": path}) from None
+    if "\x00" in original_text:
+        raise WorkspaceFileError("workspace_code_not_text", details={"path": path})
+    if has_high_entropy_secret(original_text):
+        raise WorkspaceFileError(
+            "workspace_edit_secret_content",
+            details={
+                "path": path,
+                "source": "existing_file",
+                "line_numbers": _secret_line_numbers(original_text),
+            },
+        )
+    return original_text
+
+
+def _validate_create_content(path: str, text: str) -> bytes:
+    if "\x00" in text:
+        raise WorkspaceFileError("workspace_code_not_text", details={"path": path})
+    if has_high_entropy_secret(text):
+        raise WorkspaceFileError(
+            "workspace_edit_secret_content",
+            details={
+                "path": path,
+                "source": "new_content",
+                "line_numbers": _secret_line_numbers(text),
+            },
+        )
+    data = text.encode("utf-8")
+    if len(data) > _MAX_CREATE_BYTES:
+        raise WorkspaceFileError(
+            "workspace_edit_text_too_large",
+            details={"path": path, "size_bytes": len(data), "max_bytes": _MAX_CREATE_BYTES},
+        )
+    return data
+
+
+def _prepare_overwrite(files: int, observed, entry: WorkspaceFile, request: WorkspaceCreateFile):
+    original_text = _read_existing_editable_text(files, entry, request.path)
+    text = request.content_utf8
+    data = _validate_create_content(request.path, text)
+    replacement = WorkspaceFile(
+        path=request.path,
+        mode=request.mode,
+        size_bytes=len(data),
+        content_digest=content_digest(data),
+    )
+    if replacement == entry:
+        raise WorkspaceFileError(
+            "workspace_edit_unchanged",
+            details={"path": request.path, "file_digest": entry.content_digest},
+        )
+    after_lines = text.splitlines()
+    lines_added, lines_removed = _diff_line_counts(original_text.splitlines(), after_lines)
+    summary: dict[str, Any] = {
+        "current_manifest_digest": observed.digest,
+        "before_file_digest": entry.content_digest,
+        "after_file_digest": replacement.content_digest,
+        "lines_added": lines_added,
+        "lines_removed": lines_removed,
+        "total_lines": len(after_lines),
+        "size_bytes": len(data),
+        "hunks_applied": 0,
+    }
+    return entry, replacement, data, summary
+
+
 def _prepare_create(files: int, observed, entry: WorkspaceFile | None, request: WorkspaceCreateFile):
     _check_parent_file_conflict(observed.manifest.files, request.path)
+    overwrite = bool(getattr(request, "overwrite", False))
     if entry is not None:
+        if overwrite:
+            return _prepare_overwrite(files, observed, entry, request)
         raise WorkspaceFileError(
             "workspace_file_already_exists",
             details={
                 "path": request.path,
                 "file_digest": entry.content_digest,
                 "size_bytes": entry.size_bytes,
-                "hint": "目标文件已存在，请改用 workspace_apply_patch 修改。",
+                "hint": _ALREADY_EXISTS_HINT,
             },
         )
-    create_parents = bool(getattr(request, "create_parents", False))
-    exists = False
+    create_parents = bool(getattr(request, "create_parents", True))
+    info = None
     try:
         with file_parent(files, request.path) as (parent, leaf):
-            exists = exists_at(parent, leaf)
+            try:
+                info = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                info = None
     except WorkspaceFileError as error:
         if error.code != "storage_path_unavailable":
             raise
@@ -197,31 +288,26 @@ def _prepare_create(files: int, observed, entry: WorkspaceFile | None, request: 
             ) from None
     except OSError:
         raise WorkspaceFileError("workspace_file_unavailable", details={"path": request.path}) from None
-    if exists:
+    if info is not None:
+        if stat.S_ISDIR(info.st_mode):
+            raise WorkspaceFileError(
+                "workspace_path_conflict",
+                details={"path": request.path, "hint": "目标路径已是目录，不能作为普通文件创建或覆写。"},
+            )
+        if not stat.S_ISREG(info.st_mode):
+            raise WorkspaceFileError(
+                "storage_not_service_owned",
+                details={"path": request.path, "hint": "目标路径不是普通文件，禁止创建或覆写。"},
+            )
+        if overwrite:
+            raise WorkspaceFileError("workspace_file_changed", details={"path": request.path})
         raise WorkspaceFileError(
             "workspace_file_already_exists",
-            details={
-                "path": request.path,
-                "hint": "目标文件已存在，请改用 workspace_apply_patch 修改。",
-            },
+            details={"path": request.path, "hint": _ALREADY_EXISTS_HINT},
         )
 
     text = request.content_utf8
-    if has_high_entropy_secret(text):
-        raise WorkspaceFileError(
-            "workspace_edit_secret_content",
-            details={
-                "path": request.path,
-                "source": "new_content",
-                "line_numbers": _secret_line_numbers(text),
-            },
-        )
-    data = text.encode("utf-8")
-    if len(data) > _MAX_CREATE_BYTES:
-        raise WorkspaceFileError(
-            "workspace_edit_text_too_large",
-            details={"path": request.path, "size_bytes": len(data), "max_bytes": _MAX_CREATE_BYTES},
-        )
+    data = _validate_create_content(request.path, text)
     replacement = WorkspaceFile(
         path=request.path,
         mode=request.mode,
@@ -251,30 +337,7 @@ def _prepare_patch(files: int, observed, entry: WorkspaceFile | None, request: W
                 "nearby_files": nearby_manifest_files(observed.manifest.files, request.path),
             },
         )
-    if entry.size_bytes > _MAX_PATCH_BYTES:
-        raise WorkspaceFileError(
-            "workspace_code_file_too_large",
-            details={"path": request.path, "size_bytes": entry.size_bytes, "max_bytes": _MAX_PATCH_BYTES},
-        )
-    with file_parent(files, request.path) as (parent, leaf):
-        original = read_regular(parent, leaf, _MAX_PATCH_BYTES)
-    if content_digest(original) != entry.content_digest:
-        raise WorkspaceFileError("workspace_file_changed", details={"path": request.path})
-    try:
-        original_text = original.decode("utf-8")
-    except UnicodeDecodeError:
-        raise WorkspaceFileError("workspace_code_not_text", details={"path": request.path}) from None
-    if "\x00" in original_text:
-        raise WorkspaceFileError("workspace_code_not_text", details={"path": request.path})
-    if has_high_entropy_secret(original_text):
-        raise WorkspaceFileError(
-            "workspace_edit_secret_content",
-            details={
-                "path": request.path,
-                "source": "existing_file",
-                "line_numbers": _secret_line_numbers(original_text),
-            },
-        )
+    original_text = _read_existing_editable_text(files, entry, request.path)
 
     hunks = request.hunks()
     text = original_text

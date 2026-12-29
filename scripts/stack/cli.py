@@ -353,23 +353,43 @@ def cmd_doctor(cfg: StackConfig) -> dict[str, Any]:
     return {"status": "ok", "instance": cfg.instance_name, "profile": cfg.profile, "checks": checks}
 
 
-def _prepare_l2_engineering(cfg: StackConfig, installation_id: str | None) -> tuple[StackConfig, dict[str, Any]]:
+def _prepare_l2_engineering(
+    cfg: StackConfig,
+    installation_id: str | None,
+    *,
+    restart_if_running: bool = False,
+) -> tuple[StackConfig, dict[str, Any]]:
     if not cfg.resource_host_auto_manage:
         rh_info = resource_host_status(cfg)
+        needs_manual_restart = bool(rh_info["reachable"] and (restart_if_running or rh_info.get("revision_stale")))
+        if needs_manual_restart:
+            hint: str | None = (
+                "数据库已升级或运行中的 ResourceHost 基线版本落后，且当前已关闭自动管理；"
+                "请手动重启 ResourceHost（./scripts/cloudhelm.sh resource-host down && "
+                "./scripts/cloudhelm.sh resource-host up），以避免旧进程拒绝请求。"
+            )
+        elif rh_info["reachable"]:
+            hint = None
+        else:
+            hint = "已关闭自动管理，可运行 ./scripts/cloudhelm.sh resource-host up 初始化并启动本地 ResourceHost。"
         return cfg, {
-            "status": "ready" if rh_info["reachable"] else "manual_required",
+            "status": "restart_required" if needs_manual_restart else (
+                "ready" if rh_info["reachable"] else "manual_required"
+            ),
             "auto_manage": False,
             "resource_host_socket": cfg.resource_control_socket,
             "resource_host_reachable": rh_info["reachable"],
             "engineering_registry_file": rh_info["engineering_registry_file"],
             "resource_host_config": rh_info["resource_host_config"],
-            "hint": None if rh_info["reachable"] else (
-                "已关闭自动管理，可运行 ./scripts/cloudhelm.sh resource-host up 初始化并启动本地 ResourceHost。"
-            ),
+            "hint": hint,
         }
 
     try:
-        setup = ensure_resource_host_ready(cfg, hub_incarnation=installation_id)
+        setup = ensure_resource_host_ready(
+            cfg,
+            hub_incarnation=installation_id,
+            restart_if_running=restart_if_running,
+        )
         updated_cfg = _resolve_mounted_l3_artifact_dir(cfg)
         return updated_cfg, {
             "status": "ready",
@@ -460,10 +480,14 @@ def cmd_up(cfg: StackConfig) -> dict[str, Any]:
     # 2. 检查数据库状态，按需执行空库初始化或线性增量升级
     db_action, db_state = _ensure_database_ready(cfg, paths)
 
-    # 3. L2/L3 自动准备并拉起本地 ResourceHost（缺免密 sudo 时保留清晰提示而不阻塞 L1 启动）
+    # 3. L2/L3 自动准备并拉起本地 ResourceHost（数据库升级后自动重启旧进程以加载最新基线版本）
     l2_engineering: dict[str, Any] | None = None
     if cfg.profile in {"L2", "L3"}:
-        cfg, l2_engineering = _prepare_l2_engineering(cfg, db_state.get("installation_id"))
+        cfg, l2_engineering = _prepare_l2_engineering(
+            cfg,
+            db_state.get("installation_id"),
+            restart_if_running=db_action == "upgrade",
+        )
 
     return _start_hub(cfg, paths, db_action, db_state, l2_engineering=l2_engineering)
 

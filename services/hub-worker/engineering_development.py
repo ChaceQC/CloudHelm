@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from importlib import import_module
 from contextlib import nullcontext
+import json
+import logging
+import re
 import time
 from typing import Callable
 
 from sqlalchemy import select
 
 from database.uow import UnitOfWork
+from modules.execution.tables import resource_reservations
 from modules.sandboxes.development_application import WorkspaceDevelopmentApplication
 from modules.sandboxes.development_tables import (
     workspace_development_environment_operations as development_operations,
@@ -17,19 +21,82 @@ from modules.sandboxes.development_tables import (
 )
 from modules.sandboxes.development_queries import WorkspaceDevelopmentError
 from modules.common.errors import WorkspaceFileError
+from packages.contracts.execution.protocol import ExecutorReceipt
+from packages.contracts.execution.resources import ResourceAllocation
 from packages.contracts.execution.storage import DevelopmentStorageRef
 from packages.contracts.sandboxes.development import (
     WorkspaceDevelopmentEnvironmentObservation,
     WorkspaceDevelopmentEnvironmentSpec,
+    workspace_development_operation_id,
 )
 from packages.contracts.workspaces.candidates import RegisteredWorkspaceReader
 from packages.contracts.workspaces.git import WorkspaceBinding
 
 
+_LOGGER = logging.getLogger(__name__)
 _QUERY_NOT_FOUND = "workspace_development_operation_not_found"
 _RETRYABLE_RESOURCE_CODES = frozenset({"shared_host_capacity_exceeded", "resource_conflict"})
 _RESOURCE_WAIT_MAX_SECONDS = 1800.0
 _RESOURCE_WAIT_INTERVAL_SECONDS = 5.0
+_ERROR_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{2,95}$")
+_CHANNEL_FAILURE_CODES = frozenset({
+    "engineering_backing_ownership_unconfirmed",
+    "resource_channel_request_rejected",
+    "resource_channel_response_unavailable",
+    "resource_channel_socket_missing",
+    "resource_channel_connection_refused",
+    "resource_channel_permission_denied",
+    "resource_channel_timeout",
+    "resource_channel_unavailable",
+})
+
+
+def _extract_preflight_error_code(error: Exception) -> str:
+    for attr in ("category", "code"):
+        value = getattr(error, attr, None)
+        if isinstance(value, str) and _ERROR_CODE_RE.fullmatch(value):
+            return value
+    if isinstance(error, (ValueError, OSError, RuntimeError)):
+        raw = str(error).strip()
+        if _ERROR_CODE_RE.fullmatch(raw):
+            return raw
+    if isinstance(error, FileNotFoundError):
+        return "resource_channel_socket_missing"
+    if isinstance(error, ConnectionRefusedError):
+        return "resource_channel_connection_refused"
+    if isinstance(error, PermissionError):
+        return "resource_channel_permission_denied"
+    if isinstance(error, TimeoutError):
+        return "resource_channel_timeout"
+    if isinstance(error, OSError):
+        return "resource_channel_unavailable"
+    return "workspace_development_resources_unsettled"
+
+
+def _log_preflight_event(
+    *,
+    event: str,
+    operation_id: str,
+    phase: str,
+    target_state: str,
+    code: str,
+    error_type: str,
+    confirmed_unstarted: bool,
+) -> None:
+    payload = json.dumps(
+        {
+            "event": event,
+            "operation_id": operation_id,
+            "phase": phase,
+            "operation_state": target_state,
+            "code": code,
+            "error_type": error_type,
+            "confirmed_unstarted": confirmed_unstarted,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    _LOGGER.warning("%s", payload)
 
 
 def _runner_modules():
@@ -112,18 +179,27 @@ class EngineeringDevelopmentRuntime:
         return {"operation_id": operation_id, "state": state, "code": code}
 
     def execute(self, operation_id: str):
+        phase = "access"
+        access = None
+        journal_operation_absent = False
+        apply_entered = False
         try:
             access = self._access(operation_id, reconciliation=True)
             request = access.intent.request
             binding = None
             deadline = time.monotonic() + _RESOURCE_WAIT_MAX_SECONDS
             while True:
+                phase = "storage_admission"
                 with self.resources.admitted() as storage:
+                    phase = "journal_check"
                     journal_type = import_module("services.dev-runner.workspace_development_journal").WorkspaceDevelopmentJournal
                     operation = journal_type(storage).operation(operation_id)
+                    journal_operation_absent = operation is None
                     start = request.action == "prepare" and operation is None
                     if start:
+                        phase = "gate"
                         self.gate(operation_id)
+                    phase = "resource_admission"
                     try:
                         binding = self.resources.environment(access, storage, start=start)
                         break
@@ -132,16 +208,177 @@ class EngineeringDevelopmentRuntime:
                         if not start or code not in _RETRYABLE_RESOURCE_CODES or time.monotonic() >= deadline:
                             raise
                 time.sleep(_RESOURCE_WAIT_INTERVAL_SECONDS)
+            phase = "controller_init"
             controller = self._controller_for_access(access)
             controller.resource_binding = binding
             with binding.context() if binding is not None else nullcontext():
+                phase = "apply"
+                apply_entered = True
                 result = self._execute(operation_id, allow_apply=binding is not None)
                 if (binding is not None and not binding.stopped and request.action == "dispose"
                         and result["state"] == "succeeded"):
                     binding.stop()
                 return result
+        except Exception as error:
+            return self._handle_preflight_exception(
+                operation_id,
+                error,
+                phase=phase,
+                access=access,
+                journal_operation_absent=journal_operation_absent,
+                apply_entered=apply_entered,
+            )
+
+    def _read_operation_scope(self, operation_id: str, access):
+        if access is not None:
+            prepare_op_id = workspace_development_operation_id(
+                "prepare", access.environment["created_by_command_id"],
+            )
+            return access.intent.request.action, prepare_op_id
+        with UnitOfWork(self.control_engine) as uow:
+            row = uow.connection.execute(select(
+                development_operations.c.action,
+                development_environments.c.created_by_command_id,
+            ).select_from(
+                development_operations.join(
+                    development_environments,
+                    development_environments.c.environment_id == development_operations.c.environment_id,
+                )
+            ).where(development_operations.c.operation_id == operation_id)).mappings().one_or_none()
+        if row is None:
+            return None, None
+        return row["action"], workspace_development_operation_id("prepare", row["created_by_command_id"])
+
+    def _read_prepare_reservation(self, prepare_op_id: str):
+        with UnitOfWork(self.control_engine) as uow:
+            return uow.connection.execute(select(
+                resource_reservations.c.reservation_id,
+                resource_reservations.c.allocation_json,
+                resource_reservations.c.receipt_json,
+                resource_reservations.c.receipt_sequence,
+            ).where(resource_reservations.c.operation_id == prepare_op_id)).mappings().one_or_none()
+
+    def _try_release_unstarted_reservation(self, prepare_op_id: str, *, require_confirmed_close: bool) -> bool:
+        """在不删除预留记录、不伪造释放的前提下，仅在执行器确认未启动时关闭预留。"""
+        resources = getattr(self, "resources", None)
+        if resources is None:
+            return False
+        try:
+            binding = resources.development_reservation(prepare_op_id)
+            if binding is None:
+                return True
+            if binding.stopped:
+                return True
+            reservation_id = binding.request.resources.identity.reservation_id
+            receipt = binding.dispatcher.runner.query(reservation_id)
+            if receipt is None:
+                if binding.path.exists() or binding.socket.parent.exists():
+                    return False
+                binding.dispatcher.deliver(reservation_id)
+                binding.stop()
+                return True
+            if receipt.state == "accepted":
+                binding.stop()
+                return True
+            if receipt.state in {"closed_unstarted", "stopped"}:
+                allocation = binding.dispatcher.reconcile(reservation_id, receipt=receipt)
+                return allocation.state == "released"
+            return False
         except Exception:
-            return self._result(operation_id, "unknown", "workspace_development_resources_unsettled")
+            return False if require_confirmed_close else False
+
+    def _confirm_unstarted(
+        self,
+        operation_id: str,
+        *,
+        phase: str,
+        access,
+        journal_operation_absent: bool,
+        apply_entered: bool,
+        code: str,
+    ) -> bool:
+        if apply_entered:
+            return False
+        try:
+            action, prepare_op_id = self._read_operation_scope(operation_id, access)
+        except Exception:
+            return False
+        if action is None or prepare_op_id is None:
+            return False
+        if phase not in {"access", "storage_admission"} and not journal_operation_absent:
+            return False
+        if action != "prepare":
+            return journal_operation_absent
+
+        try:
+            res_row = self._read_prepare_reservation(prepare_op_id)
+        except Exception:
+            return False
+        if res_row is None:
+            return True
+        allocation = ResourceAllocation.model_validate(res_row["allocation_json"])
+        if allocation.state == "released":
+            return True
+        if allocation.state == "reserved" and int(res_row["receipt_sequence"]) == 0:
+            if code not in _CHANNEL_FAILURE_CODES:
+                self._try_release_unstarted_reservation(prepare_op_id, require_confirmed_close=False)
+            return True
+        if allocation.state == "reserved" and res_row["receipt_json"] is not None:
+            receipt = ExecutorReceipt.model_validate(res_row["receipt_json"])
+            if receipt.state == "accepted":
+                return self._try_release_unstarted_reservation(prepare_op_id, require_confirmed_close=True)
+        return False
+
+    def _handle_preflight_exception(
+        self,
+        operation_id: str,
+        error: Exception,
+        *,
+        phase: str,
+        access,
+        journal_operation_absent: bool,
+        apply_entered: bool,
+    ):
+        code = _extract_preflight_error_code(error)
+        error_type = type(error).__name__
+        confirmed_unstarted = self._confirm_unstarted(
+            operation_id,
+            phase=phase,
+            access=access,
+            journal_operation_absent=journal_operation_absent,
+            apply_entered=apply_entered,
+            code=code,
+        )
+        target_state = "failed" if confirmed_unstarted else "unknown"
+        _log_preflight_event(
+            event="workspace_development_preflight_failed",
+            operation_id=operation_id,
+            phase=phase,
+            target_state=target_state,
+            code=code,
+            error_type=error_type,
+            confirmed_unstarted=confirmed_unstarted,
+        )
+        try:
+            self.application.record_preflight_failure(
+                operation_id,
+                target_state=target_state,
+                error_code=code,
+                phase=phase,
+                error_type=error_type,
+            )
+        except Exception as persist_error:
+            _log_preflight_event(
+                event="workspace_development_preflight_persist_failed",
+                operation_id=operation_id,
+                phase=phase,
+                target_state=target_state,
+                code=code,
+                error_type=type(persist_error).__name__,
+                confirmed_unstarted=confirmed_unstarted,
+            )
+            return self._result(operation_id, "unknown", code)
+        return self._result(operation_id, target_state, code)
 
     def _execute(self, operation_id: str, *, allow_apply: bool):
         """Query the stable physical identity first; apply only a proven absent operation."""

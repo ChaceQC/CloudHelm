@@ -69,7 +69,7 @@ _SUGGESTIONS: dict[str, tuple[str, str]] = {
     ),
     "unknown_compose_field": (
         "包含未纳入支持范围的 Compose 字段。",
-        "请检查字段名和位置；x-cloudhelm 槽位请使用 services 列表，不再使用单数 service。",
+        "请核对报错路径上的字段名和位置，移除未纳入 CloudHelm 支持范围的字段。",
     ),
     "duplicate_environment_target": (
         "同一服务的同一环境变量被多个参数或密钥来源同时占用。",
@@ -183,8 +183,41 @@ _UNPINNED_IMAGE = re.compile(
 _BUILD_TARGET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
+_UNKNOWN_TOP_LEVEL_RE = re.compile(r"^\$\.[^.\[\]]+$")
+_UNKNOWN_X_CLOUDHELM_TOP_RE = re.compile(r"^\$\.x-cloudhelm\.[^.\[\]]+$")
+_UNKNOWN_X_CLOUDHELM_SLOT_RE = re.compile(
+    r"^\$\.x-cloudhelm\.(?:parameters|secret_refs|secrets|config_files)\.[^.\[\]]+\..+$"
+)
+_UNKNOWN_X_CLOUDHELM_WORKLOAD_RE = re.compile(r"^\$\.x-cloudhelm\.workloads\.[^.\[\]]+\..+$")
+_UNKNOWN_SERVICE_FIELD_RE = re.compile(r"^\$\.services\.[^.\[\]]+\.[^.\[\]]+$")
+
+
 def _is_valid_image_name(value: str) -> bool:
     return isinstance(value, str) and 0 < len(value) <= 255 and bool(_UNPINNED_IMAGE.fullmatch(value))
+
+
+def _unknown_compose_field_suggestion(path: str) -> str:
+    if _UNKNOWN_X_CLOUDHELM_TOP_RE.fullmatch(path):
+        return (
+            "x-cloudhelm 顶层仅允许 contract、parameters、secret_refs、config_files、workloads"
+            "（没有 services、entry_service 或 project 字段）；"
+            "若无动态参数/密钥/托管配置文件，可直接省略整个 x-cloudhelm 段。"
+        )
+    if _UNKNOWN_X_CLOUDHELM_SLOT_RE.fullmatch(path):
+        return "请核对该 x-cloudhelm 槽位的允许字段；绑定服务请使用 services: [<服务名>, ...] 列表，不使用单数 service。"
+    if _UNKNOWN_X_CLOUDHELM_WORKLOAD_RE.fullmatch(path):
+        return (
+            "x-cloudhelm.workloads.<服务名> 仅允许 kind、readiness_command、heartbeat_file、"
+            "heartbeat_max_age_seconds、drain_command、drain_timeout_seconds、handover_mode、fail_on_drain_timeout。"
+        )
+    if _UNKNOWN_TOP_LEVEL_RE.fullmatch(path):
+        return "Compose 顶层仅允许 name, services, networks, volumes, configs, secrets, x-cloudhelm（不要写 version）。"
+    if _UNKNOWN_SERVICE_FIELD_RE.fullmatch(path):
+        return (
+            "请检查服务级允许字段（如 build 与 image 二选一、不支持 container_name 等字段；"
+            "常用字段包括 build、image、ports、environment、networks、volumes、command、restart、healthcheck、depends_on、configs、secrets、env_file、logging）。"
+        )
+    return "请核对报错路径上的字段名和位置，移除未纳入 CloudHelm 支持范围的字段。"
 
 
 def _diagnostic(path: str, code: str, *, severity: str = "error", detail: str | None = None) -> ComposeDiagnostic:
@@ -192,6 +225,8 @@ def _diagnostic(path: str, code: str, *, severity: str = "error", detail: str | 
         code,
         (f"Compose 校验失败：{code}。", "请按 CloudHelm Compose 规范修正该字段。"),
     )
+    if code == "unknown_compose_field":
+        suggestion = _unknown_compose_field_suggestion(path)
     if detail:
         message = f"{message.removesuffix('。')}（{detail}）。"
     return ComposeDiagnostic(path=path, code=code, severity=severity, message=message, suggestion=suggestion)

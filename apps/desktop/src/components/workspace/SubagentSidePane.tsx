@@ -375,6 +375,7 @@ export function SubagentSidePane({
       <div className="ch-subpane-body">
         <AgentThreadFeed
           state={thread.state}
+          hub={hub}
           loading={thread.loading}
           timelineError={thread.timelineError}
           streamConnection={thread.streamConnection}

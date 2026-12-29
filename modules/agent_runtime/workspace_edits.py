@@ -290,7 +290,7 @@ class WorkspaceEditGateway:
                     if (
                         error.code == "storage_path_unavailable"
                         and name == "workspace.create_file"
-                        and not bool(getattr(query, "create_parents", False))
+                        and not bool(getattr(query, "create_parents", True))
                     ):
                         missing_parent = query.path.rsplit("/", 1)[0] if "/" in query.path else ""
                         details = dict(error.details)
@@ -329,7 +329,7 @@ class WorkspaceEditGateway:
                             path=query.path,
                             expected_file=before,
                             replacement=replacement,
-                            create_parents=bool(getattr(query, "create_parents", False)) and not is_delete,
+                            create_parents=bool(getattr(query, "create_parents", False)) and not is_delete and before is None,
                         )
                         accepted = accept_workspace_command_in_uow(
                             uow,

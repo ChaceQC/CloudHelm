@@ -2,6 +2,31 @@
 
 本文件记录实际开发、验证与交付状态（按 `Asia/Shanghai` 日期记录，运行时间戳采用带时区的 UTC）。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；当前任务拆解与入口见[项目计划](PROJECT_PLAN.md)，已验证能力范围见[支持矩阵](docs/acceptance/support-matrix.md)。
 
+## 2026-12-29 修复 ResourceHost 升级漏重启、开发环境操作挂死、异步操作黑盒与 Agent 工具配置高频报错
+
+- **已完成**：
+  - **修复升级漏重启 `resource_host` 与开发环境前置失败吞错挂死**：
+    - 在 [resource_host_setup.py](scripts/stack/resource_host_setup.py) 与 [cli.py](scripts/stack/cli.py) 增加 `restart_if_running` 与 `run/resource-host.revision` 基线校验：`cloudhelm.sh up` 执行数据库迁移升级或发现基线落后时自动重启 `resource_host`，防止旧进程内存持有旧 `BUSINESS_REVISION` 拒收本机请求并把 `main-volume` 打成 `orphaned`。
+    - 在 [engineering_development.py](services/hub-worker/engineering_development.py)、[development_receipts.py](modules/sandboxes/development_receipts.py)、[development_application.py](modules/sandboxes/development_application.py)、[development_queries.py](modules/sandboxes/development_queries.py) 与 [operations.py](modules/agent_runtime/operations.py) 中记录结构化脱敏诊断日志并严格区分「确认未启动（`failed`）」与「结果不明（`unknown`）」：前置失败单事务落库并在 `failed` 时立即唤醒 `agent_operation_waits`，修掉 `view.observation is None` 空值异常；同步在 [project_operation_support.py](modules/queries/project_operation_support.py) 等查询模块透传中文阶段、摘要与错误码。
+  - **前端异步操作实时进展、耗时与异常提示**：
+    - 在 [ToolCallCard.tsx](apps/desktop/src/components/agent-conversation/ToolCallCard.tsx)、[AgentThreadFeed.tsx](apps/desktop/src/components/agent-conversation/AgentThreadFeed.tsx)、[sessionFormatters.ts](apps/desktop/src/components/agent-conversation/sessionFormatters.ts)、[ConversationalWorkspace.tsx](apps/desktop/src/components/workspace/ConversationalWorkspace.tsx) 与 [SubagentSidePane.tsx](apps/desktop/src/components/workspace/SubagentSidePane.tsx) 为等待中的异步操作增加实时进展条（3 秒轮询 `/api/projects/{id}/operations/{operationId}`、每秒更新等宽已耗时、中文操作名与阶段状态、超 90 秒排队黄色提醒、失败/未知警示提示、连续等待卡去重不双发轮询），并在日常视图直接开放「查看详情」按钮。
+  - **优化 Agent 写文件工具默认值与 `cloudhelm.project.json` / `compose.yaml` 配置指引**：
+    - [workspace_edits.py](packages/contracts/agent/workspace_edits.py) 将 `WorkspaceCreateFile.create_parents` 默认值改为 `True`，并新增 `overwrite: bool = False` 支持整文件覆写；同步完善 [code_editing.py](modules/agent_runtime/code_editing.py)、[workspace_edits.py](modules/agent_runtime/workspace_edits.py) 与 [tool_errors.py](modules/agent_runtime/tool_errors.py)。
+    - 重写 [descriptor.py](packages/contracts/projects/descriptor.py) 的 `PROJECT_DESCRIPTOR_SCHEMA_HINT`（明示 `ports:[int]` 与最小示例），修正 [compose_compiler.py](modules/compose/compose_compiler.py) 对 `unknown_compose_field` 的误导性建议（按路径分流提示 `x-cloudhelm` 顶层合法字段），在 [compose_tools.py](modules/agent_runtime/compose_tools.py) 校验失败时附带 `compose_schema_hint`，并在 [context.py](modules/agent_runtime/context.py) 精简写清文件与配置核心规则及空白仓首轮合规最小骨架。
+  - **桌面端重打与远端 `10.8.0.88` 更新重启**：
+    - Windows 重新构建打包 `cloudhelm-desktop.exe` 与 `CloudHelm_0.35.0_x64-setup.exe`（`6.10 MiB`）。
+    - 同步全部后端与脚本改动到 `10.8.0.88:/opt/cloudhelm`，重启 `cloudhelm-main-resource-host.service`（新 PID `2679275`）与 Hub 全栈，实测 `main-volume` 自动恢复为 `active`、`resource_host` 套接字返回 `{"status":"ok",...}`、`https://10.8.0.88:19444/health/live` 返回 `200`（`hub-api-r41`）。
+- **进行中**：无。
+- **阻塞与风险**：无（旧任务 `d7e65f5eff2847a6a81371ddbd9ce8da` 此前在旧 `resource_host` 状态下残留的 `reserved` 预留 `engineering-resource-b566ad4c1a7c5eb70bdaef9567a6ad17b2057547` 需用户在桌面端取消旧任务后自动回收 `heavy_slots: 1`）。
+- **涉及文件**：
+  - 后端与运维脚本：`scripts/stack/{cli,resource_host_setup}.py`、`services/hub-worker/engineering_development.py`、`modules/sandboxes/{development_application,development_queries,development_receipts}.py`、`modules/queries/{project_operation_collectors,project_operation_details,project_operation_support}.py`、`modules/agent_runtime/{code_editing,compose_tools,context,operations,tool_errors,workspace_edits}.py`、`modules/compose/compose_compiler.py`、`packages/contracts/{agent/workspace_edits,projects/descriptor}.py`、`tests/contracts/{stack_runtime,agent_edits_and_compose_hints}.py`、`tests/integration/collaboration/agent_inner_loop_and_proposals.py`、`tests/integration/sandboxes/dev_env_preflight_failure.py`。
+  - 桌面端：`apps/desktop/src/components/agent-conversation/{AgentThreadFeed,ToolCallCard,agent-conversation.css,index,sessionFormatters}.*`、`apps/desktop/src/components/workspace/{ConversationalWorkspace,SubagentSidePane}.tsx`、`apps/desktop/src/__tests__/toolCallAndSubagentCards.test.tsx`。
+  - 进度记录：`PROJECT_PROGRESS.md`。
+- **验证**：
+  - WSL `Ubuntu-24.04`：`tests.contracts.{agent_edits_and_compose_hints,stack_runtime,architecture_boundaries,public_openapi,rules,docs_consistency,workspace_git}`、`tests.integration.sandboxes.{cancel_task_disposes_dev_env,dev_env_preflight_failure}`、`tests.integration.collaboration.{agent_inner_loop_and_proposals,writable_paths_and_handoff,dynamic_subagents}`、`tests.integration.delivery.{deployment_requirements,worker_orchestration}` 全部通过（0 违规，OpenAPI 快照零漂移）。
+  - Windows 本机：`generate-hub-contract.mjs --check`、`npm.cmd --prefix apps/desktop run test`（13 文件 / 107 用例全绿）、`npm.cmd --prefix apps/desktop run build`、`cargo test`（42/42）与 `desktop:package`（`6.10 MiB`）全部通过；线上 `10.8.0.88` 验证 `main-volume` 恢复 `active` 且 HTTPS 健康检查 `200`。
+- **下一步**：提交并推送 `dev` 分支，用户在最新桌面端取消此前挂死的旧任务后即可流畅发起新任务。
+
 ## 2026-12-29 完成输入框聚焦框清理、AI 自动生成任务标题、左侧右键改名/置顶与远端 Hub 更新部署
 
 - **已完成**：
