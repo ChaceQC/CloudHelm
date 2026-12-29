@@ -37,7 +37,7 @@ _BARE_TOKEN = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pou]_[A-Za-z0-9]{20,}|B
 def _truncate_text(raw: str | None) -> tuple[str, bool]:
     if not raw:
         return "", False
-    cleaned = _BARE_TOKEN.sub("[REDACTED]", safe_context_text(raw))
+    cleaned = _BARE_TOKEN.sub("[REDACTED]", safe_context_text(raw.replace("\x00", "")))
     if len(cleaned) <= MAX_OUTPUT_CHARS:
         return cleaned, False
     head = MAX_OUTPUT_CHARS // 2

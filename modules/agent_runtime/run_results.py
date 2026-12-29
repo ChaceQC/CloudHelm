@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 import json
+from typing import Any
 
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -21,12 +22,28 @@ from .stream_store import mark_archived_stream_seq_in_uow
 from .tables import agent_histories, agent_model_requests, agent_runs, agent_sessions
 
 
+def _strip_json_nul(value: Any) -> Any:
+    """递归移除 JSON 字符串与字典键中的 NUL 空字节（\\x00），避免 PostgreSQL JSONB 写入报错。"""
+    if isinstance(value, str):
+        return value.replace("\x00", "") if "\x00" in value else value
+    if isinstance(value, list):
+        return [_strip_json_nul(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            (k.replace("\x00", "") if isinstance(k, str) and "\x00" in k else k): _strip_json_nul(v)
+            for k, v in value.items()
+        }
+    return value
+
+
 def archive_history(db, incoming, history):
     key = incoming.committed_history.digest
     if history is not None:
-        key = "sha256:" + sha256(history).hexdigest()
+        cleaned = _strip_json_nul(json.loads(history))
+        cleaned_raw = json.dumps(cleaned, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        key = "sha256:" + sha256(cleaned_raw).hexdigest()
         db.execute(insert(agent_histories).values(history_key=key, session_id=incoming.session_id,
-            value_json=json.loads(history)).on_conflict_do_nothing())
+            value_json=cleaned).on_conflict_do_nothing())
     # 每次请求都留在费用记录中，工作流只存最近的请求引用。
     ids = tuple(db.scalars(select(agent_model_requests.c.request_record_id)
         .where(agent_model_requests.c.run_id == incoming.run_id)

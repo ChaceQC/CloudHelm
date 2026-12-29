@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 import hashlib
 import json
 from pathlib import Path
+import sys
 from typing import Any
 
 import httpx
@@ -70,6 +72,7 @@ from .operations import (
 from .readonly import prepare_readonly_turn
 from .registration import WORKSPACE_PREPARATION_CALL, start_run
 from .review import ReviewGateway, review_handoff
+from .run_results import _strip_json_nul
 from .sdk import CONTINUOUS_CHAT_ROLES, RuntimeFailure, TurnOutput, run_turn, tool_call_frontier
 from .session_inputs import (
     claim_next_queue_input_in_uow,
@@ -159,12 +162,28 @@ def _pack_final_history(
         if _jsonb_text_bytes(combined) > _effective_hard_limit(HISTORY_HARD_LIMIT_BYTES):
             raw, effective_epoch, _ = compact_history_if_needed(base_history, output.messages, epoch_id=target_epoch)
         else:
-            dumped = ModelMessagesTypeAdapter.dump_json(combined)
-            raw = json.dumps(json.loads(dumped), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    jsonb_size = len(json.dumps(json.loads(raw), ensure_ascii=False, sort_keys=True, separators=(", ", ": ")).encode("utf-8"))
+            raw = ModelMessagesTypeAdapter.dump_json(combined)
+    cleaned = _strip_json_nul(json.loads(raw))
+    raw = json.dumps(cleaned, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    jsonb_size = len(json.dumps(cleaned, ensure_ascii=False, sort_keys=True, separators=(", ", ": ")).encode("utf-8"))
     if len(raw) > HISTORY_HARD_LIMIT_BYTES or jsonb_size > HISTORY_HARD_LIMIT_BYTES:
         return None
     return raw, effective_epoch
+
+
+def _log_advance_failure(run_id: str, exc: Exception, *, code: str) -> None:
+    """向标准错误输出脱敏 JSON 诊断行，严禁输出密钥或异常正文。"""
+    try:
+        payload = {
+            "event": "agent_advance_failed",
+            "time": datetime.now(UTC).isoformat(),
+            "run_id": run_id,
+            "error_type": type(exc).__name__,
+            "code": code,
+        }
+        print(json.dumps(payload, ensure_ascii=False), file=sys.stderr, flush=True)
+    except Exception:
+        pass
 
 
 class AgentRuntimeApplication:
@@ -283,12 +302,12 @@ class AgentRuntimeApplication:
             return asyncio.run(self._advance(run_id))
         except (TaskBoundaryError, WorkspaceFileError, IdentityError) as error:
             code = error.code
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_advance_failure(run_id, exc, code=code)
         try:
             return self._finish(run_id, None, code)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_advance_failure(run_id, exc, code="agent_state_commit_unconfirmed")
         raise RuntimeError("agent_state_commit_unconfirmed")
 
     def _record_initial_user_turn_sync(self, session_id: str, run_id: str, text: str) -> None:

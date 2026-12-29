@@ -50,6 +50,9 @@ _HUMAN_TEST_BLOCKER_CODES = frozenset({
 })
 _DEVELOPMENT_ACTIVE_ROLES = frozenset({"developer", "subagent_write", "subagent_readonly"})
 _SUBAGENT_ROLES = frozenset({"subagent_write", "subagent_readonly"})
+_SUBMITTED_DEV_ATTENTION_CATEGORIES = frozenset({
+    "failed", "budget_exhausted", "operation_unknown", "manual_attention",
+})
 
 _JOB_REASON_ATTENTION: dict[str, tuple[str, str, str]] = {
     "auto_continue_limit_reached": (
@@ -229,17 +232,33 @@ def _work_item_attention(work_items: Sequence[Any]) -> TaskAttention | None:
     return None
 
 
-def _attention_from_run(latest_runs: Sequence[Mapping[str, Any]], work_items: Sequence[Any]) -> TaskAttention | None:
+def _attention_from_run(
+    latest_runs: Sequence[Mapping[str, Any]],
+    work_items: Sequence[Any],
+    *,
+    has_merge_entry: bool = False,
+) -> TaskAttention | None:
     by_item = {item.work_item_id: item for item in work_items}
+    seen_submitted_dev_items: set[str] = set()
     for row in latest_runs:
+        item = by_item.get(row["work_item_id"])
+        is_submitted_dev = item is not None and item.state == "submitted" and row["role"] == "developer"
+        if is_submitted_dev:
+            if row["work_item_id"] in seen_submitted_dev_items:
+                continue
+            seen_submitted_dev_items.add(row["work_item_id"])
         if row["state"] in {"queued", "running"}:
             continue
-        item = by_item.get(row["work_item_id"])
-        if item is not None and item.state in {"submitted", "accepted"} and row["role"] == "developer":
-            continue
+        if item is not None and row["role"] == "developer":
+            if item.state == "accepted":
+                continue
+            if item.state == "submitted" and has_merge_entry:
+                continue
         reason, handoff = extract_run_reason(row["result_json"])
         category, code = classify_agent_run_outcome(row["state"], row["result_json"], reason=reason)
         if category == "continue":
+            continue
+        if is_submitted_dev and row["state"] == "succeeded" and category not in _SUBMITTED_DEV_ATTENTION_CATEGORIES:
             continue
         if row["role"] in _SUBAGENT_ROLES:
             # 子 Agent 停在 waiting_input 或局部失败由主会话接管处理，只上报任务级预算或未知操作问题。
@@ -598,7 +617,11 @@ def evaluate_task_progress(inputs: TaskStageInputs) -> tuple[TaskStage, TaskAtte
         return blocked
 
     task, work_items, active_roles = inputs.task, inputs.work_items, inputs.active_roles
-    run_attention = _attention_from_run(inputs.latest_runs, work_items)
+    run_attention = _attention_from_run(
+        inputs.latest_runs,
+        work_items,
+        has_merge_entry=inputs.latest_merge_entry is not None,
+    )
     pending, human_test_rework = inputs.pending_autopilot_actions, inputs.has_human_test_rework_job
     job_attention = None
     if not pending and not human_test_rework:
