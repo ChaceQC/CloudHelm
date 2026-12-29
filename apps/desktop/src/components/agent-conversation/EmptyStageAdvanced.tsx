@@ -12,6 +12,7 @@ export interface EmptyStageAdvancedProps {
   skipAllowed: boolean;
   projectHumanTestRequired: boolean;
   projectSkipForbidden: boolean;
+  codeOnlyMode?: boolean;
   writableGlobsText: string;
   onChangeTargetBranch: (value: string) => void;
   onChangeHumanTest: (value: "required" | "disabled") => void;
@@ -28,6 +29,7 @@ export function EmptyStageAdvanced({
   skipAllowed,
   projectHumanTestRequired,
   projectSkipForbidden,
+  codeOnlyMode = false,
   writableGlobsText,
   onChangeTargetBranch,
   onChangeHumanTest,
@@ -36,6 +38,7 @@ export function EmptyStageAdvanced({
   onOpenRawDeclaration,
 }: EmptyStageAdvancedProps) {
   const { isExpert } = useUxMode();
+  const disableHumanTestOff = projectHumanTestRequired && !codeOnlyMode;
 
   return (
     <div className="ch-empty-advanced">
@@ -62,7 +65,7 @@ export function EmptyStageAdvanced({
               if (next !== "required") onChangeSkipAllowed(false);
             }}
           >
-            <option value="disabled" disabled={projectHumanTestRequired}>无需人工测试</option>
+            <option value="disabled" disabled={disableHumanTestOff}>无需人工测试</option>
             <option value="required">完成前需要人工测试</option>
           </select>
         </label>

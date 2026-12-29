@@ -77,6 +77,11 @@ _JOB_REASON_ATTENTION: dict[str, tuple[str, str, str]] = {
         "自动返工前置条件未满足，后台已暂停继续推进。",
         "核对开发会话和合并队列状态后，手动决定后续处理。",
     ),
+    "candidate_kept_for_review": (
+        "human_decision",
+        "代码候选已冻结就绪，按当前流程策略未自动加入合并队列。",
+        "查看代码改动后可继续对话调整、手动加入合并队列或直接确认完成任务。",
+    ),
 }
 
 _STATE_PRECONDITION_ATTENTION: dict[str, tuple[str, str, str, str]] = {
@@ -496,6 +501,8 @@ def _evaluate_merge_progress(
                 return "needs_attention", _attention("operation_unknown", final_check.reason_code or "verification_unknown", "正式验收执行结果尚未确认，已暂停自动合入。", "请先核对构建与验收操作状态，确认后再处理。")
             if final_check.state == "failed":
                 return ("verifying", None) if pending_check_job else ("needs_attention", _final_check_failure_attention(final_check.reason_code))
+            if final_check.state == "succeeded" and final_check.reason_code == "code_only_build_skipped":
+                return ("needs_attention", job_attention) if job_attention is not None else ("merging", None)
         return ("needs_attention", job_attention) if job_attention is not None else ("verifying", None)
     return "merging", None
 

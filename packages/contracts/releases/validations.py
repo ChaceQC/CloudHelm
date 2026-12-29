@@ -58,6 +58,10 @@ class SourceAcceptanceRecord(Contract):
     created_at: UtcTimestamp
 
 
+class SourceAcceptanceListView(Contract):
+    items: tuple[SourceAcceptanceRecord, ...] = Field(default=(), max_length=128)
+
+
 class StartReleaseValidationRequest(Contract):
     build_operation_id: Identifier
     source_kind: ReleaseSourceKind = "task_merge"
@@ -133,6 +137,8 @@ class StartProjectDeliveryRequest(Contract):
     binding_ids: tuple[Identifier, ...] = Field(default=(), max_length=32)
     build_args: dict[str, str] = Field(default_factory=dict, max_length=32)
     source_acceptance_id: Identifier | None = None
+    stop_after: Literal["deploy", "release"] = "deploy"
+    auto_run_acceptance: StrictBool = True
 
     @model_validator(mode="after")
     def check_target_origin(self):
@@ -153,7 +159,10 @@ class ProjectDeliveryCommandResult(Contract):
     source_revision_id: Identifier | None = None
     release_id: Identifier | None = None
     binding_ids: tuple[Identifier, ...] = Field(default=(), max_length=32)
+    stop_after: Literal["deploy", "release"] = "deploy"
+    auto_run_acceptance: StrictBool = True
     reused_build_operation_id: Identifier | None = None
     build_operation_id: Identifier | None = None
+    source_verification_id: Identifier | None = None
     validation_operation_id: Identifier | None = None
     status: Literal["accepted", "completed", "waiting_user", "waiting_external"] = "accepted"

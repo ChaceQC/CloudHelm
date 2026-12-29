@@ -7,7 +7,9 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from modules.releases.acceptance import (
+        latest_passed_source_acceptance,
         latest_source_acceptance,
+        list_source_acceptances,
         read_source_acceptance,
         record_source_acceptance,
         require_source_acceptance_valid,
@@ -18,11 +20,25 @@ if TYPE_CHECKING:
     from modules.releases.requests import (
         enqueue_delivery_advance_in_uow,
         notify_delivery_after_build,
+        read_delivery_start_options,
         record_development_result,
         resume_after_push_in_uow,
         start_project_delivery,
     )
-    from modules.releases.tables import release_validations, releases, source_acceptances
+    from modules.releases.source_verification_runner import execute_source_verification
+    from modules.releases.source_verifications import (
+        accept_source_verification,
+        latest_source_verification_for_delivery,
+        list_source_verifications,
+        read_source_verification,
+        read_source_verification_by_id,
+    )
+    from modules.releases.tables import (
+        release_validations,
+        releases,
+        source_acceptances,
+        source_verifications,
+    )
     from modules.releases.validation import (
         accept_release_validation,
         build_validation_configuration,
@@ -57,12 +73,14 @@ if TYPE_CHECKING:
     )
     from modules.releases.workflows import (
         register_release_workflows,
+        source_verification_workflow,
         validate_release_workflow,
     )
 
 _EXPORTS: dict[str, tuple[str, str]] = {
     "ReleaseApplication": ("modules.releases.commands", "ReleaseApplication"),
     "accept_release_validation": ("modules.releases.validation", "accept_release_validation"),
+    "accept_source_verification": ("modules.releases.source_verifications", "accept_source_verification"),
     "artifacts_digest": ("modules.compose.validation_recipe", "artifacts_digest"),
     "build_runtime": ("modules.compose.validation_recipe", "build_runtime"),
     "build_validation_configuration": ("modules.releases.validation", "build_validation_configuration"),
@@ -77,15 +95,23 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "delivery_digest": ("modules.compose.validation_recipe", "delivery_digest"),
     "enqueue_delivery_advance_in_uow": ("modules.releases.requests", "enqueue_delivery_advance_in_uow"),
     "execute_release_validation": ("modules.releases.validation", "execute_release_validation"),
+    "execute_source_verification": ("modules.releases.source_verification_runner", "execute_source_verification"),
+    "latest_passed_source_acceptance": ("modules.releases.acceptance", "latest_passed_source_acceptance"),
     "latest_release_validation_for_build": ("modules.releases.validation", "latest_release_validation_for_build"),
     "latest_release_validation_for_delivery": ("modules.releases.validation", "latest_release_validation_for_delivery"),
     "latest_source_acceptance": ("modules.releases.acceptance", "latest_source_acceptance"),
+    "latest_source_verification_for_delivery": ("modules.releases.source_verifications", "latest_source_verification_for_delivery"),
     "list_release_validations": ("modules.releases.validation", "list_release_validations"),
+    "list_source_acceptances": ("modules.releases.acceptance", "list_source_acceptances"),
+    "list_source_verifications": ("modules.releases.source_verifications", "list_source_verifications"),
     "maintain_release_validation_cleanup": ("modules.releases.validation", "maintain_release_validation_cleanup"),
     "notify_delivery_after_build": ("modules.releases.requests", "notify_delivery_after_build"),
     "parameter_contract_digest": ("modules.compose.validation_recipe", "parameter_contract_digest"),
+    "read_delivery_start_options": ("modules.releases.requests", "read_delivery_start_options"),
     "read_release_validation": ("modules.releases.validation", "read_release_validation"),
     "read_source_acceptance": ("modules.releases.acceptance", "read_source_acceptance"),
+    "read_source_verification": ("modules.releases.source_verifications", "read_source_verification"),
+    "read_source_verification_by_id": ("modules.releases.source_verifications", "read_source_verification_by_id"),
     "record_development_result": ("modules.releases.requests", "record_development_result"),
     "record_source_acceptance": ("modules.releases.acceptance", "record_source_acceptance"),
     "register_release_workflows": ("modules.releases.workflows", "register_release_workflows"),
@@ -100,6 +126,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "revoke_source_acceptance": ("modules.releases.acceptance", "revoke_source_acceptance"),
     "runtime_verification_digest": ("modules.compose.validation_recipe", "runtime_verification_digest"),
     "source_acceptances": ("modules.releases.tables", "source_acceptances"),
+    "source_verification_workflow": ("modules.releases.workflows", "source_verification_workflow"),
+    "source_verifications": ("modules.releases.tables", "source_verifications"),
     "start_project_delivery": ("modules.releases.requests", "start_project_delivery"),
     "stop_validation_group": ("modules.releases.validation", "stop_validation_group"),
     "validate_release_workflow": ("modules.releases.workflows", "validate_release_workflow"),

@@ -4,10 +4,17 @@ import {
   BudgetFields, DevelopmentPolicies, validAmount, type DeploymentBudget, type PolicySelection,
 } from "./components/DeploymentFields";
 import {
+  buildWorkflowPolicyForCreate,
+  useRegisterFlowRuntime,
+  WorkflowPolicyOptions,
+  type CodeAfterOption,
+  type ReleaseModeOption,
+} from "./components/flow-launcher";
+import {
   IconArrowUpRight, IconCheck, IconChevronDown, IconCode, IconFolder, IconPlay, IconRefresh,
 } from "./components/Icons";
 import { ModalShell } from "./components/ModalShell";
-import { ActionButton, Callout, ErrorNotice, TimeText } from "./components/Primitives";
+import { ActionButton, Callout, ErrorNotice, SegmentedControl, TimeText } from "./components/Primitives";
 import { DeliveryDestination, repositoryLabel } from "./components/ProjectDeliveryFields";
 import { formatLocalTime } from "./lib/format";
 import type { AppNavigation } from "./lib/navigation";
@@ -76,6 +83,7 @@ export function CreateTaskModal({
   close: () => void;
   onCreated?: (taskId: string) => void;
 }) {
+  useRegisterFlowRuntime(hub, nav);
   const project = hub.project;
   const projectId = project?.project_id ?? "";
   const projectBase = projectId ? `/api/projects/${encodeURIComponent(projectId)}` : "";
@@ -91,6 +99,10 @@ export function CreateTaskModal({
 
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
+  const [workflowMode, setWorkflowMode] = useState<"full" | "code_only">("full");
+  const [codeAfterAction, setCodeAfterAction] = useState<CodeAfterOption>("merge");
+  const [releaseMode, setReleaseMode] = useState<ReleaseModeOption>("inherit");
+  const [deployBindingIds, setDeployBindingIds] = useState<string[]>([]);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [mode, setMode] = useState<"auto" | "declaration">("auto");
   const [selectedRepoId, setSelectedRepoId] = useState("");
@@ -294,6 +306,12 @@ export function CreateTaskModal({
     } else {
       const humanTest: CreateProjectTask["human_test"] =
         policies.human_test === "required" ? "required" : "disabled";
+      const workflow = buildWorkflowPolicyForCreate({
+        mode: workflowMode,
+        afterCode: codeAfterAction,
+        releaseMode,
+        deploymentBindingIds: deployBindingIds,
+      });
       const projectTaskBody: CreateProjectTask = {
         expected_project_revision: project.revision,
         title: title.trim(),
@@ -304,6 +322,7 @@ export function CreateTaskModal({
         human_test: humanTest,
         skip_allowed: humanTest === "required" ? !!policies.skip_allowed : false,
         resource_policy: "project-development",
+        ...(workflow ? { workflow } : {}),
         ...(writableGlobs.length ? { writable_globs: writableGlobs } : {}),
         target_branch: effectiveTargetBranch ?? null,
       };
@@ -331,12 +350,24 @@ export function CreateTaskModal({
     || goal.trim() !== ""
     || declaration.trim() !== ""
     || targetBranch.trim() !== ""
+    || workflowMode !== "full"
+    || releaseMode !== "inherit"
+    || deployBindingIds.length > 0
     || followLatest
     || paths !== ""
     || policies.human_test !== defaultHumanTest
     || Boolean(policies.skip_allowed) !== defaultSkipAllowed
     || budget.amount !== defaultBudgetAmount
     || activeCurrency !== baselineCurrency;
+
+  const handleWorkflowModeChange = (next: "full" | "code_only") => {
+    setWorkflowMode(next);
+    if (next === "code_only") {
+      setPolicies({ human_test: "disabled", skip_allowed: false });
+    } else {
+      setPolicies({ human_test: defaultHumanTest, skip_allowed: defaultSkipAllowed });
+    }
+  };
 
   const currentSha = sourceRef?.revision.slice(0, 7) ?? "";
   const matchedLatestCommit = selectedRevision?.commit_summary
@@ -410,7 +441,13 @@ export function CreateTaskModal({
               disabledReason={disabledReason}
             >
               <IconPlay size={12} />
-              <span>{submitting ? "正在提交…" : mode === "auto" ? "提交并开始开发" : "提交 JSON 声明"}</span>
+              <span>
+                {submitting
+                  ? "正在提交…"
+                  : mode === "auto"
+                    ? (workflowMode === "code_only" ? "开始改代码" : "提交并开始开发")
+                    : "提交 JSON 声明"}
+              </span>
             </ActionButton>
           </>
         )
@@ -462,6 +499,16 @@ export function CreateTaskModal({
             </Callout>
           )}
 
+          <SegmentedControl<"full" | "code_only">
+            ariaLabel="任务执行模式"
+            value={workflowMode}
+            onChange={handleWorkflowModeChange}
+            options={[
+              { value: "full", label: "全流程" },
+              { value: "code_only", label: "只改代码" },
+            ]}
+          />
+
           <label className="ch-field">
             <span className="ch-field-label">需求标题</span>
             <input
@@ -487,6 +534,18 @@ export function CreateTaskModal({
               placeholder="写清需要实现的功能、页面交互、接口调整或验收要求"
             />
           </label>
+
+          <WorkflowPolicyOptions
+            compact
+            mode={workflowMode}
+            afterCode={codeAfterAction}
+            releaseMode={releaseMode}
+            selectedBindingIds={deployBindingIds}
+            environments={hub.environments}
+            onChangeAfterCode={setCodeAfterAction}
+            onChangeReleaseMode={setReleaseMode}
+            onChangeBindingIds={setDeployBindingIds}
+          />
 
           <div className="ch-create-summary-bar">
             <strong>本次交付目标</strong>
@@ -516,13 +575,41 @@ export function CreateTaskModal({
               <dd>{modelName} · 上限 {effectiveBudget.amount || "—"} {effectiveBudget.currency}</dd>
               <dt>自动验收</dt>
               <dd>
-                {policy?.acceptance === "required" ? "必须声明验收项" : "按项目声明"}
-                {acceptance && (acceptance.mode === "none" ? " · 所选提交未声明验收项" : ` · 所选提交有 ${checks} 项检查`)}
+                {workflowMode === "code_only" ? (
+                  "已跳过镜像构建与自动验收"
+                ) : (
+                  <>
+                    {policy?.acceptance === "required" ? "必须声明验收项" : "按项目声明"}
+                    {acceptance && (acceptance.mode === "none" ? " · 所选提交未声明验收项" : ` · 所选提交有 ${checks} 项检查`)}
+                  </>
+                )}
               </dd>
               <dt>人工测试</dt>
               <dd>{humanTestSummary}</dd>
               <dt>交付终点</dt>
-              <dd className="ch-field"><DeliveryDestination hub={hub} settings={project.automation} /></dd>
+              <dd className="ch-field">
+                {workflowMode === "code_only" ? (
+                  <strong>
+                    {codeAfterAction === "keep_candidate"
+                      ? "只留改动，暂不自动合入目标分支。"
+                      : "改完直接合入目标分支，跳过镜像构建和发布。"}
+                  </strong>
+                ) : releaseMode === "manual" ? (
+                  <strong>验收并合入分支后结束，暂不打包发布。</strong>
+                ) : releaseMode === "pack_only" ? (
+                  <strong>验收合入后只打包到版本库，不部署。</strong>
+                ) : releaseMode === "deploy" ? (
+                  <strong>
+                    打包后部署到
+                    {deployBindingIds.length > 0
+                      ? ` ${deployBindingIds.map(id => hub.environments.find(e => e.binding_id === id)?.environment_id || id).join("、")}`
+                      : "项目默认环境"}
+                    。
+                  </strong>
+                ) : (
+                  <DeliveryDestination hub={hub} settings={project.automation} />
+                )}
+              </dd>
             </dl>
             <span className="ch-field-hint">验收配置和可写范围取自开发起点。任务创建后，分支更新不会改变开发起点。</span>
           </div>

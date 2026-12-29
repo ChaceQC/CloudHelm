@@ -1,17 +1,37 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  codeOf,
+  listenFileTransferProgress,
+  pickAndUploadFiles,
+  type FilePickMode,
+  type FileTransferProgress,
+} from "../../api";
 import type {
+  FileUploadResult,
   GitCredentialView,
   GitPushConfigView,
   RepositoryView,
   SourcePushView,
 } from "../../types";
 import type { Hub } from "../../useHub";
+import { FileTransferBar } from "../files/FileTransferBar";
+import {
+  buildImportUploadRoute,
+  explainFileOperationError,
+  summarizeUploadResult,
+  type UploadSummaryNotice,
+} from "../files/fileWorkbenchHelpers";
+import { IconArchive, IconUpload } from "../Icons";
 import { ActionButton, Callout, ErrorNotice, SegmentedControl, StatusBadge } from "../Primitives";
 import { CredentialPicker } from "./CredentialPicker";
 import { shortBranch, type SourcePanelMode } from "./useSourceImport";
 
+export type RepositoryImportSourceKind = "git_url" | "empty_repo" | "local_upload";
+
 export function RepositoryImportForm({
   hub,
   projectId,
+  projectRevision,
   panelMode,
   activeRepo,
   pushConfig,
@@ -49,18 +69,20 @@ export function RepositoryImportForm({
   onCredentialChange,
   onReloadCredentials,
   onImport,
+  onUploaded,
   onFetch,
   onPush,
   onSavePushConfig,
 }: {
   hub: Hub;
   projectId: string;
+  projectRevision?: number;
   panelMode: Exclude<SourcePanelMode, "closed">;
   activeRepo?: RepositoryView;
   pushConfig: GitPushConfigView | null;
   pushes: SourcePushView[];
   credentials: GitCredentialView[];
-  sourceKind: "git_url" | "empty_repo";
+  sourceKind: RepositoryImportSourceKind;
   repoUrl: string;
   gitRef: string;
   targetBranch: string;
@@ -81,7 +103,7 @@ export function RepositoryImportForm({
   pushing: boolean;
   savingPushConfig: boolean;
   onClose: () => void;
-  onSourceKindChange: (next: "git_url" | "empty_repo") => void;
+  onSourceKindChange: (next: RepositoryImportSourceKind) => void;
   onRepoUrlChange: (v: string) => void;
   onGitRefChange: (v: string) => void;
   onTargetBranchChange: (v: string) => void;
@@ -92,95 +114,227 @@ export function RepositoryImportForm({
   onCredentialChange: (v: string) => void;
   onReloadCredentials: () => void;
   onImport: () => void;
+  onUploaded?: (result: FileUploadResult | undefined) => void;
   onFetch: () => void;
   onPush: () => void;
   onSavePushConfig: () => void;
 }) {
+  const [uploadDisplayName, setUploadDisplayName] = useState("");
+  const [uploadBranch, setUploadBranch] = useState("main");
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+  const [uploadProgress, setUploadProgress] = useState<FileTransferProgress | null>(null);
+  const [uploadNotice, setUploadNotice] = useState<UploadSummaryNotice | null>(null);
+  const transferIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (panelMode !== "import" || sourceKind !== "local_upload") return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void listenFileTransferProgress(ev => {
+      if (!active) return;
+      if (transferIdRef.current && ev.transfer_id !== transferIdRef.current) return;
+      setUploadProgress(ev);
+      if (ev.phase === "completed" || ev.phase === "failed") {
+        transferIdRef.current = null;
+      }
+    }).then(stop => {
+      if (!active) stop();
+      else unlisten = stop;
+    }).catch(() => {});
+    return () => { active = false; unlisten?.(); };
+  }, [panelMode, sourceKind]);
+
+  const handleLocalImport = async (pickMode: Extract<FilePickMode, "directory" | "archive">) => {
+    if (uploading || importDisabledReason) return;
+    const transferId = `import-repo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    transferIdRef.current = transferId;
+    setUploading(true);
+    setUploadError("");
+    setUploadNotice(null);
+    try {
+      const reply = await pickAndUploadFiles<FileUploadResult>({
+        generation: hub.generation ?? undefined,
+        route: buildImportUploadRoute(projectId),
+        pickMode,
+        extractArchive: pickMode === "archive",
+        displayName: uploadDisplayName.trim() || undefined,
+        defaultBranch: uploadBranch.trim() || "main",
+        expectedProjectRevision: projectRevision ?? hub.project?.revision,
+        transferId,
+      });
+      if (reply.cancelled) {
+        transferIdRef.current = null;
+        setUploadProgress(null);
+        return;
+      }
+      setUploadNotice(summarizeUploadResult(reply.body));
+      onUploaded?.(reply.body);
+    } catch (reason) {
+      setUploadError(codeOf(reason));
+    } finally {
+      transferIdRef.current = null;
+      setUploading(false);
+    }
+  };
+
   if (panelMode === "import") {
+    const friendlyUploadErr = uploadError ? explainFileOperationError(uploadError) : null;
     return (
       <div className="ch-card-subtle ch-stack-sm">
         <SegmentedControl
           ariaLabel="源码接入方式"
           value={sourceKind}
-          onChange={onSourceKindChange}
+          onChange={next => { setUploadError(""); onSourceKindChange(next); }}
           options={[
             { value: "git_url", label: "Git 仓库导入" },
             { value: "empty_repo", label: "空白仓库初始化" },
+            { value: "local_upload", label: "上传本地代码" },
           ]}
         />
 
-        {sourceKind === "git_url" && (
+        {sourceKind === "local_upload" ? (
           <>
             <div className="ch-form-row">
               <label className="ch-field">
-                <span className="ch-field-label">Git 仓库地址（HTTPS / SSH）</span>
+                <span className="ch-field-label">仓库名称（可选）</span>
                 <input
-                  className="ch-input ch-input-mono"
-                  value={repoUrl}
-                  onChange={e => onRepoUrlChange(e.target.value)}
-                  placeholder="https://github.com/org/repo.git 或 git@github.com:org/repo.git"
+                  className="ch-input"
+                  maxLength={120}
+                  disabled={uploading}
+                  value={uploadDisplayName}
+                  onChange={e => setUploadDisplayName(e.target.value)}
+                  placeholder="例如 my-service"
                 />
               </label>
               <label className="ch-field">
-                <span className="ch-field-label">远端分支 / 标签</span>
+                <span className="ch-field-label">默认分支</span>
                 <input
                   className="ch-input ch-input-mono"
-                  value={gitRef}
-                  onChange={e => onGitRefChange(e.target.value)}
+                  maxLength={120}
+                  disabled={uploading}
+                  value={uploadBranch}
+                  onChange={e => setUploadBranch(e.target.value)}
                   placeholder="main"
                 />
               </label>
             </div>
-            <CredentialPicker
-              hub={hub}
-              projectId={projectId}
-              credentials={credentials}
-              selectedId={credentialId}
-              onSelect={onCredentialChange}
-              onReload={onReloadCredentials}
-              disabledReason={importDisabledReason}
+
+            <FileTransferBar
+              progress={uploadProgress}
+              uploadNotice={uploadNotice}
+              onDismissNotice={() => setUploadNotice(null)}
             />
+
+            {uploadError && (
+              friendlyUploadErr
+                ? <Callout tone="danger">{friendlyUploadErr}</Callout>
+                : <ErrorNotice code={uploadError} prefix="上传本地代码建仓失败" />
+            )}
+
+            <div className="ch-row-end ch-row-wrap">
+              <button type="button" className="ch-btn ch-btn-sm" onClick={onClose} disabled={uploading}>
+                收起
+              </button>
+              <ActionButton
+                type="button"
+                size="sm"
+                variant="primary"
+                disabled={uploading || !!importDisabledReason}
+                disabledReason={importDisabledReason}
+                onClick={() => { void handleLocalImport("directory"); }}
+              >
+                <IconUpload size={14} />
+                <span>{uploading ? "正在上传…" : "选择本地文件夹并创建仓库"}</span>
+              </ActionButton>
+              <ActionButton
+                type="button"
+                size="sm"
+                disabled={uploading || !!importDisabledReason}
+                disabledReason={importDisabledReason}
+                onClick={() => { void handleLocalImport("archive"); }}
+              >
+                <IconArchive size={14} />
+                <span>选择 ZIP 压缩包并创建仓库</span>
+              </ActionButton>
+            </div>
+          </>
+        ) : (
+          <>
+            {sourceKind === "git_url" && (
+              <>
+                <div className="ch-form-row">
+                  <label className="ch-field">
+                    <span className="ch-field-label">Git 仓库地址（HTTPS / SSH）</span>
+                    <input
+                      className="ch-input ch-input-mono"
+                      value={repoUrl}
+                      onChange={e => onRepoUrlChange(e.target.value)}
+                      placeholder="https://github.com/org/repo.git 或 git@github.com:org/repo.git"
+                    />
+                  </label>
+                  <label className="ch-field">
+                    <span className="ch-field-label">远端分支 / 标签</span>
+                    <input
+                      className="ch-input ch-input-mono"
+                      value={gitRef}
+                      onChange={e => onGitRefChange(e.target.value)}
+                      placeholder="main"
+                    />
+                  </label>
+                </div>
+                <CredentialPicker
+                  hub={hub}
+                  projectId={projectId}
+                  credentials={credentials}
+                  selectedId={credentialId}
+                  onSelect={onCredentialChange}
+                  onReload={onReloadCredentials}
+                  disabledReason={importDisabledReason}
+                />
+              </>
+            )}
+
+            <div className="ch-form-row">
+              <label className="ch-field">
+                <span className="ch-field-label">托管目标分支（可选）</span>
+                <input
+                  className="ch-input ch-input-mono"
+                  value={targetBranch}
+                  onChange={e => onTargetBranchChange(e.target.value)}
+                  placeholder="默认 main，可填 develop 等分支名"
+                />
+              </label>
+              <label className="ch-field">
+                <span className="ch-field-label">子目录前缀（Monorepo 可选）</span>
+                <input
+                  className="ch-input ch-input-mono"
+                  value={sourcePrefix}
+                  onChange={e => onSourcePrefixChange(e.target.value)}
+                  placeholder="留空表示仓库根目录，如 apps/web"
+                />
+              </label>
+            </div>
+
+            {actionError && <ErrorNotice code={actionError} prefix="提交源码操作失败" />}
+
+            <div className="ch-row-end">
+              <button type="button" className="ch-btn ch-btn-sm" onClick={onClose} disabled={importing}>
+                收起
+              </button>
+              <ActionButton
+                type="button"
+                size="sm"
+                variant="primary"
+                disabled={importing || !!importDisabledReason || !canImport}
+                disabledReason={importDisabledReason ?? (!canImport ? "请填写 Git 仓库地址" : undefined)}
+                onClick={onImport}
+              >
+                {importing ? "正在提交…" : sourceKind === "empty_repo" ? "初始化空白仓库" : "导入该 Git 仓库"}
+              </ActionButton>
+            </div>
           </>
         )}
-
-        <div className="ch-form-row">
-          <label className="ch-field">
-            <span className="ch-field-label">托管目标分支（可选）</span>
-            <input
-              className="ch-input ch-input-mono"
-              value={targetBranch}
-              onChange={e => onTargetBranchChange(e.target.value)}
-              placeholder="默认 main，可填 develop 等分支名"
-            />
-          </label>
-          <label className="ch-field">
-            <span className="ch-field-label">子目录前缀（Monorepo 可选）</span>
-            <input
-              className="ch-input ch-input-mono"
-              value={sourcePrefix}
-              onChange={e => onSourcePrefixChange(e.target.value)}
-              placeholder="留空表示仓库根目录，如 apps/web"
-            />
-          </label>
-        </div>
-
-        {actionError && <ErrorNotice code={actionError} prefix="提交源码操作失败" />}
-
-        <div className="ch-row-end">
-          <button type="button" className="ch-btn ch-btn-sm" onClick={onClose} disabled={importing}>
-            收起
-          </button>
-          <ActionButton
-            type="button"
-            size="sm"
-            variant="primary"
-            disabled={importing || !!importDisabledReason || !canImport}
-            disabledReason={importDisabledReason ?? (!canImport ? "请填写 Git 仓库地址" : undefined)}
-            onClick={onImport}
-          >
-            {importing ? "正在提交…" : sourceKind === "empty_repo" ? "初始化空白仓库" : "导入该 Git 仓库"}
-          </ActionButton>
-        </div>
       </div>
     );
   }

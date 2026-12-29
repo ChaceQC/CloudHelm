@@ -479,6 +479,9 @@ export function WorkspaceControlDrawer({ hub, task, nav, version, item, onRefres
 
         {workspace && agentOwned && task.input_status === "valid" && !task.ordinary_progress_closed && (
           <>
+            <Callout tone="info">
+              日常浏览、下载或在 Agent 空闲时快捷编辑、上传文件（文本支持 1 MiB），可直接切到任务顶部的「文件」视图操作；若需要锁定写入权并走正式交接核对，可在此申请人工接管。
+            </Callout>
             <label className="ch-field">
               <span className="ch-field-label">接手说明（选填）</span>
               <input className="ch-input" maxLength={1024} value={handoffReason} disabled={!!takeoverDisabled}

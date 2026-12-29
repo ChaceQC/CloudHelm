@@ -1,6 +1,6 @@
 # CloudHelm 毕业答辩现场演示脚本
 
-> 对齐版本：软件 `0.35.0` · Hub 协议 `hub-api-r42` · 数据库迁移头 `0006_stream_context_and_tokens` · 单 Worker `10` 个 DBOS 队列与 `6` 项定时调度
+> 对齐版本：软件 `0.35.0` · Hub 协议 `hub-api-r43` · 数据库迁移头 `0007_source_verifications` · 单 Worker `10` 个 DBOS 队列与 `6` 项定时调度
 > 配套资料：[答辩与交付范围](../design/06-implementation-validation.md#14-答辩与最终交付)、[支持矩阵](support-matrix.md#1-当前组件与协议基线)、[真实 LLM 对照实验报告](llm-experiment-report.md)、[双机半小时容量压测报告](capacity-soak-report.md)、[Desktop 说明](../development/desktop.md)、[Hub 开发与维护](../development/hub.md#2-数据库初始化增量迁移与-10-个-dbos-队列)、[三端首轮联调记录](real-world-three-tier-pilot.md#2-首轮全链路实测记录)、[跨机实测记录](cross-host-verification.md)
 
 本脚本面向毕业答辩现场操作，可直接照步骤讲完三条演示线（两条主线加一条附加应急线），同时附带演示前检查清单、高频追问应答要点和现场波动兜底方案。
@@ -12,7 +12,7 @@
 ### 演示拓扑
 
 - **Windows 原生桌面端**：直接运行 `CloudHelm` 原生安装版，只通过受信任 HTTPS 连接 Hub，演示“普通用户电脑无需安装 Git、Docker 或 Python 即可推进全流程”。
-- **Linux Hub 控制面**（如 `10.8.0.88`，`L3` 档位）：运行 PostgreSQL 16（同库分 `cloudhelm`/`dbos` 两个 schema，125 张业务表、108 个索引）、Hub API、单 Hub Worker、托管 Nginx HTTPS 反代（`19444`）、远端通道（`19443`）与本地 `ResourceHost`。
+- **Linux Hub 控制面**（如 `10.8.0.88`，`L3` 档位）：运行 PostgreSQL 16（同库分 `cloudhelm`/`dbos` 两个 schema，126 张业务表、110 个索引）、Hub API、单 Hub Worker、托管 Nginx HTTPS 反代（`19444`）、远端通道（`19443`）与本地 `ResourceHost`。
 - **独立目标部署节点**（如 `10.8.0.4`）：运行独立 Remote Agent 与专属 `dockerd`，每 5 秒主动向 Hub 上报心跳与容器现场，同机附带跨机 HMAC-SHA256 告警接收终端窗口用于现场展示通知送达。
 
 ### 两套时间节奏表
@@ -213,7 +213,7 @@
 - **直接结论**：毕业设计与中小规模研发运维控制面最怕“分布式事务糊不上”和“运维组件太多把 4 核 8G 机器吃满”；模块化单体加 DBOS 能在单库事务内同时保证状态一致和工作流持久恢复，同时把部署复杂度压到最低。
 - **代码落点**：
   - 后端 25 个业务域由 `tests.contracts.architecture_boundaries` 强制检查为 17 层无环 DAG，不许反向依赖和跨域直写他域表，结构清晰但不引入跨进程网络开销。
-  - Hub 业务表（`cloudhelm` schema，125 张表）与 DBOS 系统表（`dbos` schema）在同一个 PostgreSQL 16 库中；领域数据写入、事件记录与 DBOS 入队在同一个 `UnitOfWork` 本地数据库事务中提交或一起回滚，消除“数据库写了但队列丢了”或“任务发出去但状态没落库”的裂缝。
+  - Hub 业务表（`cloudhelm` schema，126 张表）与 DBOS 系统表（`dbos` schema）在同一个 PostgreSQL 16 库中；领域数据写入、事件记录与 DBOS 入队在同一个 `UnitOfWork` 本地数据库事务中提交或一起回滚，消除“数据库写了但队列丢了”或“任务发出去但状态没落库”的裂缝。
   - 单 Worker 内按业务拆出 10 条 DBOS 队列与 6 项定时调度，配合独立连接池（普通池、控制池、远端通道池），慢构建或探针超时不会拖死任务取消和步级许可签发。
   - **实测证据**：在 `10.8.0.88` + `10.8.0.4` 连续 31 分钟五类混合负载压测中，平台常驻精确内存均值 `1,340.68 MiB`、峰值 `1,380.53 MiB`（仅占 4 核 8GiB `2,048 MiB` 常驻预算的 `67.4%`），`76,730` 次并发读 0 死锁、0 HTTP 500，24 条 DBOS 工作流中位唤醒延迟 `550.5ms`（详见 [双机半小时容量压测报告](capacity-soak-report.md)）。
 

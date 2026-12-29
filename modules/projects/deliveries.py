@@ -9,9 +9,11 @@ from uuid import uuid4
 from sqlalchemy import insert, select, update
 
 from database.uow import require_transaction
+from modules.common.errors import TaskBoundaryError
 from modules.projects.tables import project_deliveries, projects
-from modules.workflow.hooks import call_hook
+from modules.workflow.hooks import call_hook, require_hook
 from packages.contracts.projects.settings import DeliveryPolicy
+from packages.contracts.tasks.requests import TaskWorkflowPolicy
 
 _UNSET = object()
 
@@ -113,6 +115,7 @@ def record_delivery(
     *,
     binding_id=None,
     binding_ids: Sequence[str] | None = None,
+    workflow: TaskWorkflowPolicy | None = None,
     source_revision_id: str | None = None,
     release_id: str | None = None,
     incident_id: str | None = None,
@@ -134,6 +137,27 @@ def record_delivery(
         targets = list(project.default_deployment_binding_ids)
         if binding_id is not None:
             targets = [binding_id] if binding_id in targets else []
+    if workflow is not None:
+        if (
+            workflow.after_code == "keep_candidate"
+            or not workflow.run_build
+            or workflow.release_mode == "manual"
+            or (workflow.mode == "code_only" and workflow.release_mode == "inherit")
+        ):
+            policy = policy.model_copy(update={"release": "manual"})
+            targets = []
+        elif workflow.release_mode == "pack_only":
+            policy = policy.model_copy(update={"release": "after_acceptance"})
+            targets = []
+        elif workflow.release_mode == "deploy":
+            if policy.release == "manual":
+                policy = policy.model_copy(update={"release": "after_acceptance"})
+            if workflow.deployment_binding_ids is not None:
+                if workflow.deployment_binding_ids and not require_hook("delivery.check_deployment_bindings")(
+                    connection, project_id, workflow.deployment_binding_ids,
+                ):
+                    raise TaskBoundaryError("environment_binding_not_found", status_code=404)
+                targets = list(workflow.deployment_binding_ids)
     delivery_id = uuid4().hex
     connection.execute(insert(project_deliveries).values(
         delivery_id=delivery_id,

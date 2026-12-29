@@ -120,7 +120,7 @@ def _read_task_operation_projection(
         raise
 
 
-def _completion_basis(reader: FactReader, inputs, acceptance, human, operations, revision: int):
+def _completion_basis(reader: FactReader, declaration: TaskDeclaration, inputs, acceptance, human, operations, revision: int):
     if not inputs.current or not acceptance.evidence_refs:
         return None
     refs = {reference_key(reader.project_id, ref): ref for ref in acceptance.evidence_refs}
@@ -137,6 +137,8 @@ def _completion_basis(reader: FactReader, inputs, acceptance, human, operations,
         input_set_ref=inputs.input_set.reference, input_validity_revision=revision,
         required_check_ids=inputs.acceptance.metadata.required_check_ids,
         required_evidence_refs=tuple(refs[key] for key in sorted(refs)), human_test=human,
+        workflow_mode=declaration.workflow.mode,
+        completion_stage=inputs.completion_stage,
     )
 
 
@@ -176,7 +178,7 @@ def project_task_control_facts(
             reader.blockers.append(operation_blocker(operation, "writes_unsettled"))
     if len(reader.blockers) > 128:
         raise TaskBoundaryError("task_fact_projection_scope_too_large")
-    basis = _completion_basis(reader, inputs, acceptance, human, operations, task["input_validity_revision"])
+    basis = _completion_basis(reader, declaration, inputs, acceptance, human, operations, task["input_validity_revision"])
     data = head.model_dump()
     data.update(
         basis=basis, input_current=inputs.current,

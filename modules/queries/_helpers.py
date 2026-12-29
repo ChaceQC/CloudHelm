@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.engine import Connection
 
@@ -16,6 +17,11 @@ from modules.delivery.environment_state import (
 from modules.identity.actors import Actor, RecordedCommandActor
 from modules.identity.policy import OWNER_ACTIONS, validate_delegation_actions, validate_role_actions
 from modules.identity.tables import delegations, role_bindings
+from packages.contracts.tasks.requests import (
+    TaskWorkflowPolicy,
+    TaskWorkflowStage,
+    resolve_workflow_stages,
+)
 
 
 def trim_text(text: str | None, limit: int, *, fallback: str | None = None) -> str | None:
@@ -118,3 +124,36 @@ def batch_delivery_ids_by_task(connection: Connection, project_id: str, task_ids
         )
     ).all()
     return {task_id: delivery_id for task_id, delivery_id in rows if task_id}
+
+
+def parse_task_workflow(declaration_json: Any) -> TaskWorkflowPolicy:
+    """从任务声明 JSON 安全解析流程策略，旧记录缺少 workflow 字段时回退默认 full 策略。"""
+    if isinstance(declaration_json, Mapping):
+        raw = declaration_json.get("workflow")
+        if raw is not None:
+            try:
+                return TaskWorkflowPolicy.model_validate(raw)
+            except ValidationError:
+                pass
+    return TaskWorkflowPolicy()
+
+
+def resolve_delivery_workflow_stages(
+    origin: str,
+    workflow: TaskWorkflowPolicy | None,
+    *,
+    policy_release: str | None = None,
+    binding_ids: Sequence[str] = (),
+    include_deploy: bool = True,
+) -> tuple[TaskWorkflowStage, ...]:
+    """统一计算任务或无任务直接交付实际包含的阶段顺序。"""
+    if workflow is not None:
+        return resolve_workflow_stages(
+            workflow,
+            policy_release=policy_release,
+            include_deploy=include_deploy,
+            has_deploy_targets=bool(binding_ids),
+        )
+    if origin == "release":
+        return ("release", "deploy") if (include_deploy and binding_ids) else ("release",)
+    return ("verify", "release", "deploy") if (include_deploy and binding_ids) else ("verify", "release")

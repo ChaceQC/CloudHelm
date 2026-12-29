@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { AgentSummary } from "../hub-contract.generated";
 import { taskPath } from "../api";
 import { shortenId } from "../lib/format";
@@ -12,8 +13,14 @@ import type {
   VerificationSummaryItem,
 } from "../types";
 import type { Hub } from "../useHub";
-import { IconCheckCircle, IconChevronDown, IconCode, IconRocket } from "./Icons";
-import { ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
+import {
+  QuickFlowModal,
+  resolveTaskSourceRevisionId,
+  useRegisterFlowRuntime,
+  type QuickFlowKind,
+} from "./flow-launcher";
+import { IconCheckCircle, IconChevronDown, IconCode, IconFileCheck, IconRocket } from "./Icons";
+import { Callout, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge, TimeText } from "./Primitives";
 
 export function CompletionReportView({
   hub,
@@ -50,6 +57,8 @@ export function CompletionReportView({
   canOpenDiff?: boolean;
   nav: AppNavigation;
 }) {
+  useRegisterFlowRuntime(hub, nav);
+  const [quickFlow, setQuickFlow] = useState<QuickFlowKind | null>(null);
   const canRead = hub.availableActions.includes("resource.read")
     && hub.availableActions.includes("operation.query");
   const reportId = task.completion_report_id;
@@ -79,11 +88,27 @@ export function CompletionReportView({
   const doneItems = requiredItems.filter(item => item.state === "submitted" || item.state === "accepted").length;
 
   const stage = task.stage ?? (task.state === "completed" ? "done" : "developing");
-  const title = taskHasRelease
-    ? "任务已完成并打包"
-    : stage === "preparing_release"
-      ? "任务已完成，正在打包 Release"
-      : "任务已完成";
+  const workflow = task.declaration.workflow;
+  const completionStage = report?.basis.completion_stage
+    ?? (workflow?.after_code === "keep_candidate"
+      ? "candidate_only"
+      : workflow?.mode === "code_only" && !workflow.run_build
+        ? "merged_code_only"
+        : "integrated");
+  const isMergedCodeOnly = completionStage === "merged_code_only";
+  const isCandidateOnly = completionStage === "candidate_only";
+
+  const title = isCandidateOnly
+    ? "任务已完成（仅保留改动）"
+    : isMergedCodeOnly
+      ? "任务已完成（代码已合入分支）"
+      : taskHasRelease
+        ? "任务已完成并打包"
+        : stage === "preparing_release"
+          ? "任务已完成，正在打包 Release"
+          : "任务已完成";
+
+  const quickSourceRevisionId = resolveTaskSourceRevisionId(task, mergeView, undefined, report);
 
   const costText = (() => {
     const cap = `${task.declaration.budget.amount} ${task.declaration.budget.currency}`;
@@ -93,6 +118,12 @@ export function CompletionReportView({
   })();
 
   const verificationSummary = (() => {
+    if (isCandidateOnly) {
+      return "仅保留改动，未运行自动验收";
+    }
+    if (isMergedCodeOnly) {
+      return "已跳过镜像构建与自动验收";
+    }
     const parts: string[] = [];
     if (latestReport) {
       parts.push(
@@ -126,7 +157,11 @@ export function CompletionReportView({
         <div className="ch-delivery-summary-title">
           <IconCheckCircle size={17} style={{ color: "var(--success-fg)", flexShrink: 0 }} />
           <strong style={{ fontSize: 14 }}>{title}</strong>
-          <StatusBadge value="completed" domain="task" label="可交付" />
+          <StatusBadge
+            value="completed"
+            domain="task"
+            label={isCandidateOnly ? "只留改动" : isMergedCodeOnly ? "只改代码" : "可交付"}
+          />
           {report?.committed_at_utc && (
             <span className="ch-muted" style={{ fontSize: 12 }}>
               <TimeText value={report.committed_at_utc} />
@@ -141,7 +176,11 @@ export function CompletionReportView({
               <span>查看改动</span>
             </button>
           )}
-          {canPushRemote && (
+          <button type="button" className="ch-btn ch-btn-sm" onClick={() => setQuickFlow("test_only")}>
+            <IconFileCheck size={12} />
+            <span>去测试此提交</span>
+          </button>
+          {canPushRemote && !isCandidateOnly && (
             <button
               type="button"
               className="ch-btn ch-btn-sm"
@@ -154,23 +193,37 @@ export function CompletionReportView({
           <button
             type="button"
             className="ch-btn ch-btn-sm ch-btn-primary"
-            onClick={() => nav.openDeploy()}
+            onClick={() => setQuickFlow("release_only")}
           >
             <IconRocket size={12} />
-            <span>去发布</span>
+            <span>去打包发布</span>
           </button>
         </div>
       </div>
+
+      {isMergedCodeOnly && (
+        <Callout tone="info">
+          本次按「只改代码」模式执行，改动已直接合入目标分支，跳过了镜像构建、自动验收和发布。你可以随时对本次提交发起测试或打包发布。
+        </Callout>
+      )}
+
+      {isCandidateOnly && (
+        <Callout tone="info">
+          本次按「只留改动」模式完成，已保存冻结候选代码，未合入目标分支也未构建发布。你可以随时查看改动，或选择仓库提交去测试与发布。
+        </Callout>
+      )}
 
       <div className="ch-delivery-summary-metrics">
         <div className="ch-delivery-metric">
           <span className="ch-delivery-metric-label">代码改动与合入</span>
           <span className="ch-delivery-metric-value">
-            {changedFileCount != null
-              ? `改动 ${changedFileCount} 个文件 · 已合入`
-              : requiredItems.length > 0
-                ? `${doneItems} / ${requiredItems.length} 项已合入`
-                : "已合入主分支"}
+            {isCandidateOnly
+              ? "已冻结候选 · 暂未合入分支"
+              : changedFileCount != null
+                ? `改动 ${changedFileCount} 个文件 · 已合入`
+                : requiredItems.length > 0
+                  ? `${doneItems} / ${requiredItems.length} 项已合入`
+                  : "已合入主分支"}
           </span>
         </div>
 
@@ -197,6 +250,8 @@ export function CompletionReportView({
               />
             ) : stage === "preparing_release" ? (
               "正在打包 Release"
+            ) : isCandidateOnly || isMergedCodeOnly ? (
+              "未打包（可按需发起）"
             ) : (
               "暂未生成 Release"
             )}
@@ -310,6 +365,15 @@ export function CompletionReportView({
           </div>
         </details>
       )}
+      <QuickFlowModal
+        open={quickFlow !== null}
+        kind={quickFlow ?? "test_only"}
+        hub={hub}
+        nav={nav}
+        initialSourceRevisionId={quickSourceRevisionId}
+        initialReleaseId={releaseId ?? undefined}
+        onClose={() => setQuickFlow(null)}
+      />
     </section>
   );
 }

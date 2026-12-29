@@ -26,6 +26,7 @@ from modules.integration.merge_tables import merge_queue
 from modules.integration.merge_validity import (
     build_completion_projection, current_merge_candidates, verified_final, verified_final_build,
 )
+from modules.integration.workflow_evidence import verified_code_only_merge, workflow_skips_build
 from modules.sync.events import append_event
 from modules.workflow.engineering_enqueuers import engineering_enqueuer
 from packages.contracts.common.primitives import Contract, Identifier
@@ -281,6 +282,15 @@ class MergeQueueApplication:
                     attempt = read_attempt(uow.connection, entry.attempt_id)
                     report_id = None
                     build_op_id = bview.record.operation_id
+                elif (
+                    request.verification_report_id is None
+                    and request.build_operation_id is None
+                    and entry.acceptance_mode == "none"
+                    and workflow_skips_build(uow.connection, context.task)
+                ):
+                    attempt = verified_code_only_merge(uow.connection, context.task, entry)
+                    report_id = None
+                    build_op_id = None
                 else:
                     raise TaskBoundaryError("integration_final_evidence_required")
                 review = read_review(uow.connection, entry.review_id)

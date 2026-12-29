@@ -25,6 +25,7 @@ import {
   IconChevronRight,
   IconClose,
   IconEdit,
+  IconFolder,
   IconInbox,
   IconMore,
   IconPause,
@@ -330,6 +331,13 @@ export function TaskThreadSidebar({
       icon: IconInbox,
       badge: inboxCount > 0 ? inboxCount : undefined,
       badgeTone: incidentCount > 0 ? "danger" : "warn",
+      requiresConnection: true,
+    },
+    {
+      key: "files",
+      label: "文件",
+      hint: "浏览、预览、编辑与上传下载项目代码文件",
+      icon: IconFolder,
       requiresConnection: true,
     },
     {

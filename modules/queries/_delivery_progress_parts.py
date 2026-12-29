@@ -64,6 +64,7 @@ AUTOPILOT_REASON_RESUME: dict[str, str] = {
     "release_validation_queued": "发布前运行验证已入队，等待验证节点执行",
     "release_validation_already_pending": "已有发布前运行验证正在执行，等待完成",
     "waiting_host_capacity": "宿主机资源暂满，等待释放容量后继续",
+    "candidate_kept_for_review": "查看代码候选后可继续修改、手动加入合并队列或直接完成任务",
 }
 
 

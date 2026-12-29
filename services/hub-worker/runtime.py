@@ -160,6 +160,7 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     from modules.integration.check_execution import execute_check
     from modules.releases.validation import execute_release_validation
     from .engineering_runtime import register_engineering_hooks
+    from .engineering_verification import run_source_verification
 
     register_all_hooks()
     register_engineering_hooks()
@@ -172,12 +173,15 @@ def _start_dbos(application, engine, installation_id: str, engineering, agent_ru
     def validate_release(operation_id: str):
         return execute_release_validation(engineering, operation_id).model_dump(mode="json")
 
+    def verify_source(verification_id: str):
+        return run_source_verification(engineering, verification_id)
+
     check = partial(execute_check, engineering)
     register_task_workflows(application)
     register_repository_workflows(engineering)
     register_workspace_workflows(engineering.workspace_operation)
     register_build_workflows(engineering.build)
-    register_release_workflows(validate_release)
+    register_release_workflows(validate_release, source_verifier=verify_source)
     register_deployment_workflows(application.control_engine)
     register_development_environment_workflows(engineering.development_environment)
     register_agent_workflows(agent_runtime)

@@ -84,6 +84,9 @@ def apply_runtime_permissions(connection: Connection) -> None:
     has_agent_session_turns = bool(
         connection.scalar(text("SELECT to_regclass('cloudhelm.agent_session_turns') IS NOT NULL"))
     )
+    has_source_verifications = bool(
+        connection.scalar(text("SELECT to_regclass('cloudhelm.source_verifications') IS NOT NULL"))
+    )
     for role in ("api", "worker"):
         name = ROLE_NAMES[role]
         connection.exec_driver_sql(f"REVOKE ALL ON SCHEMA cloudhelm FROM {name}")
@@ -142,6 +145,12 @@ def apply_runtime_permissions(connection: Connection) -> None:
         connection.exec_driver_sql(
             f"GRANT INSERT, UPDATE (status, revoked_at, revoked_reason, result_json) ON cloudhelm.source_acceptances TO {name}"
         )
+        if has_source_verifications:
+            connection.exec_driver_sql(
+                "GRANT INSERT, UPDATE (status, build_operation_id, acceptance_id, summary_json, "
+                "output_markdown, error_code, updated_at, finished_at) "
+                f"ON cloudhelm.source_verifications TO {name}"
+            )
         connection.exec_driver_sql(
             "GRANT INSERT, UPDATE (state, stage, reservation_id, acceptance_ref_json, human_test_ref_json, "
             "artifacts_digest, verification_config_digest, value_json, digest, revoked_at, revoked_reason, "
@@ -318,6 +327,14 @@ def apply_runtime_permissions(connection: Connection) -> None:
             connection.exec_driver_sql(
                 f"GRANT UPDATE ({', '.join(WORKSPACE_DEVELOPMENT_CONTROL_COLUMNS)}) "
                 "ON cloudhelm.workspace_development_environments TO " + name
+            )
+            connection.exec_driver_sql(
+                "GRANT UPDATE (latest_source_revision_id, latest_commit, updated_at) "
+                f"ON cloudhelm.repositories TO {name}"
+            )
+            connection.exec_driver_sql(
+                "GRANT UPDATE (workspace_revision, write_generation, binding_json, binding_digest) "
+                f"ON cloudhelm.workspaces TO {name}"
             )
         for table in WORKSPACE_DEVELOPMENT_INSERTS[role]:
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.{table} TO {name}")

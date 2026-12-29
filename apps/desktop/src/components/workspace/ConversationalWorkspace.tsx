@@ -40,6 +40,7 @@ import { AgentSpecialistAndRework } from "../AgentSpecialistAndRework";
 import { CompletionReportView } from "../CompletionReportView";
 import { ConfirmDialog } from "../ConfirmDialog";
 import type { DeliveryProgressView } from "../DeliveryProgress";
+import { WorkspaceFilesPane } from "../files";
 import { IconCheckCircle, IconEye, IconFileCheck, IconFolder, IconPlay, IconShield, IconTasks } from "../Icons";
 import { ModalShell } from "../ModalShell";
 import { ActionButton, Callout, EmptyState, ErrorNotice, KeyValueGrid } from "../Primitives";
@@ -133,6 +134,7 @@ export function ConversationalWorkspace({
   const [stoppingSubagentIds, setStoppingSubagentIds] = useState<Set<string>>(() => new Set());
   const [confirmPushOpen, setConfirmPushOpen] = useState(false);
   const [pushNotice, setPushNotice] = useState("");
+  const [stageView, setStageView] = useState<"chat" | "files">("chat");
 
   const handledDiffNonce = useRef(0);
   const handledTabNonce = useRef(0);
@@ -179,6 +181,7 @@ export function ConversationalWorkspace({
     setStoppingSubagentId(null);
     setConfirmPushOpen(false);
     setPushNotice("");
+    setStageView("chat");
     taskAction.clearError();
     cancelAction.clearError();
     deleteAction.clearError();
@@ -481,6 +484,23 @@ export function ConversationalWorkspace({
   const activeWorkspaceItem = workspaceItems.find(item => item.work_item_id === takeoverWorkItemId)
     ?? workspaceItems[0]
     ?? null;
+  const primaryWorkspaceItem = workspaceItems.find(item => item.work_item_id === primaryWorkItemId)
+    ?? workspaceItems[0]
+    ?? null;
+  const primaryWorkspaceId = primaryWorkspaceItem?.workspace_id ?? undefined;
+  const primaryWorkspaceMaterialized = Boolean(primaryWorkspaceItem?.materialization_operation_id);
+  const primarySourceId = summaryItem?.source_id ?? task?.declaration.source_ref.object_id ?? undefined;
+  const chatFileContext = useMemo(
+    () => (task
+      ? {
+          projectId: task.project_id,
+          sourceId: primarySourceId,
+          workspaceId: primaryWorkspaceId,
+          generation: hub.generation ?? undefined,
+        }
+      : undefined),
+    [task, primarySourceId, primaryWorkspaceId, hub.generation],
+  );
   const hasHumanOwnedLock = workspaceItems.some(
     item => item.handoff_state === "human_owned"
       || item.handoff_state === "return_pending"
@@ -748,11 +768,45 @@ export function ConversationalWorkspace({
     ? hub.pending.find(item => item.idempotency_key === pushAction.pendingConflict!.idempotency_key) ?? null
     : null;
 
+  const changedFilesCount = summaryItem?.changed_files_count ?? 0;
+
   return (
     <div ref={layoutRef} className="ch-workspace-layout">
       <main className="ch-workspace-main" aria-label="对话工作区">
         <div className="ch-conv-stage">
-          {sessions.length > 0 && (
+          <div className="ch-ws-stage-switch-bar">
+            <div className="ch-segmented" role="tablist" aria-label="任务视图切换">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={stageView === "chat"}
+                className={`ch-segmented-btn${stageView === "chat" ? " active" : ""}`}
+                onClick={() => setStageView("chat")}
+              >
+                对话
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={stageView === "files"}
+                className={`ch-segmented-btn${stageView === "files" ? " active" : ""}`}
+                onClick={() => setStageView("files")}
+              >
+                <IconFolder size={14} />
+                <span>文件</span>
+                {changedFilesCount > 0 && (
+                  <span className="ch-tab-badge">{changedFilesCount}</span>
+                )}
+              </button>
+            </div>
+            <div className="ch-ws-stage-switch-meta">
+              {stageView === "files"
+                ? (materializedItems.length > 0 ? "工作区文件浏览与快捷编辑" : "等待工作区准备完成")
+                : (changedFilesCount > 0 ? `${changedFilesCount} 个改动文件` : null)}
+            </div>
+          </div>
+
+          {stageView === "chat" && sessions.length > 0 && (
             <SessionTrackBar
               sessions={sessions}
               activeSessionId={showSubagentPane && trackFocus === "subagent" && activeSubagentSession
@@ -766,7 +820,21 @@ export function ConversationalWorkspace({
             />
           )}
 
-          {(taskQuery.refreshError || taskAction.error) && (
+          {stageView === "files" ? (
+            <WorkspaceFilesPane
+              hub={hub}
+              nav={nav}
+              task={task}
+              agent={agent}
+              workspaceItems={workspaceItems}
+              primarySessionState={thread.state.sessionState ?? primarySession?.state ?? null}
+              onOpenDiff={workItemId => openDiffDrawer(workItemId)}
+              onOpenTakeover={workItemId => openTakeoverModal(workItemId)}
+              onRefreshSummary={handleRefreshSummary}
+            />
+          ) : (
+            <>
+              {(taskQuery.refreshError || taskAction.error) && (
             <div className="ch-workspace-alert-strip">
               <div className="ch-workspace-alert-inner ch-stack-xs">
                 {taskQuery.refreshError && (
@@ -828,6 +896,7 @@ export function ConversationalWorkspace({
               <AgentThreadFeed
                 state={thread.state}
                 hub={hub}
+                fileContext={chatFileContext}
                 loading={thread.loading}
                 loadingOlder={thread.loadingOlder}
                 timelineError={thread.timelineError}
@@ -888,9 +957,15 @@ export function ConversationalWorkspace({
                         : "代码已合入，但发布流程尚未完成；请查看右侧验证失败原因并修复后新建后续任务。")
                       : undefined}
                 focusSignal={composerFocusSignal}
+                workspaceId={primaryWorkspaceId ?? null}
+                workspaceMaterialized={primaryWorkspaceMaterialized}
+                workspaceRevision={null}
+                onWorkspaceFilesChanged={handleRefreshSummary}
                 onAfterWrite={handleRefreshSummary}
                 onNewTask={onStartNewTask}
               />
+            </>
+          )}
             </>
           )}
         </div>

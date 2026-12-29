@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from typing import Literal
 from uuid import uuid4
 
 from sqlalchemy import insert, or_, select
@@ -24,6 +25,8 @@ from modules.identity.autopilot import source_permission_revision
 from modules.integration.merge_tables import merge_queue
 from modules.projects.deliveries import insert_project_delivery_in_uow
 from modules.projects.tables import project_deliveries, projects
+from modules.releases.acceptance import latest_passed_source_acceptance
+from modules.releases.source_verifications import accept_source_verification
 from modules.releases.tables import releases
 from modules.releases.validation import (
     accept_release_validation,
@@ -49,6 +52,7 @@ from packages.contracts.releases.build_records import (
     compute_variant_digest,
 )
 from packages.contracts.releases.build_requests import BuildDefinition, RequestBuildRequest
+from packages.contracts.releases.source_verifications import StartSourceVerificationRequest
 from packages.contracts.releases.validations import (
     ProjectDeliveryCommandResult,
     StartProjectDeliveryRequest,
@@ -58,6 +62,12 @@ from packages.contracts.workspaces.git import GitObjectId
 
 PROJECT_DELIVERY_SCHEMA = "project-delivery-r1"
 
+_AUTO_ACCEPTANCE_TRIGGER_CODES = frozenset({
+    "source_acceptance_required",
+    "source_acceptance_not_passed",
+    "source_acceptance_revoked",
+    "source_acceptance_required_checks_missing",
+})
 _WAIT_USER_VALIDATION_CODES = frozenset({
     "source_acceptance_required",
     "source_acceptance_not_passed",
@@ -65,6 +75,34 @@ _WAIT_USER_VALIDATION_CODES = frozenset({
     "release_human_test_pending",
     "release_human_test_revoked",
 })
+
+
+def read_delivery_start_options(
+    connection,
+    project_id: str,
+    delivery_id: str,
+) -> tuple[Literal["deploy", "release"], bool]:
+    """从 delivery.started 事件读取交付启动选项（stop_after, auto_run_acceptance）。"""
+    require_transaction(connection)
+    payload = connection.scalar(
+        select(event_log.c.payload)
+        .where(
+            event_log.c.project_id == project_id,
+            event_log.c.aggregate_kind == "delivery",
+            event_log.c.aggregate_id == delivery_id,
+            event_log.c.event_type == "delivery.started",
+        )
+        .order_by(event_log.c.created_at.desc(), event_log.c.event_id.desc())
+        .limit(1)
+    )
+    if not isinstance(payload, dict):
+        return "deploy", True
+    stop_after: Literal["deploy", "release"] = (
+        "release" if payload.get("stop_after") == "release" else "deploy"
+    )
+    raw_auto = payload.get("auto_run_acceptance")
+    auto_run_acceptance = True if raw_auto is None else bool(raw_auto)
+    return stop_after, auto_run_acceptance
 
 
 class DevelopmentResult(Contract):
@@ -347,6 +385,7 @@ def start_project_delivery(
     idempotency_key: str,
     enqueue_build=None,
     enqueue_validation=None,
+    enqueue_source_verification=None,
     enqueue_autopilot=None,
     definition: BuildDefinition | None = None,
     engineering_registration=None,
@@ -392,7 +431,11 @@ def start_project_delivery(
     if project_row is None:
         raise TaskBoundaryError("project_not_found", status_code=404)
     policy = DeliveryPolicy.model_validate(project_row["delivery_policy"] or {})
-    binding_ids = _resolve_binding_ids(db, project_id, project_row, request.binding_ids)
+    binding_ids = (
+        ()
+        if request.stop_after == "release"
+        else _resolve_binding_ids(db, project_id, project_row, request.binding_ids)
+    )
     delivery_id = "delivery-" + envelope.command_id
 
     if request.release_id is not None:
@@ -428,6 +471,8 @@ def start_project_delivery(
             source_revision_id=manifest.source_revision_id,
             release_id=manifest.release_id,
             binding_ids=binding_ids,
+            stop_after=request.stop_after,
+            auto_run_acceptance=request.auto_run_acceptance,
             status="accepted" if binding_ids else "completed",
         )
         append_event(
@@ -525,12 +570,23 @@ def start_project_delivery(
 
     reused_build_op_id: str | None = None
     build_op_id: str | None = None
+    source_verification_id: str | None = None
     validation_op_id: str | None = None
     status = "accepted"
 
     if reusable is not None:
         reused_build_op_id = reusable.record.operation_id
         build_op_id = reusable.record.operation_id
+        effective_acceptance_id = request.source_acceptance_id
+        if effective_acceptance_id is None and request.auto_run_acceptance:
+            passed_acc = latest_passed_source_acceptance(
+                db,
+                project_id,
+                build_operation_id=build_op_id,
+                source_revision_id=rev.source_revision_id,
+            )
+            if passed_acc is not None:
+                effective_acceptance_id = passed_acc.acceptance_id
         try:
             with db.begin_nested():
                 validation = accept_release_validation(
@@ -540,7 +596,7 @@ def start_project_delivery(
                     StartReleaseValidationRequest(
                         build_operation_id=build_op_id,
                         source_kind="source_revision",
-                        source_acceptance_id=request.source_acceptance_id,
+                        source_acceptance_id=effective_acceptance_id,
                         expected_project_revision=int(project_row["revision"]),
                         delivery_id=delivery_id,
                     ),
@@ -549,7 +605,28 @@ def start_project_delivery(
                 )
                 validation_op_id = validation.operation_id
         except TaskBoundaryError as error:
-            if error.code in _WAIT_USER_VALIDATION_CODES:
+            if (
+                request.auto_run_acceptance
+                and request.source_acceptance_id is None
+                and error.code in _AUTO_ACCEPTANCE_TRIGGER_CODES
+            ):
+                ver = accept_source_verification(
+                    uow,
+                    actor,
+                    project_id,
+                    StartSourceVerificationRequest(
+                        source_revision_id=rev.source_revision_id,
+                        mode="acceptance",
+                        build_args=dict(request.build_args),
+                    ),
+                    idempotency_key=f"delivery-srcver-{delivery_id}",
+                    enqueue_operation=enqueue_source_verification,
+                    delivery_id=delivery_id,
+                    build_operation_id=build_op_id,
+                )
+                source_verification_id = ver.verification_id
+                status = "accepted"
+            elif error.code in _WAIT_USER_VALIDATION_CODES:
                 status = "waiting_user"
             elif error.code == "validation_operation_pending":
                 pending = latest_release_validation_for_build(db, project_id, build_op_id)
@@ -589,8 +666,11 @@ def start_project_delivery(
         source_revision_id=rev.source_revision_id,
         release_id=None,
         binding_ids=binding_ids,
+        stop_after=request.stop_after,
+        auto_run_acceptance=request.auto_run_acceptance,
         reused_build_operation_id=reused_build_op_id,
         build_operation_id=build_op_id,
+        source_verification_id=source_verification_id,
         validation_operation_id=validation_op_id,
         status=status,
     )

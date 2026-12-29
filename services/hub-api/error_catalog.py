@@ -659,6 +659,21 @@ _ERROR_CATALOG: dict[str, tuple[str, str | None]] = {
     "remediation_no_business_probes": ("环境未配置业务探针，无法自动确认业务恢复", None),
     "remediation_rollback_blocked": ("自动回滚因数据库兼容或来源未核清被阻止", None),
     "remediation_incident_closed": ("故障已关闭，停止自动处置", None),
+
+    # 任务流程裁剪、独立源码测试与项目/工作区文件管理
+    "workspace_agent_running": ("Agent 正在执行本轮任务，暂不能直接改文件", "请等待本轮结束、先暂停任务，或使用人工接管。"),
+    "workspace_locked_by_handoff": ("工作区当前正在交接或由其他用户接管", "请等待交接完成或刷新状态后重试。"),
+    "workspace_dev_operation_pending": ("工作区关联的开发环境操作尚未结束", "请等待开发环境操作完成后再编辑文件。"),
+    "repository_commit_conflict": ("仓库分支已有新的提交，保存已取消", "请刷新最新文件后再提交修改，避免覆盖他人改动。"),
+    "file_not_found": ("找不到指定的文件或目录", "请刷新文件树确认路径是否存在。"),
+    "file_already_exists": ("目标路径已存在同名文件或目录", "请更换名称后再试。"),
+    "file_too_large": ("文件超过允许的大小上限", "请精简文件体积，或使用下载功能在本地处理。"),
+    "file_upload_empty": ("没有收到可上传的文件内容", "请先选择至少一个文件、文件夹或压缩包。"),
+    "file_upload_too_large": ("上传文件总大小超过上限", "单次上传上限为 128 MiB，单文件上限为 32 MiB，请分批上传。"),
+    "archive_invalid": ("压缩包格式无效或包含不安全路径", "请确认上传的是标准 ZIP 或 TAR.GZ 压缩包，且不含越界路径。"),
+    "archive_too_large": ("压缩包解压后超出文件数或体积上限", "请精简压缩包内容后重新上传。"),
+    "source_verification_not_found": ("找不到指定的独立测试记录", "请刷新列表后重试。"),
+    "model_config_required": ("尚未配置可用的模型", "请先到「设置 → 模型配置」添加并测试模型。"),
 }
 
 

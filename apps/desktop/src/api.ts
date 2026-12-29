@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { dedupedRead, type DedupedReadOptions } from "./lib/queryCache";
 import type {
   ChangePasswordResult,
@@ -229,6 +230,181 @@ export async function logoutSession(forget = false): Promise<string> {
   } catch (error) {
     throw parseBridgeError(error);
   }
+}
+
+export type FilePickMode = "files" | "directory" | "archive";
+
+export interface FileTransferProgress {
+  transfer_id: string;
+  direction: "upload" | "download";
+  phase: "scanning" | "preparing" | "uploading" | "downloading" | "completed" | "failed";
+  sent_bytes: number;
+  total_bytes: number;
+  current_file?: string | null;
+  files_count?: number | null;
+}
+
+export interface PickAndUploadOptions {
+  generation?: string;
+  route: string;
+  pickMode: FilePickMode;
+  targetDir?: string;
+  extractArchive?: boolean;
+  commitMessage?: string;
+  expectedCommit?: string;
+  branch?: string;
+  displayName?: string;
+  defaultBranch?: string;
+  expectedWorkspaceRevision?: number;
+  expectedProjectRevision?: number;
+  transferId?: string;
+  idempotencyKey?: string;
+}
+
+export interface PickAndUploadReply<T = Json> {
+  cancelled: boolean;
+  status?: number;
+  body?: T;
+  transfer_id?: string;
+  files_count?: number;
+  total_bytes?: number;
+}
+
+export async function pickAndUploadFiles<T = Json>(
+  options: PickAndUploadOptions,
+): Promise<PickAndUploadReply<T>> {
+  let reply: PickAndUploadReply<Json>;
+  try {
+    reply = await invoke<PickAndUploadReply<Json>>("hub_pick_and_upload_files", {
+      route: options.route,
+      pickMode: options.pickMode,
+      targetDir: options.targetDir,
+      extractArchive: options.extractArchive,
+      commitMessage: options.commitMessage,
+      expectedCommit: options.expectedCommit,
+      branch: options.branch,
+      displayName: options.displayName,
+      defaultBranch: options.defaultBranch,
+      expectedWorkspaceRevision: options.expectedWorkspaceRevision,
+      expectedProjectRevision: options.expectedProjectRevision,
+      transferId: options.transferId,
+      generation: options.generation,
+      idempotencyKey: options.idempotencyKey,
+    });
+  } catch (error) {
+    throw parseBridgeError(error, "file_upload_failed");
+  }
+  if (!reply.cancelled && typeof reply.status === "number" && (reply.status < 200 || reply.status >= 300)) {
+    throw buildErrorFromBody(reply.body, "file_upload_failed", reply.status);
+  }
+  return reply as PickAndUploadReply<T>;
+}
+
+export interface InlineUploadFileInput {
+  filename: string;
+  contentBase64: string;
+  contentType?: string;
+}
+
+export interface UploadInlineFilesOptions {
+  generation?: string;
+  route: string;
+  files: readonly InlineUploadFileInput[];
+  targetDir?: string;
+  expectedWorkspaceRevision?: number;
+  transferId?: string;
+  idempotencyKey?: string;
+}
+
+export interface UploadInlineFilesReply<T = Json> {
+  status: number;
+  body: T;
+  transfer_id: string;
+  files_count: number;
+  total_bytes: number;
+}
+
+export async function uploadInlineFiles<T = Json>(
+  options: UploadInlineFilesOptions,
+): Promise<UploadInlineFilesReply<T>> {
+  let reply: UploadInlineFilesReply<Json>;
+  try {
+    reply = await invoke<UploadInlineFilesReply<Json>>("hub_upload_inline_files", {
+      route: options.route,
+      files: options.files.map(file => ({
+        filename: file.filename,
+        content_base64: file.contentBase64,
+        ...(file.contentType ? { content_type: file.contentType } : {}),
+      })),
+      targetDir: options.targetDir,
+      expectedWorkspaceRevision: options.expectedWorkspaceRevision,
+      generation: options.generation,
+      transferId: options.transferId,
+      idempotencyKey: options.idempotencyKey,
+    });
+  } catch (error) {
+    throw parseBridgeError(error, "file_upload_failed");
+  }
+  if (reply.status < 200 || reply.status >= 300) {
+    throw buildErrorFromBody(reply.body, "file_upload_failed", reply.status);
+  }
+  return reply as UploadInlineFilesReply<T>;
+}
+
+export interface DownloadFileOptions {
+  generation?: string;
+  route: string;
+  suggestedFilename: string;
+  transferId?: string;
+}
+
+export interface DownloadFileReply {
+  cancelled: boolean;
+  saved_path?: string;
+  bytes_written?: number;
+  content_type?: string;
+  transfer_id?: string;
+}
+
+export async function downloadFile(options: DownloadFileOptions): Promise<DownloadFileReply> {
+  try {
+    return await invoke<DownloadFileReply>("hub_download_file", {
+      route: options.route,
+      suggestedFilename: options.suggestedFilename,
+      transferId: options.transferId,
+      generation: options.generation,
+    });
+  } catch (error) {
+    throw parseBridgeError(error, "file_download_failed");
+  }
+}
+
+export interface BinaryPreviewReply {
+  content_type: string;
+  base64: string;
+  size_bytes: number;
+}
+
+export async function fetchBinaryPreview(
+  route: string,
+  generation?: string,
+): Promise<BinaryPreviewReply> {
+  try {
+    return await invoke<BinaryPreviewReply>("hub_fetch_binary_preview", {
+      route,
+      generation,
+    });
+  } catch (error) {
+    throw parseBridgeError(error, "file_preview_failed");
+  }
+}
+
+export function listenFileTransferProgress(
+  handler: (event: FileTransferProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<FileTransferProgress>("cloudhelm://file-transfer-progress", e => {
+    if (e.payload) handler(e.payload);
+  });
 }
 
 export const objectPath = (project: string, kind: string, id: string) =>

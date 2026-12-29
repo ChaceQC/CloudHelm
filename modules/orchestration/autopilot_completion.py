@@ -20,7 +20,7 @@ from modules.collaboration.facts import project_task_control_facts
 from modules.tasks.guards import read_control_head, read_declaration
 from modules.tasks.guards import read_task
 from modules.tasks.records import contract_digest
-from modules.tasks.rework_records import read_rework_issues
+from modules.tasks.rework_records import read_rework_issues, unresolved_rework
 from modules.tasks.tables import work_items
 from modules.orchestration.integration_resolution import resolve_after_merge
 from modules.orchestration.integration_rework import merge_app, short_hash
@@ -28,6 +28,7 @@ from modules.integration.human_test_records import read_session
 from modules.integration.merge_records import queue_head
 from modules.integration.merge_tables import merge_queue
 from modules.integration.merge_validity import current_merge_candidates, verified_final, verified_final_build
+from modules.integration.workflow_evidence import verified_code_only_merge, workflow_skips_build
 from modules.collaboration.rework_sources import human_rework_composition
 from modules.integration.validity import selected_verification
 from modules.integration.verification import VerificationApplication
@@ -65,8 +66,9 @@ def trigger_auto_merge_after_final_check(
     report_id: str | None = None,
     *,
     build_operation_id: str | None = None,
+    skip_build: bool = False,
 ) -> AutopilotOutcome:
-    """队首通过正式验收，或无需正式验收且构建通过时，自动发起合入。"""
+    """队首通过正式验收、构建通过或跳过构建直接合入策略满足时，自动发起合入。"""
     with UnitOfWork(ctx.runtime.control_engine) as uow:
         task = _current_task(uow.connection, ctx)
         if isinstance(task, AutopilotOutcome):
@@ -81,6 +83,8 @@ def trigger_auto_merge_after_final_check(
             verified_final(uow.connection, task, head, report_id)
         elif head.acceptance_mode == "none" and build_operation_id is not None:
             verified_final_build(uow.connection, task, head, build_operation_id)
+        elif skip_build and head.acceptance_mode == "none" and workflow_skips_build(uow.connection, task):
+            verified_code_only_merge(uow.connection, task, head)
         else:
             return AutopilotOutcome("failed", "integration_final_evidence_required")
         request = AdvanceMergeRequest(
@@ -107,6 +111,8 @@ def _latest_merged_entry(connection, task_id: str) -> MergeQueueEntry | None:
     if entry.state != "merged":
         return None
     if entry.verification_report_id or (entry.acceptance_mode == "none" and entry.build_operation_id):
+        return entry
+    if entry.acceptance_mode == "none" and workflow_skips_build(connection, read_task(connection, task_id)):
         return entry
     return None
 
@@ -137,6 +143,7 @@ def _accept_required_work_items(
             candidate = by_item.get(item["work_item_id"])
             if item["state"] != "submitted" or candidate is None:
                 return AutopilotOutcome("waiting_user", "required_work_items_unaccepted")
+            use_code_merge = entry.verification_report_id is None and entry.build_operation_id is None
             request = AcceptWorkItemResultRequest(
                 **_task_guard(task),
                 work_item_id=item["work_item_id"],
@@ -144,6 +151,7 @@ def _accept_required_work_items(
                 expected_candidate_id=candidate.candidate_id,
                 report_id=entry.verification_report_id,
                 build_operation_id=None if entry.verification_report_id else entry.build_operation_id,
+                merge_attempt_id=entry.attempt_id if use_code_merge else None,
                 input_set_ref=inputs.input_set.reference,
             )
 
@@ -183,8 +191,16 @@ def _complete_after_merge(ctx: AutopilotContext, *, attempt_id: str | None = Non
         verifier = VerificationApplication(runtime.engine, runtime.control_engine, _REPO_ROOT)
         verifier.accept(ctx.actor, ctx.subject_id, selection,
                         idempotency_key="auto-select-report-" + contract_digest(selection)[7:])
-    if stopped := resolve_after_merge(ctx, entry):
-        return stopped
+    if entry.verification_report_id is not None or entry.build_operation_id is not None:
+        if stopped := resolve_after_merge(ctx, entry):
+            return stopped
+    else:
+        with UnitOfWork(runtime.control_engine) as uow:
+            task = _current_task(uow.connection, ctx)
+            if isinstance(task, AutopilotOutcome):
+                return task
+            if any(issue["severity"] == "blocking" for issue in unresolved_rework(uow.connection, task)):
+                return AutopilotOutcome("waiting_user", "rework_unresolved")
     if stopped := _accept_required_work_items(ctx, entry):
         return stopped
 

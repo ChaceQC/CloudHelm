@@ -11,7 +11,7 @@ from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.builds.tables import build_runs
 from modules.common.errors import TaskBoundaryError
 from modules.tasks.guards import task_resource
-from modules.tasks.tables import tasks
+from modules.tasks.tables import task_declarations, tasks
 from modules.queries.task_stage import classify_agent_run_outcome, initial_permission_attention
 from modules.identity.actors import Actor, AuthoritativeResource
 from modules.identity.authorization import authorize_current
@@ -26,7 +26,11 @@ from modules.queries._delivery_progress_parts import (
     load_deployments,
     load_related,
 )
-from modules.queries._helpers import user_project_actions
+from modules.queries._helpers import (
+    parse_task_workflow,
+    resolve_delivery_workflow_stages,
+    user_project_actions,
+)
 from modules.releases.tables import release_validations, releases
 from modules.releases.validity import check_release_validity
 from modules.sync.tables import event_log
@@ -37,9 +41,10 @@ from packages.contracts.queries.delivery_progress import DeliveryProgress, Deliv
 
 
 def _delivery(connection, project_id: str, delivery_id: str):
-    d, t, m, r, rv = (
+    d, t, td, m, r, rv = (
         project_deliveries.c,
         tasks.c,
+        task_declarations.c,
         merge_queue.c,
         releases.c,
         release_validations.c,
@@ -112,6 +117,7 @@ def _delivery(connection, project_id: str, delivery_id: str):
             t.control_revision,
             t.input_validity_revision,
             t.cancel_requested_at,
+            td.declaration_json.label("declaration_json"),
             a.run_id,
             a.state.label("run_state"),
             a.created_at.label("run_created_at"),
@@ -133,6 +139,10 @@ def _delivery(connection, project_id: str, delivery_id: str):
             project_deliveries.outerjoin(
                 tasks,
                 and_(t.task_id == d.task_id, t.project_id == project_id, t.deleted_at.is_(None)),
+            )
+            .outerjoin(
+                task_declarations,
+                and_(td.project_id == t.project_id, td.declaration_id == t.declaration_id),
             )
         )
         .outerjoin(agent_runs, a.run_id == run)
@@ -537,6 +547,15 @@ def delivery_progress_in_uow(uow: UnitOfWork, actor: Actor, project_id: str, del
 
     connection = uow.connection
     policy = DeliveryPolicy.model_validate(row.policy_json)
+    workflow = parse_task_workflow(row.declaration_json) if row.task_id is not None else None
+    bindings = tuple(row.binding_ids or ())
+    workflow_stages = resolve_delivery_workflow_stages(
+        row.origin,
+        workflow,
+        policy_release=policy.release,
+        binding_ids=bindings,
+        include_deploy=True,
+    )
     final_check, release_check, build_id, build_step, configuration = _checks(connection, row)
     source_push_operation_id, pending_push_step = _lookup_push(connection, row)
     job = _automatic_step(connection, row, pending_push_step)
@@ -601,7 +620,9 @@ def delivery_progress_in_uow(uow: UnitOfWork, actor: Actor, project_id: str, del
         target_branch=row.target_branch,
         project_revision=row.project_revision,
         policy=policy,
-        binding_ids=tuple(row.binding_ids or ()),
+        workflow=workflow,
+        workflow_stages=workflow_stages,
+        binding_ids=bindings,
         parent_delivery_id=row.parent_delivery_id,
         incident_id=row.incident_id,
         source_deployment_id=row.source_deployment_id,

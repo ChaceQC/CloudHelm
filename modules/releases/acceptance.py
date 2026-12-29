@@ -29,6 +29,7 @@ from packages.contracts.projects.settings import DeliveryPolicy
 from packages.contracts.releases.build_records import BuildRunRecord
 from packages.contracts.releases.validations import (
     RecordSourceAcceptanceRequest,
+    SourceAcceptanceListView,
     SourceAcceptanceRecord,
 )
 
@@ -249,6 +250,52 @@ def latest_source_acceptance(
         .limit(1)
     ).mappings().one_or_none()
     return _row_to_record(row) if row is not None else None
+
+
+def latest_passed_source_acceptance(
+    connection,
+    project_id: str,
+    *,
+    build_operation_id: str,
+    source_revision_id: str,
+) -> SourceAcceptanceRecord | None:
+    """查询指定构建与源码版本最近一条有效且未撤销的通过验收记录。"""
+    require_transaction(connection)
+    row = connection.execute(
+        select(source_acceptances)
+        .where(
+            source_acceptances.c.project_id == project_id,
+            source_acceptances.c.build_operation_id == build_operation_id,
+            source_acceptances.c.source_revision_id == source_revision_id,
+            source_acceptances.c.status == "passed",
+            source_acceptances.c.revoked_at.is_(None),
+        )
+        .order_by(source_acceptances.c.created_at.desc(), source_acceptances.c.acceptance_id.desc())
+        .limit(1)
+    ).mappings().one_or_none()
+    return _row_to_record(row) if row is not None else None
+
+
+def list_source_acceptances(
+    connection,
+    project_id: str,
+    *,
+    source_revision_id: str | None = None,
+    build_operation_id: str | None = None,
+    limit: int = 50,
+) -> SourceAcceptanceListView:
+    """按项目及可选源码版本/构建操作列出独立源码验收记录。"""
+    require_transaction(connection)
+    stmt = select(source_acceptances).where(source_acceptances.c.project_id == project_id)
+    if source_revision_id is not None:
+        stmt = stmt.where(source_acceptances.c.source_revision_id == source_revision_id)
+    if build_operation_id is not None:
+        stmt = stmt.where(source_acceptances.c.build_operation_id == build_operation_id)
+    rows = connection.execute(
+        stmt.order_by(source_acceptances.c.created_at.desc(), source_acceptances.c.acceptance_id.desc())
+        .limit(min(max(1, limit), 128))
+    ).mappings().all()
+    return SourceAcceptanceListView(items=tuple(_row_to_record(row) for row in rows))
 
 
 def require_source_acceptance_valid(

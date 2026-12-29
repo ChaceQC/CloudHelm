@@ -20,6 +20,12 @@ from packages.contracts.tasks.control import (
     cancellation_route,
     decide_completion,
 )
+from packages.contracts.tasks.requests import (
+    AcceptWorkItemResultRequest,
+    TaskDeclaration,
+    TaskWorkflowPolicy,
+    resolve_workflow_stages,
+)
 
 DIGEST = "sha256:" + "a" * 64
 
@@ -66,4 +72,56 @@ def run_checks() -> dict[str, bool]:
                                      owner_id="release-owner")
     assert cancellation_route("task", shared) == "detach_subscription"
     assert cancellation_route("task", independent) == "independent_control"
-    return {"completion_requires_current_input": True, "cancellation_respects_independent_ownership": True}
+
+    # 校验单任务流程策略规范化、非法组合拦截与旧数据向后兼容。
+    default_wf = TaskWorkflowPolicy()
+    assert (default_wf.mode, default_wf.after_code, default_wf.run_build,
+            default_wf.run_acceptance, default_wf.release_mode) == ("full", "merge", True, True, "inherit")
+    code_only_wf = TaskWorkflowPolicy(mode="code_only")
+    assert (code_only_wf.run_build, code_only_wf.run_acceptance, code_only_wf.release_mode) == (False, False, "manual")
+    assert TaskWorkflowPolicy.model_validate(code_only_wf.model_dump(mode="json")) == code_only_wf
+    assert TaskWorkflowPolicy(mode="code_only", run_build=True).run_build is True
+    assert TaskWorkflowPolicy(mode="code_only", run_acceptance=True).run_build is True
+    keep_wf = TaskWorkflowPolicy(mode="code_only", after_code="keep_candidate")
+    assert (keep_wf.release_mode, keep_wf.run_build, keep_wf.run_acceptance) == ("manual", False, False)
+    for bad_kwargs in (
+        {"mode": "code_only", "run_build": False, "run_acceptance": True},
+        {"mode": "code_only", "after_code": "keep_candidate", "release_mode": "pack_only"},
+        {"mode": "code_only", "after_code": "keep_candidate", "release_mode": "deploy"},
+        {"mode": "full", "run_build": False, "run_acceptance": False, "release_mode": "pack_only"},
+        {"mode": "full", "release_mode": "manual", "deployment_binding_ids": ("b1",)},
+        {"mode": "full", "release_mode": "deploy", "deployment_binding_ids": ("b1", "b1")},
+    ):
+        try:
+            TaskWorkflowPolicy(**bad_kwargs)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"expected validation error for {bad_kwargs}")
+
+    legacy_decl = TaskDeclaration.model_validate({
+        "title": "旧声明", "goal": "验证无 workflow 字段回退默认 full",
+        "requirement_ref": _ref("requirement").model_dump(mode="json"),
+        "acceptance_assets_ref": _ref("acceptance_assets").model_dump(mode="json"),
+        "source_ref": _ref("source", "a" * 40).model_dump(mode="json"),
+        "budget": {"amount": "1", "currency": "USD"},
+        "resource_scope_ref": _ref("policy").model_dump(mode="json"),
+        "human_test_policy_ref": _ref("policy").model_dump(mode="json"),
+    })
+    assert legacy_decl.workflow == default_wf
+    assert basis.workflow_mode == "full" and basis.completion_stage == "integrated"
+    assert resolve_workflow_stages(code_only_wf) == ("start", "develop", "merge")
+    assert resolve_workflow_stages(keep_wf) == ("start", "develop")
+    assert resolve_workflow_stages(default_wf, policy_release="after_acceptance") == (
+        "start", "develop", "verify", "merge", "release",
+    )
+    AcceptWorkItemResultRequest(
+        expected_version=1, expected_control_revision=1, expected_input_validity_revision=1,
+        work_item_id="wi-1", expected_work_item_revision=1, expected_candidate_id="cand-1",
+        candidate_only=True, input_set_ref=_ref("input_set"),
+    )
+    return {
+        "completion_requires_current_input": True,
+        "cancellation_respects_independent_ownership": True,
+        "task_workflow_policy_and_backward_compat": True,
+    }

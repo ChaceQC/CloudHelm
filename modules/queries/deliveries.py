@@ -9,7 +9,7 @@ from sqlalchemy import and_, func, or_, select
 
 from database.json_access import json_path, json_text
 from database.uow import UnitOfWork
-from modules.tasks.tables import tasks
+from modules.tasks.tables import task_declarations, tasks
 from modules.delivery.deployment_queries import project_deployments_batch
 from modules.delivery.deployment_store import (
     approval_operation_id,
@@ -29,7 +29,11 @@ from modules.identity.actors import Actor
 from modules.operations.tables import deployment_monitoring_observations
 from modules.projects.queries import get_project
 from modules.projects.tables import project_deliveries
-from modules.queries._helpers import scoped_agent_task_id
+from modules.queries._helpers import (
+    parse_task_workflow,
+    resolve_delivery_workflow_stages,
+    scoped_agent_task_id,
+)
 from modules.queries.pagination import (
     decode_cursor,
     desc_cursor_filter,
@@ -382,10 +386,16 @@ def list_deliveries(
     connection = uow.connection
     scoped_task = scoped_agent_task_id(uow, actor)
 
-    d, t = project_deliveries.c, tasks.c
-    base_from = project_deliveries.outerjoin(
-        tasks,
-        and_(t.project_id == d.project_id, t.task_id == d.task_id, t.deleted_at.is_(None)),
+    d, t, td = project_deliveries.c, tasks.c, task_declarations.c
+    base_from = (
+        project_deliveries.outerjoin(
+            tasks,
+            and_(t.project_id == d.project_id, t.task_id == d.task_id, t.deleted_at.is_(None)),
+        )
+        .outerjoin(
+            task_declarations,
+            and_(td.project_id == t.project_id, td.declaration_id == t.declaration_id),
+        )
     )
     filters = [
         d.project_id == project_id,
@@ -439,6 +449,7 @@ def list_deliveries(
             d.policy_json,
             d.created_at,
             t.state.label("task_state"),
+            td.declaration_json.label("declaration_json"),
         )
         .select_from(base_from)
         .where(*filters)
@@ -460,6 +471,15 @@ def list_deliveries(
         did = row["delivery_id"]
         rid, c_kind, c_state, c_reason = status_map.get(did, (row["release_id"], None, None, None))
         bindings = tuple(str(b) for b in (row["binding_ids"] or ()) if isinstance(b, str))[:32]
+        workflow = parse_task_workflow(row["declaration_json"]) if row["task_id"] is not None else None
+        policy_release = row["policy_json"].get("release") if isinstance(row["policy_json"], Mapping) else None
+        workflow_stages = resolve_delivery_workflow_stages(
+            row["origin"],
+            workflow,
+            policy_release=policy_release,
+            binding_ids=bindings,
+            include_deploy=True,
+        )
         items.append(
             DeliverySummaryItem(
                 delivery_id=did,
@@ -476,6 +496,8 @@ def list_deliveries(
                 current_kind=c_kind,
                 current_state=c_state,
                 reason_code=c_reason,
+                workflow=workflow,
+                workflow_stages=workflow_stages,
                 created_at=row["created_at"],
             )
         )

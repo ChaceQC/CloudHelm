@@ -9,11 +9,13 @@ from sqlalchemy import func, select
 
 from modules.common.text_safety import safe_context_text
 from modules.operations.remediation import REMEDIATION_REASON_LABELS
-from modules.queries._helpers import user_project_actions
+from modules.projects.tables import project_deliveries
+from modules.queries._helpers import parse_task_workflow, user_project_actions
 from modules.queries.inbox_collectors import (
     MAX_INBOX_SECTION, PendingPlanBundle, collect_config_todo_bundle,
     collect_incident_bundle, collect_pending_plan_bundle, collect_task_bundle, trim_text,
 )
+from packages.contracts.tasks.requests import TaskWorkflowStage, resolve_workflow_stages
 from packages.contracts.deployments.prepare import (
     MissingConfigFileSlot, MissingParameterSlot, MissingSecretSlot,
 )
@@ -28,16 +30,26 @@ from packages.contracts.queries.inbox import (
 )
 
 # waiting_input 对应的 awaiting_reply 阶段不在后台自动运行，也不产生待处理警报，故不收入进行中流水线。
-_RUNNING_STAGE_META: dict[str, tuple[int, str]] = {
-    "starting": (1, "正在初始化任务与工作区"),
-    "planning": (1, "正在由协调 Agent 拆解任务分工"),
-    "developing": (2, "正在自动编写代码并提交候选"),
-    "composing": (2, "正在组合多工作项候选版本"),
-    "verifying": (3, "正在构建镜像并执行四阶段正式验收"),
-    "merging": (4, "正在合并队列中集成并合入目标分支"),
-    "completing": (4, "正在接受工作项并生成完成报告"),
-    "preparing_release": (5, "正在执行发布运行验证并打包 Release"),
+_RUNNING_STAGE_META: dict[str, tuple[TaskWorkflowStage, str]] = {
+    "starting": ("start", "正在初始化任务与工作区"),
+    "planning": ("start", "正在由协调 Agent 拆解任务分工"),
+    "developing": ("develop", "正在自动编写代码并提交候选"),
+    "composing": ("develop", "正在组合多工作项候选版本"),
+    "verifying": ("verify", "正在构建镜像并执行四阶段正式验收"),
+    "merging": ("merge", "正在合并队列中集成并合入目标分支"),
+    "completing": ("merge", "正在接受工作项并生成完成报告"),
+    "preparing_release": ("release", "正在执行发布运行验证并打包 Release"),
 }
+
+
+def _pipeline_step_position(
+    stage_key: TaskWorkflowStage, workflow_stages: tuple[TaskWorkflowStage, ...],
+) -> tuple[int, int]:
+    if not workflow_stages:
+        return 1, 1
+    if stage_key in workflow_stages:
+        return workflow_stages.index(stage_key) + 1, len(workflow_stages)
+    return len(workflow_stages), len(workflow_stages)
 
 
 def _append_human_test(
@@ -65,11 +77,24 @@ def _append_human_test(
 
 
 def _collect_task_sections(
-    uow, actor, project_id: str, actions: set[str],
+    uow, actor, project, actions: set[str],
 ) -> tuple[list[InboxPipelineItem], list[InboxTaskAttention], list[InboxHumanTest], bool, bool]:
+    project_id = project.project_id
     bundle = collect_task_bundle(uow, actor, project_id)
     if not bundle.task_rows:
         return [], [], [], False, False
+
+    task_ids = tuple(row["task_id"] for row in bundle.task_rows)
+    delivery_policies: dict[str, str | None] = {}
+    for tid, policy_json in uow.connection.execute(
+        select(project_deliveries.c.task_id, project_deliveries.c.policy_json).where(
+            project_deliveries.c.project_id == project_id,
+            project_deliveries.c.task_id.in_(task_ids),
+        )
+    ):
+        if tid:
+            delivery_policies[tid] = policy_json.get("release") if isinstance(policy_json, Mapping) else None
+    default_release = project.automation.delivery_policy.release
 
     can_conclude = bool({"human_test.pass", "human_test.skip"} & actions)
     pipelines: list[InboxPipelineItem] = []
@@ -83,13 +108,26 @@ def _collect_task_sections(
         info = bundle.batch_states[tid]
         title = trim_text(safe_context_text(row["title"] or tid), 160)
         if info.stage in _RUNNING_STAGE_META:
-            step_index, summary = _RUNNING_STAGE_META[info.stage]
+            stage_key, summary = _RUNNING_STAGE_META[info.stage]
+            workflow = parse_task_workflow(row.get("declaration_json"))
+            policy_release = delivery_policies.get(tid, default_release)
+            workflow_stages = resolve_workflow_stages(
+                workflow, policy_release=policy_release, include_deploy=False,
+            )
+            step_index, step_total = _pipeline_step_position(stage_key, workflow_stages)
             if info.stage == "developing" and info.required_total > 1:
                 summary = f"{summary}（已完成 {info.required_done}/{info.required_total} 项）"
+            elif info.stage == "merging" and workflow.skips_build:
+                summary = "正在合并队列中跳过镜像构建并直接合入目标分支"
             pipelines.append(InboxPipelineItem(
                 task_id=tid, delivery_id=info.delivery_id, title=title,
                 state=row["state"],
-                stage=info.stage, step_index=step_index, progress_summary=summary,
+                stage=info.stage,
+                step_index=step_index,
+                step_total=step_total,
+                workflow=workflow,
+                workflow_stages=workflow_stages,
+                progress_summary=summary,
                 work_item_total=min(info.required_total, 128), work_item_done=min(info.required_done, 128),
             ))
         elif info.stage == "needs_attention" and info.attention is not None:
@@ -351,7 +389,7 @@ def build_project_inbox(uow, actor, project) -> ProjectInbox:
     now = connection.scalar(select(func.clock_timestamp()))
     actions = user_project_actions(uow, actor, project)
     pipelines, attentions, human_tests, tasks_truncated, human_tests_truncated = _collect_task_sections(
-        uow, actor, project.project_id, actions,
+        uow, actor, project, actions,
     )
     pending_approvals, config_needed, approvals_truncated, config_truncated = _collect_delivery_sections(
         connection, project, actions, now,

@@ -1,7 +1,7 @@
 """发布模块归属表：直接提交独立验收、发布验证记录与不可变 Release 清单。"""
 
 from sqlalchemy import (
-    CheckConstraint, Column, DateTime, ForeignKey, Index, String, Table, UniqueConstraint, func,
+    CheckConstraint, Column, DateTime, ForeignKey, Index, String, Table, Text, UniqueConstraint, func, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -132,3 +132,53 @@ Index("ix_releases_project_created", releases.c.project_id, releases.c.created_a
 Index("ix_releases_project_page", releases.c.project_id, releases.c.created_at, releases.c.release_id)
 Index("ix_releases_project_task", releases.c.project_id, releases.c.task_id)
 Index("ix_releases_project_source", releases.c.project_id, releases.c.source_revision_id)
+
+source_verifications = Table(
+    "source_verifications", metadata,
+    Column("verification_id", String(160), primary_key=True),
+    Column("project_id", String(160), ForeignKey("cloudhelm.projects.project_id"), nullable=False),
+    Column("source_id", String(160), nullable=False),
+    Column("source_revision_id", String(160), ForeignKey("cloudhelm.source_revisions.source_revision_id"), nullable=False),
+    Column("mode", String(32), nullable=False),
+    Column("status", String(16), nullable=False, server_default="queued"),
+    Column("commands_json", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("prompt", String(4096)),
+    Column("build_operation_id", String(160), ForeignKey("cloudhelm.build_runs.operation_id")),
+    Column("acceptance_id", String(160), ForeignKey("cloudhelm.source_acceptances.acceptance_id")),
+    Column("delivery_id", String(160), ForeignKey("cloudhelm.project_deliveries.delivery_id")),
+    Column("summary_json", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("output_markdown", Text),
+    Column("error_code", String(160)),
+    Column("command_id", String(160), ForeignKey(
+        "cloudhelm.commands.command_id", deferrable=True, initially="DEFERRED",
+    ), nullable=False, unique=True),
+    Column("authorization_decision_id", String(160), ForeignKey("cloudhelm.audit_records.decision_id"), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("finished_at", DateTime(timezone=True)),
+    CheckConstraint("mode IN ('acceptance', 'commands', 'ai_review')", name="source_verification_mode"),
+    CheckConstraint(
+        "status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')",
+        name="source_verification_status",
+    ),
+    CheckConstraint(
+        "jsonb_typeof(commands_json) = 'array' AND octet_length(commands_json::text) <= 16384",
+        name="source_verification_commands_bounded",
+    ),
+    CheckConstraint(
+        "jsonb_typeof(summary_json) = 'object' AND octet_length(summary_json::text) <= 131072",
+        name="source_verification_summary_bounded",
+    ),
+)
+Index(
+    "ix_source_verifications_project_created",
+    source_verifications.c.project_id,
+    source_verifications.c.created_at.desc(),
+    source_verifications.c.verification_id.desc(),
+)
+Index(
+    "ix_source_verifications_project_source",
+    source_verifications.c.project_id,
+    source_verifications.c.source_revision_id,
+    source_verifications.c.created_at.desc(),
+)

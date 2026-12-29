@@ -19,7 +19,8 @@ import {
   useReleaseValidation,
   type ReleaseDraft,
 } from "./ProductCheck";
-import { ActionButton, Callout, ErrorNotice, IdChip, SegmentedControl } from "./Primitives";
+import { IconFileCheck, IconPlay, IconRefresh } from "./Icons";
+import { ActionButton, Callout, ErrorNotice, IdChip, SegmentedControl, StatusBadge } from "./Primitives";
 
 export function ReleasePreparation({ hub, setDraft }: {
   hub: Hub; setDraft: (value: ReleaseDraft | null) => void;
@@ -40,6 +41,12 @@ export function ReleasePreparation({ hub, setDraft }: {
   const [sourceRevisionId, setSourceRevisionId] = useState("");
   const [sourceBuildOpId, setSourceBuildOpId] = useState("");
   const [sourceAcceptanceId, setSourceAcceptanceId] = useState("");
+  const [triggeringBuild, setTriggeringBuild] = useState(false);
+  const [buildTriggerNotice, setBuildTriggerNotice] = useState("");
+  const [buildTriggerError, setBuildTriggerError] = useState("");
+  const [triggeringTest, setTriggeringTest] = useState(false);
+  const [testTriggerNotice, setTestTriggerNotice] = useState("");
+  const [testTriggerError, setTestTriggerError] = useState("");
 
   const tasksQuery = useScopedQuery<TaskPage>({
     hub,
@@ -100,9 +107,21 @@ export function ReleasePreparation({ hub, setDraft }: {
     resetKey: `${hub.generation ?? ""}\0${projectId}\0${effectiveRevisionId}\0release-prep-builds`,
     deps: [hub.domainRevs.releases, hub.domainRevs.tasks],
   });
-  const succeededSourceBuilds = useMemo(
-    () => (sourceBuildsQuery.data?.items ?? []).filter(b => b.state === "succeeded"),
+  const allRevisionBuilds = useMemo(
+    () => sourceBuildsQuery.data?.items ?? [],
     [sourceBuildsQuery.data],
+  );
+  const succeededSourceBuilds = useMemo(
+    () => allRevisionBuilds.filter(b => b.state === "succeeded"),
+    [allRevisionBuilds],
+  );
+  const runningSourceBuild = useMemo(
+    () => allRevisionBuilds.find(b => b.state === "accepted" || b.state === "running") ?? null,
+    [allRevisionBuilds],
+  );
+  const reusableDefinitionBuild = useMemo(
+    () => allRevisionBuilds.find(b => Boolean(b.record.fixed_inputs?.definition)) ?? null,
+    [allRevisionBuilds],
   );
   const selectedSourceBuild = succeededSourceBuilds.find(b => b.record.operation_id === sourceBuildOpId)
     ?? succeededSourceBuilds[0];
@@ -116,12 +135,16 @@ export function ReleasePreparation({ hub, setDraft }: {
     resetKey: `${hub.generation ?? ""}\0${projectId}\0${effectiveRevisionId}\0release-prep-acceptances`,
     deps: [hub.domainRevs.releases, hub.domainRevs.project],
   });
+  const allAcceptances = useMemo(
+    () => acceptancesQuery.data?.items ?? [],
+    [acceptancesQuery.data],
+  );
   const passedAcceptances = useMemo(
-    () => (acceptancesQuery.data?.items ?? []).filter(
+    () => allAcceptances.filter(
       item => item.status === "passed" && !item.revoked_at
         && (!selectedSourceBuild || item.build_operation_id === selectedSourceBuild.record.operation_id),
     ),
-    [acceptancesQuery.data, selectedSourceBuild],
+    [allAcceptances, selectedSourceBuild],
   );
   const effectiveAcceptanceId = sourceAcceptanceId && passedAcceptances.some(a => a.acceptance_id === sourceAcceptanceId)
     ? sourceAcceptanceId
@@ -184,6 +207,87 @@ export function ReleasePreparation({ hub, setDraft }: {
       body.source_acceptance_id = effectiveAcceptanceId;
     }
     void validation.start(body);
+  };
+
+  const quickActionPermReason = hub.whyCannot("project.manage") ?? hub.whyCannot("resource.read");
+
+  const handleStartSourceBuild = async () => {
+    if (!projectBase || !effectiveRevisionId || triggeringBuild || quickActionPermReason) return;
+    setTriggeringBuild(true);
+    setBuildTriggerError("");
+    setBuildTriggerNotice("");
+    try {
+      const existingDefinition = reusableDefinitionBuild?.record.fixed_inputs?.definition;
+      const outcome = existingDefinition
+        ? await hub.command(
+            `${projectBase}/builds`,
+            {
+              source_kind: "source_revision",
+              source_revision_id: effectiveRevisionId,
+              definition: existingDefinition,
+            },
+            "POST",
+            { lockKey: `project:${projectId}:build:${effectiveRevisionId}`, suppressErrorToast: true },
+          )
+        : await hub.command(
+            `${projectBase}/deliveries`,
+            {
+              source_revision_id: effectiveRevisionId,
+              stop_after: "release",
+              auto_run_acceptance: false,
+            },
+            "POST",
+            { lockKey: `project:${projectId}:build:${effectiveRevisionId}`, suppressErrorToast: true },
+          );
+      if (outcome.ok) {
+        const res = outcome.receipt?.result;
+        const opId = typeof res?.build_operation_id === "string"
+          ? res.build_operation_id
+          : typeof res?.operation_id === "string"
+            ? res.operation_id
+            : "";
+        setBuildTriggerNotice(
+          opId ? `镜像构建已发起（操作 ${shortenId(opId, 16, 6)}），构建完成后点击刷新即可选中。` : "镜像构建已发起，请稍候刷新构建列表。",
+        );
+        sourceBuildsQuery.reload();
+      } else if (outcome.error) {
+        setBuildTriggerError(outcome.error);
+      }
+    } finally {
+      setTriggeringBuild(false);
+    }
+  };
+
+  const handleStartSourceVerification = async () => {
+    const permReason = quickActionPermReason ?? hub.whyCannot("fact.archive");
+    if (!projectBase || !effectiveRevisionId || triggeringTest || permReason) return;
+    setTriggeringTest(true);
+    setTestTriggerError("");
+    setTestTriggerNotice("");
+    try {
+      const outcome = await hub.command(
+        `${projectBase}/source-verifications`,
+        {
+          source_revision_id: effectiveRevisionId,
+          mode: "acceptance",
+        },
+        "POST",
+        { lockKey: `project:${projectId}:src-verify:${effectiveRevisionId}`, suppressErrorToast: true },
+      );
+      if (outcome.ok) {
+        const verId = typeof outcome.receipt?.result?.verification_id === "string"
+          ? outcome.receipt.result.verification_id
+          : "";
+        setTestTriggerNotice(
+          verId ? `独立验收测试已启动（${shortenId(verId, 14, 6)}），通过后会自动写入源码验收记录。` : "独立验收测试已启动，通过后请刷新验收记录。",
+        );
+        acceptancesQuery.reload();
+      } else if (outcome.error) {
+        setTestTriggerError(outcome.error);
+      }
+    } finally {
+      setTriggeringTest(false);
+    }
   };
 
   return (
@@ -261,7 +365,15 @@ export function ReleasePreparation({ hub, setDraft }: {
             <select
               className="ch-select ch-input-mono"
               value={effectiveRevisionId}
-              onChange={e => { setSourceRevisionId(e.target.value); setSourceBuildOpId(""); setSourceAcceptanceId(""); }}
+              onChange={e => {
+                setSourceRevisionId(e.target.value);
+                setSourceBuildOpId("");
+                setSourceAcceptanceId("");
+                setBuildTriggerNotice("");
+                setBuildTriggerError("");
+                setTestTriggerNotice("");
+                setTestTriggerError("");
+              }}
             >
               {revisions.length === 0 && <option value="">当前项目尚无已登记的源码版本</option>}
               {revisions.map(rev => (
@@ -291,12 +403,46 @@ export function ReleasePreparation({ hub, setDraft }: {
               </select>
             </label>
           ) : effectiveRevisionId && !sourceBuildsQuery.loading ? (
-            <Callout tone="info">该源码版本还没有已成功的构建记录，请先对所选源码版本完成构建。</Callout>
+            <Callout
+              tone="info"
+              title={runningSourceBuild ? "当前源码版本有构建正在执行" : "该源码版本尚无成功构建记录"}
+              action={(
+                <div className="ch-btn-group">
+                  <button
+                    type="button"
+                    className="ch-btn ch-btn-xs"
+                    onClick={sourceBuildsQuery.reload}
+                  >
+                    <IconRefresh size={12} />
+                    <span>刷新</span>
+                  </button>
+                  <ActionButton
+                    type="button"
+                    size="sm"
+                    variant="primary"
+                    disabled={triggeringBuild || Boolean(runningSourceBuild) || Boolean(quickActionPermReason)}
+                    disabledReason={runningSourceBuild ? "已有构建正在执行中，请等待完成" : quickActionPermReason}
+                    onClick={() => void handleStartSourceBuild()}
+                  >
+                    <IconPlay size={12} />
+                    <span>{triggeringBuild ? "正在发起构建…" : "立即发起构建"}</span>
+                  </ActionButton>
+                </div>
+              )}
+            >
+              {runningSourceBuild
+                ? <>正在执行构建 <IdChip value={runningSourceBuild.record.operation_id} />，完成后刷新即可发起发布验证。</>
+                : "点击「立即发起构建」为所选源码提交编译镜像，构建通过后即可继续发布验证。"}
+            </Callout>
           ) : null}
 
-          {passedAcceptances.length > 0 && (
+          {buildTriggerNotice && <Callout tone="success">{buildTriggerNotice}</Callout>}
+          {buildTriggerError && <ErrorNotice code={buildTriggerError} prefix="发起镜像构建失败" />}
+
+          {acceptancesQuery.error && <ErrorNotice code={acceptancesQuery.error} prefix="读取源码验收记录失败" />}
+          {passedAcceptances.length > 0 ? (
             <label className="ch-field">
-              <span className="ch-field-label">源码验收记录（可选）</span>
+              <span className="ch-field-label">源码验收记录（已通过 {passedAcceptances.length} 条）</span>
               <select
                 className="ch-select ch-input-mono"
                 value={effectiveAcceptanceId}
@@ -306,11 +452,52 @@ export function ReleasePreparation({ hub, setDraft }: {
                 {passedAcceptances.map(acc => (
                   <option key={acc.acceptance_id} value={acc.acceptance_id}>
                     {shortenId(acc.acceptance_id, 14, 6)} · 通过 {acc.passed_checks.length} 项
+                    {acc.summary ? ` · ${acc.summary.slice(0, 28)}` : ""}
                   </option>
                 ))}
               </select>
             </label>
-          )}
+          ) : effectiveRevisionId && !acceptancesQuery.loading ? (
+            <div className="ch-card-subtle" style={{ gap: 8 }}>
+              <div className="ch-row-between ch-row-wrap">
+                <div className="ch-row ch-gap-xs">
+                  <IconFileCheck size={14} />
+                  <strong style={{ fontSize: 12 }}>源码验收记录</strong>
+                  {allAcceptances.length > 0 && (
+                    <StatusBadge value={allAcceptances[0].status} />
+                  )}
+                </div>
+                <div className="ch-btn-group">
+                  <button
+                    type="button"
+                    className="ch-btn ch-btn-xs"
+                    onClick={acceptancesQuery.reload}
+                  >
+                    <IconRefresh size={12} />
+                    <span>刷新</span>
+                  </button>
+                  <ActionButton
+                    type="button"
+                    size="sm"
+                    disabled={triggeringTest || Boolean(quickActionPermReason ?? hub.whyCannot("fact.archive"))}
+                    disabledReason={quickActionPermReason ?? hub.whyCannot("fact.archive")}
+                    onClick={() => void handleStartSourceVerification()}
+                  >
+                    <IconFileCheck size={12} />
+                    <span>{triggeringTest ? "正在启动测试…" : "立即跑一次独立测试"}</span>
+                  </ActionButton>
+                </div>
+              </div>
+              <span className="ch-field-hint">
+                {allAcceptances.length > 0
+                  ? `该提交共有 ${allAcceptances.length} 条验收记录，但暂无有效通过记录；可重新跑一次独立验收测试。`
+                  : "该提交暂未查到通过的源码验收记录；如果项目配置了验收要求，可先跑一次独立测试。"}
+              </span>
+            </div>
+          ) : null}
+
+          {testTriggerNotice && <Callout tone="success">{testTriggerNotice}</Callout>}
+          {testTriggerError && <ErrorNotice code={testTriggerError} prefix="发起独立测试失败" />}
         </>
       )}
 

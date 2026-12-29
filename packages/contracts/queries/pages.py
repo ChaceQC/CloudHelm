@@ -11,6 +11,7 @@ from packages.contracts.operations.incidents import Incident
 from packages.contracts.queries.sync import CursorToken
 from packages.contracts.releases.validations import ReleaseSourceKind
 from packages.contracts.tasks.control import CancellationIntent, TaskState
+from packages.contracts.tasks.requests import TaskWorkflowPolicy, TaskWorkflowStage
 from packages.contracts.tasks.results import TaskAttention, TaskStage
 
 TaskInputStatus = Literal["valid", "needs_review", "superseded"]
@@ -34,6 +35,8 @@ class TaskSummaryItem(Contract):
     target_branch: Annotated[str, Field(max_length=255)] | None = None
     stage: TaskStage | None = None
     attention: TaskAttention | None = None
+    workflow: TaskWorkflowPolicy = Field(default_factory=TaskWorkflowPolicy)
+    workflow_stages: tuple[TaskWorkflowStage, ...] = Field(default=(), max_length=8)
     cancellation: CancellationIntent | None = None
     work_item_count: int = Field(default=0, strict=True, ge=0)
     subagent_count: int = Field(default=0, strict=True, ge=0)
@@ -134,6 +137,8 @@ class DeliverySummaryItem(Contract):
     current_kind: Identifier | None = None
     current_state: Identifier | None = None
     reason_code: Identifier | None = None
+    workflow: TaskWorkflowPolicy | None = None
+    workflow_stages: tuple[TaskWorkflowStage, ...] = Field(default=(), max_length=8)
     created_at: UtcTimestamp
 
 

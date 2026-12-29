@@ -1,5 +1,7 @@
 """Current Hub workflow baseline; independent of release and design versions."""
 
+from typing import Literal
+
 from packages.contracts.workflow.commands import AutopilotWorkflowName, EngineeringWorkflowName, WorkflowName
 
 APPLICATION_NAME = "cloudhelm-hub"
@@ -17,8 +19,11 @@ DEVELOPMENT_ENVIRONMENT_WORKFLOW: EngineeringWorkflowName = "workspaces.developm
 PREVIEW_WORKFLOW: EngineeringWorkflowName = "workspaces.preview.v1"
 BUILD_WORKFLOW: EngineeringWorkflowName = "builds.build.v1"
 DEPLOYMENT_STAGE_WORKFLOW: EngineeringWorkflowName = "delivery.deployment_stage.v1"
+SOURCE_VERIFICATION_WORKFLOW: Literal["releases.source_verification.v1"] = "releases.source_verification.v1"
 
-RegisteredWorkflowName = WorkflowName | EngineeringWorkflowName | AutopilotWorkflowName
+RegisteredWorkflowName = (
+    WorkflowName | EngineeringWorkflowName | AutopilotWorkflowName | Literal["releases.source_verification.v1"]
+)
 
 WORKFLOW_QUEUES: dict[RegisteredWorkflowName, str] = {
     INITIAL_WORKFLOW: "orchestration",
@@ -34,6 +39,7 @@ WORKFLOW_QUEUES: dict[RegisteredWorkflowName, str] = {
     "integration.compose.v1": "engineering",
     "integration.final_check.v1": "validation",
     "releases.validate.v1": "validation",
+    SOURCE_VERIFICATION_WORKFLOW: "validation",
 }
 
 

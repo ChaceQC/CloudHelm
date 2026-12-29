@@ -134,7 +134,7 @@ class WorkspaceView(Contract):
     pending_operation_ids: tuple[Identifier, ...] = Field(max_length=128)
 
 
-MAX_UPLOAD_BYTES = 48 * 1024
+MAX_UPLOAD_BYTES = 1_048_576
 
 
 class WorkspaceMutationUpload(Contract):

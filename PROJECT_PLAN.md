@@ -11,8 +11,8 @@
 | 日常开发分支 | `dev`（合入 `main` 须经 PR 且 CI `仓库验证 / check` 通过） | [GitHub 协作与合并流程](docs/GitHub协作与合并流程.md) |
 | 软件版本 | `0.35.0` | [pyproject.toml](pyproject.toml) |
 | 工作流应用版本 | `0.21.0`（DBOS Python `3.2.0`，单 Worker 10 队列） | [Hub Worker 说明](services/hub-worker/README.md) |
-| 对外接口协议 | Hub API `hub-api-r42`、Remote `0.16.0`、Runner `0.4.0`、`overview-r1`、`sync-r1`、`inbox-r1`、`agent-session-stream-r1` | [契约目录](packages/contracts/README.md) · [OpenAPI 快照](packages/contracts/openapi/) |
-| 数据库与迁移方式 | 线性 Alembic 增量迁移（基线 `0001_hub_baseline` → 当前 `0006_stream_context_and_tokens`，6 步线性链，业务表 `cloudhelm` 125 张 / 108 索引，与 `dbos` 分 Schema） | [Hub 数据库初始化与增量迁移](docs/development/hub.md#2-数据库初始化增量迁移与-10-个-dbos-队列) |
+| 对外接口协议 | Hub API `hub-api-r43`、Remote `0.16.0`、Runner `0.4.0`、`overview-r1`、`sync-r1`、`inbox-r1`、`agent-session-stream-r1` | [契约目录](packages/contracts/README.md) · [OpenAPI 快照](packages/contracts/openapi/) |
+| 数据库与迁移方式 | 线性 Alembic 增量迁移（基线 `0001_hub_baseline` → 当前 `0007_source_verifications`，7 步线性链，业务表 `cloudhelm` 126 张 / 110 索引，与 `dbos` 分 Schema） | [Hub 数据库初始化与增量迁移](docs/development/hub.md#2-数据库初始化增量迁移与-10-个-dbos-队列) |
 
 各组件保持同版配对；平台数据库支持空库初始化与标准 Alembic 线性增量升级（`database.manage upgrade`），保留原有项目、任务和运行数据。业务应用数据库按 Release 绑定的线性迁移链升级，与平台迁移互不影响。
 
@@ -36,13 +36,14 @@
 - [x] **真实模型端到端交付验证与缺陷修复**：原生 Windows 桌面端直连 `deepseek-flash` 跑通流式对话、工具 IO、`queue`/`steer` 流式打断，以及双模块并行子 Agent（2 写隔离 + 1 只读审查）合并、验收、合入并真实部署上线 `10.8.0.4:58180`；同步修复任务取消未清理开发环境与可选子工作项阻塞主候选入队 2 项后端缺陷并补齐回归测试。
 - [x] **桌面端 Apple HIG 全面打磨、原生打包与动态巡检**：完成任务工作台互斥右侧功能栏与多标签子 Agent 侧边栏、其余 4 界面减噪重构及浏览器行为屏蔽；产出 `CloudHelm_0.35.0_x64-setup.exe`（`6.09 MiB`），在最新版原生 `cloudhelm-desktop.exe` 上完成全 5 界面 `1440×900` 浅/深色与 `1100×800` 窄屏零溢出动态巡检。
 - [x] **任务自动标题、改名与置顶**：提供 `PATCH /api/tasks/{task_id}`（`UpdateTaskMetadataRequest`）修改任意未删除任务的展示标题与置顶状态；新建任务空态移除手动标题栏，先由首条消息提取占位标题并在主会话首次启动时由 AI 并行生成简短标题（已手动改名不覆盖），左侧任务栏支持置顶优先排序与右键/快捷菜单「置顶任务 / 取消置顶」「修改标题」行内编辑，并去除输入框内多余的蓝色聚焦框。
-- [x] **实时流去上限、本地加密缓存、4 MiB 上下文与等待回复阶段（`0006_stream_context_and_tokens` / `hub-api-r42`）**：新增第 6 步线性迁移 `0006_stream_context_and_tokens`（125 张业务表、108 个索引），OpenAPI 升级至 `hub-api-r42`（209 条路径 / 257 个操作 / 520 个模型，桌面端同步 `520` 个 TS 模型 + `3` 别名与 `219` 条 Rust 路由）；取消实时流 4096 硬上限并改用会话级单调递增 `session_seq` 游标、步骤键去重与归档旧分片滚动清理（游标过期推送 `reset`），新增旧对话尾部优先（`tail`）与上滑分页（`before`）加载、Desktop Rust 按账号隔离的 AES-256-GCM + DPAPI + SQLite 本地加密对话缓存、4 MiB 连续上下文前缀保护压缩与跨 Run 累计用量统计、工作空间同轮多文件写与读写混合批次，以及 `TaskStage` 新增 `awaiting_reply`（「等待回复」）。
+- [x] **实时流去上限、本地加密缓存、4 MiB 上下文与等待回复阶段**：取消实时流 4096 硬上限并改用会话级单调递增 `session_seq` 游标、步骤键去重与归档旧分片滚动清理（游标过期推送 `reset`），新增旧对话尾部优先（`tail`）与上滑分页（`before`）加载、Desktop Rust 按账号隔离的 AES-256-GCM + DPAPI + SQLite 本地加密对话缓存、4 MiB 连续上下文前缀保护压缩与跨 Run 累计用量统计、工作空间同轮多文件写与读写混合批次，以及 `TaskStage` 新增 `awaiting_reply`（「等待回复」）。
+- [x] **按需流程裁剪、独立测试/发布与项目文件工作台（`0007_source_verifications` / `hub-api-r43`）**：新增第 7 步线性迁移 `0007_source_verifications`（126 张业务表、110 个索引），OpenAPI 升级至 `hub-api-r43`（224 条路径 / 274 个操作 / 533 个模型，桌面端同步 `533` 个 TS 模型 + `3` 别名与 `229` 条 Rust 路由）；支持新建任务选择全流程/只改代码/只测试/只发布、独立源码测试与自动补测、项目裸仓与任务工作区文件树/预览/在线读写/原生上传下载、本地目录建仓，以及对话内粘贴上传与美化下载链接。
 - [x] **文档与测试整理**：删除过时测试并迁移修复 10 个历史测试与夹具模块，同步刷新全仓手册、支持矩阵与进度记录，定向清理 WSL 临时测试容器与悬空旧镜像，跑通全量契约检查（9 项非文档 + `docs_consistency` 53 份文档 0 违规）及核心/历史集成回归。
 
 ### 当前执行入口与回归命令
 
 - **当前状态**：全部工程治理、三端实机联调、跨机实测（`O-02`～`O-06`）、真实模型对照实验、双机半小时混合负载压测、Agent Harness 及对话式协作桌面端改造（步骤一～步骤七）、任务自动标题/改名/置顶以及实时流去上限、本地加密缓存、4 MiB 上下文与等待回复阶段升级均已完成；后续仅按需要补充外部可选条件验证（原生 4 核 8GiB 24 小时压测、Linux 桌面安装包与公网商业证书）。
-- **测试基线**：WSL 端全套非文档契约检查 + `docs_consistency`（53 份文档 0 违规）、核心与历史集成回归及新增 `tests.integration.collaboration.task_title_and_pin`、`tests.integration.collaboration.stream_context_and_tokens`、`tests.integration.queries.task_awaiting_reply`；Windows 桌面端契约校验 `generate-hub-contract.mjs --check` 已对齐 `hub-api-r42`（520 个 TS 模型 + 3 别名、219 条 Rust 路由），其余前后端构建与打包核验状态以[项目进度](PROJECT_PROGRESS.md)为准。
+- **测试基线**：WSL 端全套非文档契约检查 + `docs_consistency`（53 份文档 0 违规）、核心与历史集成回归及新增 `tests.integration.collaboration.task_title_and_pin`、`tests.integration.collaboration.stream_context_and_tokens`、`tests.integration.queries.task_awaiting_reply`；Windows 桌面端契约校验 `generate-hub-contract.mjs --check` 已对齐 `hub-api-r43`（533 个 TS 模型 + 3 别名、229 条 Rust 路由），其余前后端构建与打包核验状态以[项目进度](PROJECT_PROGRESS.md)为准。
 - **日常回归命令**：全部静态契约、架构/文档防漂移校验、领域集成测试与通用端到端测试入口见[日常检查与测试命令](docs/development/checks.md)，多进程全链路综合套件入口为 `uv run --locked --offline --no-sync python -B -m tests.integration.end_to_end_stack --with-unattended`。
 
 ## 3. 已完成的正式实验与答辩交付归档

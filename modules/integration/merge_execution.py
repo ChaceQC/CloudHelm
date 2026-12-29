@@ -24,6 +24,7 @@ from modules.integration.merge_records import (
     IN_PROGRESS, entry_for_attempt, queue_head, read_attempt, read_entry, read_review, save_entry,
 )
 from modules.integration.merge_validity import verified_final, verified_final_build
+from modules.integration.workflow_evidence import verified_code_only_merge, workflow_skips_build
 from modules.repositories.push import enqueue_auto_push_after_merge_in_uow
 from modules.repositories.revisions import (
     register_source_revision_in_uow,
@@ -150,6 +151,13 @@ def _access(uow, attempt_id, phase, *, starting=False, command_id=None):
             elif entry.acceptance_mode == "none" and entry.build_operation_id is not None:
                 verified_final_build(uow.connection, task, entry, entry.build_operation_id)
                 attempt = read_attempt(uow.connection, entry.attempt_id)
+            elif (
+                entry.verification_report_id is None
+                and entry.build_operation_id is None
+                and entry.acceptance_mode == "none"
+                and workflow_skips_build(uow.connection, task)
+            ):
+                attempt = verified_code_only_merge(uow.connection, task, entry)
             else:
                 raise TaskBoundaryError("integration_final_evidence_required")
             review = read_review(uow.connection, entry.review_id)

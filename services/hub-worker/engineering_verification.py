@@ -168,3 +168,20 @@ def read_candidate_code(runtime, spec: CandidateReadSpec, name: str, query) -> d
         if name == "candidate.read_file":
             return _candidate_read_file(view, query, base)
         return _candidate_diff(view, spec, name, query, base)
+
+
+def run_source_verification(runtime, verification_id: str) -> dict:
+    """在 Worker 中执行单条独立源码验证并返回精简可序列化状态引用。"""
+    from modules.releases.source_verification_runner import execute_source_verification
+
+    view = execute_source_verification(runtime, verification_id)
+    return {
+        "verification_id": view.verification_id,
+        "project_id": view.project_id,
+        "mode": view.mode,
+        "status": view.status,
+        "build_operation_id": view.build_operation_id,
+        "acceptance_id": view.acceptance_id,
+        "delivery_id": view.delivery_id,
+        "error_code": view.error_code,
+    }

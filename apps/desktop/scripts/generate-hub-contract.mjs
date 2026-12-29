@@ -39,6 +39,17 @@ const EXCLUDED_OPERATIONS = new Set([
   "POST /api/projects/{project_id}/git-credentials/{credential_id}/revoke",
   "POST /api/projects/{project_id}/registry-credentials",
   "POST /api/projects/{project_id}/registry-credentials/{credential_id}/revoke",
+  // 以下走原生流式文件传输与预览命令，不走 64 KiB JSON 命令账本（同时兼容 source_id/repository_id 参数命名）。
+  "GET /api/projects/{project_id}/repositories/{source_id}/raw",
+  "GET /api/projects/{project_id}/repositories/{source_id}/archive",
+  "POST /api/projects/{project_id}/repositories/{source_id}/files/upload",
+  "GET /api/projects/{project_id}/repositories/{repository_id}/raw",
+  "GET /api/projects/{project_id}/repositories/{repository_id}/archive",
+  "POST /api/projects/{project_id}/repositories/{repository_id}/files/upload",
+  "POST /api/projects/{project_id}/repositories/import-upload",
+  "GET /api/workspaces/{workspace_id}/raw",
+  "GET /api/workspaces/{workspace_id}/archive",
+  "POST /api/workspaces/{workspace_id}/files/upload",
 ]);
 
 // 历史前端组件直接按端点角色使用的便捷别名（若已在 components.schemas 中定义则跳过）。
@@ -405,13 +416,22 @@ function buildQueryParamRule(path, param) {
         kind: `QueryKind::Search { max_chars: ${maxChars} }`,
       };
     }
-    if (name === "target_branch") {
+    if (name === "target_branch" || name === "ref") {
       const maxLen = typeof schema.maxLength === "number" ? schema.maxLength : 200;
       return {
         name,
         required,
         multi: false,
         kind: `QueryKind::BranchName { max_len: ${maxLen} }`,
+      };
+    }
+    if (name === "path") {
+      const maxChars = typeof schema.maxLength === "number" ? schema.maxLength : 1024;
+      return {
+        name,
+        required,
+        multi: false,
+        kind: `QueryKind::RelativePath { max_chars: ${maxChars}, allow_empty: ${!required} }`,
       };
     }
     if (name === "state" || name === "status") {
@@ -474,13 +494,15 @@ function generateRustRoutes(spec) {
 
       const queryRules = queryParams.map((qp) => buildQueryParamRule(path, qp));
 
-      const maxQueryLen = queryRules.some((r) => r.kind.startsWith("QueryKind::Search"))
-        ? 1280
-        : queryRules.length >= 5
-          ? 1024
-          : queryRules.length >= 3
-            ? 640
-            : 384;
+      const maxQueryLen = queryRules.some((r) => r.kind.startsWith("QueryKind::RelativePath"))
+        ? 2048
+        : queryRules.some((r) => r.kind.startsWith("QueryKind::Search"))
+          ? 1280
+          : queryRules.length >= 5
+            ? 1024
+            : queryRules.length >= 3
+              ? 640
+              : 384;
 
       routeEntries.push({
         method,
@@ -520,7 +542,8 @@ function generateRustRoutes(spec) {
 
 use crate::security::{
     decode_route_parts, is_safe_branch_name, is_safe_config_id, is_safe_cursor,
-    is_safe_filter_token, is_safe_search_query, is_safe_segment, is_safe_service_key,
+    is_safe_filter_token, is_safe_relative_path, is_safe_search_query, is_safe_segment,
+    is_safe_service_key,
 };
 
 pub const API_SCHEMA: &str = ${rustStringLiteral(revision)};
@@ -543,6 +566,7 @@ enum QueryKind {
     Cursor,
     Search { max_chars: usize },
     BranchName { max_len: usize },
+    RelativePath { max_chars: usize, allow_empty: bool },
     FilterToken { max_len: usize },
     SafeSegment { max_chars: usize },
     ServiceKey,
@@ -620,6 +644,14 @@ fn match_query_value(kind: QueryKind, raw_value: &str) -> Result<Option<String>,
         QueryKind::BranchName { max_len } => {
             let decoded = percent_encoding::percent_decode_str(raw_value).decode_utf8().map_err(|_| ())?;
             if is_safe_branch_name(&decoded, max_len) { Ok(None) } else { Err(()) }
+        }
+        QueryKind::RelativePath { max_chars, allow_empty } => {
+            let decoded = percent_encoding::percent_decode_str(raw_value).decode_utf8().map_err(|_| ())?;
+            if decoded.chars().count() <= max_chars && is_safe_relative_path(&decoded, allow_empty) {
+                Ok(None)
+            } else {
+                Err(())
+            }
         }
         QueryKind::FilterToken { max_len } => {
             if is_safe_filter_token(raw_value, max_len) { Ok(None) } else { Err(()) }

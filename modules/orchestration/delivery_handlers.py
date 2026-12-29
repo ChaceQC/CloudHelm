@@ -39,6 +39,7 @@ from modules.maintenance.conflicts import environment_operation_conflict, mainte
 from modules.operations.monitoring_activation import latest_monitoring_observation, resolve_monitoring_policy
 from modules.projects.deliveries import delivery_targets
 from modules.projects.tables import project_deliveries
+from modules.releases.requests import read_delivery_start_options
 from modules.releases.tables import release_validations, releases
 from modules.releases.validation import latest_release_validation_for_delivery, read_release_validation
 from modules.releases.validity import check_release_validity
@@ -138,6 +139,7 @@ def handle_after_release_validation(ctx: AutopilotContext) -> AutopilotOutcome:
         )).one_or_none()
         if row is None:
             return AutopilotOutcome("failed", "delivery_not_found")
+        stop_after, _ = read_delivery_start_options(uow.connection, ctx.project_id, delivery_id)
         validation = _lookup_validation_for_after_check(
             uow.connection, ctx.project_id, ctx, delivery_id=delivery_id, task_id=row.task_id,
         )
@@ -146,12 +148,16 @@ def handle_after_release_validation(ctx: AutopilotContext) -> AutopilotOutcome:
         if validation.state != "succeeded" or validation.revoked_at is not None:
             return AutopilotOutcome("failed", validation.revoked_reason or validation.reason_code or "release_validation_not_succeeded")
 
+    is_release_only = stop_after == "release"
     ok, _, code = _invoke_create_release(
         runtime, ctx.actor, ctx.project_id,
         CreateReleaseRequest(validation_operation_id=validation.operation_id, delivery_id=delivery_id),
         idempotency_key=f"auto-release-{_short_hash(validation.operation_id)}",
+        skip_prepare_deployments=is_release_only,
     )
-    return AutopilotOutcome("ready", "release_created") if ok else AutopilotOutcome("failed", code)
+    if not ok:
+        return AutopilotOutcome("failed", code)
+    return AutopilotOutcome("completed" if is_release_only else "ready", "release_created")
 
 
 def environment_release_gate(
@@ -299,6 +305,11 @@ def _select_next_pending_binding(
         validity = check_release_validity(db, ctx.project_id, release_id)
         if not validity.valid:
             return None, 0, AutopilotOutcome("completed", validity.reasons[0] if validity.reasons else "release_invalid")
+
+        if delivery_id is not None:
+            stop_after, _ = read_delivery_start_options(db, ctx.project_id, delivery_id)
+            if stop_after == "release":
+                return None, 0, AutopilotOutcome("completed", "release_without_deployment_targets")
 
         targets = delivery_targets(db, task_id=task_id, delivery_id=delivery_id, release_id=release_id)
         if not targets:

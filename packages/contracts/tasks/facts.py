@@ -96,6 +96,8 @@ class RequirementMetadata(Contract):
 
 
 BUILD_VERIFIED_CHECK_ID = "build.verified"
+CODE_MERGED_CHECK_ID = "code.merged"
+CANDIDATE_FROZEN_CHECK_ID = "candidate.frozen"
 
 
 class AcceptanceMetadata(Contract):

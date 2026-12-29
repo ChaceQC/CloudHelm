@@ -1,4 +1,22 @@
+import { useState } from "react";
+import { codeOf, taskPath } from "../../api";
+import type { AppNavigation } from "../../lib/navigation";
+import type {
+  AcceptWorkItemResultRequest,
+  CompleteTaskRequest,
+  EnqueueMergeRequest,
+  HumanTestSession,
+  MergeQueueEntry,
+  Task,
+  TaskAgentSummary,
+  TaskMergeQueueView,
+  VerificationSummaryItem,
+  WorkItem,
+  WorkspaceEditorView,
+} from "../../types";
+import type { Hub } from "../../useHub";
 import type { DeliveryProgressView } from "../DeliveryProgress";
+import { useActiveHub } from "../flow-launcher";
 import {
   IconAlert,
   IconArrowUpRight,
@@ -9,19 +27,10 @@ import {
   IconGitMerge,
   IconRocket,
 } from "../Icons";
-import { StatusBadge, TimeText } from "../Primitives";
-import type { AppNavigation } from "../../lib/navigation";
-import type {
-  HumanTestSession,
-  MergeQueueEntry,
-  Task,
-  TaskAgentSummary,
-  TaskMergeQueueView,
-  VerificationSummaryItem,
-  WorkItem,
-} from "../../types";
+import { ActionButton, ErrorNotice, StatusBadge, TimeText } from "../Primitives";
 
 export interface TaskInlineCardsProps {
+  hub?: Hub;
   task: Task;
   agent?: TaskAgentSummary | null;
   reports: readonly VerificationSummaryItem[];
@@ -38,6 +47,7 @@ export interface TaskInlineCardsProps {
 }
 
 export function TaskInlineCards({
+  hub,
   task,
   agent,
   reports,
@@ -52,6 +62,11 @@ export function TaskInlineCards({
   onOpenCompletionReport,
   onAcceptWorkItem,
 }: TaskInlineCardsProps) {
+  const activeHub = useActiveHub(hub);
+  const [keepBusy, setKeepBusy] = useState<"complete" | "merge" | null>(null);
+  const [keepError, setKeepError] = useState("");
+  const [keepNotice, setKeepNotice] = useState("");
+
   const workItems = agent?.work_items ?? [];
   const handoffItem = workItems.find(
     item => item.handoff_state && item.handoff_state !== "agent_owned",
@@ -59,8 +74,10 @@ export function TaskInlineCards({
   const needsHandoffReview = task.input_status === "needs_review" || Boolean(handoffItem);
 
   const entries: MergeQueueEntry[] = mergeView?.entries ?? [];
+  const candidates = mergeView?.candidates ?? [];
   const conflictEntry = entries.find(e => e.state === "conflict");
   const awaitingEntry = entries.find(e => e.state === "awaiting_evidence");
+  const hasActiveMergeEntry = entries.some(e => e.state !== "withdrawn");
   const showMergeCard = Boolean(conflictEntry || awaitingEntry || acceptableWorkItems.length > 0);
 
   const latestReport = reports[0] ?? null;
@@ -76,7 +93,166 @@ export function TaskInlineCards({
   const needsHumanTest = task.attention?.kind === "human_test" || Boolean(activeHumanTest);
   const showHumanTestCard = needsHumanTest || Boolean(latestHumanTest && !isCompleted);
 
-  if (!needsHandoffReview && !showMergeCard && !showVerificationCard && !showHumanTestCard && !isCompleted) {
+  const isKeepCandidate = task.declaration.workflow?.after_code === "keep_candidate";
+  const hasFrozenCandidate = candidates.length > 0
+    || task.work_items.some(w => w.required && (w.state === "submitted" || w.state === "accepted") && Boolean(w.submitted_candidate_id));
+  const showKeepCandidateCard = Boolean(
+    isKeepCandidate
+    && !isCompleted
+    && task.state !== "cancelled"
+    && hasFrozenCandidate
+    && !hasActiveMergeEntry,
+  );
+
+  const mergeTargetCandidateId = task.latest_composition?.state === "ready"
+    ? task.latest_composition.candidate_id
+    : (candidates[0]?.candidate_id
+      ?? task.work_items.find(w => w.required && w.submitted_candidate_id)?.submitted_candidate_id
+      ?? "");
+
+  const keepActionDisabledReason = !activeHub
+    ? "正在同步任务控制句柄，请稍候"
+    : activeHub.whyCannot("task.command")
+      ?? (task.cancellation || task.ordinary_progress_closed ? "当前任务已暂停或取消，暂不可操作" : undefined);
+
+  const fetchLatestTask = async (client: Hub): Promise<Task> => {
+    try {
+      const queried = await client.query<Task>(taskPath(task.task_id));
+      if (queried && typeof queried.version === "number" && Array.isArray(queried.work_items)) {
+        return queried;
+      }
+    } catch {
+      // 查询失败时回退到当前已加载的任务状态
+    }
+    return task;
+  };
+
+  const handleCompleteKeepCandidate = async () => {
+    if (!activeHub || keepBusy || keepActionDisabledReason) return;
+    setKeepBusy("complete");
+    setKeepError("");
+    setKeepNotice("");
+    try {
+      const latest = await fetchLatestTask(activeHub);
+      let curVersion = latest.version;
+      let curControlRev = latest.control_revision;
+      let curInputRev = latest.input_validity_revision;
+
+      const toAccept = latest.work_items.filter(item => item.required && item.state === "submitted");
+      for (const wi of toAccept) {
+        const matchedCand = candidates.find(c => c.binding.work_item_id === wi.work_item_id) ?? candidates[0];
+        const candidateId = wi.submitted_candidate_id
+          ?? matchedCand?.candidate_id
+          ?? latest.latest_composition?.sources.find(s => s.work_item_id === wi.work_item_id)?.candidate_id
+          ?? "";
+        if (!candidateId) {
+          setKeepError("candidate_not_current");
+          return;
+        }
+        const workspaceId = matchedCand?.binding.workspace_id
+          ?? workItems.find(w => w.work_item_id === wi.work_item_id)?.workspace_id
+          ?? "";
+        let inputSetRef = wi.accepted_input_set_ref ?? entries[0]?.source_input_set_ref ?? null;
+        if (!inputSetRef && workspaceId) {
+          const editorView = await activeHub.postRead<WorkspaceEditorView>(
+            `/api/workspaces/${encodeURIComponent(workspaceId)}/editor`,
+            {},
+          );
+          inputSetRef = editorView?.input_set_ref ?? null;
+        }
+        if (!inputSetRef) {
+          setKeepError("workspace_input_not_current");
+          return;
+        }
+
+        const acceptBody: AcceptWorkItemResultRequest = {
+          expected_version: curVersion,
+          expected_control_revision: curControlRev,
+          expected_input_validity_revision: curInputRev,
+          work_item_id: wi.work_item_id,
+          expected_work_item_revision: wi.revision,
+          expected_candidate_id: candidateId,
+          candidate_only: true,
+          input_set_ref: inputSetRef,
+        };
+        const acceptOutcome = await activeHub.command(
+          `${taskPath(task.task_id)}/work-items/accept`,
+          acceptBody as unknown as Record<string, unknown>,
+          "POST",
+          { lockKey: `task:${task.task_id}:keep-complete`, suppressErrorToast: true },
+        );
+        if (!acceptOutcome.ok) {
+          setKeepError(acceptOutcome.error ?? "work_item_acceptance_failed");
+          return;
+        }
+        const res = acceptOutcome.receipt?.result;
+        curVersion = typeof res?.version === "number" ? res.version : curVersion + 1;
+        curControlRev = typeof res?.control_revision === "number" ? res.control_revision : curControlRev;
+        curInputRev = typeof res?.input_validity_revision === "number" ? res.input_validity_revision : curInputRev;
+      }
+
+      const completeBody: CompleteTaskRequest = {
+        expected_version: curVersion,
+        expected_control_revision: curControlRev,
+        expected_input_validity_revision: curInputRev,
+      };
+      const completeOutcome = await activeHub.command(
+        `${taskPath(task.task_id)}/complete`,
+        completeBody as unknown as Record<string, unknown>,
+        "POST",
+        { lockKey: `task:${task.task_id}:keep-complete`, suppressErrorToast: true },
+      );
+      if (!completeOutcome.ok) {
+        setKeepError(completeOutcome.error ?? "task_completion_failed");
+        return;
+      }
+      setKeepNotice("任务已完成并保留当前候选改动。");
+    } catch (reason) {
+      setKeepError(codeOf(reason));
+    } finally {
+      setKeepBusy(null);
+    }
+  };
+
+  const handleEnqueueMerge = async () => {
+    if (!activeHub || keepBusy || keepActionDisabledReason || !mergeTargetCandidateId) return;
+    setKeepBusy("merge");
+    setKeepError("");
+    setKeepNotice("");
+    try {
+      const latest = await fetchLatestTask(activeHub);
+      const body: EnqueueMergeRequest = {
+        expected_version: latest.version,
+        expected_control_revision: latest.control_revision,
+        expected_input_validity_revision: latest.input_validity_revision,
+        candidate_id: mergeTargetCandidateId,
+      };
+      const outcome = await activeHub.command(
+        `${taskPath(task.task_id)}/merge-queue`,
+        body as unknown as Record<string, unknown>,
+        "POST",
+        { lockKey: `task:${task.task_id}:enqueue-merge`, suppressErrorToast: true },
+      );
+      if (!outcome.ok) {
+        setKeepError(outcome.error ?? "merge_enqueue_failed");
+        return;
+      }
+      setKeepNotice("已加入合并队列，正在准备合入目标分支。");
+    } catch (reason) {
+      setKeepError(codeOf(reason));
+    } finally {
+      setKeepBusy(null);
+    }
+  };
+
+  if (
+    !needsHandoffReview
+    && !showKeepCandidateCard
+    && !showMergeCard
+    && !showVerificationCard
+    && !showHumanTestCard
+    && !isCompleted
+  ) {
     return null;
   }
 
@@ -110,6 +286,46 @@ export function TaskInlineCards({
                 ? "请核对人工接管期间的文件变更并确认输入，确认后 Agent 将基于最新代码继续推进。"
                 : "正在同步工作区交接状态，可点右侧按钮查看实时进度。"}
           </p>
+        </section>
+      )}
+
+      {/* 1.5 仅保留改动模式结单操作卡 */}
+      {showKeepCandidateCard && (
+        <section className="ch-inline-card info" aria-label="改动已准备好">
+          <div className="ch-inline-card-head">
+            <div className="ch-inline-card-title-row">
+              <IconCheckCircle size={16} />
+              <h3 className="ch-inline-card-title">改动已准备好（仅保留改动模式）</h3>
+              <span className="ch-flow-badge">只留改动</span>
+            </div>
+            <div className="ch-btn-group">
+              <ActionButton
+                type="button"
+                size="sm"
+                variant="primary"
+                disabled={Boolean(keepBusy) || Boolean(keepActionDisabledReason)}
+                disabledReason={keepActionDisabledReason}
+                onClick={() => void handleCompleteKeepCandidate()}
+              >
+                <span>{keepBusy === "complete" ? "正在完成任务…" : "确认完成任务"}</span>
+              </ActionButton>
+              <ActionButton
+                type="button"
+                size="sm"
+                disabled={Boolean(keepBusy) || Boolean(keepActionDisabledReason) || !mergeTargetCandidateId}
+                disabledReason={keepActionDisabledReason ?? (!mergeTargetCandidateId ? "当前没有可合入的候选版本" : undefined)}
+                onClick={() => void handleEnqueueMerge()}
+              >
+                <IconGitMerge size={13} />
+                <span>{keepBusy === "merge" ? "正在加入队列…" : "改为合入主分支"}</span>
+              </ActionButton>
+            </div>
+          </div>
+          <p className="ch-inline-card-body">
+            当前代码改动已冻结为候选版本，按本次流程设置未自动合入分支。检查满意后可直接确认完成任务，或改为加入合并队列合入主分支。
+          </p>
+          {keepNotice && <div className="ch-inline-card-meta">{keepNotice}</div>}
+          {keepError && <ErrorNotice code={keepError} prefix="操作未完成" />}
         </section>
       )}
 
@@ -261,7 +477,13 @@ export function TaskInlineCards({
             <div className="ch-inline-card-title-row">
               <IconCheckCircle size={16} />
               <h3 className="ch-inline-card-title">
-                {delivery?.release_id ? "任务已完成并生成发布版本" : "任务已完成"}
+                {delivery?.release_id
+                  ? "任务已完成并生成发布版本"
+                  : isKeepCandidate
+                    ? "任务已完成（仅保留改动）"
+                    : task.declaration.workflow?.mode === "code_only"
+                      ? "任务已完成（代码已合入分支）"
+                      : "任务已完成"}
               </h3>
               <StatusBadge value="completed" domain="task" label="只读完成报告" />
             </div>
@@ -291,7 +513,9 @@ export function TaskInlineCards({
             </div>
           </div>
           <p className="ch-inline-card-body">
-            任务已生成只读完成报告，后续不会再派发新步骤。可以查看完整审计摘要、推送远端分支或前往部署上线。
+            {isKeepCandidate
+              ? "已按仅保留改动模式生成完成报告，后续不会再派发新步骤。可在完成报告中查看详情或按需发起测试与发布。"
+              : "任务已生成只读完成报告，后续不会再派发新步骤。可以查看完整审计摘要、推送远端分支或前往部署上线。"}
           </p>
         </section>
       )}

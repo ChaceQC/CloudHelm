@@ -40,7 +40,8 @@
   .ch-conv-skeleton-line,
   .ch-tool-skeleton-bar,
   .ch-tool-body,
-  .ch-op-progress-icon-btn.is-spinning svg {
+  .ch-op-progress-icon-btn.is-spinning svg,
+  .ch-composer-upload-progress-fill.is-indeterminate {
     animation: none !important;
   }
   .ch-activity-group,
@@ -1956,6 +1957,7 @@
 
 /* 主输入卡 */
 .ch-composer-card {
+  position: relative;
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-strong);
   background: var(--material-composer, var(--bg-surface));
@@ -1971,6 +1973,37 @@
 .ch-composer-card:focus-within {
   border-color: var(--accent-border);
   box-shadow: var(--shadow-md), 0 0 0 3px var(--accent-ring);
+}
+.ch-composer-card.is-drag-over {
+  border-style: dashed;
+  border-color: var(--accent);
+  box-shadow: var(--shadow-md), 0 0 0 3px var(--accent-ring);
+}
+
+.ch-composer-drop-overlay {
+  position: absolute;
+  inset: 4px;
+  z-index: 4;
+  pointer-events: none;
+  border-radius: calc(var(--radius-lg) - 4px);
+  border: 1.5px dashed var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 var(--space-4);
+  text-align: center;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold, 600);
+  backdrop-filter: var(--material-blur, blur(4px));
+  -webkit-backdrop-filter: var(--material-blur, blur(4px));
+}
+.ch-composer-drop-overlay.is-disabled {
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
 }
 
 .ch-composer-textarea {
@@ -2010,9 +2043,227 @@
   gap: 6px;
   min-width: 0;
 }
+.ch-composer-bar-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
 .ch-composer-bar-right {
   flex-shrink: 0;
   margin-left: auto;
+}
+
+/* 对话框工作区文件上传按钮、进度条与附件芯片条（支持图片缩略图与拖拽高亮） */
+@keyframes ch-composer-upload-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+
+.ch-composer-attach-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+.ch-composer-attach-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+.ch-composer-attach-btn.is-uploading {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.ch-composer-attach-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ch-composer-attach-btn:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: 2px;
+}
+
+.ch-composer-upload-progress {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--info-border, var(--accent-border));
+  background: var(--info-bg, var(--bg-surface));
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ch-composer-upload-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-xs);
+  color: var(--info-fg, var(--accent-text));
+}
+.ch-composer-upload-progress-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--weight-medium, 500);
+}
+.ch-composer-upload-progress-meta {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs, 11px);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.ch-composer-upload-progress-track {
+  width: 100%;
+  height: 4px;
+  border-radius: var(--radius-full);
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+.ch-composer-upload-progress-fill {
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+  transition: width var(--transition-fast);
+}
+.ch-composer-upload-progress-fill.is-indeterminate {
+  width: 35%;
+  animation: ch-composer-upload-slide 1.2s ease-in-out infinite;
+}
+
+.ch-composer-upload-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.ch-composer-upload-strip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-2xs, 11px);
+  color: var(--text-muted);
+}
+.ch-composer-upload-clear-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--text-2xs, 11px);
+  cursor: pointer;
+  padding: 1px 4px;
+  border-radius: var(--radius-xs);
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+.ch-composer-upload-clear-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ch-composer-upload-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-height: 124px;
+  overflow-y: auto;
+}
+.ch-composer-upload-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 3px 6px 3px 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: var(--text-xs);
+}
+.ch-composer-upload-chip.is-image {
+  min-height: 42px;
+  padding: 4px 6px 4px 5px;
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.ch-composer-upload-thumb {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+.ch-composer-upload-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+.ch-composer-upload-chip-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.ch-composer-upload-chip.is-image .ch-composer-upload-chip-meta {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+}
+.ch-composer-upload-chip-path {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs, 11px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+.ch-composer-upload-chip-size {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.ch-composer-upload-chip-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0.8;
+  transition: background var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
+}
+.ch-composer-upload-chip-remove:hover {
+  opacity: 1;
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+.ch-composer-upload-chip-remove:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent));
+  outline-offset: 1px;
 }
 
 /* 模型切选与上下文/TPS 浮层 */

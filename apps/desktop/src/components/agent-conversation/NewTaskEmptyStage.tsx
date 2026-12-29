@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import type { AppNavigation } from "../../lib/navigation";
 import { useScopedQuery } from "../../lib/useScopedQuery";
 import type {
   BudgetCurrency,
@@ -12,6 +13,17 @@ import type {
 } from "../../types";
 import type { Hub } from "../../useHub";
 import { validAmount } from "../DeploymentFields";
+import {
+  buildWorkflowPolicyForCreate,
+  ReleaseOnlyPanel,
+  TestOnlyPanel,
+  useRegisterFlowRuntime,
+  WorkflowModeTabs,
+  WorkflowPolicyOptions,
+  type CodeAfterOption,
+  type LaunchMode,
+  type ReleaseModeOption,
+} from "../flow-launcher";
 import { IconArrowUpRight, IconFolder, IconGitBranch, IconPlay, IconSparkles } from "../Icons";
 import { ActionButton, Callout, ErrorNotice } from "../Primitives";
 import { repositoryLabel } from "../ProjectDeliveryFields";
@@ -20,6 +32,8 @@ import { EmptyStageChipBar, shortBranchName, type EmptyStagePopoverKind } from "
 
 export interface NewTaskEmptyStageProps {
   hub: Hub;
+  nav?: AppNavigation;
+  initialMode?: LaunchMode;
   onTaskCreated: (taskId: string) => void;
   onOpenSettings?: (tab: "source" | "models") => void;
   onOpenRawDeclaration?: () => void;
@@ -143,11 +157,14 @@ function revisionToSourceRef(repo: RepositoryView, rev: SourceRevisionView): Eng
 
 export function NewTaskEmptyStage({
   hub,
+  nav,
+  initialMode = "full",
   onTaskCreated,
   onOpenSettings,
   onOpenRawDeclaration,
   focusSignal,
 }: NewTaskEmptyStageProps) {
+  useRegisterFlowRuntime(hub, nav);
   const project = hub.project;
   const projectId = project?.project_id ?? "";
   const projectBase = projectId ? `/api/projects/${encodeURIComponent(projectId)}` : "";
@@ -157,13 +174,23 @@ export function NewTaskEmptyStage({
   const projectHumanTestRequired = defaults?.default_human_test === "required";
   const projectSkipForbidden = projectHumanTestRequired && !defaults?.default_human_test_skip_allowed;
 
+  const [launchMode, setLaunchMode] = useState<LaunchMode>(initialMode);
+  const [codeAfterAction, setCodeAfterAction] = useState<CodeAfterOption>("merge");
+  const [releaseMode, setReleaseMode] = useState<ReleaseModeOption>("inherit");
+  const [deployBindingIds, setDeployBindingIds] = useState<string[]>([]);
+  const [promotedRevisionId, setPromotedRevisionId] = useState<string | undefined>(undefined);
+  const [promotedAcceptanceId, setPromotedAcceptanceId] = useState<string | null | undefined>(undefined);
   const [goal, setGoal] = useState("");
   const [selectedRepoId, setSelectedRepoId] = useState("");
   const [selectedRevisionId, setSelectedRevisionId] = useState("");
   const [followLatest, setFollowLatest] = useState(false);
   const [targetBranch, setTargetBranch] = useState("");
-  const [humanTest, setHumanTest] = useState<"required" | "disabled">(projectHumanTestRequired ? "required" : "disabled");
-  const [skipAllowed, setSkipAllowed] = useState(projectHumanTestRequired ? Boolean(defaults?.default_human_test_skip_allowed) : false);
+  const [humanTest, setHumanTest] = useState<"required" | "disabled">(
+    initialMode === "code_only" ? "disabled" : (projectHumanTestRequired ? "required" : "disabled"),
+  );
+  const [skipAllowed, setSkipAllowed] = useState(
+    initialMode === "code_only" ? false : (projectHumanTestRequired ? Boolean(defaults?.default_human_test_skip_allowed) : false),
+  );
   const [writableGlobsText, setWritableGlobsText] = useState("");
   const [budgetAmount, setBudgetAmount] = useState(defaults?.default_budget_amount ?? "10");
   const [budgetCurrency, setBudgetCurrency] = useState<BudgetCurrency>(projectDefaultCurrency);
@@ -179,12 +206,17 @@ export function NewTaskEmptyStage({
     setSelectedRepoId("");
     setSelectedRevisionId("");
     setTargetBranch("");
+    setReleaseMode("inherit");
+    setDeployBindingIds([]);
+    setCodeAfterAction("merge");
+    setPromotedRevisionId(undefined);
+    setPromotedAcceptanceId(undefined);
     setBudgetAmount(defaults?.default_budget_amount ?? "10");
     setBudgetCurrency(defaults?.default_budget_currency ?? "USD");
     setCurrencyTouched(false);
     const req = defaults?.default_human_test === "required";
-    setHumanTest(req ? "required" : "disabled");
-    setSkipAllowed(req ? Boolean(defaults?.default_human_test_skip_allowed) : false);
+    setHumanTest(launchMode === "code_only" ? "disabled" : (req ? "required" : "disabled"));
+    setSkipAllowed(launchMode === "code_only" ? false : (req ? Boolean(defaults?.default_human_test_skip_allowed) : false));
     setErrorCode("");
   }, [
     projectId,
@@ -193,6 +225,19 @@ export function NewTaskEmptyStage({
     defaults?.default_human_test,
     defaults?.default_human_test_skip_allowed,
   ]);
+
+  const handleModeChange = (nextMode: LaunchMode) => {
+    setLaunchMode(nextMode);
+    setOpenPopover(null);
+    setErrorCode("");
+    if (nextMode === "code_only") {
+      setHumanTest("disabled");
+      setSkipAllowed(false);
+    } else if (nextMode === "full") {
+      setHumanTest(projectHumanTestRequired ? "required" : "disabled");
+      setSkipAllowed(projectHumanTestRequired ? Boolean(defaults?.default_human_test_skip_allowed) : false);
+    }
+  };
 
   useEffect(() => {
     if (focusSignal) goalRef.current?.focus();
@@ -319,9 +364,16 @@ export function NewTaskEmptyStage({
 
   const handleSubmit = async () => {
     if (submitting || disabledReason || !sourceRef) return;
+    if (launchMode !== "full" && launchMode !== "code_only") return;
     const trimmedGoal = goal.trim();
     if (!trimmedGoal) return;
     const resolvedTitle = deriveTitleFromGoal(trimmedGoal);
+    const workflow = buildWorkflowPolicyForCreate({
+      mode: launchMode,
+      afterCode: codeAfterAction,
+      releaseMode,
+      deploymentBindingIds: deployBindingIds,
+    });
 
     // 严格遵守 CreateProjectTask 契约（extra="forbid"），绝不附加未定义字段
     const payload: CreateProjectTask = {
@@ -335,6 +387,7 @@ export function NewTaskEmptyStage({
       source_ref: sourceRef,
       follow_latest: followLatest,
       target_branch: effectiveTargetBranch ?? null,
+      ...(workflow ? { workflow } : {}),
       ...(writableGlobs.length > 0 ? { writable_globs: writableGlobs } : {}),
     };
 
@@ -368,11 +421,20 @@ export function NewTaskEmptyStage({
     }
   };
 
+  const isTaskMode = launchMode === "full" || launchMode === "code_only";
+  const stageHeading = launchMode === "code_only"
+    ? `在 ${project.name} 中只改代码`
+    : launchMode === "test_only"
+      ? `在 ${project.name} 中独立测试代码`
+      : launchMode === "release_only"
+        ? `在 ${project.name} 中直接发布版本`
+        : `要在 ${project.name} 中构建什么？`;
+
   return (
     <section className="ch-empty-stage" aria-label="新建任务启动页">
       <div className="ch-empty-stage-inner">
         <header className="ch-empty-stage-header">
-          <h1 className="ch-empty-stage-title">要在 {project.name} 中构建什么？</h1>
+          <h1 className="ch-empty-stage-title">{stageHeading}</h1>
           <div className="ch-empty-stage-meta">
             <span className="ch-empty-stage-meta-item">
               <IconFolder size={14} />
@@ -383,13 +445,19 @@ export function NewTaskEmptyStage({
               <IconGitBranch size={14} />
               <span className="ch-mono">{shortBranchName(effectiveTargetBranch)}</span>
             </span>
-            <span>·</span>
-            <span className="ch-empty-stage-meta-item">
-              <IconSparkles size={14} />
-              <span>{effectiveModel?.model_name ?? (modelsQuery.loading ? "读取模型中…" : "未配置默认模型")}</span>
-            </span>
+            {isTaskMode && (
+              <>
+                <span>·</span>
+                <span className="ch-empty-stage-meta-item">
+                  <IconSparkles size={14} />
+                  <span>{effectiveModel?.model_name ?? (modelsQuery.loading ? "读取模型中…" : "未配置默认模型")}</span>
+                </span>
+              </>
+            )}
           </div>
         </header>
+
+        <WorkflowModeTabs value={launchMode} onChange={handleModeChange} />
 
         {noRepo && (
           <Callout
@@ -402,11 +470,11 @@ export function NewTaskEmptyStage({
               </button>
             ) : undefined}
           >
-            请先导入 Git 仓库或创建空白仓库，再在这里发起研发任务。
+            请先导入 Git 仓库或创建空白仓库，再在这里发起任务、测试或发布。
           </Callout>
         )}
 
-        {noModel && (
+        {isTaskMode && noModel && (
           <Callout
             tone="warn"
             title="尚未配置生效默认模型"
@@ -421,79 +489,122 @@ export function NewTaskEmptyStage({
           </Callout>
         )}
 
-        {errorCode && <ErrorNotice code={errorCode} prefix="创建任务失败" />}
-
-        <div className="ch-empty-composer">
-          <textarea
-            ref={goalRef}
-            className="ch-empty-goal-textarea"
-            value={goal}
-            maxLength={4096}
-            rows={3}
-            placeholder="描述目标、改动范围或要排查的问题…"
-            aria-label="任务需求描述"
-            onChange={e => { setGoal(e.target.value); if (errorCode) setErrorCode(""); }}
-            onKeyDown={handleGoalKeyDown}
-          />
-          <div className="ch-empty-composer-foot">
-            <span className="ch-field-hint">
-              {hub.stackHealth?.worker.online === false
-                ? "后台 Worker 当前离线，提交后将排队等待恢复。"
-                : "按 Ctrl+Enter 直接创建并启动主会话"}
-            </span>
-            <ActionButton
-              type="button"
-              variant="primary"
-              disabled={submitting || Boolean(disabledReason)}
-              disabledReason={disabledReason}
-              onClick={() => void handleSubmit()}
-            >
-              <IconPlay size={14} />
-              <span>{submitting ? "正在创建…" : "开始构建"}</span>
-            </ActionButton>
-          </div>
-        </div>
-
-        <EmptyStageChipBar
-          openPopover={openPopover}
-          onTogglePopover={setOpenPopover}
-          repos={repos}
-          selectedRepo={selectedRepo}
-          revisions={revisions}
-          selectedRevision={selectedRevision}
-          followLatest={followLatest}
-          onSelectRepo={setSelectedRepoId}
-          onSelectRevision={setSelectedRevisionId}
-          onToggleFollowLatest={setFollowLatest}
-          modelCatalog={modelCatalog}
-          canSetProjectDefaultModel={Boolean(modelCatalog?.can_manage_project && hub.can("project.manage"))}
-          settingDefaultModelId={settingDefaultModelId}
-          onSetProjectDefaultModel={id => void handleSetDefaultModel(id)}
-          budgetAmount={budgetAmount}
-          budgetCurrency={activeCurrency}
-          modelCurrency={modelCurrency}
-          onChangeBudgetAmount={setBudgetAmount}
-          onChangeBudgetCurrency={next => { setCurrencyTouched(true); setBudgetCurrency(next); }}
-          advancedOpen={advancedOpen}
-          onToggleAdvanced={() => setAdvancedOpen(v => !v)}
-        />
-
-        {advancedOpen && (
-          <EmptyStageAdvanced
+        {launchMode === "test_only" ? (
+          <TestOnlyPanel
             hub={hub}
-            targetBranch={targetBranch}
-            defaultBranch={defaultBranch}
-            humanTest={humanTest}
-            skipAllowed={skipAllowed}
-            projectHumanTestRequired={projectHumanTestRequired}
-            projectSkipForbidden={projectSkipForbidden}
-            writableGlobsText={writableGlobsText}
-            onChangeTargetBranch={setTargetBranch}
-            onChangeHumanTest={setHumanTest}
-            onChangeSkipAllowed={setSkipAllowed}
-            onChangeWritableGlobsText={setWritableGlobsText}
-            onOpenRawDeclaration={onOpenRawDeclaration}
+            initialSourceRevisionId={promotedRevisionId}
+            onPromoteToRelease={(revId, accId) => {
+              setPromotedRevisionId(revId);
+              setPromotedAcceptanceId(accId);
+              setLaunchMode("release_only");
+            }}
           />
+        ) : launchMode === "release_only" ? (
+          <ReleaseOnlyPanel
+            hub={hub}
+            nav={nav}
+            initialSourceRevisionId={promotedRevisionId}
+            initialSourceAcceptanceId={promotedAcceptanceId}
+          />
+        ) : (
+          <>
+            {errorCode && <ErrorNotice code={errorCode} prefix="创建任务失败" />}
+
+            <div className="ch-empty-composer">
+              <textarea
+                ref={goalRef}
+                className="ch-empty-goal-textarea"
+                value={goal}
+                maxLength={4096}
+                rows={3}
+                placeholder={
+                  launchMode === "code_only"
+                    ? "描述要修改的代码、修复的问题或重构范围…"
+                    : "描述目标、改动范围或要排查的问题…"
+                }
+                aria-label="任务需求描述"
+                onChange={e => { setGoal(e.target.value); if (errorCode) setErrorCode(""); }}
+                onKeyDown={handleGoalKeyDown}
+              />
+              <div className="ch-empty-composer-foot">
+                <span className="ch-field-hint">
+                  {hub.stackHealth?.worker.online === false
+                    ? "后台 Worker 当前离线，提交后将排队等待恢复。"
+                    : "按 Ctrl+Enter 直接创建并启动主会话"}
+                </span>
+                <ActionButton
+                  type="button"
+                  variant="primary"
+                  disabled={submitting || Boolean(disabledReason)}
+                  disabledReason={disabledReason}
+                  onClick={() => void handleSubmit()}
+                >
+                  <IconPlay size={14} />
+                  <span>
+                    {submitting
+                      ? "正在创建…"
+                      : launchMode === "code_only"
+                        ? "开始改代码"
+                        : "开始构建"}
+                  </span>
+                </ActionButton>
+              </div>
+            </div>
+
+            <WorkflowPolicyOptions
+              mode={launchMode}
+              afterCode={codeAfterAction}
+              releaseMode={releaseMode}
+              selectedBindingIds={deployBindingIds}
+              environments={hub.environments}
+              onChangeAfterCode={setCodeAfterAction}
+              onChangeReleaseMode={setReleaseMode}
+              onChangeBindingIds={setDeployBindingIds}
+            />
+
+            <EmptyStageChipBar
+              openPopover={openPopover}
+              onTogglePopover={setOpenPopover}
+              repos={repos}
+              selectedRepo={selectedRepo}
+              revisions={revisions}
+              selectedRevision={selectedRevision}
+              followLatest={followLatest}
+              onSelectRepo={setSelectedRepoId}
+              onSelectRevision={setSelectedRevisionId}
+              onToggleFollowLatest={setFollowLatest}
+              modelCatalog={modelCatalog}
+              canSetProjectDefaultModel={Boolean(modelCatalog?.can_manage_project && hub.can("project.manage"))}
+              settingDefaultModelId={settingDefaultModelId}
+              onSetProjectDefaultModel={id => void handleSetDefaultModel(id)}
+              budgetAmount={budgetAmount}
+              budgetCurrency={activeCurrency}
+              modelCurrency={modelCurrency}
+              onChangeBudgetAmount={setBudgetAmount}
+              onChangeBudgetCurrency={next => { setCurrencyTouched(true); setBudgetCurrency(next); }}
+              advancedOpen={advancedOpen}
+              onToggleAdvanced={() => setAdvancedOpen(v => !v)}
+            />
+
+            {advancedOpen && (
+              <EmptyStageAdvanced
+                hub={hub}
+                targetBranch={targetBranch}
+                defaultBranch={defaultBranch}
+                humanTest={humanTest}
+                skipAllowed={skipAllowed}
+                projectHumanTestRequired={projectHumanTestRequired}
+                projectSkipForbidden={projectSkipForbidden}
+                codeOnlyMode={launchMode === "code_only"}
+                writableGlobsText={writableGlobsText}
+                onChangeTargetBranch={setTargetBranch}
+                onChangeHumanTest={setHumanTest}
+                onChangeSkipAllowed={setSkipAllowed}
+                onChangeWritableGlobsText={setWritableGlobsText}
+                onOpenRawDeclaration={onOpenRawDeclaration}
+              />
+            )}
+          </>
         )}
       </div>
     </section>

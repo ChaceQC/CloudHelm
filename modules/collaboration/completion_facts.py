@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import select
 
@@ -43,6 +43,9 @@ class CompletionInputs:
     verification: VerificationView | None = None
     merge: MergeQueueEntry | None = None
     build_evidence: Any | None = None
+    lightweight_evidence: Any | None = None
+    candidate_map: Mapping[str, Any] | None = None
+    completion_stage: Literal["integrated", "merged_code_only", "candidate_only"] = "integrated"
 
 
 @dataclass(frozen=True)
@@ -137,7 +140,107 @@ def read_completion_inputs(
                 return CompletionInputs(
                     projected, inputs, source, candidate, requirement, acceptance, policy, current,
                     verification=None, merge=merge, build_evidence=build_evidence,
+                    completion_stage="integrated",
                 )
+        if declaration.workflow.skips_build:
+            from modules.integration.workflow_evidence import (
+                code_merge_completion_projection,
+                require_merged_code_only,
+            )
+
+            merge = None
+            lightweight = None
+            try:
+                merge, attempt = require_merged_code_only(reader.connection, task)
+                lightweight = code_merge_completion_projection(reader.connection, merge, attempt, acceptance)
+            except TaskBoundaryError:
+                merge = None
+                lightweight = None
+            if merge is not None and lightweight is not None:
+                inputs = VerificationReference(
+                    lightweight.input_set_ref, InputSetMetadata(input_set=lightweight.input_set),
+                )
+                source = VerificationReference(
+                    lightweight.source_ref, SourceMetadata(commit=lightweight.commit),
+                )
+                candidate = VerificationReference(
+                    lightweight.candidate_ref,
+                    CandidateMetadata(source_ref=source.reference, input_set_ref=inputs.reference),
+                )
+                refs = lightweight.input_set.references
+                current = bool(row is not None and all(
+                    item is not None and item.reference in refs
+                    for item in (requirement, acceptance, policy, resources)
+                ))
+                if not current:
+                    reader.block("input_not_current")
+                projected = dict(
+                    row or {},
+                    input_set_key=reference_key(reader.project_id, inputs.reference),
+                    source_key=reference_key(reader.project_id, source.reference),
+                    candidate_key=reference_key(reader.project_id, candidate.reference),
+                )
+                return CompletionInputs(
+                    projected, inputs, source, candidate, requirement, acceptance, policy, current,
+                    verification=None, merge=merge, lightweight_evidence=lightweight,
+                    completion_stage="merged_code_only",
+                )
+        if declaration.workflow.keeps_candidate:
+            from modules.integration.workflow_evidence import (
+                candidate_only_completion_projection,
+                read_current_candidate_only_selection,
+            )
+
+            try:
+                final_candidate, by_item, source_input_set_ref, observed_at = (
+                    read_current_candidate_only_selection(reader.connection, task)
+                )
+                lightweight = candidate_only_completion_projection(
+                    reader.connection,
+                    reader.project_id,
+                    final_candidate,
+                    source_input_set_ref,
+                    acceptance,
+                    observed_at,
+                )
+            except TaskBoundaryError as error:
+                input_set = reader.read(row["input_set_key"] if row else None, "input_set", missing_code="final_input_missing")
+                source = reader.read(row["source_key"] if row else None, "source", missing_code="final_source_missing")
+                candidate = reader.read(row["candidate_key"] if row else None, "candidate", missing_code="final_candidate_missing")
+                reader.block(error.code)
+                reader.block("input_not_current")
+                return CompletionInputs(
+                    row, input_set, source, candidate, requirement, acceptance, policy, False,
+                    completion_stage="candidate_only",
+                )
+            inputs = VerificationReference(
+                lightweight.input_set_ref, InputSetMetadata(input_set=lightweight.input_set),
+            )
+            source = VerificationReference(
+                lightweight.source_ref, SourceMetadata(commit=lightweight.commit),
+            )
+            candidate = VerificationReference(
+                lightweight.candidate_ref,
+                CandidateMetadata(source_ref=source.reference, input_set_ref=inputs.reference),
+            )
+            refs = lightweight.input_set.references
+            current = bool(row is not None and all(
+                item is not None and item.reference in refs
+                for item in (requirement, acceptance, policy, resources)
+            ))
+            if not current:
+                reader.block("input_not_current")
+            projected = dict(
+                row or {},
+                input_set_key=reference_key(reader.project_id, inputs.reference),
+                source_key=reference_key(reader.project_id, source.reference),
+                candidate_key=reference_key(reader.project_id, candidate.reference),
+            )
+            return CompletionInputs(
+                projected, inputs, source, candidate, requirement, acceptance, policy, current,
+                verification=None, merge=None, lightweight_evidence=lightweight,
+                candidate_map=by_item, completion_stage="candidate_only",
+            )
     input_set = reader.read(row["input_set_key"] if row else None, "input_set", missing_code="final_input_missing")
     source = reader.read(row["source_key"] if row else None, "source", missing_code="final_source_missing")
     candidate = reader.read(row["candidate_key"] if row else None, "candidate", missing_code="final_candidate_missing")
@@ -153,6 +256,8 @@ def _applicable_evidence(reader: FactReader, task: Mapping[str, Any], inputs: Co
 
     selected = inputs.verification
     build_evidence = inputs.build_evidence
+    lightweight = inputs.lightweight_evidence
+    synthetic = build_evidence if build_evidence is not None else lightweight
     links = bounded_rows(reader.connection, select(task_evidence_links).where(
         task_evidence_links.c.task_id == task["task_id"],
         task_evidence_links.c.input_validity_revision == task["input_validity_revision"],
@@ -164,23 +269,23 @@ def _applicable_evidence(reader: FactReader, task: Mapping[str, Any], inputs: Co
         current = selected.usable and proof is not None
         if current:
             records[reference_key(reader.project_id, proof.reference)] = proof
-    elif build_evidence is not None:
-        build_key = reference_key(reader.project_id, build_evidence.evidence_ref)
+    elif synthetic is not None:
+        synthetic_key = reference_key(reader.project_id, synthetic.evidence_ref)
         exists = reader.connection.scalar(select(task_reference_records.c.reference_key).where(
-            task_reference_records.c.reference_key == build_key,
+            task_reference_records.c.reference_key == synthetic_key,
         ))
         if exists is not None:
-            proof = reader.read(build_evidence.evidence_ref, "evidence")
-            if proof is not None and proof.metadata == build_evidence.evidence_metadata:
-                records[build_key] = proof
+            proof = reader.read(synthetic.evidence_ref, "evidence")
+            if proof is not None and proof.metadata == synthetic.evidence_metadata:
+                records[synthetic_key] = proof
             else:
                 current = False
         else:
-            extra_evidence_refs.append(build_evidence.evidence_ref)
+            extra_evidence_refs.append(synthetic.evidence_ref)
     for link in links:
         if selected is not None and link["input_set_key"] != reference_key(reader.project_id, selected.report.evidence.input_set_ref):
             continue
-        if build_evidence is not None and link["input_set_key"] != reference_key(reader.project_id, build_evidence.input_set_ref):
+        if synthetic is not None and link["input_set_key"] != reference_key(reader.project_id, synthetic.input_set_ref):
             continue
         record = reader.read(link["evidence_key"], "evidence")
         data = record.metadata if record is not None else None
@@ -200,8 +305,8 @@ def _applicable_evidence(reader: FactReader, task: Mapping[str, Any], inputs: Co
                      and data.evidence.environment_ref in refs
                      and set(data.evidence.support_scope).issubset(environment.metadata.support_scope))
         if valid and data.role == "verification":
-            if build_evidence is not None and record.reference == build_evidence.evidence_ref:
-                valid = data == build_evidence.evidence_metadata
+            if synthetic is not None and record.reference == synthetic.evidence_ref:
+                valid = data == synthetic.evidence_metadata
             else:
                 try:
                     require_verification_evidence(reader.connection, task, record.reference, data)
@@ -243,10 +348,20 @@ def read_acceptance_facts(
             candidates = current_merge_candidates(reader.connection, task, inputs.merge.candidate)
         except TaskBoundaryError as error:
             reader.block(error.code)
+    elif inputs.candidate_map:
+        candidates = dict(inputs.candidate_map)
     expected_fact_digest = (
         inputs.verification.evidence_ref.digest
         if inputs.verification is not None
-        else (inputs.build_evidence.evidence_ref.digest if inputs.build_evidence is not None else None)
+        else (
+            inputs.build_evidence.evidence_ref.digest
+            if inputs.build_evidence is not None
+            else (
+                inputs.lightweight_evidence.evidence_ref.digest
+                if inputs.lightweight_evidence is not None
+                else None
+            )
+        )
     )
     for item in required_items:
         proof = evidence.get(item["acceptance_evidence_key"])
@@ -262,9 +377,12 @@ def read_acceptance_facts(
             items_accepted = False
             reader.block("required_work_items_unaccepted", item["work_item_id"], "work_item")
     covered = set()
-    all_passed = bool(evidence) or (inputs.build_evidence is not None and bool(extra_refs))
+    synthetic = inputs.build_evidence if inputs.build_evidence is not None else inputs.lightweight_evidence
+    all_passed = bool(evidence) or (synthetic is not None and bool(extra_refs))
     if inputs.build_evidence is not None and extra_refs:
         covered.add(BUILD_VERIFIED_CHECK_ID)
+    elif inputs.lightweight_evidence is not None and extra_refs:
+        covered.update(inputs.lightweight_evidence.check_ids)
     for record in evidence.values():
         if record.metadata.evidence.result != "passed":
             all_passed = False

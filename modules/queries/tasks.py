@@ -11,7 +11,7 @@ from modules.tasks.tables import task_declarations, tasks
 from modules.identity.actors import Actor
 from modules.projects.queries import get_project
 from modules.projects.tables import project_deliveries
-from modules.queries._helpers import scoped_agent_task_id, trim_text
+from modules.queries._helpers import parse_task_workflow, scoped_agent_task_id, trim_text
 from modules.queries._task_stage_batch import batch_derive_task_states
 from modules.queries.pagination import (
     decode_task_cursor,
@@ -23,6 +23,7 @@ from modules.queries.pagination import (
 )
 from modules.repositories.tables import repositories, source_revisions
 from packages.contracts.queries.pages import TaskPage, TaskSummaryItem
+from packages.contracts.tasks.requests import resolve_workflow_stages
 
 _VALID_TASK_STATES = frozenset({
     "draft", "active", "paused", "waiting_input", "completed", "failed", "cancelled",
@@ -98,8 +99,10 @@ def _load_code_change_stats(connection, task_ids: tuple[str, ...]) -> dict[str, 
     }
 
 
-def _load_source_branches(connection, project_id: str, task_rows) -> tuple[dict[str, str], dict[str, tuple[str | None, str | None]]]:
-    """批量加载本页任务对应的仓库默认分支和交付分支信息。"""
+def _load_source_branches(
+    connection, project_id: str, task_rows,
+) -> tuple[dict[str, str], dict[str, tuple[str | None, str | None, str | None, tuple[str, ...]]]]:
+    """批量加载本页任务对应的仓库默认分支与交付分支/策略信息。"""
     source_ids: list[str] = []
     task_ids = tuple(row["task_id"] for row in task_rows)
     commit_pairs: set[tuple[str, str]] = set()
@@ -113,20 +116,24 @@ def _load_source_branches(connection, project_id: str, task_rows) -> tuple[dict[
             if isinstance(commit, str) and commit:
                 commit_pairs.add((sid, commit))
 
-    del_info: dict[str, tuple[str | None, str | None]] = {}
+    del_info: dict[str, tuple[str | None, str | None, str | None, tuple[str, ...]]] = {}
     if task_ids:
-        for tid, sid, branch in connection.execute(
+        for tid, sid, branch, policy_json, binding_ids in connection.execute(
             select(
                 project_deliveries.c.task_id,
                 project_deliveries.c.source_id,
                 project_deliveries.c.target_branch,
+                project_deliveries.c.policy_json,
+                project_deliveries.c.binding_ids,
             ).where(
                 project_deliveries.c.project_id == project_id,
                 project_deliveries.c.task_id.in_(task_ids),
             )
         ):
             if tid:
-                del_info[tid] = (sid, branch)
+                policy_release = policy_json.get("release") if isinstance(policy_json, dict) else None
+                bindings = tuple(str(b) for b in (binding_ids or ()) if isinstance(b, str) and b)
+                del_info[tid] = (sid, branch, policy_release, bindings)
                 if sid:
                     source_ids.append(sid)
 
@@ -161,7 +168,7 @@ def _load_source_branches(connection, project_id: str, task_rows) -> tuple[dict[
         tid = row["task_id"]
         decl = row["declaration_json"] if isinstance(row["declaration_json"], dict) else {}
         src_ref = decl.get("source_ref") if isinstance(decl.get("source_ref"), dict) else {}
-        sid = src_ref.get("object_id") or (del_info.get(tid, (None, None))[0])
+        sid = src_ref.get("object_id") or (del_info.get(tid, (None, None, None, ()))[0])
         commit = src_ref.get("revision")
         branch = (
             rev_branches.get((sid, commit))
@@ -196,8 +203,10 @@ def list_tasks(
         if stripped:
             keyword = stripped
 
-    get_project(uow, actor, project_id)
+    project = get_project(uow, actor, project_id)
     connection = uow.connection
+    default_policy_release = project.automation.delivery_policy.release
+    default_has_targets = bool(project.automation.default_deployment_binding_ids)
     scoped_task = scoped_agent_task_id(uow, actor)
 
     t, td = tasks.c, task_declarations.c
@@ -268,9 +277,20 @@ def list_tasks(
         info = batch_states[tid]
         decl = row["declaration_json"] if isinstance(row["declaration_json"], dict) else {}
         src_ref = decl.get("source_ref") if isinstance(decl.get("source_ref"), dict) else {}
-        del_src, del_target_branch = del_info.get(tid, (None, None))
+        del_src, del_target_branch, del_policy_release, del_bindings = del_info.get(
+            tid, (None, None, None, ()),
+        )
         source_id = src_ref.get("object_id") or del_src
         target_branch = row["decl_target_branch"] or del_target_branch
+        workflow = parse_task_workflow(decl)
+        effective_policy_release = del_policy_release if tid in del_info else default_policy_release
+        effective_has_targets = bool(del_bindings) if tid in del_info else default_has_targets
+        workflow_stages = resolve_workflow_stages(
+            workflow,
+            policy_release=effective_policy_release,
+            include_deploy=True,
+            has_deploy_targets=effective_has_targets,
+        )
         subagent_count, active_subagent_count = subagent_counts.get(tid, (0, 0))
         changed_files_count, lines_added, lines_removed = change_stats.get(tid, (0, 0, 0))
         pinned_at = to_utc(row["pinned_at"])
@@ -293,6 +313,8 @@ def list_tasks(
                 target_branch=target_branch,
                 stage=info.stage,
                 attention=info.attention,
+                workflow=workflow,
+                workflow_stages=workflow_stages,
                 cancellation=info.cancellation,
                 work_item_count=info.work_item_count,
                 subagent_count=subagent_count,

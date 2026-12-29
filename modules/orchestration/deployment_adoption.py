@@ -170,13 +170,23 @@ def _start_development(
     uow, agents, actor, project_id, revision, command, ref, checks, globs, protected_globs,
     development, *, target_branch: str, origin: str, source_revision_id: str | None = None,
 ):
+    workflow = development.workflow
     policy = uow.connection.execute(select(
         projects.c.delivery_policy, projects.c.default_human_test, projects.c.default_human_test_skip_allowed,
     ).where(projects.c.project_id == project_id)).one()
-    if policy.delivery_policy.get("acceptance") == "required" and checks.acceptance_mode == "none":
+    if (
+        policy.delivery_policy.get("acceptance") == "required"
+        and checks.acceptance_mode == "none"
+        and workflow.mode != "code_only"
+        and workflow.run_acceptance
+    ):
         raise TaskBoundaryError("project_acceptance_required", status_code=422)
-    if policy.default_human_test == "required" and (
-        development.human_test != "required" or development.skip_allowed and not policy.default_human_test_skip_allowed
+    allow_disabled_human_test = (
+        workflow.mode == "code_only" and development.human_test == "disabled"
+    )
+    if policy.default_human_test == "required" and not allow_disabled_human_test and (
+        development.human_test != "required"
+        or (development.skip_allowed and not policy.default_human_test_skip_allowed)
     ):
         raise TaskBoundaryError("project_human_test_required", status_code=422)
     result = create_bound_task(
@@ -185,10 +195,12 @@ def _start_development(
         paths=globs, protected_globs=protected_globs,
         target_branch=target_branch, human_test=development.human_test,
         skip_allowed=development.skip_allowed,
+        workflow=workflow,
         client=agents.client,
     )
     delivery_id = record_delivery(
         uow.connection, project_id, command.command_id, result.task.task_id, origin, ref, target_branch,
+        workflow=workflow,
         source_revision_id=source_revision_id,
     )
     return result.model_copy(update={"delivery_id": delivery_id})
@@ -206,7 +218,7 @@ def create_project_task(agents, actor, project_id, body, key):
         agents.engineering_registration, source, body.source_ref.revision,
         requested, selection="latest" if body.follow_latest else "pinned", target_branch=normalized_branch,
     )
-    checks = project_checks(descriptor)
+    checks = project_checks(descriptor, workflow=body.workflow)
     with UnitOfWork(agents.engine) as uow:
         auth, command, previous = project_command(
             uow, actor, project_id, body, key, "project-development-r1", write=True,
@@ -285,7 +297,7 @@ def adopt_analysis(agents, actor, project_id, analysis_id, body, key):
         agents.engineering_registration, source, body.expected_source_ref.revision,
         body.selected_paths, row.app_directory, selection="adoption", target_branch=branch,
     )
-    checks = project_checks(descriptor) if body.development else None
+    checks = project_checks(descriptor, workflow=body.development.workflow) if body.development else None
     with UnitOfWork(agents.engine) as uow:
         db = uow.connection
         auth, command, row, previous = _selection(uow, actor, project_id, scoped, key)

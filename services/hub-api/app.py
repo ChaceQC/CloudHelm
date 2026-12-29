@@ -45,6 +45,7 @@ from .routes_sync import router as sync_router
 from .routes_integration import router as integration_router
 from .routes_actions import router as actions_router
 from .routes_previews import router as previews_router
+from .routes_files import router as files_router
 from .preview_proxy import PreviewProxy
 from .preview_page import ManagementHostBoundary, router as preview_page_router
 from .runtime import ApiStartupError, start_runtime
@@ -127,6 +128,7 @@ def create_app(settings: DatabaseSettings | None = None) -> FastAPI:
     app.include_router(integration_router)
     app.include_router(actions_router)
     app.include_router(previews_router)
+    app.include_router(files_router)
     app.include_router(preview_page_router)
 
     @app.get("/health/live", response_model=Liveness, tags=["health"])

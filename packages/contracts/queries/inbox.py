@@ -9,6 +9,7 @@ from packages.contracts.common.references import UtcTimestamp
 from packages.contracts.deployments.prepare import MissingConfigFileSlot, MissingParameterSlot, MissingSecretSlot
 from packages.contracts.deployments.readiness import DeploymentReadiness
 from packages.contracts.tasks.control import TaskState
+from packages.contracts.tasks.requests import TaskWorkflowPolicy, TaskWorkflowStage
 from packages.contracts.tasks.results import TaskAttention, TaskStage
 
 INBOX_SCHEMA = "inbox-r1"
@@ -20,8 +21,10 @@ class InboxPipelineItem(Contract):
     title: str = Field(min_length=1, max_length=160)
     state: TaskState
     stage: TaskStage
-    step_index: int = Field(strict=True, ge=1, le=5)
-    step_total: Literal[5] = 5
+    step_index: int = Field(strict=True, ge=1, le=6)
+    step_total: int = Field(default=5, strict=True, ge=1, le=6)
+    workflow: TaskWorkflowPolicy = Field(default_factory=TaskWorkflowPolicy)
+    workflow_stages: tuple[TaskWorkflowStage, ...] = Field(default=(), max_length=8)
     progress_summary: str = Field(min_length=1, max_length=256)
     work_item_total: int = Field(strict=True, ge=0, le=128)
     work_item_done: int = Field(strict=True, ge=0, le=128)

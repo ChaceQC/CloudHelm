@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { parseNumberSafe } from "../../lib/format";
 import type { AppNavigation } from "../../lib/navigation";
 import { formatTaskAttentionLabel, TASK_STAGE_LABELS } from "../../lib/status";
@@ -24,6 +24,13 @@ import {
   shortBranchName,
 } from "../agent-conversation";
 import type { DeliveryProgressView } from "../DeliveryProgress";
+import {
+  describeWorkflowBadges,
+  QuickFlowModal,
+  resolveTaskSourceRevisionId,
+  useRegisterFlowRuntime,
+  type QuickFlowKind,
+} from "../flow-launcher";
 import {
   IconActivity,
   IconAlert,
@@ -94,6 +101,7 @@ export interface TaskContextRailProps {
 }
 
 type PipelineTone = "done" | "active" | "warn" | "danger" | "pending";
+type RailStepKey = "dev" | "candidate" | "verify" | "merge" | "release";
 
 function getReleaseCheckOperationId(
   releaseCheck: DeliveryProgressView["release_check"] | null | undefined,
@@ -105,28 +113,65 @@ function getReleaseCheckOperationId(
   return fromOpId || fromObjId || null;
 }
 
-function computeFourSteps(
+function computeDynamicSteps(
   task: Task,
+  summaryItem: TaskSummaryItem | null | undefined,
   reports: readonly VerificationSummaryItem[],
   mergeView: TaskMergeQueueView | null,
   delivery?: DeliveryProgressView | null,
-): Array<{ key: "dev" | "verify" | "merge" | "release"; label: string; tone: PipelineTone }> {
+): Array<{ key: RailStepKey; label: string; tone: PipelineTone }> {
+  const workflow = task.declaration.workflow ?? summaryItem?.workflow ?? delivery?.workflow ?? null;
+  const workflowStages = summaryItem?.workflow_stages?.length
+    ? summaryItem.workflow_stages
+    : delivery?.workflow_stages?.length
+      ? delivery.workflow_stages
+      : null;
+
   const stage = task.stage ?? (task.state === "completed" ? "done" : "developing");
   const latestReport = reports[0];
   const hasMerged = Boolean(mergeView?.entries.some(e => e.state === "merged")) || task.state === "completed";
   const hasConflict = Boolean(mergeView?.entries.some(e => e.state === "conflict"));
   const hasRelease = Boolean(delivery?.release_id);
+  const hasFrozenCandidate = (mergeView?.candidates.length ?? 0) > 0
+    || task.work_items.some(w => Boolean(w.submitted_candidate_id));
+  const isKeepCandidate = workflow?.after_code === "keep_candidate";
+  const isCodeOnlySkipBuild = workflow?.mode === "code_only" && !workflow.run_build && !workflow.run_acceptance;
 
   // 1. 开发
   let dev: PipelineTone = "active";
-  if (task.state === "completed" || hasMerged || ["verifying", "merging", "completing", "preparing_release", "done"].includes(stage)) {
+  if (
+    task.state === "completed"
+    || (isKeepCandidate && hasFrozenCandidate)
+    || (!isKeepCandidate && hasMerged)
+    || ["verifying", "merging", "completing", "preparing_release", "done"].includes(stage)
+  ) {
     dev = "done";
   } else if (task.state === "failed" || task.state === "cancelled") {
     dev = "danger";
-  } else if (task.state === "paused" || task.state === "waiting_input" || task.attention?.kind === "human_handoff") {
+  } else if (
+    task.state === "paused"
+    || task.state === "waiting_input"
+    || task.attention?.kind === "human_handoff"
+  ) {
     dev = "warn";
   } else if (task.state === "draft" || stage === "awaiting_reply") {
     dev = "pending";
+  }
+
+  // 仅保留候选模式：开发 → 候选
+  if (isKeepCandidate) {
+    let candidateTone: PipelineTone = "pending";
+    if (task.state === "completed") {
+      candidateTone = "done";
+    } else if (task.state === "failed" || task.state === "cancelled") {
+      candidateTone = "danger";
+    } else if (hasFrozenCandidate || task.attention?.code === "candidate_kept_for_review") {
+      candidateTone = "warn";
+    }
+    return [
+      { key: "dev", label: "开发", tone: dev },
+      { key: "candidate", label: "候选", tone: candidateTone },
+    ];
   }
 
   // 2. 验收
@@ -153,6 +198,14 @@ function computeFourSteps(
     merge = "active";
   }
 
+  // 只改代码并直接合入模式：开发 → 合入
+  if (isCodeOnlySkipBuild) {
+    return [
+      { key: "dev", label: "开发", tone: dev },
+      { key: "merge", label: "合入", tone: merge },
+    ];
+  }
+
   // 4. 发布
   let release: PipelineTone = "pending";
   if (hasRelease || (stage === "done" && task.state === "completed" && !task.delivery_id)) {
@@ -163,12 +216,25 @@ function computeFourSteps(
     release = "active";
   }
 
-  return [
+  const includeVerify = workflow
+    ? (workflow.run_build || workflow.run_acceptance)
+    : (!workflowStages || workflowStages.includes("verify"));
+  const includeMerge = workflow
+    ? workflow.after_code === "merge"
+    : (!workflowStages || workflowStages.includes("merge"));
+  const includeRelease = workflow?.release_mode === "manual"
+    ? false
+    : workflowStages
+      ? (workflowStages.includes("release") || workflowStages.includes("deploy") || hasRelease)
+      : true;
+
+  const result: Array<{ key: RailStepKey; label: string; tone: PipelineTone }> = [
     { key: "dev", label: "开发", tone: dev },
-    { key: "verify", label: "验收", tone: verify },
-    { key: "merge", label: "合入", tone: merge },
-    { key: "release", label: "发布", tone: release },
   ];
+  if (includeVerify) result.push({ key: "verify", label: "验收", tone: verify });
+  if (includeMerge) result.push({ key: "merge", label: "合入", tone: merge });
+  if (includeRelease) result.push({ key: "release", label: "发布", tone: release });
+  return result;
 }
 
 export function TaskContextRail({
@@ -211,6 +277,8 @@ export function TaskContextRail({
   onShowSubagentPane,
 }: TaskContextRailProps) {
   const { isExpert } = useUxMode();
+  useRegisterFlowRuntime(hub, nav);
+  const [quickFlow, setQuickFlow] = useState<QuickFlowKind | null>(null);
   const railRef = useRef<HTMLElement | null>(null);
   const overlayOpen = isOverlay && !collapsed;
   const layerId = useOverlayLayer(overlayOpen, onCloseOverlay);
@@ -270,8 +338,15 @@ export function TaskContextRail({
   ).length;
   const hasConflictEntry = mergeEntries.some(e => e.state === "conflict");
 
-  // 4 步进度、验收、人测、返工
-  const steps = computeFourSteps(task, reports, mergeView, delivery);
+  // 动态进度、模式徽章、验收、人测、返工与下一步快捷入口
+  const workflow = task.declaration.workflow ?? summaryItem?.workflow ?? delivery?.workflow ?? null;
+  const workflowBadges = describeWorkflowBadges(workflow);
+  const isCodeOnly = workflow?.mode === "code_only";
+  const steps = computeDynamicSteps(task, summaryItem, reports, mergeView, delivery);
+  const hasFrozenCandidate = (mergeView?.candidates.length ?? 0) > 0
+    || task.work_items.some(w => Boolean(w.submitted_candidate_id));
+  const showQuickNext = task.state === "completed" || hasFrozenCandidate;
+  const quickSourceRevisionId = resolveTaskSourceRevisionId(task, mergeView, delivery);
   const latestReport = reports[0] ?? null;
   const openRework = reworkIssues.filter(issue => issue.state === "open");
   const blockingReworkCount = openRework.filter(issue => issue.severity === "blocking").length;
@@ -457,7 +532,7 @@ export function TaskContextRail({
     return null;
   };
 
-  const handleStepClick = (key: "dev" | "verify" | "merge" | "release") => {
+  const handleStepClick = (key: RailStepKey) => {
     if (key === "verify") {
       if (needsHumanTest) onOpenHumanTest();
       else onOpenVerification();
@@ -466,6 +541,8 @@ export function TaskContextRail({
     } else if (key === "release") {
       if (task.delivery_id) nav.openDelivery(task.delivery_id);
       else nav.openDeploy(undefined, "releases");
+    } else if (key === "candidate") {
+      if (canOpenDiff) onOpenDiff();
     } else if (canOpenDiff) {
       onOpenDiff();
     }
@@ -723,9 +800,21 @@ export function TaskContextRail({
               <IconRocket size={14} />
               <span>交付与验收进度</span>
             </h2>
+            {workflowBadges.length > 0 && (
+              <span className="ch-row ch-gap-xs">
+                {workflowBadges.map(badge => (
+                  <span key={badge} className="ch-flow-badge">{badge}</span>
+                ))}
+              </span>
+            )}
           </div>
 
-          <div className="ch-rail-pipeline" role="list" aria-label="四阶段进度">
+          <div
+            className="ch-rail-pipeline"
+            style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}
+            role="list"
+            aria-label={steps.length === 4 ? "四阶段进度" : "任务阶段进度"}
+          >
             {steps.map((step, idx) => (
               <button
                 key={step.key}
@@ -743,51 +832,55 @@ export function TaskContextRail({
           </div>
 
           <div className="ch-rail-link-list">
-            <button
-              type="button"
-              className="ch-rail-link-row"
-              onClick={() => onOpenVerification(latestReport?.report_id)}
-            >
-              <span className="ch-rail-link-left">
-                <IconFileCheck size={14} />
-                <span>正式验收报告</span>
-              </span>
-              <span className="ch-rail-link-right">
-                {latestReport ? (
-                  <span style={{ color: latestReport.result === "passed" ? "var(--success-fg)" : "var(--danger-fg)" }}>
-                    {latestReport.passed_count} 通过 / {latestReport.failed_count} 失败
-                  </span>
-                ) : (
-                  <span>暂无报告</span>
-                )}
-              </span>
-            </button>
+            {(!isCodeOnly || reports.length > 0) && (
+              <button
+                type="button"
+                className="ch-rail-link-row"
+                onClick={() => onOpenVerification(latestReport?.report_id)}
+              >
+                <span className="ch-rail-link-left">
+                  <IconFileCheck size={14} />
+                  <span>正式验收报告</span>
+                </span>
+                <span className="ch-rail-link-right">
+                  {latestReport ? (
+                    <span style={{ color: latestReport.result === "passed" ? "var(--success-fg)" : "var(--danger-fg)" }}>
+                      {latestReport.passed_count} 通过 / {latestReport.failed_count} 失败
+                    </span>
+                  ) : (
+                    <span>暂无报告</span>
+                  )}
+                </span>
+              </button>
+            )}
 
-            <button
-              type="button"
-              className={`ch-rail-link-row${needsHumanTest ? " highlight" : ""}`}
-              onClick={onOpenHumanTest}
-            >
-              <span className="ch-rail-link-left">
-                <IconEye size={14} />
-                <span>人工测试</span>
-              </span>
-              <span className="ch-rail-link-right">
-                {needsHumanTest ? (
-                  <span>开始人测 / 预览</span>
-                ) : latestHumanTest?.conclusion ? (
-                  <span>
-                    {latestHumanTest.conclusion.conclusion === "passed"
-                      ? "已通过"
-                      : latestHumanTest.conclusion.conclusion === "skipped"
-                        ? "已跳过"
-                        : "需修改"}
-                  </span>
-                ) : (
-                  <span>{humanTests.length > 0 ? `${humanTests.length} 轮` : "未启动"}</span>
-                )}
-              </span>
-            </button>
+            {(!isCodeOnly || needsHumanTest || humanTests.length > 0) && (
+              <button
+                type="button"
+                className={`ch-rail-link-row${needsHumanTest ? " highlight" : ""}`}
+                onClick={onOpenHumanTest}
+              >
+                <span className="ch-rail-link-left">
+                  <IconEye size={14} />
+                  <span>人工测试</span>
+                </span>
+                <span className="ch-rail-link-right">
+                  {needsHumanTest ? (
+                    <span>开始人测 / 预览</span>
+                  ) : latestHumanTest?.conclusion ? (
+                    <span>
+                      {latestHumanTest.conclusion.conclusion === "passed"
+                        ? "已通过"
+                        : latestHumanTest.conclusion.conclusion === "skipped"
+                          ? "已跳过"
+                          : "需修改"}
+                    </span>
+                  ) : (
+                    <span>{humanTests.length > 0 ? `${humanTests.length} 轮` : "未启动"}</span>
+                  )}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -826,6 +919,27 @@ export function TaskContextRail({
               </button>
             )}
           </div>
+
+          {showQuickNext && (
+            <div className="ch-rail-quick-next">
+              <button
+                type="button"
+                className="ch-btn ch-btn-xs"
+                onClick={() => setQuickFlow("test_only")}
+              >
+                <IconFileCheck size={12} />
+                <span>拿当前代码去测试</span>
+              </button>
+              <button
+                type="button"
+                className="ch-btn ch-btn-xs"
+                onClick={() => setQuickFlow("release_only")}
+              >
+                <IconRocket size={12} />
+                <span>拿当前代码去发布</span>
+              </button>
+            </div>
+          )}
         </section>
 
         {/* 5. 上下文与用量卡 */}
@@ -964,6 +1078,15 @@ export function TaskContextRail({
           />
         )}
       </div>
+
+      <QuickFlowModal
+        open={quickFlow !== null}
+        kind={quickFlow ?? "test_only"}
+        hub={hub}
+        nav={nav}
+        initialSourceRevisionId={quickSourceRevisionId}
+        onClose={() => setQuickFlow(null)}
+      />
     </>
   );
 

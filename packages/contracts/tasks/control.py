@@ -107,6 +107,8 @@ class CompletionBasis(Contract):
     required_check_ids: tuple[Identifier, ...] = Field(min_length=1, max_length=64)
     required_evidence_refs: tuple[EngineeringRef, ...] = Field(min_length=1, max_length=128)
     human_test: HumanTestCompletionFact
+    workflow_mode: Literal["full", "code_only"] = "full"
+    completion_stage: Literal["integrated", "merged_code_only", "candidate_only"] = "integrated"
 
     @model_validator(mode="after")
     def check_references(self):

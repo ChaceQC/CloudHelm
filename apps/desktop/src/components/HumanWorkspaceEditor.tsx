@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { codeOf, sessionChanged, taskPath } from "../api";
 import { clearDraft, makeDraftKey, readDraft, writeDraft } from "../lib/drafts";
+import { formatBytes } from "../lib/format";
 import type { AgentDiff, EngineeringRef, WorkspaceBindingView, WorkspaceView } from "../types";
 import type { Hub } from "../useHub";
 import { DiffViewer } from "./DiffViewer";
@@ -39,6 +40,7 @@ type WorkspaceFileDraft = {
   text: string;
 };
 
+const MAX_EDITOR_BYTES = 1024 * 1024;
 const isConcretePath = (value: string) => Boolean(value.trim()) && !/[*?[\]{]/.test(value);
 
 function extractOriginalText(view: WorkspaceEditorView | null): string {
@@ -143,7 +145,7 @@ export function HumanWorkspaceEditor({
     || opened.binding.write_generation !== editor.binding.write_generation);
   const readOnly = pending || !!writeDisabled || stale;
   const saveDisabled = writeDisabled ?? (pending ? "请等待写入结果" : stale ? "工作区已变化，请重新读取文件"
-    : !dirty ? "没有要保存的改动" : encoded.byteLength > 48 * 1024 ? "文件超过 48 KiB" : undefined);
+    : !dirty ? "没有要保存的改动" : encoded.byteLength > MAX_EDITOR_BYTES ? "文件超过 1 MiB" : undefined);
   const reviewDisabled = returnDisabled ?? (pending ? "请先核对写入结果" : dirty ? "请先保存或放弃草稿" : undefined);
   const lineCount = useMemo(() => text.split("\n").length, [text]);
 
@@ -467,7 +469,7 @@ export function HumanWorkspaceEditor({
                 )}
               </span>
               <span className="ch-muted" style={{ fontSize: 12 }}>
-                UTF-8 · {encoded.byteLength} 字节 / 48 KiB · Ctrl+S 保存
+                UTF-8 · {formatBytes(encoded.byteLength)} / 1 MiB · Ctrl+S 保存
               </span>
             </div>
             <div

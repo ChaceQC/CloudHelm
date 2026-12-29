@@ -1,6 +1,6 @@
 // 由 apps/desktop/scripts/generate-hub-contract.mjs 根据 packages/contracts/openapi/hub.json 自动生成，请勿手工修改。
 
-export const HUB_API_SCHEMA_REVISION = "hub-api-r42" as const;
+export const HUB_API_SCHEMA_REVISION = "hub-api-r43" as const;
 
 export type AcceptVerificationRequest = {
   "expected_version": number;
@@ -18,6 +18,8 @@ export type AcceptWorkItemResultRequest = {
   "expected_candidate_id": string;
   "report_id"?: string | null;
   "build_operation_id"?: string | null;
+  "merge_attempt_id"?: string | null;
+  "candidate_only"?: boolean;
   "input_set_ref": EngineeringRef;
 };
 
@@ -636,6 +638,8 @@ export type CompletionBasis = {
   "required_check_ids": Array<string>;
   "required_evidence_refs": Array<EngineeringRef>;
   "human_test": HumanTestCompletionFact;
+  "workflow_mode": "full" | "code_only";
+  "completion_stage": "integrated" | "merged_code_only" | "candidate_only";
 };
 
 export type ComposeBuildSpec = {
@@ -1008,6 +1012,7 @@ export type CreateProjectTask = {
   "resource_policy": "project-development";
   "human_test": "required" | "disabled";
   "skip_allowed"?: boolean;
+  "workflow"?: TaskWorkflowPolicy;
   "expected_project_revision": number;
   "source_ref": EngineeringRef;
   "follow_latest"?: boolean;
@@ -1199,6 +1204,8 @@ export type DeliveryProgress = {
   "target_branch": string;
   "project_revision": number;
   "policy": DeliveryPolicy;
+  "workflow": TaskWorkflowPolicy | null;
+  "workflow_stages": Array<"start" | "develop" | "verify" | "merge" | "release" | "deploy">;
   "binding_ids": Array<string>;
   "parent_delivery_id": string | null;
   "incident_id": string | null;
@@ -1263,6 +1270,8 @@ export type DeliverySummaryItem = {
   "current_kind": string | null;
   "current_state": string | null;
   "reason_code": string | null;
+  "workflow": TaskWorkflowPolicy | null;
+  "workflow_stages": Array<"start" | "develop" | "verify" | "merge" | "release" | "deploy">;
   "created_at": string;
 };
 
@@ -1984,6 +1993,50 @@ export type FetchGitSourceRequest = {
   "credential_id"?: string | null;
 };
 
+export type FileContentView = {
+  "path": string;
+  "size_bytes": number;
+  "sha256": string | null;
+  "mime_type": string;
+  "preview_kind": "text" | "markdown" | "image" | "binary" | "sensitive" | "too_large";
+  "content_utf8": string | null;
+  "truncated": boolean;
+  "line_count": number | null;
+  "is_editable": boolean;
+  "ref": string;
+  "commit": string | null;
+  "workspace_revision": number | null;
+  "write_generation": number | null;
+};
+
+export type FileTreeEntry = {
+  "name": string;
+  "path": string;
+  "kind": "file" | "directory" | "symlink";
+  "size_bytes": number | null;
+  "mode": string | null;
+  "is_sensitive": boolean;
+  "change_status": "added" | "modified" | "deleted" | "unmodified" | null;
+};
+
+export type FileTreeView = {
+  "root_path": string;
+  "ref": string;
+  "commit": string | null;
+  "entries": Array<FileTreeEntry>;
+  "truncated": boolean;
+};
+
+export type FileUploadResult = {
+  "uploaded_paths": Array<string>;
+  "skipped_paths": Array<string>;
+  "total_bytes": number;
+  "commit": string | null;
+  "source_revision_id": string | null;
+  "source_id": string | null;
+  "workspace_revision": number | null;
+};
+
 export type FinalCheckRequest = {
   "expected_version": number;
   "entry_id": string;
@@ -2321,7 +2374,9 @@ export type InboxPipelineItem = {
   "state": "draft" | "active" | "paused" | "waiting_input" | "completed" | "failed" | "cancelled";
   "stage": "starting" | "planning" | "developing" | "awaiting_reply" | "composing" | "verifying" | "merging" | "completing" | "preparing_release" | "needs_attention" | "done";
   "step_index": number;
-  "step_total": 5;
+  "step_total": number;
+  "workflow": TaskWorkflowPolicy;
+  "workflow_stages": Array<"start" | "develop" | "verify" | "merge" | "release" | "deploy">;
   "progress_summary": string;
   "work_item_total": number;
   "work_item_done": number;
@@ -3432,8 +3487,11 @@ export type ProjectDeliveryCommandResult = {
   "source_revision_id": string | null;
   "release_id": string | null;
   "binding_ids": Array<string>;
+  "stop_after": "deploy" | "release";
+  "auto_run_acceptance": boolean;
   "reused_build_operation_id": string | null;
   "build_operation_id": string | null;
+  "source_verification_id": string | null;
   "validation_operation_id": string | null;
   "status": "accepted" | "completed" | "waiting_user" | "waiting_external";
 };
@@ -3445,6 +3503,7 @@ export type ProjectDevelopment = {
   "resource_policy": "project-development";
   "human_test": "required" | "disabled";
   "skip_allowed"?: boolean;
+  "workflow"?: TaskWorkflowPolicy;
 };
 
 export type ProjectEnvironmentRef = {
@@ -4034,6 +4093,25 @@ export type RepairSource = {
   "source_commit": string;
 };
 
+export type RepoFileChangeRequest = {
+  "branch"?: string | null;
+  "expected_commit"?: string | null;
+  "action": "write" | "mkdir" | "rename" | "delete";
+  "path": string;
+  "new_path"?: string | null;
+  "content_utf8"?: string | null;
+  "commit_message"?: string | null;
+};
+
+export type RepoFileChangeResult = {
+  "source_id": string;
+  "branch": string;
+  "previous_commit": string;
+  "commit": string;
+  "source_revision_id": string;
+  "changed_paths": Array<string>;
+};
+
 export type RepositoryListView = {
   "items": Array<RepositoryView>;
 };
@@ -4470,6 +4548,10 @@ export type SetEnvironmentAuthorization = {
   "scope": EnvironmentScope | null;
 };
 
+export type SourceAcceptanceListView = {
+  "items": Array<SourceAcceptanceRecord>;
+};
+
 export type SourceAcceptanceRecord = {
   "acceptance_id": string;
   "project_id": string;
@@ -4595,6 +4677,31 @@ export type SourceRevisionView = {
   "commit_summary": SourceCommitSummary | null;
 };
 
+export type SourceVerificationListView = {
+  "items": Array<SourceVerificationView>;
+};
+
+export type SourceVerificationView = {
+  "verification_id": string;
+  "project_id": string;
+  "source_id": string;
+  "source_revision_id": string;
+  "mode": "acceptance" | "commands" | "ai_review";
+  "status": "queued" | "running" | "succeeded" | "failed" | "cancelled";
+  "commands": Array<string>;
+  "prompt": string | null;
+  "build_operation_id": string | null;
+  "acceptance_id": string | null;
+  "delivery_id": string | null;
+  "summary": Record<string, JsonValue>;
+  "output_markdown": string | null;
+  "error_code": string | null;
+  "command_id": string;
+  "created_at": string;
+  "updated_at": string;
+  "finished_at": string | null;
+};
+
 export type SshInstallCheck = {
   "key": string;
   "passed": boolean;
@@ -4705,6 +4812,8 @@ export type StartProjectDeliveryRequest = {
   "binding_ids"?: Array<string>;
   "build_args"?: Record<string, string>;
   "source_acceptance_id"?: string | null;
+  "stop_after"?: "deploy" | "release";
+  "auto_run_acceptance"?: boolean;
 };
 
 export type StartReleaseValidationRequest = {
@@ -4731,6 +4840,15 @@ export type StartReviewAgentRequest = {
   "service_tier"?: string | null;
   "max_output_tokens"?: number | null;
   "human_message"?: string | null;
+};
+
+export type StartSourceVerificationRequest = {
+  "source_revision_id": string;
+  "mode"?: "acceptance" | "commands" | "ai_review";
+  "commands"?: Array<string>;
+  "prompt"?: string | null;
+  "model_config_id"?: string | null;
+  "build_args"?: Record<string, string>;
 };
 
 export type StartTaskRequest = {
@@ -5130,6 +5248,7 @@ export type TaskDeclaration = {
   "budget": TaskBudget;
   "resource_scope_ref": EngineeringRef;
   "human_test_policy_ref": EngineeringRef;
+  "workflow": TaskWorkflowPolicy;
 };
 
 export type TaskMergeQueueView = {
@@ -5170,6 +5289,8 @@ export type TaskSummaryItem = {
   "target_branch": string | null;
   "stage": "starting" | "planning" | "developing" | "awaiting_reply" | "composing" | "verifying" | "merging" | "completing" | "preparing_release" | "needs_attention" | "done" | null;
   "attention": TaskAttention | null;
+  "workflow": TaskWorkflowPolicy;
+  "workflow_stages": Array<"start" | "develop" | "verify" | "merge" | "release" | "deploy">;
   "cancellation": CancellationIntent | null;
   "work_item_count": number;
   "subagent_count": number;
@@ -5202,6 +5323,15 @@ export type TaskView = {
   "attention": TaskAttention | null;
   "work_items": Array<WorkItemView>;
   "blockers": Array<TaskBlocker>;
+};
+
+export type TaskWorkflowPolicy = {
+  "mode": "full" | "code_only";
+  "after_code": "merge" | "keep_candidate";
+  "run_build": boolean;
+  "run_acceptance": boolean;
+  "release_mode": "inherit" | "manual" | "pack_only" | "deploy";
+  "deployment_binding_ids": Array<string> | null;
 };
 
 export type TestModelConfigRequest = {
@@ -5706,6 +5836,22 @@ export type WorkspaceOperationView = {
   "accepted_at": string;
   "state": "accepted" | "registered";
   "registration": WorkspaceOperationRegistration | null;
+};
+
+export type WorkspaceQuickEditRequest = {
+  "action": "write" | "mkdir" | "rename" | "delete";
+  "path": string;
+  "new_path"?: string | null;
+  "content_utf8"?: string | null;
+  "expected_workspace_revision"?: number | null;
+};
+
+export type WorkspaceQuickEditResult = {
+  "workspace_id": string;
+  "workspace_revision": number;
+  "write_generation": number;
+  "changed_paths": Array<string>;
+  "mode": "quick_edit" | "human_owned";
 };
 
 export type WorkspaceRecord = {

@@ -23,6 +23,7 @@ import type {
   DeployJumpTarget,
   DeployViewTab,
   DrawerRequest,
+  FilesJumpTarget,
   IncidentJumpTarget,
   MergeQueueJumpTarget,
   SettingsTab,
@@ -58,6 +59,7 @@ import "./styles/ops-settings.css";
 const MergeQueuePanel = lazy(() => import("./MergeQueuePanel").then(m => ({ default: m.MergeQueuePanel })));
 const DeployHubPanel = lazy(() => import("./DeployHubPanel").then(m => ({ default: m.DeployHubPanel })));
 const ProjectIncidents = lazy(() => import("./components/ProjectIncidents").then(m => ({ default: m.ProjectIncidents })));
+const ProjectFilesPage = lazy(() => import("./components/files/ProjectFilesPage").then(m => ({ default: m.ProjectFilesPage })));
 
 interface PreviewCleanup { label: string; removed: boolean }
 
@@ -158,6 +160,7 @@ function AppShell() {
   const [actionsJump, setActionsJump] = useState<{ id: string; nonce: number } | null>(null);
   const [deployJump, setDeployJump] = useState<DeployJumpTarget | null>(null);
   const [incidentJump, setIncidentJump] = useState<IncidentJumpTarget | null>(null);
+  const [filesJump, setFilesJump] = useState<FilesJumpTarget | null>(null);
 
   const [taskSearch, setTaskSearch] = useState("");
   const [debouncedTaskSearch, setDebouncedTaskSearch] = useState("");
@@ -511,10 +514,12 @@ function AppShell() {
     setDeployJump(null);
     setTaskDiffIntent(null);
     setIncidentJump(null);
+    setFilesJump(null);
   }, [scopeKey]);
 
   useEffect(() => {
     if (page !== "deploy") setDeployJump(null);
+    if (page !== "files") setFilesJump(null);
     if (page !== "tasks" || taskDiffIntent?.taskId !== taskId) setTaskDiffIntent(null);
   }, [page, taskId, taskDiffIntent]);
 
@@ -634,6 +639,10 @@ function AppShell() {
 
   const nav = useMemo<AppNavigation>(() => ({
     goPage: next => setPage(next),
+    openFiles: target => {
+      setPage("files");
+      setFilesJump(target ? { ...target, nonce: ++jumpNonce.current } : null);
+    },
     openSettings: tab => {
       setPage("settings");
       if (tab) setSettingsTab(tab);
@@ -905,6 +914,8 @@ function AppShell() {
                 />
               ) : effectivePage === "inbox" ? (
                 <InboxPanel key={scopeKey} hub={hub} nav={nav} onCreateTask={enterCreateMode} />
+              ) : effectivePage === "files" ? (
+                <ProjectFilesPage key={scopeKey} hub={hub} nav={nav} jumpTarget={filesJump} />
               ) : effectivePage === "tasks" ? (
                 tasksTab === "merge_queue" ? (
                   <div className="ch-subpage-shell">

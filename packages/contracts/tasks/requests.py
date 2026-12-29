@@ -102,6 +102,100 @@ class TaskBudget(Contract):
         return canonical_decimal(value)
 
 
+TaskWorkflowMode = Literal["full", "code_only"]
+TaskAfterCodeAction = Literal["merge", "keep_candidate"]
+TaskReleaseMode = Literal["inherit", "manual", "pack_only", "deploy"]
+TaskWorkflowStage = Literal["start", "develop", "verify", "merge", "release", "deploy"]
+
+
+class TaskWorkflowPolicy(Contract):
+    """单任务流程裁剪策略：控制代码产出后是否合入、是否构建验收及交付终点覆写。"""
+
+    mode: TaskWorkflowMode = "full"
+    after_code: TaskAfterCodeAction = "merge"
+    run_build: bool = True
+    run_acceptance: bool = True
+    release_mode: TaskReleaseMode = "inherit"
+    deployment_binding_ids: tuple[Identifier, ...] | None = Field(default=None, max_length=32)
+
+    @property
+    def skips_build(self) -> bool:
+        return not self.run_build and not self.run_acceptance
+
+    @property
+    def keeps_candidate(self) -> bool:
+        return self.after_code == "keep_candidate"
+
+    @model_validator(mode="after")
+    def normalize_and_validate(self):
+        fields_set = self.model_fields_set
+        if self.mode == "code_only":
+            if "run_acceptance" not in fields_set:
+                object.__setattr__(self, "run_acceptance", False)
+            if "run_build" not in fields_set:
+                object.__setattr__(self, "run_build", bool(self.run_acceptance))
+            if "release_mode" not in fields_set:
+                object.__setattr__(self, "release_mode", "manual")
+        if self.after_code == "keep_candidate":
+            if "release_mode" not in fields_set:
+                object.__setattr__(self, "release_mode", "manual")
+            if self.release_mode != "manual":
+                raise ValueError("workflow_keep_candidate_forbids_release")
+            if "run_acceptance" not in fields_set:
+                object.__setattr__(self, "run_acceptance", False)
+            if "run_build" not in fields_set:
+                object.__setattr__(self, "run_build", False)
+        if not self.run_build and "run_acceptance" not in fields_set:
+            object.__setattr__(self, "run_acceptance", False)
+        if self.run_acceptance and not self.run_build:
+            raise ValueError("workflow_acceptance_requires_build")
+        if not self.run_build:
+            if "release_mode" not in fields_set:
+                object.__setattr__(self, "release_mode", "manual")
+            elif self.release_mode in {"pack_only", "deploy"}:
+                raise ValueError("workflow_release_requires_build")
+        if self.deployment_binding_ids is not None:
+            if len(set(self.deployment_binding_ids)) != len(self.deployment_binding_ids):
+                raise ValueError("duplicate_deployment_binding_ids")
+            if self.release_mode != "deploy":
+                raise ValueError("workflow_deployment_bindings_require_deploy")
+        return self
+
+
+def resolve_workflow_stages(
+    workflow: TaskWorkflowPolicy,
+    *,
+    policy_release: str | None = None,
+    include_deploy: bool = False,
+    has_deploy_targets: bool = False,
+) -> tuple[TaskWorkflowStage, ...]:
+    """根据任务流程策略与交付配置计算本次任务实际包含的阶段顺序。"""
+    stages: list[TaskWorkflowStage] = ["start", "develop"]
+    if workflow.run_build or workflow.run_acceptance:
+        stages.append("verify")
+    if workflow.after_code == "merge":
+        stages.append("merge")
+    auto_release = (
+        workflow.after_code == "merge"
+        and workflow.run_build
+        and workflow.release_mode != "manual"
+        and (
+            workflow.release_mode in {"pack_only", "deploy"}
+            or (policy_release is not None and policy_release != "manual")
+            or (policy_release is None and workflow.mode != "code_only")
+        )
+    )
+    if auto_release:
+        stages.append("release")
+        deploy_enabled = (
+            workflow.release_mode == "deploy"
+            or (workflow.release_mode == "inherit" and has_deploy_targets)
+        )
+        if include_deploy and deploy_enabled and (has_deploy_targets or bool(workflow.deployment_binding_ids)):
+            stages.append("deploy")
+    return tuple(stages)
+
+
 class TaskDeclaration(Contract):
     title: PublicTitle
     goal: PublicGoal
@@ -113,6 +207,7 @@ class TaskDeclaration(Contract):
     budget: TaskBudget
     resource_scope_ref: EngineeringRef
     human_test_policy_ref: EngineeringRef
+    workflow: TaskWorkflowPolicy = Field(default_factory=TaskWorkflowPolicy)
 
     @field_validator("target_branch")
     @classmethod
@@ -175,13 +270,26 @@ class AcceptWorkItemResultRequest(Contract):
     expected_candidate_id: Identifier
     report_id: Identifier | None = None
     build_operation_id: Identifier | None = None
+    merge_attempt_id: Identifier | None = None
+    candidate_only: StrictBool = False
     input_set_ref: EngineeringRef
 
     @model_validator(mode="after")
     def check_input_set(self):
         expect_kind(self.input_set_ref, "input_set")
-        if self.report_id is None and self.build_operation_id is None:
+        if (
+            self.report_id is None
+            and self.build_operation_id is None
+            and self.merge_attempt_id is None
+            and not self.candidate_only
+        ):
             raise ValueError("work_item_acceptance_evidence_required")
+        if self.candidate_only and (
+            self.report_id is not None
+            or self.build_operation_id is not None
+            or self.merge_attempt_id is not None
+        ):
+            raise ValueError("work_item_acceptance_evidence_conflict")
         return self
 
 
@@ -244,6 +352,7 @@ class ProjectDevelopment(Contract):
     resource_policy: Literal["project-development"]
     human_test: Literal["required", "disabled"]
     skip_allowed: bool = False
+    workflow: TaskWorkflowPolicy = Field(default_factory=TaskWorkflowPolicy)
 
     @field_validator("title", mode="before")
     @classmethod

@@ -67,7 +67,7 @@ API 与 Worker 均无建库、建角色或 DDL 权限；Runner 与 Remote Agent 
 
 ## 2. 数据库初始化、增量迁移与 10 个 DBOS 队列
 
-平台数据库采用标准 Alembic 线性迁移链（位于 [`database/migrations/versions/`](../../database/migrations/versions/)），以 `0001_hub_baseline`（对应冻结的 `database/migrations/hub_baseline.sql`）为初装基线，经 6 步线性升级至当前最新版本 `0006_stream_context_and_tokens`，共包含 **125 张业务表、108 个索引**。最新迁移 `0006_stream_context_and_tokens` 在 `0005_task_title_and_pin` 基础上取消 `agent_run_stream_chunks` 的 4096 序号上限并新增 `session_id`、`session_seq` 及唯一索引 `uq_agent_run_stream_chunks_session_seq`，为 `agent_sessions` 新增流游标与归档水位列（`last_stream_seq`、`archived_stream_seq`、`stream_retained_from`）及最近一次精确请求明细列（`last_input_tokens`、`last_cached_input_tokens`、`last_cache_write_tokens`、`last_output_tokens`、`last_ttft_ms`、`last_generation_ms`），并将 `agent_histories` 约束上限由 256 KiB 提升至 4 MiB；后续结构变更均通过顺序迁移脚本平滑升级：
+平台数据库采用标准 Alembic 线性迁移链（位于 [`database/migrations/versions/`](../../database/migrations/versions/)），以 `0001_hub_baseline`（对应冻结的 `database/migrations/hub_baseline.sql`）为初装基线，经 7 步线性升级至当前最新版本 `0007_source_verifications`，共包含 **126 张业务表、110 个索引**。最新迁移 `0007_source_verifications` 在流游标与指标增强迁移之上新增 `source_verifications` 表及两张项目/源码查询索引，用于支撑独立的源码验收、自定义命令测试与只读 AI 代码审查；后续结构变更均通过顺序迁移脚本平滑升级：
 
 ```bash
 uv sync --locked
@@ -94,7 +94,7 @@ uv run --locked python -m database.manage history      # 查看已记录的迁�
 | `models` | 默认 4（1～16，可用 `CLOUDHELM_WORKER_MODEL_CONCURRENCY` 调整） | `agent_runtime.advance.v1`：主会话开发、写代码/只读子 Agent、审查、验收、部署分析与故障调查 Agent 执行 |
 | `notifications` | 2 | `operations.notifications.v1`：独立处理告警投递、渠道状态回查与超时升级 |
 | `orchestration` | 1 | `collaboration.task_initial.v1`：任务首次启动与编排初始化 |
-| `validation` | 默认 2（1～16） | `integration.final_check.v1`、`releases.validate.v1`：合入最终验收与发布前验证（并发与 `engineering` 一致） |
+| `validation` | 默认 2（1～16） | `integration.final_check.v1`、`releases.validate.v1`、`releases.source_verification.v1`：合入最终验收、发布前验证与独立源码测试（并发与 `engineering` 一致） |
 
 Worker 启动后注册以下 6 项 DBOS 定时调度：
 
@@ -165,7 +165,7 @@ API 启动校验 socket 父目录 `0700`、文件 `0600` 且位于 Linux 原生�
 
 HTTP 接口调用规则：
 
-- **认证、协议头与统一错误体**：登录后携带 `Authorization: Bearer <token>`；JSON 写请求带 `Content-Type: application/json`、`Idempotency-Key` 与 `X-CloudHelm-Api-Schema: hub-api-r42`。旧协议版本报 `api_schema_not_supported`，重复 JSON 键、未知字段与超长正文均拒收。写命令响应统一返回 `X-CloudHelm-Command-Id` 头（有事件时同时返回 `X-CloudHelm-Affected-Domains` 与 `X-CloudHelm-Affected-Bindings`）；所有错误响应通过 `ApiErrorResponse` 返回 `{ code, message, hint, blocking_object_ids }`，直接提供简体中文说明与排障提示；`sync-r1` 事件流同步下发 `affected_domains` 与 `affected_binding_ids`。
+- **认证、协议头与统一错误体**：登录后携带 `Authorization: Bearer <token>`；JSON 写请求带 `Content-Type: application/json`、`Idempotency-Key` 与 `X-CloudHelm-Api-Schema: hub-api-r43`。旧协议版本报 `api_schema_not_supported`，重复 JSON 键、未知字段与超长正文均拒收。写命令响应统一返回 `X-CloudHelm-Command-Id` 头（有事件时同时返回 `X-CloudHelm-Affected-Domains` 与 `X-CloudHelm-Affected-Bindings`）；所有错误响应通过 `ApiErrorResponse` 返回 `{ code, message, hint, blocking_object_ids }`，直接提供简体中文说明与排障提示；`sync-r1` 事件流同步下发 `affected_domains` 与 `affected_binding_ids`。
 - **完整接口定义**：见 [hub.json](../../packages/contracts/openapi/hub.json) 与[契约目录总览](contracts-overview.md)。所有核心写接口校验预期版本号与 `control_revision`；HTTP `202` 仅表示请求已受理，业务完成状态以对应查询接口或完成报告为准。
 
 | 功能域 | 常用接口入口 |

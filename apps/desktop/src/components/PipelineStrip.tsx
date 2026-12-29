@@ -1,10 +1,13 @@
 import type { AppNavigation } from "../lib/navigation";
 import { TASK_STAGE_LABELS } from "../lib/status";
 import type { InboxPipelineItem } from "../types";
+import {
+  describeWorkflowBadges,
+  resolvePipelineStepLabels,
+  useRegisterFlowRuntime,
+} from "./flow-launcher";
 import { IconArrowUpRight } from "./Icons";
 import { StatusBadge } from "./Primitives";
-
-const STEP_LABELS = ["启动", "开发", "验收", "合入", "准备发布"] as const;
 
 export function PipelineStrip({
   pipelines,
@@ -15,6 +18,7 @@ export function PipelineStrip({
   nav: AppNavigation;
   workerOffline?: boolean;
 }) {
+  useRegisterFlowRuntime(undefined, nav);
   if (pipelines.length === 0) return null;
 
   return (
@@ -36,68 +40,82 @@ export function PipelineStrip({
       </div>
 
       <div className="ch-pipeline-grid">
-        {pipelines.map(item => (
-          <button
-            key={item.task_id}
-            type="button"
-            className="ch-pipeline-card"
-            onClick={() => nav.openTask(item.task_id)}
-          >
-            <div className="ch-pipeline-head">
-              <strong className="ch-pipeline-title" title={item.title}>{item.title}</strong>
-              <StatusBadge
-                value={item.stage === "preparing_release" ? "preparing" : "running"}
-                domain="task"
-                label={TASK_STAGE_LABELS[item.stage] ?? item.stage}
-              />
-            </div>
+        {pipelines.map(item => {
+          const { labels, stepTotal, stepIndex } = resolvePipelineStepLabels(item);
+          const badges = describeWorkflowBadges(item.workflow);
 
-            <div className="ch-pipeline-steps" aria-label={`进度第 ${item.step_index} 步，共 ${STEP_LABELS.length} 步`}>
-              {STEP_LABELS.map((label, idx) => {
-                const stepNo = idx + 1;
-                const state = stepNo < item.step_index ? "done" : stepNo === item.step_index ? "active" : "pending";
-                return (
-                  <div key={label} className={`ch-pipeline-step ${state}`}>
-                    <span className="ch-pipeline-step-bar" />
-                    <span className="ch-pipeline-step-label">{label}</span>
-                  </div>
-                );
-              })}
-            </div>
+          return (
+            <button
+              key={item.task_id}
+              type="button"
+              className="ch-pipeline-card"
+              onClick={() => nav.openTask(item.task_id)}
+            >
+              <div className="ch-pipeline-head">
+                <strong className="ch-pipeline-title" title={item.title}>{item.title}</strong>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                  {badges.map(badge => (
+                    <span key={badge} className="ch-flow-badge neutral">{badge}</span>
+                  ))}
+                  <StatusBadge
+                    value={item.stage === "preparing_release" ? "preparing" : "running"}
+                    domain="task"
+                    label={TASK_STAGE_LABELS[item.stage] ?? item.stage}
+                  />
+                </span>
+              </div>
 
-            <div className="ch-pipeline-foot">
-              <span className="ch-muted ch-pipeline-summary-text" title={item.progress_summary}>
-                {item.progress_summary}
-              </span>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-                {item.delivery_id && (
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    className="ch-pipeline-link"
-                    onClick={e => {
-                      e.stopPropagation();
-                      nav.openDelivery(item.delivery_id!);
-                    }}
-                    onKeyDown={e => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
+              <div
+                className="ch-pipeline-steps"
+                style={{ gridTemplateColumns: `repeat(${labels.length}, minmax(0, 1fr))` }}
+                aria-label={`进度第 ${stepIndex} 步，共 ${stepTotal} 步`}
+              >
+                {labels.map((label, idx) => {
+                  const stepNo = idx + 1;
+                  const state = stepNo < stepIndex ? "done" : stepNo === stepIndex ? "active" : "pending";
+                  return (
+                    <div key={`${label}-${idx}`} className={`ch-pipeline-step ${state}`}>
+                      <span className="ch-pipeline-step-bar" />
+                      <span className="ch-pipeline-step-label">{label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="ch-pipeline-foot">
+                <span className="ch-muted ch-pipeline-summary-text" title={item.progress_summary}>
+                  {item.progress_summary}
+                </span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                  {item.delivery_id && (
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      className="ch-pipeline-link"
+                      onClick={e => {
                         e.stopPropagation();
                         nav.openDelivery(item.delivery_id!);
-                      }
-                    }}
-                  >
-                    <span>交付进度</span>
+                      }}
+                      onKeyDown={e => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          nav.openDelivery(item.delivery_id!);
+                        }
+                      }}
+                    >
+                      <span>交付进度</span>
+                    </span>
+                  )}
+                  <span className="ch-pipeline-link">
+                    <span>查看详情</span>
+                    <IconArrowUpRight size={12} />
                   </span>
-                )}
-                <span className="ch-pipeline-link">
-                  <span>查看详情</span>
-                  <IconArrowUpRight size={12} />
                 </span>
-              </span>
-            </div>
-          </button>
-        ))}
+              </div>
+            </button>
+          );
+        })}
       </div>
     </section>
   );

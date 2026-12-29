@@ -6,7 +6,7 @@ from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 import hashlib
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import select
 
@@ -37,7 +37,11 @@ from modules.integration.validity import require_verified_report, selected_verif
 from modules.projects.deliveries import update_project_delivery_in_uow
 from modules.projects.tables import project_deliveries, projects
 from modules.releases.commands import create_release
-from modules.releases.requests import enqueue_delivery_advance_in_uow
+from modules.releases.requests import enqueue_delivery_advance_in_uow, read_delivery_start_options
+from modules.releases.source_verifications import (
+    accept_source_verification,
+    latest_source_verification_for_delivery,
+)
 from modules.releases.tables import releases, source_acceptances
 from modules.releases.validation import accept_release_validation, latest_release_validation_for_build
 from modules.releases.validity import check_release_validity
@@ -45,7 +49,11 @@ from modules.repositories.revisions import read_source_revision
 from modules.sync.tables import event_log
 from modules.workflow.autopilot import AutopilotContext
 from modules.common.outcomes import AutopilotOutcome
-from modules.workflow.engineering_enqueuers import build_enqueuer, engineering_enqueuer
+from modules.workflow.engineering_enqueuers import (
+    build_enqueuer,
+    engineering_enqueuer,
+    source_verification_enqueuer,
+)
 from modules.common.git_objects import GitObjectStore
 from packages.contracts.deployments.records import EnvironmentBinding, TargetRegistration
 from packages.contracts.deployments.requests import CreateReleaseRequest
@@ -57,6 +65,7 @@ from packages.contracts.releases.build_records import (
     compute_variant_digest,
 )
 from packages.contracts.releases.build_requests import BuildPlatform, RequestBuildRequest
+from packages.contracts.releases.source_verifications import StartSourceVerificationRequest
 from packages.contracts.releases.validations import ReleaseValidationRecord, StartReleaseValidationRequest
 
 
@@ -68,6 +77,9 @@ class _SourceDeliveryInputs:
     preferred_acceptance_id: str | None
     recorded_build_op: str | None
     project_rev: int
+    stop_after: Literal["deploy", "release"] = "deploy"
+    auto_run_acceptance: bool = True
+    policy_acceptance: str = "project"
 
 
 def _short_hash(value: str) -> str:
@@ -137,14 +149,20 @@ def _invoke_accept_release_validation(
 
 
 def _invoke_create_release(
-    runtime, actor, project_id: str, request: CreateReleaseRequest, *, idempotency_key: str,
+    runtime,
+    actor,
+    project_id: str,
+    request: CreateReleaseRequest,
+    *,
+    idempotency_key: str,
+    skip_prepare_deployments: bool = False,
 ) -> tuple[bool, str | None, str]:
-    """调用发布模块统一的 create_release，并在同一事务中入队后续环境部署准备。"""
+    """调用发布模块统一的 create_release，并在同一事务中按需入队后续环境部署准备。"""
     def _enqueue_prepare(
         inner_uow, *, project_id: str, release_id: str, delivery_id: str | None,
         source_command_id: str, permission_revision: int,
     ):
-        if runtime.client is None:
+        if runtime.client is None or skip_prepare_deployments:
             return None
         subject_kind = "delivery" if delivery_id is not None else "release"
         subject_id = delivery_id if delivery_id is not None else release_id
@@ -161,7 +179,9 @@ def _invoke_create_release(
     with UnitOfWork(runtime.engine) as uow:
         res = create_release(
             uow, actor, project_id, request, idempotency_key=idempotency_key,
-            enqueue_prepare=_enqueue_prepare if runtime.client is not None else None,
+            enqueue_prepare=(
+                _enqueue_prepare if runtime.client is not None and not skip_prepare_deployments else None
+            ),
         )
         ok = res.body.outcome == "created" or res.status_code in (200, 201)
         return ok, res.body.object_id, res.body.code
@@ -287,7 +307,7 @@ def _recorded_build_operation_for_delivery(connection, ctx: AutopilotContext, de
 def _load_source_delivery_inputs(
     runtime, ctx: AutopilotContext, delivery_id: str,
 ) -> tuple[_SourceDeliveryInputs | None, tuple[str, str | None] | None, AutopilotOutcome | None]:
-    """读取源码交付记录与关联构建线索；若已绑定 Release 则直接交回环境推进。"""
+    """读取源码交付记录与关联构建线索；若已绑定 Release 则按 stop_after 决定结束或交回环境推进。"""
     with UnitOfWork(runtime.control_engine) as uow:
         row = uow.connection.execute(select(project_deliveries).where(
             project_deliveries.c.project_id == ctx.project_id,
@@ -295,7 +315,12 @@ def _load_source_delivery_inputs(
         )).mappings().one_or_none()
         if row is None:
             return None, None, AutopilotOutcome("failed", "delivery_not_found")
+        stop_after, auto_run_acceptance = read_delivery_start_options(
+            uow.connection, ctx.project_id, delivery_id,
+        )
         if row["release_id"] is not None:
+            if stop_after == "release":
+                return None, None, AutopilotOutcome("completed", "release_already_created")
             return None, (row["release_id"], row["task_id"]), None
         if row["source_revision_id"] is None:
             return None, None, AutopilotOutcome("failed", "delivery_source_revision_missing")
@@ -312,6 +337,9 @@ def _load_source_delivery_inputs(
             preferred_acceptance_id=policy.get("source_acceptance_id"),
             recorded_build_op=_recorded_build_operation_for_delivery(uow.connection, ctx, delivery_id),
             project_rev=project_rev,
+            stop_after=stop_after,
+            auto_run_acceptance=auto_run_acceptance,
+            policy_acceptance=str(policy.get("acceptance") or "project"),
         ), None, None
 
 
@@ -425,6 +453,8 @@ def _reuse_release_or_load_validation(
                 only_when_release_unset=True,
                 release_id=existing_release,
             )
+            if inputs.stop_after == "release":
+                return None, None, None, AutopilotOutcome("completed", "release_reused")
             if runtime.client is not None:
                 dedupe_key = make_bounded_dedupe_key("auto-prepare-delivery", delivery_id, existing_release)
                 enqueue_delivery_advance(
@@ -436,8 +466,9 @@ def _reuse_release_or_load_validation(
             return None, None, None, AutopilotOutcome("ready", "release_reused")
 
         existing_val = latest_release_validation_for_build(uow.connection, ctx.project_id, build_operation_id)
+        acceptance_needed = acceptance_mode != "none" or inputs.policy_acceptance == "required"
         acceptance_id = inputs.preferred_acceptance_id
-        if acceptance_id is None and acceptance_mode != "none":
+        if acceptance_id is None and acceptance_needed:
             acceptance_id = uow.connection.scalar(
                 select(source_acceptances.c.acceptance_id)
                 .where(
@@ -453,10 +484,53 @@ def _reuse_release_or_load_validation(
         return build_operation_id, existing_val, acceptance_id, None
 
 
+def _ensure_auto_source_acceptance(
+    runtime,
+    ctx: AutopilotContext,
+    delivery_id: str,
+    inputs: _SourceDeliveryInputs,
+    build_operation_id: str,
+) -> tuple[str | None, AutopilotOutcome | None]:
+    """当开启 auto_run_acceptance 时，自动发起或等待绑定当前交付的 acceptance 验证。"""
+    rev = inputs.resolved_source.record
+    with UnitOfWork(runtime.engine) as uow:
+        latest = latest_source_verification_for_delivery(
+            uow.connection,
+            ctx.project_id,
+            delivery_id,
+            mode="acceptance",
+            build_operation_id=build_operation_id,
+        )
+        if latest is not None:
+            if latest.status in {"queued", "running"}:
+                return None, AutopilotOutcome("waiting_external", "source_verification_already_pending")
+            if latest.status == "failed":
+                return None, AutopilotOutcome("failed", latest.error_code or "source_verification_failed")
+            if latest.status == "succeeded" and latest.acceptance_id is not None:
+                return latest.acceptance_id, None
+
+        enqueue = source_verification_enqueuer(runtime.client) if runtime.client is not None else None
+        accept_source_verification(
+            uow,
+            ctx.actor,
+            ctx.project_id,
+            StartSourceVerificationRequest(
+                source_revision_id=rev.source_revision_id,
+                mode="acceptance",
+                build_args=inputs.build_args,
+            ),
+            idempotency_key=f"auto-delivery-srcver-{_short_hash(delivery_id + ':' + build_operation_id)}",
+            enqueue_operation=enqueue,
+            delivery_id=delivery_id,
+            build_operation_id=build_operation_id,
+        )
+        return None, AutopilotOutcome("waiting_external", "source_verification_queued")
+
+
 def advance_delivery_source(
     ctx: AutopilotContext, *, prepare_deployments: Callable[..., AutopilotOutcome],
 ) -> AutopilotOutcome:
-    """直接源码提交交付推进：复用或发起构建 -> 发布验证 -> 创建 Release -> 顺序部署。"""
+    """直接源码提交交付推进：复用或发起构建 -> 自动验收 -> 发布验证 -> 创建 Release -> 按需部署。"""
     runtime = ctx.runtime
     if runtime is None:
         raise RuntimeError("autopilot_runtime_missing")
@@ -490,6 +564,7 @@ def advance_delivery_source(
         return build_outcome
     assert build_operation_id is not None
 
+    is_release_only = inputs.stop_after == "release"
     if existing_val is not None:
         if existing_val.state in {"queued", "running"}:
             return AutopilotOutcome("waiting_external", "release_validation_already_pending")
@@ -498,11 +573,23 @@ def advance_delivery_source(
                 runtime, ctx.actor, ctx.project_id,
                 CreateReleaseRequest(validation_operation_id=existing_val.operation_id, delivery_id=delivery_id),
                 idempotency_key=f"auto-release-{_short_hash(existing_val.operation_id)}",
+                skip_prepare_deployments=is_release_only,
             )
-            return AutopilotOutcome("ready", "release_created") if ok else AutopilotOutcome("failed", code)
+            if not ok:
+                return AutopilotOutcome("failed", code)
+            return AutopilotOutcome("completed" if is_release_only else "ready", "release_created")
 
-    if acceptance_mode != "none" and acceptance_id is None:
-        return AutopilotOutcome("waiting_user", "source_acceptance_required")
+    acceptance_needed = acceptance_mode != "none" or inputs.policy_acceptance == "required"
+    if acceptance_needed and acceptance_id is None:
+        if inputs.auto_run_acceptance:
+            resolved_acc_id, auto_outcome = _ensure_auto_source_acceptance(
+                runtime, ctx, delivery_id, inputs, build_operation_id,
+            )
+            if auto_outcome is not None:
+                return auto_outcome
+            acceptance_id = resolved_acc_id
+        else:
+            return AutopilotOutcome("waiting_user", "source_acceptance_required")
 
     _invoke_accept_release_validation(
         runtime, ctx.actor, ctx.project_id,

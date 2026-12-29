@@ -1,0 +1,169 @@
+/* Markdown 行内文件下载链接样式（超链接胶囊风格，适配亮/暗双主题） */
+
+@keyframes ch-md-file-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ch-md a.ch-md-file-link,
+a.ch-md-file-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 1px 9px 1px 7px;
+  margin: 0 2px;
+  border-radius: var(--radius-full, 9999px);
+  border: 1px solid var(--accent-border, rgba(0, 102, 204, 0.30));
+  background: var(--accent-soft, rgba(0, 113, 227, 0.10));
+  color: var(--accent-text, #005cc5);
+  font-size: 0.92em;
+  font-weight: var(--weight-medium, 500);
+  line-height: 1.45;
+  vertical-align: -0.14em;
+  text-decoration: none;
+  cursor: pointer;
+  opacity: 1;
+  overflow-wrap: anywhere;
+  transition:
+    background var(--transition-fast, 120ms ease),
+    border-color var(--transition-fast, 120ms ease),
+    color var(--transition-fast, 120ms ease),
+    box-shadow var(--transition-fast, 120ms ease),
+    transform var(--transition-fast, 120ms ease);
+}
+
+.ch-md a.ch-md-file-link:hover:not(.is-disabled):not(.is-downloading),
+a.ch-md-file-link:hover:not(.is-disabled):not(.is-downloading) {
+  opacity: 1;
+  background: var(--info-bg, rgba(0, 113, 227, 0.16));
+  border-color: var(--accent, #0066cc);
+  box-shadow: var(--shadow-sm, 0 1px 3px rgba(0, 0, 0, 0.08));
+  transform: translateY(-0.5px);
+}
+
+.ch-md a.ch-md-file-link:active:not(.is-disabled):not(.is-downloading),
+a.ch-md-file-link:active:not(.is-disabled):not(.is-downloading) {
+  transform: translateY(0);
+}
+
+.ch-md a.ch-md-file-link:focus-visible,
+a.ch-md-file-link:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--accent, #0066cc));
+  outline-offset: 2px;
+}
+
+.ch-md-file-link-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  opacity: 0.88;
+}
+
+.ch-md-file-link-label {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  text-decoration-color: var(--accent-border, rgba(0, 102, 204, 0.40));
+  min-width: 0;
+  overflow-wrap: anywhere;
+  transition: text-decoration-color var(--transition-fast, 120ms ease);
+}
+
+.ch-md a.ch-md-file-link:hover:not(.is-disabled) .ch-md-file-link-label,
+a.ch-md-file-link:hover:not(.is-disabled) .ch-md-file-link-label {
+  text-decoration-color: currentColor;
+}
+
+.ch-md-file-link-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  opacity: 0.86;
+  transition: transform var(--transition-fast, 120ms ease), opacity var(--transition-fast, 120ms ease);
+}
+
+.ch-md a.ch-md-file-link:hover:not(.is-disabled):not(.is-downloading) .ch-md-file-link-action,
+a.ch-md-file-link:hover:not(.is-disabled):not(.is-downloading) .ch-md-file-link-action {
+  opacity: 1;
+  transform: translateY(0.5px);
+}
+
+.ch-md-file-link-state {
+  font-size: 0.86em;
+  font-weight: var(--weight-semibold, 600);
+  white-space: nowrap;
+}
+
+.ch-md-file-link-spinner {
+  animation: ch-md-file-spin 0.85s linear infinite;
+}
+
+/* 下载中态 */
+.ch-md a.ch-md-file-link.is-downloading,
+a.ch-md-file-link.is-downloading {
+  cursor: progress;
+  border-color: var(--info-border, var(--accent-border, rgba(0, 102, 204, 0.36)));
+  background: var(--info-bg, var(--accent-soft, rgba(0, 113, 227, 0.12)));
+  color: var(--info-fg, var(--accent-text, #0055b8));
+}
+
+/* 保存成功反馈态 */
+.ch-md a.ch-md-file-link.is-saved,
+a.ch-md-file-link.is-saved {
+  border-color: var(--success-border, #a3e6bc);
+  background: var(--success-bg, #eafaf0);
+  color: var(--success-fg, #146c36);
+}
+.ch-md a.ch-md-file-link.is-saved .ch-md-file-link-label,
+a.ch-md-file-link.is-saved .ch-md-file-link-label {
+  text-decoration-color: var(--success-border, #a3e6bc);
+}
+
+/* 失败态 */
+.ch-md a.ch-md-file-link.is-error,
+a.ch-md-file-link.is-error {
+  border-color: var(--danger-border, #ffccc7);
+  background: var(--danger-bg, #fff0ef);
+  color: var(--danger-fg, #b82219);
+}
+.ch-md a.ch-md-file-link.is-error .ch-md-file-link-label,
+a.ch-md-file-link.is-error .ch-md-file-link-label {
+  text-decoration-color: var(--danger-border, #ffccc7);
+}
+
+/* 缺少上下文时的禁用态 */
+.ch-md a.ch-md-file-link.is-disabled,
+a.ch-md-file-link.is-disabled {
+  cursor: not-allowed;
+  border-color: var(--border-subtle, rgba(29, 29, 31, 0.14));
+  background: var(--neutral-bg, #f2f2f7);
+  color: var(--text-muted, #5a5a60);
+  opacity: 0.82;
+}
+.ch-md a.ch-md-file-link.is-disabled .ch-md-file-link-label,
+a.ch-md-file-link.is-disabled .ch-md-file-link-label {
+  text-decoration-style: dashed;
+  text-decoration-color: var(--border-strong, rgba(29, 29, 31, 0.25));
+}
+
+/* 用户气泡内略微提升对比度，避免与浅强调底融在一起 */
+.ch-msg-user a.ch-md-file-link:not(.is-saved):not(.is-error):not(.is-disabled) {
+  background: var(--bg-surface, #ffffff);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ch-md-file-link-spinner {
+    animation: none !important;
+  }
+  .ch-md a.ch-md-file-link,
+  a.ch-md-file-link,
+  .ch-md-file-link-label,
+  .ch-md-file-link-action {
+    transition: none !important;
+    transform: none !important;
+  }
+}

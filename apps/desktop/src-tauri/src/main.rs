@@ -4,6 +4,7 @@ mod bridge;
 mod conv_cache;
 mod conv_crypto;
 mod deployed_app;
+mod file_transfer;
 mod journal;
 mod preview;
 mod routes_generated;
@@ -60,6 +61,10 @@ fn main() {
             bridge::hub_conv_cache_purge_session,
             bridge::open_external_url,
             bridge::set_window_theme,
+            file_transfer::hub_pick_and_upload_files,
+            file_transfer::hub_upload_inline_files,
+            file_transfer::hub_download_file,
+            file_transfer::hub_fetch_binary_preview,
             stream::hub_subscribe,
             stream::hub_unsubscribe,
             stream::hub_subscribe_agent_session,

@@ -12,6 +12,11 @@ from packages.contracts.deployments.records import ReleaseView
 from packages.contracts.deployments.requests import CreateReleaseRequest, DeliveryCommandResult
 from packages.contracts.queries.pages import ReleasePage
 from packages.contracts.queries.sync import CursorToken
+from packages.contracts.releases.source_verifications import (
+    SourceVerificationListView,
+    SourceVerificationView,
+    StartSourceVerificationRequest,
+)
 from packages.contracts.releases.validations import (
     ProjectDeliveryCommandResult,
     RecordSourceAcceptanceRequest,
@@ -19,6 +24,7 @@ from packages.contracts.releases.validations import (
     ReleaseValidationRecord,
     ReleaseValidityView,
     RevokeEvidenceRequest,
+    SourceAcceptanceListView,
     SourceAcceptanceRecord,
     StartProjectDeliveryRequest,
     StartReleaseValidationRequest,
@@ -66,6 +72,28 @@ def record_source_acceptance(
 
 
 @router.get(
+    "/source-acceptances",
+    response_model=SourceAcceptanceListView,
+    name="releases.source_acceptance.list",
+)
+def list_source_acceptances(
+    request: Request,
+    project_id: Identifier,
+    actor: ControlActor,
+    source_revision_id: Annotated[Identifier | None, Query()] = None,
+    build_operation_id: Annotated[Identifier | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=128)] = 50,
+):
+    return get_runtime(request).releases.list_source_acceptances(
+        actor,
+        project_id,
+        source_revision_id=source_revision_id,
+        build_operation_id=build_operation_id,
+        limit=limit,
+    )
+
+
+@router.get(
     "/source-acceptances/{acceptance_id}",
     response_model=SourceAcceptanceRecord,
     name="releases.source_acceptance.query",
@@ -95,6 +123,60 @@ def revoke_source_acceptance(
     return get_runtime(request).releases.revoke_source_acceptance(
         actor, project_id, acceptance_id, body, idempotency_key=idempotency_key,
     )
+
+
+@router.post(
+    "/source-verifications",
+    response_model=SourceVerificationView,
+    status_code=202,
+    name="releases.source_verification.start",
+)
+def start_source_verification(
+    request: Request,
+    project_id: Identifier,
+    actor: NormalActor,
+    idempotency_key: IdempotencyKey,
+    body: StartSourceVerificationRequest = Depends(strict_body(StartSourceVerificationRequest)),
+):
+    return get_runtime(request).releases.start_source_verification(
+        actor, project_id, body, idempotency_key=idempotency_key,
+    )
+
+
+@router.get(
+    "/source-verifications",
+    response_model=SourceVerificationListView,
+    name="releases.source_verification.list",
+)
+def list_source_verifications(
+    request: Request,
+    project_id: Identifier,
+    actor: ControlActor,
+    source_revision_id: Annotated[Identifier | None, Query()] = None,
+    delivery_id: Annotated[Identifier | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=128)] = 50,
+):
+    return get_runtime(request).releases.list_source_verifications(
+        actor,
+        project_id,
+        source_revision_id=source_revision_id,
+        delivery_id=delivery_id,
+        limit=limit,
+    )
+
+
+@router.get(
+    "/source-verifications/{verification_id}",
+    response_model=SourceVerificationView,
+    name="releases.source_verification.query",
+)
+def query_source_verification(
+    request: Request,
+    project_id: Identifier,
+    verification_id: Identifier,
+    actor: ControlActor,
+):
+    return get_runtime(request).releases.read_source_verification(actor, project_id, verification_id)
 
 
 @router.post(

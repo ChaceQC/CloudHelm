@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { IconCheck, IconChevronRight, IconCopy, IconZap } from "../Icons";
-import { MarkdownView } from "../MarkdownView";
+import { MarkdownView, type MarkdownFileContext } from "../MarkdownView";
 import { TimeText } from "../Primitives";
 import type {
   AssistantTextFeedItem,
@@ -43,7 +43,13 @@ export function CopyTextButton({
   );
 }
 
-export function UserMessageBlock({ item }: { item: UserMessageFeedItem | SteerMessageFeedItem }) {
+export function UserMessageBlock({
+  item,
+  fileContext,
+}: {
+  item: UserMessageFeedItem | SteerMessageFeedItem;
+  fileContext?: MarkdownFileContext;
+}) {
   const isSteer = item.kind === "steer_message";
   const isExternalSender = item.senderKind === "agent" || item.senderKind === "system";
   const senderLabel = item.senderKind === "agent"
@@ -70,7 +76,7 @@ export function UserMessageBlock({ item }: { item: UserMessageFeedItem | SteerMe
         </div>
       )}
       <article className={`ch-msg-user${isSteer ? " is-steer" : ""}${isExternalSender ? " is-delegated" : ""}`}>
-        <MarkdownView content={item.text} />
+        <MarkdownView content={item.text} fileContext={fileContext} />
       </article>
       <div className="ch-msg-user-foot">
         <TimeText value={item.createdAt} />
@@ -84,10 +90,12 @@ export function ThinkingBlock({
   item,
   manualOpen,
   onToggle,
+  fileContext,
 }: {
   item: ThinkingFeedItem;
   manualOpen: boolean | undefined;
   onToggle: (key: string, next: boolean) => void;
+  fileContext?: MarkdownFileContext;
 }) {
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const isOpen = manualOpen !== undefined ? manualOpen : item.streaming;
@@ -116,14 +124,20 @@ export function ThinkingBlock({
       </button>
       {isOpen && (
         <div ref={bodyRef} className={`ch-thinking-body${item.streaming ? " is-streaming" : ""}`}>
-          <MarkdownView content={item.text} streaming={item.streaming} />
+          <MarkdownView content={item.text} streaming={item.streaming} fileContext={fileContext} />
         </div>
       )}
     </div>
   );
 }
 
-export function AssistantTextBlock({ item }: { item: AssistantTextFeedItem }) {
+export function AssistantTextBlock({
+  item,
+  fileContext,
+}: {
+  item: AssistantTextFeedItem;
+  fileContext?: MarkdownFileContext;
+}) {
   return (
     <article data-feed-key={item.key} className="ch-assistant-block">
       {!item.streaming && item.text && (
@@ -131,7 +145,7 @@ export function AssistantTextBlock({ item }: { item: AssistantTextFeedItem }) {
           <CopyTextButton text={item.text} label="复制 Markdown" ariaLabel="复制 Markdown 原文" />
         </div>
       )}
-      <MarkdownView content={item.text} streaming={item.streaming} />
+      <MarkdownView content={item.text} streaming={item.streaming} fileContext={fileContext} />
       {item.streaming && <span className="ch-conv-stream-caret" aria-hidden="true" />}
     </article>
   );

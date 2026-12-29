@@ -3,6 +3,7 @@ import type { AgentDiff } from "../types";
 export type AppPage =
   | "inbox"
   | "tasks"
+  | "files"
   | "deploy"
   | "incidents"
   | "settings";
@@ -71,8 +72,16 @@ export type DrawerRequest =
   | { kind: "object"; objectId: string; objectKind?: "release" | "configuration" | "environment" }
   | { kind: "permissions" };
 
+export interface FilesJumpTarget {
+  sourceId?: string;
+  path?: string;
+  ref?: string;
+  nonce: number;
+}
+
 export interface AppNavigation {
   goPage: (page: AppPage) => void;
+  openFiles?: (target?: Omit<FilesJumpTarget, "nonce">) => void;
   openSettings: (tab?: SettingsTab) => void;
   openTasksTab: (tab: TasksViewTab) => void;
   openTask: (taskId: string, tab?: TaskTab, options?: { openDiff?: boolean }) => void;

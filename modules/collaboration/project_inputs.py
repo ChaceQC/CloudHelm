@@ -30,6 +30,8 @@ from packages.contracts.projects.descriptor import ProjectAcceptanceConfig, Proj
 from packages.contracts.tasks.facts import (
     AcceptanceMetadata,
     BUILD_VERIFIED_CHECK_ID,
+    CANDIDATE_FROZEN_CHECK_ID,
+    CODE_MERGED_CHECK_ID,
     DEFAULT_PROTECTED_GLOBS,
     HumanPolicyMetadata,
     InputSetMetadata,
@@ -40,7 +42,12 @@ from packages.contracts.tasks.facts import (
     TaskFactSource,
     WEB_READ_CAPABILITY,
 )
-from packages.contracts.tasks.requests import CreateTaskRequest, StartTaskRequest, TaskDeclaration
+from packages.contracts.tasks.requests import (
+    CreateTaskRequest,
+    StartTaskRequest,
+    TaskDeclaration,
+    TaskWorkflowPolicy,
+)
 from packages.contracts.tasks.results import BindInitialTaskInputRequest
 from packages.contracts.workflow.commands import ProjectTaskResult
 
@@ -95,9 +102,34 @@ class ProjectChecks:
     acceptance_mode: AcceptanceMode = "none"
 
 
-def project_checks(descriptor: ProjectDescriptor | ProjectAcceptanceConfig | None = None) -> ProjectChecks:
-    """直接依据项目描述的 acceptance 配置生成任务验收元数据。"""
-    if isinstance(descriptor, ProjectAcceptanceConfig):
+def project_checks(
+    descriptor: ProjectDescriptor | ProjectAcceptanceConfig | None = None,
+    *,
+    workflow: TaskWorkflowPolicy | None = None,
+) -> ProjectChecks:
+    """直接依据项目描述的 acceptance 配置与单任务流程策略生成任务验收元数据。"""
+    if workflow is not None and workflow.skips_build:
+        if workflow.after_code == "keep_candidate":
+            return ProjectChecks(
+                name="code-only-candidate",
+                method=MethodMetadata(
+                    description=f"仅保留代码候选，跳过构建、正式验收与自动合入，以冻结候选（{CANDIDATE_FROZEN_CHECK_ID}）确认产出。",
+                ),
+                check_ids=(CANDIDATE_FROZEN_CHECK_ID,),
+                acceptance_mode="none",
+            )
+        return ProjectChecks(
+            name="code-only-merge",
+            method=MethodMetadata(
+                description=f"跳过镜像构建与正式验收，以代码合入目标分支（{CODE_MERGED_CHECK_ID}）确认产出。",
+            ),
+            check_ids=(CODE_MERGED_CHECK_ID,),
+            acceptance_mode="none",
+        )
+
+    if workflow is not None and workflow.run_build and not workflow.run_acceptance:
+        acceptance = ProjectAcceptanceConfig(mode="none")
+    elif isinstance(descriptor, ProjectAcceptanceConfig):
         acceptance = descriptor
     elif isinstance(descriptor, ProjectDescriptor):
         acceptance = descriptor.acceptance
@@ -195,14 +227,20 @@ def create_bound_task(
     uow, actor, project_id, project_revision, command_id, source_ref, checks: ProjectChecks,
     *, title, goal, budget, paths=(), protected_globs=DEFAULT_PROTECTED_GLOBS,
     target_branch: str | None = None,
-    human_test="disabled", skip_allowed=False, client=None,
+    human_test="disabled", skip_allowed=False,
+    workflow: TaskWorkflowPolicy | None = None,
+    client=None,
 ):
     input_ref, refs = register_project_inputs(
         uow, actor, project_id, command_id, source_ref, checks, goal,
         paths, human_test, skip_allowed=skip_allowed,
         protected_globs=protected_globs,
     )
-    declaration = TaskDeclaration(title=title, goal=goal, budget=budget, target_branch=target_branch, **refs)
+    effective_workflow = workflow if workflow is not None else TaskWorkflowPolicy()
+    declaration = TaskDeclaration(
+        title=title, goal=goal, budget=budget, target_branch=target_branch,
+        workflow=effective_workflow, **refs,
+    )
     result = create_task(
         uow, actor, project_id, CreateTaskRequest(
             expected_project_revision=project_revision,

@@ -11,6 +11,7 @@ from packages.contracts.integration.merge_queue import MergeQueueState
 from packages.contracts.integration.product_checks import CandidateConfiguration
 from packages.contracts.projects.settings import DeliveryPolicy
 from packages.contracts.tasks.control import TaskState
+from packages.contracts.tasks.requests import TaskWorkflowPolicy, TaskWorkflowStage
 
 
 class DeliveryStep(Contract):
@@ -79,6 +80,8 @@ class DeliveryProgress(Contract):
     target_branch: str
     project_revision: Revision
     policy: DeliveryPolicy
+    workflow: TaskWorkflowPolicy | None = None
+    workflow_stages: tuple[TaskWorkflowStage, ...] = Field(default=(), max_length=8)
     binding_ids: tuple[Identifier, ...]
     parent_delivery_id: Identifier | None = None
     incident_id: Identifier | None = None

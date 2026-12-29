@@ -1,6 +1,8 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { EnvironmentDeployCard } from "./components/EnvironmentDeployCard";
-import { IconPackage, IconPlus, IconRefresh, IconRocket, IconSearch, IconServer } from "./components/Icons";
+import { QuickFlowModal, type QuickFlowKind } from "./components/flow-launcher/QuickFlowModal";
+import { useRegisterFlowRuntime } from "./components/flow-launcher/runtimeBridge";
+import { IconFileCheck, IconPackage, IconPlus, IconRefresh, IconRocket, IconSearch, IconServer } from "./components/Icons";
 import { ActionButton, EmptyState, ErrorNotice, IdChip, StatusBadge, TimeText } from "./components/Primitives";
 import { RemoteSshBootstrapModal } from "./components/RemoteSshBootstrapModal";
 import { ResizablePane } from "./components/ResizablePane";
@@ -66,12 +68,14 @@ export function DeployHubPanel({
   onConfigureEnvironment?: (bindingId: string, releaseId?: string) => void;
   onCreateRelease?: () => void;
 }) {
+  useRegisterFlowRuntime(hub, nav);
   const overview = hub.overview;
   const { isExpert } = useUxMode();
   const [localTab, setLocalTab] = useState<DeployViewTab>(tab);
   const activeTab = onTabChange ? tab : localTab;
   const setActiveTab = onTabChange ?? setLocalTab;
   const [bootstrapOpen, setBootstrapOpen] = useState(false);
+  const [quickFlow, setQuickFlow] = useState<QuickFlowKind | null>(null);
   const [selectedBindingId, setSelectedBindingId] = useState("");
   const [onlyPending, setOnlyPending] = useState(false);
   const [search, setSearch] = useState("");
@@ -410,9 +414,27 @@ export function DeployHubPanel({
                   placeholder="筛选已加载版本的标题或提交…"
                 />
               </div>
+              <ActionButton
+                size="sm"
+                disabled={!canManage}
+                disabledReason={manageDisabledReason}
+                onClick={() => setQuickFlow("test_only")}
+              >
+                <IconFileCheck size={12} />
+                <span>只测试代码</span>
+              </ActionButton>
+              <ActionButton
+                variant="primary"
+                size="sm"
+                disabled={!canManage}
+                disabledReason={manageDisabledReason}
+                onClick={() => setQuickFlow("release_only")}
+              >
+                <IconRocket size={12} />
+                <span>直接发布</span>
+              </ActionButton>
               {onCreateRelease && (
                 <ActionButton
-                  variant="primary"
                   size="sm"
                   disabled={!canManage}
                   disabledReason={manageDisabledReason}
@@ -431,18 +453,31 @@ export function DeployHubPanel({
             <EmptyState
               icon={<IconPackage size={20} />}
               title={totalReleases === 0 ? "还没有已打包版本" : "没有匹配的版本"}
-              description={totalReleases === 0 ? "研发任务通过验收并合入后会自动打包生成版本，也可以手动发起发布验证并打包。" : undefined}
-              action={totalReleases === 0 && onCreateRelease ? (
-                <ActionButton
-                  variant="primary"
-                  size="sm"
-                  disabled={!canManage}
-                  disabledReason={manageDisabledReason}
-                  onClick={onCreateRelease}
-                >
-                  <IconPlus size={12} />
-                  <span>验证并打包版本</span>
-                </ActionButton>
+              description={totalReleases === 0 ? "研发任务通过验收并合入后会自动打包生成版本，也可以直接从代码提交发起发布或手动打包。" : undefined}
+              action={totalReleases === 0 ? (
+                <div className="ch-btn-group">
+                  <ActionButton
+                    variant="primary"
+                    size="sm"
+                    disabled={!canManage}
+                    disabledReason={manageDisabledReason}
+                    onClick={() => setQuickFlow("release_only")}
+                  >
+                    <IconRocket size={12} />
+                    <span>直接发布</span>
+                  </ActionButton>
+                  {onCreateRelease && (
+                    <ActionButton
+                      size="sm"
+                      disabled={!canManage}
+                      disabledReason={manageDisabledReason}
+                      onClick={onCreateRelease}
+                    >
+                      <IconPlus size={12} />
+                      <span>验证并打包版本</span>
+                    </ActionButton>
+                  )}
+                </div>
               ) : undefined}
             />
           ) : (
@@ -772,6 +807,14 @@ export function DeployHubPanel({
           close={() => setBootstrapOpen(false)}
         />
       )}
+
+      <QuickFlowModal
+        open={quickFlow !== null}
+        kind={quickFlow ?? "release_only"}
+        hub={hub}
+        nav={nav}
+        onClose={() => setQuickFlow(null)}
+      />
     </div>
   );
 }

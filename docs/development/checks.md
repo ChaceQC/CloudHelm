@@ -50,7 +50,10 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | 研发协作 | `tests.integration.collaboration.autopilot_development` | 单/多 Agent 自动推进、验收、返工、合入完成、发布预检与故障处置 |
 | 研发协作 | `tests.integration.collaboration.task_start` / `task_resume` / `task_cleanup` | 任务启动、暂停恢复、接管交还后自动续跑与软删除清理 |
 | 研发协作 | `tests.integration.collaboration.task_title_and_pin` | 任务占位标题提取、`PATCH /api/tasks/{task_id}` 改名与置顶（含已完成任务、声明不可变与乐观锁）、置顶优先多页游标分页及任务标题与置顶迁移脚本升降级往返 |
-| 研发协作 | `tests.integration.collaboration.stream_context_and_tokens` | `0006_stream_context_and_tokens` 升降级往返、取消实时流 4096 上限与会话游标滚动清理（含游标过期 `reset`）、尾部优先（`tail`）与向上翻页（`before`）时间线、4 MiB 连续上下文前缀保护压缩，以及会话最近精确请求指标持久化与跨 Run 累计用量统计 |
+| 研发协作 | `tests.integration.collaboration.stream_context_and_tokens` | 实时流去 4096 上限与会话游标滚动清理（含游标过期 `reset`）、尾部优先（`tail`）与向上翻页（`before`）时间线、4 MiB 连续上下文前缀保护压缩，以及会话最近精确请求指标持久化与跨 Run 累计用量统计 |
+| 研发协作 | `tests.integration.collaboration.task_workflow_policy` | 任务流程裁剪（`code_only` 跳过构建直接合入、`keep_candidate` 仅保留改动结单、单任务覆写交付终点与 `full` 模式兼容校验） |
+| 源码测试与发布 | `tests.integration.releases.source_verifications` | 独立源码测试三模式（`commands` / `acceptance` / `ai_review`）、`GET /source-acceptances`、自动补跑验收与 `stop_after="release"` 只打包不部署 |
+| 文件管理服务 | `tests.contracts.file_management_services` | 托管裸仓与任务工作区的树浏览、多格式预览、原子编辑、批量上传/ZIP 解包与并发/路径/敏感文件防护 |
 | 研发协作 | `tests.integration.collaboration.task_source_branch` / `git_push` | 源分支切换、跟踪最新提交、托管仓库推送与自动推送核对 |
 | 研发协作 | `tests.integration.collaboration.session_steer_and_queue` | 连续会话、运行中引导（`steer`）与流式立即打断、排队消息（`queue`）编辑/撤回/转引导、同会话切模型与多会话并发 |
 | 研发协作 | `tests.integration.collaboration.dynamic_subagents` | 动态子 Agent 编排（`write_isolated` / `read_only`）、隔离工作区并行、三方合并与冲突处理、并行子 Agent 后主候选直接入队回归验证、单子 Agent 停止与任务取消级联 |

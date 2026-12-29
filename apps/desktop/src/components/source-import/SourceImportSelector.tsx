@@ -1,7 +1,8 @@
-import type { SourceRevisionView } from "../../types";
+import { useState } from "react";
+import type { FileUploadResult, SourceRevisionView } from "../../types";
 import type { Hub } from "../../useHub";
 import { ErrorNotice } from "../Primitives";
-import { RepositoryImportForm } from "./RepositoryImportForm";
+import { RepositoryImportForm, type RepositoryImportSourceKind } from "./RepositoryImportForm";
 import { SourceRevisionPicker } from "./SourceRevisionPicker";
 import { useSourceImport } from "./useSourceImport";
 
@@ -19,6 +20,30 @@ export function SourceImportSelector({
   onChangeSourceId: (value: string, selected?: SourceRevisionView) => void;
 }) {
   const s = useSourceImport({ hub, projectId, projectRevision, sourceId, onChangeSourceId });
+  const [localUploadSelected, setLocalUploadSelected] = useState(false);
+
+  const effectiveSourceKind: RepositoryImportSourceKind = localUploadSelected
+    ? "local_upload"
+    : s.sourceKind;
+
+  const handleSourceKindChange = (next: RepositoryImportSourceKind) => {
+    if (next === "local_upload") {
+      setLocalUploadSelected(true);
+    } else {
+      setLocalUploadSelected(false);
+      s.setSourceKind(next);
+    }
+    s.clearActionError();
+  };
+
+  const handleLocalUploaded = (result: FileUploadResult | undefined) => {
+    setLocalUploadSelected(false);
+    s.setPanelMode("closed");
+    if (result?.source_id) s.setSelectedRepoId(result.source_id);
+    if (result?.source_revision_id) onChangeSourceId(result.source_revision_id);
+    s.reloadAll();
+    void hub.refresh();
+  };
 
   return (
     <div className="ch-stack-sm">
@@ -54,12 +79,13 @@ export function SourceImportSelector({
         <RepositoryImportForm
           hub={hub}
           projectId={projectId}
+          projectRevision={projectRevision}
           panelMode={s.panelMode}
           activeRepo={s.activeRepo}
           pushConfig={s.pushConfig}
           pushes={s.pushes}
           credentials={s.credentials}
-          sourceKind={s.sourceKind}
+          sourceKind={effectiveSourceKind}
           repoUrl={s.repoUrl}
           gitRef={s.gitRef}
           targetBranch={s.targetBranch}
@@ -80,7 +106,7 @@ export function SourceImportSelector({
           pushing={s.pushing}
           savingPushConfig={s.savingPushConfig}
           onClose={() => s.setPanelMode("closed")}
-          onSourceKindChange={next => { s.setSourceKind(next); s.clearActionError(); }}
+          onSourceKindChange={handleSourceKindChange}
           onRepoUrlChange={s.setRepoUrl}
           onGitRefChange={s.setGitRef}
           onTargetBranchChange={s.setTargetBranch}
@@ -91,6 +117,7 @@ export function SourceImportSelector({
           onCredentialChange={s.setCredentialId}
           onReloadCredentials={s.reloadCredentials}
           onImport={() => void s.handleImport()}
+          onUploaded={handleLocalUploaded}
           onFetch={() => void s.handleFetch()}
           onPush={() => void s.handlePush()}
           onSavePushConfig={() => void s.handleSavePushConfig()}

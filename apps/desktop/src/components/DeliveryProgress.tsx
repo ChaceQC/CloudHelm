@@ -11,12 +11,14 @@ import type {
 } from "../types";
 import type { Hub } from "../useHub";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { useRegisterFlowRuntime } from "./flow-launcher/runtimeBridge";
+import { describeWorkflowBadges } from "./flow-launcher/workflowMeta";
 import { IconArrowUpRight, IconChevronDown, IconPlay, IconRefresh } from "./Icons";
 import { ActionButton, Callout, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge } from "./Primitives";
 
 export type DeliveryProgressView = DeliveryProgressData;
 
-type StageTone = "done" | "active" | "warn" | "danger" | "pending";
+type StageTone = "done" | "active" | "warn" | "danger" | "pending" | "skipped";
 interface StageNodeView { key: string; title: string; tone: StageTone; desc: string }
 
 const ORIGIN_LABELS: Record<DeliveryProgressData["origin"], string> = {
@@ -206,13 +208,136 @@ function buildDeliveryStages(delivery: DeliveryProgressData): StageNodeView[] {
     monDesc = monStatuses.includes("pending_first_sample") ? "等待首轮健康样本" : "已上线";
   }
 
-  return [
-    { key: "dev", title: "1. 需求开发", tone: devTone, desc: devDesc },
-    { key: "merge", title: "2. 验收合入", tone: mergeTone, desc: mergeDesc },
-    { key: "test", title: "3. 预览人测", tone: testTone, desc: testDesc },
-    { key: "deploy", title: "4. 准备上线", tone: deployTone, desc: deployDesc },
-    { key: "monitor", title: "5. 运行监测", tone: monTone, desc: monDesc },
-  ];
+  const rawWorkflowStages = Array.isArray(delivery.workflow_stages) && delivery.workflow_stages.length > 0
+    ? delivery.workflow_stages
+    : null;
+  const workflow = delivery.workflow ?? null;
+
+  // 若无裁剪信息或包含完整开发+验收+合入+发布+部署流程，保持标准五阶段呈现
+  const isFullStandardStages = !rawWorkflowStages || (
+    rawWorkflowStages.includes("develop")
+    && rawWorkflowStages.includes("verify")
+    && rawWorkflowStages.includes("merge")
+    && rawWorkflowStages.includes("release")
+    && rawWorkflowStages.includes("deploy")
+  );
+
+  if (isFullStandardStages) {
+    return [
+      { key: "dev", title: "1. 需求开发", tone: devTone, desc: devDesc },
+      { key: "merge", title: "2. 验收合入", tone: mergeTone, desc: mergeDesc },
+      { key: "test", title: "3. 预览人测", tone: testTone, desc: testDesc },
+      { key: "deploy", title: "4. 准备上线", tone: deployTone, desc: deployDesc },
+      { key: "monitor", title: "5. 运行监测", tone: monTone, desc: monDesc },
+    ];
+  }
+
+  // 根据 workflow_stages 动态构建阶段，不把未勾选的阶段标成等待或报错
+  const stageSet = new Set(rawWorkflowStages);
+  const dynamicNodes: Array<{ key: string; label: string; tone: StageTone; desc: string }> = [];
+
+  if (stageSet.has("develop")) {
+    dynamicNodes.push({ key: "dev", label: "需求开发", tone: devTone, desc: devDesc });
+    if (workflow?.after_code === "keep_candidate") {
+      const keepTone: StageTone = delivery.task_state === "completed"
+        ? "done"
+        : delivery.task_state === "failed" || delivery.task_state === "cancelled"
+          ? "danger"
+          : "active";
+      dynamicNodes.push({
+        key: "candidate",
+        label: "保留候选改动",
+        tone: keepTone,
+        desc: delivery.task_state === "completed" ? "已保留候选并完成任务" : "冻结候选等待审阅，跳过合入与发布",
+      });
+    }
+  }
+
+  if (stageSet.has("verify") && stageSet.has("merge")) {
+    dynamicNodes.push({ key: "merge", label: "验收合入", tone: mergeTone, desc: mergeDesc });
+    if (hasHumanTestAction || delivery.human_test_session_id) {
+      dynamicNodes.push({ key: "test", label: "预览人测", tone: testTone, desc: testDesc });
+    }
+  } else if (stageSet.has("merge")) {
+    const codeMergeTone: StageTone = delivery.merge_state === "merged" || delivery.task_state === "completed"
+      ? "done"
+      : delivery.merge_state === "conflict"
+        ? "danger"
+        : delivery.merge_state
+          ? "active"
+          : "pending";
+    const codeMergeDesc = delivery.merge_state === "merged" || delivery.task_state === "completed"
+      ? "已跳过镜像构建并直接合入"
+      : delivery.merge_state === "conflict"
+        ? "存在合并冲突"
+        : delivery.merge_state
+          ? "正在直接合入目标分支"
+          : "开发完成后直接合入分支";
+    dynamicNodes.push({ key: "merge", label: "直接合入", tone: codeMergeTone, desc: codeMergeDesc });
+  } else if (stageSet.has("verify")) {
+    const srcVerifyFailed = delivery.build_step?.state === "failed"
+      || delivery.final_check?.state === "failed";
+    const srcVerifyDone = Boolean(delivery.release_id)
+      || delivery.release_check?.state === "succeeded"
+      || (delivery.build_step?.state === "succeeded" && delivery.final_check?.state !== "failed");
+    const srcVerifyTone: StageTone = srcVerifyDone
+      ? "done"
+      : srcVerifyFailed
+        ? "danger"
+        : delivery.build_step || delivery.build_operation_id || delivery.final_check
+          ? "active"
+          : "pending";
+    const srcVerifyDesc = srcVerifyDone
+      ? "源码构建与检查已通过"
+      : srcVerifyFailed
+        ? "构建或验收未通过"
+        : "正在基于所选提交构建并检查";
+    dynamicNodes.push({ key: "verify", label: "构建与验收", tone: srcVerifyTone, desc: srcVerifyDesc });
+  }
+
+  if (stageSet.has("release")) {
+    if (stageSet.has("deploy")) {
+      if (delivery.origin === "release") {
+        dynamicNodes.push({
+          key: "release",
+          label: "选用版本",
+          tone: delivery.release_valid === false ? "danger" : "done",
+          desc: delivery.release_valid === false ? "所选版本已失效" : "复用版本库中已打包版本",
+        });
+      }
+      dynamicNodes.push({ key: "deploy", label: "准备上线", tone: deployTone, desc: deployDesc });
+      dynamicNodes.push({ key: "monitor", label: "运行监测", tone: monTone, desc: monDesc });
+    } else {
+      const packTone: StageTone = delivery.release_valid === false || releaseCheckFailed
+        ? "danger"
+        : releaseCheckRevoked
+          ? "warn"
+          : delivery.release_id
+            ? "done"
+            : delivery.release_check
+              ? "active"
+              : "pending";
+      const packDesc = delivery.release_valid === false
+        ? "发布版本已失效"
+        : releaseCheckFailed
+          ? "发布验证未通过"
+          : releaseCheckRevoked
+            ? "发布验证已撤销，需重新验证"
+            : delivery.release_id
+              ? "已打包到版本库（不部署）"
+              : delivery.release_check
+                ? "正在执行发布验证"
+                : "通过发布验证后打包版本";
+      dynamicNodes.push({ key: "release", label: "打包版本", tone: packTone, desc: packDesc });
+    }
+  }
+
+  return dynamicNodes.map((node, idx) => ({
+    key: node.key,
+    title: `${idx + 1}. ${node.label}`,
+    tone: node.tone,
+    desc: node.desc,
+  }));
 }
 
 function StepDetails({ reason_code: code, resume_by: next }: { reason_code?: string | null; resume_by?: string | null }) {
@@ -279,6 +404,7 @@ export function DeliveryProgress({
   onRefresh?: () => void;
   onCloseDrawer?: () => void;
 }) {
+  useRegisterFlowRuntime(hub, nav);
   const { isExpert } = useUxMode();
   const controlAction = useCommandAction(hub);
   const [confirmCancelTask, setConfirmCancelTask] = useState<string | null>(null);
@@ -294,6 +420,11 @@ export function DeliveryProgress({
   const actionHints = delivery.actions ?? [];
   const relatedItems = delivery.related ?? [];
   const stages = buildDeliveryStages(delivery);
+  const workflowBadges = describeWorkflowBadges(delivery.workflow);
+  const isPackOnlyNoDeploy = Array.isArray(delivery.workflow_stages)
+    && delivery.workflow_stages.includes("release")
+    && !delivery.workflow_stages.includes("deploy")
+    && !workflowBadges.includes("只打包不部署");
 
   const refreshAfterAction = () => {
     onRefresh?.();
@@ -432,6 +563,12 @@ export function DeliveryProgress({
         <div className="ch-row ch-row-wrap">
           <h3 className="ch-section-title">交付进度</h3>
           <span className="ch-code-tag">{ORIGIN_LABELS[delivery.origin] ?? delivery.origin}</span>
+          {workflowBadges.map(badge => (
+            <span key={badge} className="ch-flow-badge">{badge}</span>
+          ))}
+          {isPackOnlyNoDeploy && (
+            <span className="ch-flow-badge">只打包不部署</span>
+          )}
           {isExpert && (
             <IdChip
               value={delivery.delivery_id}

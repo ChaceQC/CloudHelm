@@ -653,5 +653,137 @@ class RepositoryApplication:
         with UnitOfWork(self.control_engine) as uow:
             return resolve_import_operation_in_uow(uow, operation_id)
 
+    def list_repo_tree(self, actor, project_id: str, source_id: str, *, ref: str | None = None, path: str = ""):
+        from modules.repositories.file_browser import list_repo_tree
+
+        return list_repo_tree(
+            self.control_engine,
+            actor,
+            project_id,
+            source_id,
+            ref=ref,
+            path=path,
+            engineering_registration=self.engineering_registration,
+        )
+
+    def read_repo_file(
+        self, actor, project_id: str, source_id: str, *, path: str, ref: str | None = None, max_bytes: int | None = None,
+    ):
+        from modules.repositories.file_browser import read_repo_file
+
+        return read_repo_file(
+            self.control_engine,
+            actor,
+            project_id,
+            source_id,
+            path=path,
+            ref=ref,
+            max_bytes=max_bytes,
+            engineering_registration=self.engineering_registration,
+        )
+
+    def open_repo_raw(self, actor, project_id: str, source_id: str, *, path: str, ref: str | None = None):
+        from modules.repositories.file_browser import open_repo_raw
+
+        return open_repo_raw(
+            self.control_engine,
+            actor,
+            project_id,
+            source_id,
+            path=path,
+            ref=ref,
+            engineering_registration=self.engineering_registration,
+        )
+
+    def stream_repo_archive(self, actor, project_id: str, source_id: str, *, ref: str | None = None, path: str = ""):
+        from modules.repositories.file_browser import stream_repo_archive
+
+        return stream_repo_archive(
+            self.control_engine,
+            actor,
+            project_id,
+            source_id,
+            ref=ref,
+            path=path,
+            engineering_registration=self.engineering_registration,
+        )
+
+    def apply_repo_change(
+        self, actor, project_id: str, source_id: str, request, *, idempotency_key: str | None = None,
+    ):
+        from modules.repositories.file_writer import apply_repo_change
+
+        return apply_repo_change(
+            self.engine,
+            actor,
+            project_id,
+            source_id,
+            request,
+            idempotency_key=idempotency_key,
+            engineering_registration=self.engineering_registration,
+        )
+
+    def upload_repo_files(
+        self,
+        actor,
+        project_id: str,
+        source_id: str,
+        raw_files,
+        *,
+        target_dir: str = "",
+        extract_archive: bool = False,
+        branch: str | None = None,
+        expected_commit: str | None = None,
+        commit_message: str | None = None,
+        idempotency_key: str | None = None,
+    ):
+        from modules.repositories.file_writer import upload_repo_files
+
+        return upload_repo_files(
+            self.engine,
+            actor,
+            project_id,
+            source_id,
+            raw_files,
+            target_dir=target_dir,
+            extract_archive=extract_archive,
+            branch=branch,
+            expected_commit=expected_commit,
+            commit_message=commit_message,
+            idempotency_key=idempotency_key,
+            engineering_registration=self.engineering_registration,
+        )
+
+    def import_repo_from_upload(
+        self,
+        actor,
+        project_id: str,
+        raw_files,
+        *,
+        target_dir: str = "",
+        extract_archive: bool = False,
+        display_name: str | None = None,
+        default_branch: str = "refs/heads/main",
+        source_prefix: str = "",
+        commit_message: str | None = None,
+        idempotency_key: str | None = None,
+    ):
+        from modules.repositories.file_writer import import_repo_from_upload
+
+        return import_repo_from_upload(
+            self.engine,
+            actor,
+            project_id,
+            raw_files,
+            target_dir=target_dir,
+            extract_archive=extract_archive,
+            display_name=display_name,
+            default_branch=default_branch,
+            source_prefix=source_prefix,
+            commit_message=commit_message,
+            idempotency_key=idempotency_key,
+            engineering_registration=self.engineering_registration,
+        )
+
 
 SourceImportApplication = RepositoryApplication

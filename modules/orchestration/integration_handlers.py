@@ -21,6 +21,7 @@ from modules.orchestration.autopilot_completion import (
     trigger_auto_merge_after_final_check,
 )
 from modules.orchestration.development_rework import trigger_auto_rework
+from modules.tasks.guards import read_declaration
 from modules.tasks.records import contract_digest
 from modules.tasks.tables import task_declarations, tasks, work_items
 from modules.tasks.work_dependencies import current_submissions
@@ -38,7 +39,7 @@ from modules.orchestration.integration_rework import (
 from modules.integration.composition import latest_composition
 from modules.integration.merge_records import entry_for_attempt, queue_head, read_attempt, read_entry
 from modules.integration.merge_tables import merge_queue
-from modules.integration.product_checks import last_check, start_check
+from modules.integration.product_checks import last_check, record_code_merge_check_in_uow, start_check
 from modules.sync.tables import event_log
 from modules.workflow.autopilot import AutopilotContext, register_autopilot_handler
 from modules.common.outcomes import AutopilotOutcome
@@ -174,6 +175,7 @@ def advance_current_candidate(ctx: AutopilotContext) -> AutopilotOutcome:
         )).mappings().one_or_none()
         if not task_is_current(task, ctx):
             return AutopilotOutcome("completed", "task_not_current")
+        keep_candidate = read_declaration(uow.connection, task).workflow.keeps_candidate
         rows = uow.connection.execute(select(work_items).where(
             work_items.c.task_id == ctx.subject_id, work_items.c.declaration_id == task["declaration_id"],
             work_items.c.required.is_(True),
@@ -192,6 +194,8 @@ def advance_current_candidate(ctx: AutopilotContext) -> AutopilotOutcome:
         latest = latest_composition(uow.connection, task) if not candidate_id else None
 
     if candidate_id:
+        if keep_candidate:
+            return AutopilotOutcome("waiting_user", "candidate_kept_for_review")
         return _enqueue_candidate(ctx, candidate_id)
     if latest and latest.state == "queued":
         return AutopilotOutcome("waiting_external", "composition_pending")
@@ -209,6 +213,8 @@ def advance_current_candidate(ctx: AutopilotContext) -> AutopilotOutcome:
         with UnitOfWork(ctx.runtime.control_engine) as uow:
             latest = latest_composition(uow.connection, task)
         if latest and latest.state == "ready" and latest.candidate_id:
+            if keep_candidate:
+                return AutopilotOutcome("waiting_user", "candidate_kept_for_review")
             return _enqueue_candidate(ctx, latest.candidate_id)
     return AutopilotOutcome("failed", composed.body.code)
 
@@ -243,10 +249,13 @@ def handle_after_composition(ctx: AutopilotContext) -> AutopilotOutcome:
         )).mappings().one_or_none()
         if not task_is_current(task, ctx):
             return AutopilotOutcome("completed", "task_not_current")
+        keep_candidate = read_declaration(uow.connection, task).workflow.keeps_candidate
         latest = latest_composition(uow.connection, task)
     if latest is None or latest.operation_id != operation_id:
         return AutopilotOutcome("completed", "composition_not_current")
     if latest.state == "ready" and latest.candidate_id:
+        if keep_candidate:
+            return AutopilotOutcome("waiting_user", "candidate_kept_for_review")
         return _enqueue_candidate(ctx, latest.candidate_id)
     if latest.state == "blocked" and latest.code in REWORKABLE_COMPOSITION_CODES:
         return handle_composition_conflict(ctx, latest)
@@ -287,6 +296,7 @@ def dispose_or_start_final_check(ctx: AutopilotContext, entry: MergeQueueEntry) 
         raise RuntimeError("autopilot_runtime_missing")
     dispose_target: tuple[str, DisposeWorkspaceDevelopmentRequest, str] | None = None
     final_request: tuple[FinalCheckRequest, Any, str] | None = None
+    skip_build_head: tuple[Mapping[str, Any], MergeQueueEntry] | None = None
 
     with UnitOfWork(runtime.control_engine) as uow:
         task = uow.connection.execute(select(tasks).where(
@@ -329,6 +339,8 @@ def dispose_or_start_final_check(ctx: AutopilotContext, entry: MergeQueueEntry) 
             )
             key = f"auto-dispose-{short_hash(env['environment_id'] + ':r' + str(env['environment_revision']))}"
             dispose_target = (env["environment_id"], dispose_req, key)
+        elif read_declaration(uow.connection, task).workflow.skips_build:
+            skip_build_head = (dict(task), head)
         else:
             existing = last_check(
                 uow.connection,
@@ -359,6 +371,12 @@ def dispose_or_start_final_check(ctx: AutopilotContext, entry: MergeQueueEntry) 
         if res.status_code == 202:
             return AutopilotOutcome("waiting_external", "dev_env_dispose_queued")
         return AutopilotOutcome("failed", res.body.code)
+
+    if skip_build_head is not None:
+        skip_task, head = skip_build_head
+        with UnitOfWork(runtime.engine) as uow:
+            record_code_merge_check_in_uow(uow, skip_task, head)
+        return trigger_auto_merge_after_final_check(ctx, head, skip_build=True)
 
     assert final_request is not None
     req, project_actor, key = final_request
@@ -457,6 +475,7 @@ def process_final_check_outcome(ctx: AutopilotContext, entry: MergeQueueEntry, c
         )).mappings().one_or_none()
         if not task_is_current(task, ctx):
             return AutopilotOutcome("completed", "task_not_current")
+        skips_build = read_declaration(uow.connection, task).workflow.skips_build
         report: VerificationReport | None = None
         if check.report_id:
             payload = uow.connection.scalar(select(event_log.c.payload).where(
@@ -479,6 +498,8 @@ def process_final_check_outcome(ctx: AutopilotContext, entry: MergeQueueEntry, c
             return trigger_auto_merge_after_final_check(
                 ctx, entry, None, build_operation_id=check.build_operation_id,
             )
+        if entry.acceptance_mode == "none" and not check.build_operation_id and skips_build:
+            return trigger_auto_merge_after_final_check(ctx, entry, skip_build=True)
         return AutopilotOutcome("failed", "verification_report_missing")
     if check.state != "failed":
         return AutopilotOutcome("waiting_external", "final_check_not_finished")

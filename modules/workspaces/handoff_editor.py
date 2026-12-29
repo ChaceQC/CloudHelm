@@ -87,12 +87,12 @@ def read_workspace_editor(engine, actor, workspace_id, request: WorkspaceEditorR
     if entry is not None:
         if content_digest(raw) != entry.content_digest:
             raise WorkspaceError("workspace_file_changed")
+        if b"\x00" in raw:
+            raise WorkspaceError("workspace_code_not_text")
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
             raise WorkspaceError("workspace_code_not_text") from None
-        if "\x00" in text:
-            raise WorkspaceError("workspace_code_not_text")
         if has_high_entropy_secret(text):
             raise WorkspaceError("workspace_edit_secret_content", status_code=403)
     if _editor_access(engine, actor, workspace_id, path) != access:

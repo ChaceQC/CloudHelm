@@ -60,6 +60,47 @@ def _latest(connection, task, subject_id):
     )
 
 
+def record_code_merge_check_in_uow(uow, task, entry) -> ProductCheck:
+    """在跳过镜像构建与正式验收路径下幂等记录轻量代码合并检查通过状态。"""
+    existing = _latest(uow.connection, task, entry.attempt_id)
+    if existing is not None:
+        return existing
+    check_id = "code-check-" + entry.attempt_id
+    run = ProductCheck(
+        command_id=entry.command_id,
+        project_id=entry.project_id,
+        task_id=entry.task_id,
+        operation_id="code-merge-check-" + entry.attempt_id,
+        subject_id=entry.attempt_id,
+        request=FinalCheckRequest(
+            expected_version=task["version"],
+            entry_id=entry.entry_id,
+            attempt_id=entry.attempt_id,
+        ),
+        sequence=1,
+        state="succeeded",
+        stage="code_merge_check",
+        build_operation_id=None,
+        report_id=None,
+        reason_code="code_only_build_skipped",
+        passed_count=1,
+        failed_count=0,
+    )
+    append_event(
+        uow.connection,
+        event_id=check_id,
+        command_id=entry.command_id,
+        project_id=entry.project_id,
+        aggregate_kind="product_check",
+        aggregate_id=check_id,
+        aggregate_version=1,
+        event_type="product_check.succeeded",
+        schema_version=SCHEMA,
+        payload=run,
+    )
+    return run
+
+
 def query_checks(runtime, actor, task_id, subject_id):
     with UnitOfWork(runtime.pools.control) as uow:
         task, _ = lock_task_access(uow, actor, task_id, "operation.query")

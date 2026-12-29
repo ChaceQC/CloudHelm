@@ -1,7 +1,7 @@
 use crate::conv_cache::{BeforeReadResult, ConvCacheHandle, PutTurnsParams, TailReadResult};
 use crate::conv_crypto::compute_scope_id_from_account;
 use crate::journal::JournalStore;
-use crate::security::{self, API_SCHEMA, MAX_BYTES};
+use crate::security::{self, API_SCHEMA, MAX_BYTES, MAX_FILE_EDIT_BYTES, MAX_FILE_READ_BYTES};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -99,6 +99,20 @@ pub fn selected_session(state: &HubState, generation: &str) -> Result<Session, S
         return Err("session_changed".into());
     }
     Ok(value.clone())
+}
+
+pub fn resolve_session(state: &HubState, generation: Option<&str>) -> Result<Session, String> {
+    match generation {
+        Some(expected) => selected_session(state, expected),
+        None => {
+            let guard = state.session.lock().map_err(|_| "session_unavailable")?;
+            guard
+                .current
+                .as_ref()
+                .cloned()
+                .ok_or_else(|| "session_changed".to_owned())
+        }
+    }
 }
 
 // 所有流替换、清理和连接切换按相同顺序加锁，避免死锁。
@@ -276,12 +290,13 @@ fn parse_csv_header(headers: &reqwest::header::HeaderMap, name: &str) -> Vec<Str
 }
 
 pub async fn bounded_reply(response: reqwest::Response) -> Result<Reply, String> {
-    bounded_reply_with_mode(response, false).await
+    bounded_reply_with_mode(response, false, MAX_BYTES).await
 }
 
 async fn bounded_reply_with_mode(
     mut response: reqwest::Response,
     allow_markdown: bool,
+    max_bytes: usize,
 ) -> Result<Reply, String> {
     let status = response.status().as_u16();
     let schema = response
@@ -319,7 +334,7 @@ async fn bounded_reply_with_mode(
             .unwrap_or(false);
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| "response_unconfirmed")? {
-        if bytes.len() + chunk.len() > MAX_BYTES {
+        if bytes.len() + chunk.len() > max_bytes {
             return Err("response_too_large".into());
         }
         bytes.extend_from_slice(&chunk);
@@ -339,7 +354,7 @@ async fn bounded_reply_with_mode(
     })
 }
 
-fn format_api_error_for_ipc(reply: &Reply, fallback_code: &str) -> String {
+pub(crate) fn format_api_error_for_ipc(reply: &Reply, fallback_code: &str) -> String {
     if let Some(obj) = reply.body.as_object() {
         if let Some(code) = obj.get("code").and_then(Value::as_str).filter(|s| !s.is_empty()) {
             let mut payload = serde_json::Map::new();
@@ -396,7 +411,7 @@ fn take_conv_cache_for_generation(state: &HubState, generation: &str) -> Option<
     cache_guard.take()
 }
 
-async fn revoke_conv_cache_on_401(app: &AppHandle, state: &HubState, generation: &str, account: &str) {
+pub(crate) async fn revoke_conv_cache_on_401(app: &AppHandle, state: &HubState, generation: &str, account: &str) {
     let handle = take_conv_cache_for_generation(state, generation);
     let root = conv_cache_root(app).ok();
     let scope_id = compute_scope_id_from_account(account);
@@ -832,6 +847,8 @@ pub async fn hub_logout(
 enum ValidatedRequest<'a> {
     Get,
     Direct(Option<&'a Value>),
+    /// 携带幂等键但绕过 commands.sqlite3 账本直传（用于大文本编辑路由，避免将源码大包落入 SQLite）。
+    DirectCommand(&'a str, Option<&'a Value>),
     Command(&'a str, Option<&'a Value>),
 }
 
@@ -951,8 +968,10 @@ fn validate_idempotency_key(raw: Option<&str>) -> Result<&str, String> {
     Ok(key)
 }
 
-fn validate_body_size(body: &Value) -> Result<(), String> {
-    if serde_json::to_vec(body).map_err(|_| "command_invalid")?.len() > 65536 {
+const MAX_COMMAND_BODY_BYTES: usize = 65536;
+
+fn validate_body_size(body: &Value, max_bytes: usize) -> Result<(), String> {
+    if serde_json::to_vec(body).map_err(|_| "command_invalid")?.len() > max_bytes {
         return Err("command_too_large".into());
     }
     Ok(())
@@ -967,7 +986,7 @@ fn validate_authorized_request<'a>(
         "GET" => Ok(ValidatedRequest::Get),
         "DELETE" => {
             if let Some(body) = request.body.as_ref() {
-                validate_body_size(body)?;
+                validate_body_size(body, MAX_COMMAND_BODY_BYTES)?;
             } else if !allows_empty_body {
                 return Err("command_body_required".into());
             }
@@ -980,7 +999,13 @@ fn validate_authorized_request<'a>(
         }
         "POST" | "PATCH" => {
             let body = request.body.as_ref().ok_or("command_body_required")?;
-            validate_body_size(body)?;
+            let is_file_edit = security::is_file_edit_route(&request.method, &request.route);
+            let max_body_bytes = if is_file_edit {
+                MAX_FILE_EDIT_BYTES
+            } else {
+                MAX_COMMAND_BODY_BYTES
+            };
+            validate_body_size(body, max_body_bytes)?;
             if security::is_readonly_post(&request.method, &request.route) {
                 return Ok(ValidatedRequest::Direct(Some(body)));
             }
@@ -1059,7 +1084,11 @@ fn validate_authorized_request<'a>(
                 }
             }
             let key = validate_idempotency_key(request.idempotency_key.as_deref())?;
-            Ok(ValidatedRequest::Command(key, Some(body)))
+            if is_file_edit {
+                Ok(ValidatedRequest::DirectCommand(key, Some(body)))
+            } else {
+                Ok(ValidatedRequest::Command(key, Some(body)))
+            }
         }
         _ => Err("route_not_allowed".into()),
     }
@@ -1140,6 +1169,8 @@ async fn send(
     validated: ValidatedRequest<'_>,
 ) -> Result<HubReply, String> {
     let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|_| "method_invalid")?;
+    let is_file_edit = security::is_file_edit_route(&request.method, &request.route);
+    let is_file_read = security::is_file_read_route(&request.method, &request.route);
     let timeout = if request.route.ends_with("/readiness") || request.route.ends_with("/approvals") {
         120
     } else if request.route.ends_with("/deployment-requirements")
@@ -1149,6 +1180,8 @@ async fn send(
     {
         // 托管 Git 读取提交和核对文件清单最多用 60 秒。
         75
+    } else if is_file_edit || is_file_read {
+        45
     } else if request.route.ends_with("/github-actions/dispatch") {
         // Hub 触发最多等 32 秒，按原操作查询最多等 22 秒，另留 10 秒给网络和 Hub。
         42
@@ -1176,41 +1209,57 @@ async fn send(
         .bearer_auth(&session.token)
         .header("X-CloudHelm-Api-Schema", API_SCHEMA)
         .timeout(Duration::from_secs(timeout));
-    let command_key = match validated {
-        ValidatedRequest::Get => None,
+    let (command_key, journaled) = match validated {
+        ValidatedRequest::Get => (None, false),
         ValidatedRequest::Direct(opt_body) => {
             if let Some(body) = opt_body {
                 builder = builder.json(body);
             }
-            None
+            (None, false)
+        }
+        ValidatedRequest::DirectCommand(key, opt_body) => {
+            builder = builder.header("Idempotency-Key", key);
+            if let Some(body) = opt_body {
+                builder = builder.json(body);
+            }
+            (Some(key), false)
         }
         ValidatedRequest::Command(key, opt_body) => {
             builder = builder.header("Idempotency-Key", key);
             if let Some(body) = opt_body {
                 builder = builder.json(body);
             }
-            Some(key)
+            (Some(key), true)
         }
     };
     selected_session(state, &session.generation)?;
     let response = builder.send().await.map_err(|_| "request_unconfirmed")?;
     let allow_markdown = security::is_markdown_route(&request.method, &request.route);
-    let reply = bounded_reply_with_mode(response, allow_markdown).await?;
+    let max_reply_bytes = if is_file_read {
+        MAX_FILE_READ_BYTES
+    } else {
+        MAX_BYTES
+    };
+    let reply = bounded_reply_with_mode(response, allow_markdown, max_reply_bytes).await?;
     if reply.status == 401 {
         revoke_conv_cache_on_401(app, state, &session.generation, &session.account).await;
     }
     let result = if let Some((key, command_id)) = command_key
         .and_then(|key| registered_command_id(&reply).map(|id| (key, id.to_owned())))
     {
-        let stored = journal
-            .record(
-                app,
-                session.account.clone(),
-                key.to_owned(),
-                command_id.clone(),
-                reply,
-            )
-            .await?;
+        let stored = if journaled {
+            journal
+                .record(
+                    app,
+                    session.account.clone(),
+                    key.to_owned(),
+                    command_id.clone(),
+                    reply,
+                )
+                .await?
+        } else {
+            reply
+        };
         HubReply::Confirmed {
             receipt: CommandReceipt {
                 command_id,
@@ -1224,15 +1273,19 @@ async fn send(
     } else if let Some((key, code)) = command_key
         .and_then(|key| confirmed_rejection_code(&reply).map(|c| (key, c.to_owned())))
     {
-        let stored = journal
-            .record_rejection(
-                app,
-                session.account.clone(),
-                key.to_owned(),
-                code.clone(),
-                reply,
-            )
-            .await?;
+        let stored = if journaled {
+            journal
+                .record_rejection(
+                    app,
+                    session.account.clone(),
+                    key.to_owned(),
+                    code.clone(),
+                    reply,
+                )
+                .await?
+        } else {
+            reply
+        };
         let message = stored
             .body
             .get("message")
@@ -1593,9 +1646,9 @@ mod tests {
     use super::{
         clear_agent_stream, clear_service_logs_stream, clear_stream, confirmed_rejection_code,
         format_api_error_for_ipc, parse_csv_header, parse_window_theme, registered_command_id,
-        replace_agent_stream, replace_service_logs_stream, replace_stream, validate,
-        validate_authorized_request, validate_external_url, HubRequest, HubState, Reply, Session,
-        ValidatedRequest,
+        replace_agent_stream, replace_service_logs_stream, replace_stream, resolve_session,
+        validate, validate_authorized_request, validate_external_url, HubRequest, HubState, Reply,
+        Session, ValidatedRequest,
     };
     use reqwest::header::{HeaderMap, HeaderValue};
     use serde_json::json;
@@ -2346,5 +2399,84 @@ mod tests {
         assert!(!scope_dir.exists(), "401 吊销必须彻底删除账号加密目录");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn file_edit_routes_allow_2mib_direct_command_without_journaling_and_keep_64kib_for_others() {
+        let large_text = "x".repeat(256 * 1024);
+        let too_large_text = "x".repeat(2 * 1024 * 1024 + 64);
+
+        for route in [
+            "/api/projects/p1/repositories/r1/changes",
+            "/api/workspaces/ws-1/quick-edit",
+            "/api/workspaces/ws-1/files",
+        ] {
+            let valid_large = HubRequest {
+                method: "POST".into(),
+                route: route.into(),
+                body: Some(json!({ "path": "src/big.ts", "content": large_text })),
+                idempotency_key: Some("edit-key-1".into()),
+            };
+            assert!(
+                matches!(
+                    validate_authorized_request(&valid_large, true, false),
+                    Ok(ValidatedRequest::DirectCommand("edit-key-1", Some(_)))
+                ),
+                "文件编辑路由应允许 2 MiB 内大包并绕过 SQLite 账本直传: {route}"
+            );
+
+            let missing_key = HubRequest {
+                method: "POST".into(),
+                route: route.into(),
+                body: Some(json!({ "path": "src/big.ts", "content": "hi" })),
+                idempotency_key: None,
+            };
+            assert_eq!(
+                validate_authorized_request(&missing_key, true, false).err().as_deref(),
+                Some("idempotency_key_required")
+            );
+
+            let oversized = HubRequest {
+                method: "POST".into(),
+                route: route.into(),
+                body: Some(json!({ "path": "src/huge.ts", "content": too_large_text })),
+                idempotency_key: Some("edit-key-2".into()),
+            };
+            assert_eq!(
+                validate_authorized_request(&oversized, true, false).err().as_deref(),
+                Some("command_too_large")
+            );
+        }
+
+        // 普通写路由仍严格保持 64 KiB 上限，且继续进入本地命令账本
+        let normal_ok = HubRequest {
+            method: "POST".into(),
+            route: "/api/projects/p1/tasks".into(),
+            body: Some(json!({ "title": "普通任务" })),
+            idempotency_key: Some("task-key-1".into()),
+        };
+        assert!(matches!(
+            validate_authorized_request(&normal_ok, true, false),
+            Ok(ValidatedRequest::Command("task-key-1", Some(_)))
+        ));
+
+        let normal_oversized = HubRequest {
+            method: "POST".into(),
+            route: "/api/projects/p1/tasks".into(),
+            body: Some(json!({ "title": "x".repeat(70 * 1024) })),
+            idempotency_key: Some("task-key-2".into()),
+        };
+        assert_eq!(
+            validate_authorized_request(&normal_oversized, true, false).err().as_deref(),
+            Some("command_too_large")
+        );
+
+        // resolve_session 同时支持显式代次与自动获取当前会话
+        let empty = HubState::default();
+        assert_eq!(resolve_session(&empty, None).err().as_deref(), Some("session_changed"));
+        let active = state_with_generation("1");
+        assert_eq!(resolve_session(&active, None).unwrap().generation, "1");
+        assert_eq!(resolve_session(&active, Some("1")).unwrap().generation, "1");
+        assert_eq!(resolve_session(&active, Some("2")).err().as_deref(), Some("session_changed"));
     }
 }

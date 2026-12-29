@@ -20,6 +20,7 @@ from modules.identity.authorization import authorize_current
 from modules.projects.deliveries import update_project_delivery_in_uow
 from modules.projects.tables import project_deliveries
 from modules.releases.acceptance import (
+    list_source_acceptances,
     read_source_acceptance,
     record_source_acceptance,
     revoke_source_acceptance,
@@ -27,7 +28,13 @@ from modules.releases.acceptance import (
 from modules.releases.requests import (
     enqueue_delivery_advance_in_uow,
     load_source_revision_definition,
+    read_delivery_start_options,
     start_project_delivery,
+)
+from modules.releases.source_verifications import (
+    accept_source_verification,
+    list_source_verifications,
+    read_source_verification,
 )
 from modules.releases.tables import releases
 from modules.releases.validation import (
@@ -52,6 +59,7 @@ from modules.releases.validity import (
 )
 from modules.repositories.revisions import read_source_revision
 from modules.sync.events import append_event
+from modules.workflow.engineering_enqueuers import source_verification_enqueuer
 from modules.workflow.hooks import require_hook
 from packages.contracts.deployments.records import ReleaseListView, ReleaseManifest, ReleaseView
 from packages.contracts.deployments.requests import (
@@ -61,6 +69,11 @@ from packages.contracts.deployments.requests import (
     DeliveryHttpResult,
 )
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.releases.source_verifications import (
+    SourceVerificationListView,
+    SourceVerificationView,
+    StartSourceVerificationRequest,
+)
 from packages.contracts.releases.validations import (
     ProjectDeliveryCommandResult,
     RecordSourceAcceptanceRequest,
@@ -68,6 +81,7 @@ from packages.contracts.releases.validations import (
     ReleaseValidationRecord,
     ReleaseValidityView,
     RevokeEvidenceRequest,
+    SourceAcceptanceListView,
     SourceAcceptanceRecord,
     StartProjectDeliveryRequest,
     StartReleaseValidationRequest,
@@ -520,6 +534,7 @@ class ReleaseApplication:
         *,
         enqueue_build=None,
         enqueue_validation=None,
+        enqueue_source_verification=None,
         autopilot_client=None,
         engineering_registration=None,
     ):
@@ -527,6 +542,11 @@ class ReleaseApplication:
         self.control_engine = control_engine
         self.enqueue_build = enqueue_build
         self.enqueue_validation = enqueue_validation
+        self.enqueue_source_verification = (
+            enqueue_source_verification
+            if enqueue_source_verification is not None
+            else (source_verification_enqueuer(autopilot_client) if autopilot_client is not None else None)
+        )
         self.autopilot_client = autopilot_client
         self.engineering_registration = engineering_registration
 
@@ -542,6 +562,10 @@ class ReleaseApplication:
     ):
         if self.autopilot_client is None:
             return None
+        if delivery_id is not None:
+            stop_after, _ = read_delivery_start_options(uow.connection, project_id, delivery_id)
+            if stop_after == "release":
+                return None
         subject_kind = "delivery" if delivery_id is not None else "release"
         subject_id = delivery_id if delivery_id is not None else release_id
         dedupe_suffix = delivery_id or release_id
@@ -574,6 +598,26 @@ class ReleaseApplication:
                 uow, actor, project_id, request, idempotency_key=idempotency_key,
             )
 
+    def list_source_acceptances(
+        self,
+        actor,
+        project_id: str,
+        *,
+        source_revision_id: str | None = None,
+        build_operation_id: str | None = None,
+        limit: int = 50,
+    ) -> SourceAcceptanceListView:
+        with UnitOfWork(self.control_engine) as uow:
+            validate_actor(actor)
+            authorize_current(uow, actor, AuthoritativeResource(project_id, "project", project_id), "resource.read")
+            return list_source_acceptances(
+                uow.connection,
+                project_id,
+                source_revision_id=source_revision_id,
+                build_operation_id=build_operation_id,
+                limit=limit,
+            )
+
     def read_source_acceptance(
         self,
         actor,
@@ -602,6 +646,58 @@ class ReleaseApplication:
                 uow, actor, project_id, acceptance_id,
                 reason=request.reason, idempotency_key=idempotency_key,
             )
+
+    def start_source_verification(
+        self,
+        actor,
+        project_id: str,
+        request: StartSourceVerificationRequest,
+        *,
+        idempotency_key: str,
+    ) -> SourceVerificationView:
+        with UnitOfWork(self.engine) as uow:
+            return accept_source_verification(
+                uow,
+                actor,
+                project_id,
+                request,
+                idempotency_key=idempotency_key,
+                enqueue_operation=self.enqueue_source_verification,
+            )
+
+    def list_source_verifications(
+        self,
+        actor,
+        project_id: str,
+        *,
+        source_revision_id: str | None = None,
+        delivery_id: str | None = None,
+        limit: int = 50,
+    ) -> SourceVerificationListView:
+        with UnitOfWork(self.control_engine) as uow:
+            validate_actor(actor)
+            authorize_current(uow, actor, AuthoritativeResource(project_id, "project", project_id), "resource.read")
+            return list_source_verifications(
+                uow.connection,
+                project_id,
+                source_revision_id=source_revision_id,
+                delivery_id=delivery_id,
+                limit=limit,
+            )
+
+    def read_source_verification(
+        self,
+        actor,
+        project_id: str,
+        verification_id: str,
+    ) -> SourceVerificationView:
+        with UnitOfWork(self.control_engine) as uow:
+            validate_actor(actor)
+            authorize_current(uow, actor, AuthoritativeResource(project_id, "project", project_id), "resource.read")
+            record = read_source_verification(uow.connection, project_id, verification_id)
+            if record is None:
+                raise TaskBoundaryError("source_verification_not_found", status_code=404)
+            return record
 
     def start_validation(
         self,
@@ -772,6 +868,7 @@ class ReleaseApplication:
                 idempotency_key=idempotency_key,
                 enqueue_build=self.enqueue_build,
                 enqueue_validation=self.enqueue_validation,
+                enqueue_source_verification=self.enqueue_source_verification,
                 enqueue_autopilot=self.autopilot_client,
                 definition=definition,
                 engineering_registration=self.engineering_registration,

@@ -43,6 +43,14 @@ if TYPE_CHECKING:
 MAX_PROMPT_BYTES = 65536
 _MAX_OVERVIEW_PATHS = 64
 _DEFAULT_CONTINUE_TEXT = "请基于已有上下文继续推进。"
+_FILE_DOWNLOAD_LINK_HINT = (
+    "需要向用户提供工作区或仓库中的文件、目录供下载时，可在回复中使用 Markdown 链接，"
+    "客户端会自动渲染为可点击的下载按钮：\n"
+    "- 工作区单文件：`[显示文件名](cloudhelm-file://workspace/相对路径)`；"
+    "工作区目录打包：`[目录名.zip](cloudhelm-file://workspace-archive/相对路径)`\n"
+    "- 仓库单文件：`[显示文件名](cloudhelm-file://repo/相对路径)`；"
+    "仓库目录打包：`[目录名.zip](cloudhelm-file://repo-archive/相对路径)`"
+)
 
 PRIMARY_AGENT_INSTRUCTIONS = (
     "你是 CloudHelm 平台上的开发主 Agent，只能通过已注册工具操作当前任务。"
@@ -77,7 +85,8 @@ PRIMARY_AGENT_INSTRUCTIONS = (
     "需求有歧义时直接用简洁中文提问等待回复，不要猜测。\n"
     "7. 汇报与交付：本轮结束时直接用清晰自然的 Markdown 汇报改了什么、验证结果和下一步，不复述工具流水账。"
     "需要提交交付时调用 workspace_submit_candidate 冻结候选并用 await_operation 等待结果；"
-    "若需要 build_request，在共享宿主机上先用 workspace_control_environment(action='dispose') 释放开发环境。"
+    "若需要 build_request，在共享宿主机上先用 workspace_control_environment(action='dispose') 释放开发环境。\n"
+    "8. 文件下载链接：" + _FILE_DOWNLOAD_LINK_HINT
 )
 
 SUBAGENT_WRITE_INSTRUCTIONS = (
@@ -101,7 +110,8 @@ SUBAGENT_WRITE_INSTRUCTIONS = (
     "自测优先用项目声明的 workspace_run_test、workspace_run_lint、workspace_http_probe；"
     "多步临时测试或检查用一条 sandbox_exec(argv=[\"sh\", \"-c\", \"cmd1 && cmd2\"]) 合并跑完减少轮次。\n"
     "5. 改完后查看 workspace_status 和 workspace_diff，并按项目能力自测；"
-    "完成后直接用简洁 Markdown 汇报改动文件、核心变更与验证结果，等待主会话合并。"
+    "完成后直接用简洁 Markdown 汇报改动文件、核心变更与验证结果，等待主会话合并。\n"
+    "6. 文件下载链接：" + _FILE_DOWNLOAD_LINK_HINT
 )
 
 _MISSING_DESCRIPTOR_SKELETON = (
@@ -147,7 +157,8 @@ SUBAGENT_READONLY_INSTRUCTIONS = (
     "1. 使用 workspace_list_directory、workspace_read_file、workspace_search、workspace_status、"
     "workspace_diff、workspace_repo_map 与 code_* 工具，尽量在同一轮并行批量调用（最多 8 个只读工具）。\n"
     "2. 截断的文件先补读需要核实的行再引用，不凭猜测下结论。\n"
-    "3. 直接输出简洁 Markdown 结论，每条注明精确文件路径与行号，并如实列出未覆盖范围。"
+    "3. 直接输出简洁 Markdown 结论，每条注明精确文件路径与行号，并如实列出未覆盖范围。\n"
+    "4. 文件下载链接：" + _FILE_DOWNLOAD_LINK_HINT
 )
 
 VERIFICATION_INSTRUCTIONS = (

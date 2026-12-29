@@ -7,6 +7,8 @@ pub use crate::routes_generated::{
 };
 
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_FILE_EDIT_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_FILE_READ_BYTES: usize = 4 * 1024 * 1024;
 
 pub fn trusted(window: &WebviewWindow) -> Result<(), String> {
     let url = window.url().map_err(|_| "window_not_trusted")?;
@@ -155,6 +157,183 @@ pub fn is_markdown_route(method: &str, route: &str) -> bool {
     matches!((method, parts.as_slice()), ("GET", ["", "api", "tasks", _, "verifications", _, "markdown"]))
 }
 
+pub(crate) fn is_safe_relative_path(path: &str, allow_empty: bool) -> bool {
+    if path.is_empty() {
+        return allow_empty;
+    }
+    if path.len() > 1024
+        || path.starts_with('/')
+        || path.ends_with('/')
+        || path.contains('\\')
+        || path.chars().any(|c| c.is_control())
+    {
+        return false;
+    }
+    for segment in path.split('/') {
+        if segment.is_empty() || matches!(segment, "." | "..") {
+            return false;
+        }
+        let bytes = segment.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return false;
+        }
+    }
+    true
+}
+
+fn validate_file_route_query(query: &str, allow_format: bool, allow_empty_path: bool, allow_read_opts: bool) -> bool {
+    if query.is_empty()
+        || query.len() > 2048
+        || query.contains(['?', '#', '\\'])
+        || query.chars().any(|c| c.is_control())
+    {
+        return false;
+    }
+    let mut seen: Vec<&str> = Vec::new();
+    for pair in query.split('&') {
+        let Some((key, raw_value)) = pair.split_once('=') else {
+            return false;
+        };
+        if seen.contains(&key) {
+            return false;
+        }
+        seen.push(key);
+        let Ok(decoded) = percent_encoding::percent_decode_str(raw_value).decode_utf8() else {
+            return false;
+        };
+        let valid = match key {
+            "path" => is_safe_relative_path(&decoded, allow_empty_path),
+            "ref" | "branch" | "commit" => is_safe_branch_name(&decoded, 200),
+            "download" if !allow_read_opts => matches!(raw_value, "0" | "1" | "true" | "false"),
+            "format" if allow_format => matches!(raw_value, "zip" | "tar" | "tar.gz" | "tgz"),
+            "revision" if allow_read_opts => is_safe_segment(&decoded),
+            "max_bytes" if allow_read_opts => {
+                !raw_value.is_empty()
+                    && raw_value.bytes().all(|b| b.is_ascii_digit())
+                    && raw_value
+                        .parse::<u64>()
+                        .is_ok_and(|v| (1..=10_485_760).contains(&v))
+            }
+            "include_content" if allow_read_opts => matches!(raw_value, "true" | "false"),
+            _ => false,
+        };
+        if !valid {
+            return false;
+        }
+    }
+    true
+}
+
+fn split_route_for_file_query(route: &str) -> Option<(&str, Option<&str>)> {
+    if route.len() > 4096 || route.contains(['#', '\\']) || route.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    Some(match route.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (route, None),
+    })
+}
+
+pub fn is_file_upload_route(method: &str, route: &str) -> bool {
+    let Some(decoded) = decode_route_parts(route) else {
+        return false;
+    };
+    let parts: Vec<_> = decoded.iter().map(String::as_str).collect();
+    match (method, parts.as_slice()) {
+        ("POST", ["", "api", "projects", _, "repositories", repo_id, "files", "upload"]) => {
+            *repo_id != "import-upload"
+        }
+        ("POST", ["", "api", "projects", _, "repositories", "import-upload"]) => true,
+        ("POST", ["", "api", "workspaces", _, "files", "upload"]) => true,
+        _ => false,
+    }
+}
+
+pub fn is_file_raw_route(method: &str, route: &str) -> bool {
+    if method != "GET" {
+        return false;
+    }
+    let Some((path, query)) = split_route_for_file_query(route) else {
+        return false;
+    };
+    let Some(decoded) = decode_route_parts(path) else {
+        return false;
+    };
+    let parts: Vec<_> = decoded.iter().map(String::as_str).collect();
+    let matched = match parts.as_slice() {
+        ["", "api", "projects", _, "repositories", repo_id, "raw"] => *repo_id != "import-upload",
+        ["", "api", "workspaces", _, "raw"] => true,
+        _ => false,
+    };
+    if !matched {
+        return false;
+    }
+    query.is_none_or(|q| validate_file_route_query(q, false, false, false))
+}
+
+fn is_file_archive_route(method: &str, route: &str) -> bool {
+    if method != "GET" {
+        return false;
+    }
+    let Some((path, query)) = split_route_for_file_query(route) else {
+        return false;
+    };
+    let Some(decoded) = decode_route_parts(path) else {
+        return false;
+    };
+    let parts: Vec<_> = decoded.iter().map(String::as_str).collect();
+    let matched = match parts.as_slice() {
+        ["", "api", "projects", _, "repositories", repo_id, "archive"] => *repo_id != "import-upload",
+        ["", "api", "workspaces", _, "archive"] => true,
+        _ => false,
+    };
+    if !matched {
+        return false;
+    }
+    query.is_none_or(|q| validate_file_route_query(q, true, true, false))
+}
+
+pub fn is_file_download_route(method: &str, route: &str) -> bool {
+    is_file_raw_route(method, route) || is_file_archive_route(method, route)
+}
+
+pub fn is_file_edit_route(method: &str, route: &str) -> bool {
+    let Some(decoded) = decode_route_parts(route) else {
+        return false;
+    };
+    let parts: Vec<_> = decoded.iter().map(String::as_str).collect();
+    match (method, parts.as_slice()) {
+        ("POST", ["", "api", "projects", _, "repositories", repo_id, "changes"]) => {
+            *repo_id != "import-upload"
+        }
+        ("POST", ["", "api", "workspaces", _, "quick-edit"]) => true,
+        ("POST", ["", "api", "workspaces", _, "files"]) => true,
+        _ => false,
+    }
+}
+
+pub fn is_file_read_route(method: &str, route: &str) -> bool {
+    if method != "GET" {
+        return false;
+    }
+    let Some((path, query)) = split_route_for_file_query(route) else {
+        return false;
+    };
+    let Some(decoded) = decode_route_parts(path) else {
+        return false;
+    };
+    let parts: Vec<_> = decoded.iter().map(String::as_str).collect();
+    let matched = match parts.as_slice() {
+        ["", "api", "projects", _, "repositories", repo_id, "file"] => *repo_id != "import-upload",
+        ["", "api", "workspaces", _, "file"] => true,
+        _ => false,
+    };
+    if !matched {
+        return false;
+    }
+    query.is_none_or(|q| validate_file_route_query(q, false, false, true))
+}
+
 pub fn is_secret_route(method: &str, route: &str) -> bool {
     let Some(decoded) = decode_route_parts(route) else { return false; };
     let parts: Vec<_> = decoded.iter().map(String::as_str).collect();
@@ -273,17 +452,19 @@ pub fn is_readonly_post(method: &str, route: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        deployed_app_route_allowed, is_markdown_route, is_readonly_post, is_safe_cursor,
-        is_safe_filter_token, is_safe_search_query, is_secret_route, route_allowed,
-        route_allows_empty_body, route_requires_idempotency, secret_route_limits, API_SCHEMA,
+        deployed_app_route_allowed, is_file_download_route, is_file_edit_route, is_file_raw_route,
+        is_file_read_route, is_file_upload_route, is_markdown_route, is_readonly_post,
+        is_safe_cursor, is_safe_filter_token, is_safe_search_query, is_secret_route,
+        route_allowed, route_allows_empty_body, route_requires_idempotency, secret_route_limits,
+        API_SCHEMA,
     };
     use crate::routes_generated::GENERATED_ROUTE_COUNT;
     use std::time::Duration;
 
     #[test]
     fn generated_whitelist_matches_schema_revision_and_excludes_dedicated_channels() {
-        assert_eq!(API_SCHEMA, "hub-api-r42");
-        assert_eq!(GENERATED_ROUTE_COUNT, 219);
+        assert_eq!(API_SCHEMA, "hub-api-r43");
+        assert_eq!(GENERATED_ROUTE_COUNT, 229);
 
         // 专用认证、SSE、预览鉴权、探活与已部署应用代理通道均被普通白名单严格拦截
         for (method, route) in [
@@ -916,6 +1097,130 @@ mod tests {
             ("POST", "/api/tasks/t1/interface-proposals/prop-1/resolve"),
         ] {
             assert!(!route_allowed(method, route), "应拒绝专用通道、非法或已下线路由: {method} {route}");
+        }
+    }
+
+    #[test]
+    fn file_transfer_edit_and_read_routes_enforce_strict_matching_and_query_safety() {
+        // 1. 流式上传路由
+        for route in [
+            "/api/projects/p1/repositories/repo-1/files/upload",
+            "/api/projects/p1/repositories/import-upload",
+            "/api/workspaces/ws-1/files/upload",
+        ] {
+            assert!(is_file_upload_route("POST", route), "应识别上传路由: {route}");
+            assert!(!is_file_upload_route("GET", route), "上传路由仅允许 POST: {route}");
+        }
+        for denied in [
+            "/api/projects/p1/repositories/import-upload/files/upload",
+            "/api/projects/../repositories/r1/files/upload",
+            "/api/projects/p1/repositories/%2e%2e/files/upload",
+            "/api/projects/p1/repositories/r1/files/upload?foo=bar",
+            "/api/workspaces/ws-1/files/upload#frag",
+            "/api/workspaces/ws-1/files",
+        ] {
+            assert!(!is_file_upload_route("POST", denied), "应拦截非法上传路由: {denied}");
+        }
+
+        // 2. 流式下载与 raw 二进制预览路由
+        for raw_route in [
+            "/api/projects/p1/repositories/r1/raw?path=assets/logo.png",
+            "/api/projects/p1/repositories/r1/raw?ref=main&path=docs%2F%E8%AF%B4%E6%98%8E.png&download=1",
+            "/api/projects/p1/repositories/r1/raw?ref=release%2Fv1.0&path=src/icon%201.svg&download=true",
+            "/api/workspaces/ws-1/raw?path=assets/banner.webp",
+            "/api/workspaces/ws-1/raw?path=assets/banner.webp&download=0",
+        ] {
+            assert!(is_file_raw_route("GET", raw_route), "应放行 raw 路由: {raw_route}");
+            assert!(is_file_download_route("GET", raw_route), "download 应包含 raw 路由: {raw_route}");
+            assert!(!is_file_raw_route("POST", raw_route));
+        }
+        for archive_route in [
+            "/api/projects/p1/repositories/r1/archive",
+            "/api/projects/p1/repositories/r1/archive?ref=main&format=zip",
+            "/api/projects/p1/repositories/r1/archive?ref=main&path=src/app&format=tar.gz&download=1",
+            "/api/workspaces/ws-1/archive",
+            "/api/workspaces/ws-1/archive?path=&format=zip",
+        ] {
+            assert!(is_file_download_route("GET", archive_route), "应放行 archive 下载路由: {archive_route}");
+            assert!(!is_file_raw_route("GET", archive_route), "二进制预览严禁放行 archive 路由: {archive_route}");
+        }
+        for denied in [
+            "/api/projects/p1/repositories/r1/raw?",
+            "/api/projects/p1/repositories/r1/raw?path=",
+            "/api/projects/p1/repositories/r1/raw?path=../etc/passwd",
+            "/api/projects/p1/repositories/r1/raw?path=a/%2e%2e/b",
+            "/api/projects/p1/repositories/r1/raw?path=/etc/passwd",
+            "/api/projects/p1/repositories/r1/raw?path=C:/Windows/win.ini",
+            "/api/projects/p1/repositories/r1/raw?path=a\\b",
+            "/api/projects/p1/repositories/r1/raw?path=a%00b",
+            "/api/projects/p1/repositories/r1/raw?ref=..",
+            "/api/projects/p1/repositories/r1/raw?format=zip",
+            "/api/projects/p1/repositories/r1/raw?foo=bar",
+            "/api/projects/p1/repositories/r1/raw?path=a&path=b",
+            "/api/projects/p1/repositories/r1/archive?format=exe",
+            "/api/projects/p1/repositories/r1/archive?path=..",
+            "/api/projects/p1/repositories/import-upload/raw?path=a.png",
+            "/api/workspaces/%2e%2e/raw?path=a.png",
+        ] {
+            assert!(!is_file_download_route("GET", denied), "应拒绝非法下载路由: {denied}");
+            assert!(!is_file_raw_route("GET", denied), "应拒绝非法 raw 路由: {denied}");
+        }
+
+        // 3. 大文本编辑路由
+        for edit_route in [
+            "/api/projects/p1/repositories/r1/changes",
+            "/api/workspaces/ws-1/quick-edit",
+            "/api/workspaces/ws-1/files",
+        ] {
+            assert!(is_file_edit_route("POST", edit_route), "应识别文件编辑路由: {edit_route}");
+            assert!(!is_file_edit_route("GET", edit_route));
+        }
+        for denied in [
+            "/api/projects/p1/repositories/import-upload/changes",
+            "/api/projects/p1/repositories/r1/changes?branch=main",
+            "/api/workspaces/../quick-edit",
+            "/api/workspaces/ws-1/files/upload",
+        ] {
+            assert!(!is_file_edit_route("POST", denied), "应拒绝非法编辑路由: {denied}");
+        }
+
+        // 4. 大文本读取路由
+        for read_route in [
+            "/api/projects/p1/repositories/r1/file",
+            "/api/projects/p1/repositories/r1/file?path=src/main.rs",
+            "/api/projects/p1/repositories/r1/file?ref=main&path=src%2FApp.tsx&max_bytes=1048576",
+            "/api/workspaces/ws-1/file?path=README.md",
+        ] {
+            assert!(is_file_read_route("GET", read_route), "应识别文件读取路由: {read_route}");
+            assert!(!is_file_read_route("POST", read_route));
+        }
+        for denied in [
+            "/api/projects/p1/repositories/r1/file?",
+            "/api/projects/p1/repositories/r1/file?path=../secret.txt",
+            "/api/projects/p1/repositories/r1/file?path=a/%2e%2e/b",
+            "/api/projects/p1/repositories/r1/file?foo=bar",
+            "/api/workspaces/ws-1/file?path=a&path=b",
+            "/api/workspaces/ws-1/raw?path=a.png",
+        ] {
+            assert!(!is_file_read_route("GET", denied), "应拒绝非法读取路由: {denied}");
+        }
+
+        // 5. 生成白名单 route_allowed 必须支持多级相对路径与含斜杠分支名，同时拒绝路径穿越
+        for allowed in [
+            "/api/projects/p1/repositories/r1/tree",
+            "/api/projects/p1/repositories/r1/tree?path=src%2Fcomponents&ref=feature%2Ffiles-ui",
+            "/api/projects/p1/repositories/r1/file?path=src%2Fcomponents%2FApp.tsx&ref=refs%2Fheads%2Fmain&max_bytes=1048576",
+            "/api/workspaces/ws-1/tree?path=src%2Flib",
+            "/api/workspaces/ws-1/file?path=src%2Flib%2Fapp.ts",
+        ] {
+            assert!(route_allowed("GET", allowed), "生成白名单应放行多级路径读取路由: {allowed}");
+        }
+        for denied in [
+            "/api/projects/p1/repositories/r1/file?path=..%2Fsecret.txt",
+            "/api/workspaces/ws-1/tree?path=src%2F..%2F.env",
+            "/api/workspaces/ws-1/file?path=%2Fetc%2Fpasswd",
+        ] {
+            assert!(!route_allowed("GET", denied), "生成白名单应拒绝非法相对路径: {denied}");
         }
     }
 }

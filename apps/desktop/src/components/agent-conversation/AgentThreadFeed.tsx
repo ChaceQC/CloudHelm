@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode
 import type { AgentToolIoView, TaskAgentSessionSummary } from "../../types";
 import type { Hub } from "../../useHub";
 import { IconAlert, IconArrowDown, IconInfo, IconRefresh } from "../Icons";
+import type { MarkdownFileContext } from "../MarkdownView";
 import { ErrorNotice } from "../Primitives";
 import { AssistantTextBlock, ThinkingBlock, UserMessageBlock } from "./FeedMessageBlocks";
 import {
@@ -27,6 +28,7 @@ export interface AgentThreadFeedProps {
   streamErrorCode?: string | null;
   sessions?: readonly TaskAgentSessionSummary[];
   inlineCards?: ReactNode;
+  fileContext?: MarkdownFileContext;
   loadToolIo?: (toolCallId: string, options?: { force?: boolean }) => Promise<AgentToolIoView>;
   getCachedToolIo?: (toolCallId: string) => AgentToolIoView | undefined;
   onOpenSession?: (sessionId: string) => void;
@@ -66,6 +68,7 @@ export function AgentThreadFeed({
   streamErrorCode = null,
   sessions = [],
   inlineCards,
+  fileContext,
   loadToolIo,
   getCachedToolIo,
   onOpenSession,
@@ -341,7 +344,7 @@ export function AgentThreadFeed({
     switch (item.kind) {
       case "user_message":
       case "steer_message":
-        return <UserMessageBlock key={item.key} item={item} />;
+        return <UserMessageBlock key={item.key} item={item} fileContext={fileContext} />;
       case "thinking":
         return (
           <ThinkingBlock
@@ -349,10 +352,11 @@ export function AgentThreadFeed({
             item={item}
             manualOpen={thinkingOverrides[item.key]}
             onToggle={toggleThinking}
+            fileContext={fileContext}
           />
         );
       case "assistant_text":
-        return <AssistantTextBlock key={item.key} item={item} />;
+        return <AssistantTextBlock key={item.key} item={item} fileContext={fileContext} />;
       case "tool_call":
         return (
           <ToolCallCard

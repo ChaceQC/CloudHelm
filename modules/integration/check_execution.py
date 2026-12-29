@@ -203,43 +203,60 @@ def execute_check(runtime, command_id):
             from modules.integration.final_verification import run_final_verification
             from modules.integration.merge_validity import task_acceptance_mode
 
+            skips_build = False
             if not run.build_operation_id:
-                run = _submit_build(runtime, run, actor)
-            result, build = _await_build(runtime, run)
-            if not result:
-                fixed = build.record.fixed_inputs
-                spec = build_runtime(fixed.definition, build.content.artifacts)
-                configuration = CandidateConfiguration(
-                    commit=fixed.candidate.candidate_commit,
-                    compose_path=fixed.definition.compose.path,
-                    inputs=spec.runtime_inputs(),
-                    config_manifest=spec.config_manifest(),
+                with UnitOfWork(runtime.control_engine) as uow:
+                    task_row = uow.connection.execute(select(tasks_table).where(
+                        tasks_table.c.task_id == run.task_id,
+                    )).mappings().one()
+                    skips_build = read_declaration(uow.connection, task_row).workflow.skips_build
+            if skips_build:
+                run = run.model_copy(update={"stage": "code_merge_check"})
+                result = dict(
+                    state="succeeded",
+                    report_id=None,
+                    reason_code="code_only_build_skipped",
+                    passed_count=1,
+                    failed_count=0,
                 )
-                run = run.model_copy(update={"configuration": configuration})
-                skip_verification = fixed.definition.acceptance.mode == "none"
-                if not skip_verification:
-                    with UnitOfWork(runtime.control_engine) as uow:
-                        task_row = uow.connection.execute(select(tasks_table).where(
-                            tasks_table.c.task_id == run.task_id,
-                        )).mappings().one()
-                        skip_verification = task_acceptance_mode(uow.connection, task_row) == "none"
-                if skip_verification:
-                    # acceptance.mode == "none" 时完成最终构建即结束检查，不启动独立验收容器也不伪造报告。
-                    result = dict(state="succeeded", report_id=None, reason_code=None, passed_count=1, failed_count=0)
-                else:
-                    view = run_final_verification(
-                        BusinessPools(runtime.engine, runtime.control_engine),
-                        actor,
-                        run.task_id,
-                        run.build_operation_id,
-                        run.request.entry_id,
-                        command_id,
-                        operation_id=run.operation_id,
-                        project_actor=project_actor,
-                        engineering=runtime,
-                        progress=progress,
+            else:
+                if not run.build_operation_id:
+                    run = _submit_build(runtime, run, actor)
+                result, build = _await_build(runtime, run)
+                if not result:
+                    fixed = build.record.fixed_inputs
+                    spec = build_runtime(fixed.definition, build.content.artifacts)
+                    configuration = CandidateConfiguration(
+                        commit=fixed.candidate.candidate_commit,
+                        compose_path=fixed.definition.compose.path,
+                        inputs=spec.runtime_inputs(),
+                        config_manifest=spec.config_manifest(),
                     )
-                    result = _report_result(view)
+                    run = run.model_copy(update={"configuration": configuration})
+                    skip_verification = fixed.definition.acceptance.mode == "none"
+                    if not skip_verification:
+                        with UnitOfWork(runtime.control_engine) as uow:
+                            task_row = uow.connection.execute(select(tasks_table).where(
+                                tasks_table.c.task_id == run.task_id,
+                            )).mappings().one()
+                            skip_verification = task_acceptance_mode(uow.connection, task_row) == "none"
+                    if skip_verification:
+                        # acceptance.mode == "none" 时完成最终构建即结束检查，不启动独立验收容器也不伪造报告。
+                        result = dict(state="succeeded", report_id=None, reason_code=None, passed_count=1, failed_count=0)
+                    else:
+                        view = run_final_verification(
+                            BusinessPools(runtime.engine, runtime.control_engine),
+                            actor,
+                            run.task_id,
+                            run.build_operation_id,
+                            run.request.entry_id,
+                            command_id,
+                            operation_id=run.operation_id,
+                            project_actor=project_actor,
+                            engineering=runtime,
+                            progress=progress,
+                        )
+                        result = _report_result(view)
     except Exception as error:
         code = getattr(error, "code", None) or getattr(error, "category", None)
         if type(error) is ValueError and str(error).startswith(("engineering_", "resource_")):

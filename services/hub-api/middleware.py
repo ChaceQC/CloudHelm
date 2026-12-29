@@ -11,7 +11,7 @@ from database.request_trace import (
 )
 from .contracts import API_SCHEMA_REVISION
 from .errors import ApiRequestError, error_response
-from .requests import body_limit_for_path, is_deployed_app_proxy_path
+from .requests import body_limit_for_path, is_deployed_app_proxy_path, is_file_upload_path
 
 _LOGGER = logging.getLogger("cloudhelm.hub_api")
 
@@ -38,6 +38,15 @@ def _headers(scope) -> int:
     if scope.get("method") not in {"POST", "PUT", "PATCH", "DELETE"}:
         return max_body
     media = grouped.get(b"content-type", [])
+    if is_file_upload_path(path):
+        if len(media) != 1:
+            raise ApiRequestError("upload_content_type_required", 415)
+        media_type = media[0].split(b";", 1)[0].strip().lower()
+        if media_type not in {b"multipart/form-data", b"application/octet-stream"}:
+            raise ApiRequestError("upload_content_type_required", 415)
+        if grouped.get(b"content-encoding", [b"identity"]) != [b"identity"]:
+            raise ApiRequestError("content_encoding_not_supported", 415)
+        return max_body
     if scope.get("method") == "DELETE" and not media and (not lengths or int(lengths[0]) == 0):
         return max_body
     if len(media) != 1 or media[0].split(b";", 1)[0].strip().lower() != b"application/json":
@@ -62,8 +71,10 @@ class SafeHttpBoundary:
         scope.setdefault("state", {})["request_id"] = request_id
         path = scope.get("path", "")
         is_proxy = is_deployed_app_proxy_path(path)
+        is_upload = is_file_upload_path(path)
         started, received, body_complete = False, 0, False
-        deadline = asyncio.get_running_loop().time() + (60 if is_proxy else 10)
+        timeout_seconds = 120 if is_upload else (60 if is_proxy else 10)
+        deadline = asyncio.get_running_loop().time() + timeout_seconds
 
         max_body = body_limit_for_path(path)
 

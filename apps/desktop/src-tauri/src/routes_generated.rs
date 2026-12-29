@@ -2,10 +2,11 @@
 
 use crate::security::{
     decode_route_parts, is_safe_branch_name, is_safe_config_id, is_safe_cursor,
-    is_safe_filter_token, is_safe_search_query, is_safe_segment, is_safe_service_key,
+    is_safe_filter_token, is_safe_relative_path, is_safe_search_query, is_safe_segment,
+    is_safe_service_key,
 };
 
-pub const API_SCHEMA: &str = "hub-api-r42";
+pub const API_SCHEMA: &str = "hub-api-r43";
 
 #[derive(Clone, Copy)]
 enum SegmentRule {
@@ -25,6 +26,7 @@ enum QueryKind {
     Cursor,
     Search { max_chars: usize },
     BranchName { max_len: usize },
+    RelativePath { max_chars: usize, allow_empty: bool },
     FilterToken { max_len: usize },
     SafeSegment { max_chars: usize },
     ServiceKey,
@@ -1163,7 +1165,7 @@ const ROUTES: &[RouteRule] = &[
     },
     RouteRule {
         method: "GET",
-        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("repositories"), SegmentRule::SafeSegment { excluded: &[] }],
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("repositories"), SegmentRule::SafeSegment { excluded: &["import-upload"] }],
         query: &[],
         max_query_len: 384,
         requires_idempotency: false,
@@ -1171,7 +1173,7 @@ const ROUTES: &[RouteRule] = &[
     },
     RouteRule {
         method: "POST",
-        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("repositories"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("fetches")],
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("repositories"), SegmentRule::SafeSegment { excluded: &["import-upload"] }, SegmentRule::Literal("fetches")],
         query: &[],
         max_query_len: 384,
         requires_idempotency: true,
@@ -1179,7 +1181,7 @@ const ROUTES: &[RouteRule] = &[
     },
     RouteRule {
         method: "GET",
-        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("repositories"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("operations"), SegmentRule::SafeSegment { excluded: &[] }],
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("repositories"), SegmentRule::SafeSegment { excluded: &["import-upload"] }, SegmentRule::Literal("operations"), SegmentRule::SafeSegment { excluded: &[] }],
         query: &[],
         max_query_len: 384,
         requires_idempotency: false,
@@ -1187,23 +1189,7 @@ const ROUTES: &[RouteRule] = &[
     },
     RouteRule {
         method: "GET",
-        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("repositories"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("push-config")],
-        query: &[],
-        max_query_len: 384,
-        requires_idempotency: false,
-        allows_empty_body: true,
-    },
-    RouteRule {
-        method: "POST",
-        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("repositories"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("push-config")],
-        query: &[],
-        max_query_len: 384,
-        requires_idempotency: true,
-        allows_empty_body: false,
-    },
-    RouteRule {
-        method: "GET",
-        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("repositories"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("pushes")],
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("repositories"), SegmentRule::SafeSegment { excluded: &["import-upload"] }, SegmentRule::Literal("push-config")],
         query: &[],
         max_query_len: 384,
         requires_idempotency: false,
@@ -1211,11 +1197,51 @@ const ROUTES: &[RouteRule] = &[
     },
     RouteRule {
         method: "POST",
-        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("repositories"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("pushes")],
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("repositories"), SegmentRule::SafeSegment { excluded: &["import-upload"] }, SegmentRule::Literal("push-config")],
         query: &[],
         max_query_len: 384,
         requires_idempotency: true,
         allows_empty_body: false,
+    },
+    RouteRule {
+        method: "GET",
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("repositories"), SegmentRule::SafeSegment { excluded: &["import-upload"] }, SegmentRule::Literal("pushes")],
+        query: &[],
+        max_query_len: 384,
+        requires_idempotency: false,
+        allows_empty_body: true,
+    },
+    RouteRule {
+        method: "POST",
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("repositories"), SegmentRule::SafeSegment { excluded: &["import-upload"] }, SegmentRule::Literal("pushes")],
+        query: &[],
+        max_query_len: 384,
+        requires_idempotency: true,
+        allows_empty_body: false,
+    },
+    RouteRule {
+        method: "POST",
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("repositories"), SegmentRule::SafeSegment { excluded: &["import-upload"] }, SegmentRule::Literal("changes")],
+        query: &[],
+        max_query_len: 384,
+        requires_idempotency: false,
+        allows_empty_body: false,
+    },
+    RouteRule {
+        method: "GET",
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("repositories"), SegmentRule::SafeSegment { excluded: &["import-upload"] }, SegmentRule::Literal("file")],
+        query: &[QueryParamRule { name: "path", required: true, multi: false, kind: QueryKind::RelativePath { max_chars: 1024, allow_empty: false } }, QueryParamRule { name: "ref", required: false, multi: false, kind: QueryKind::BranchName { max_len: 256 } }, QueryParamRule { name: "max_bytes", required: false, multi: false, kind: QueryKind::IntRange { min: 1, max: 1048576 } }],
+        max_query_len: 2048,
+        requires_idempotency: false,
+        allows_empty_body: true,
+    },
+    RouteRule {
+        method: "GET",
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("repositories"), SegmentRule::SafeSegment { excluded: &["import-upload"] }, SegmentRule::Literal("tree")],
+        query: &[QueryParamRule { name: "ref", required: false, multi: false, kind: QueryKind::BranchName { max_len: 256 } }, QueryParamRule { name: "path", required: false, multi: false, kind: QueryKind::RelativePath { max_chars: 1024, allow_empty: true } }],
+        max_query_len: 2048,
+        requires_idempotency: false,
+        allows_empty_body: true,
     },
     RouteRule {
         method: "GET",
@@ -1240,6 +1266,14 @@ const ROUTES: &[RouteRule] = &[
         max_query_len: 384,
         requires_idempotency: true,
         allows_empty_body: false,
+    },
+    RouteRule {
+        method: "GET",
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("source-acceptances")],
+        query: &[QueryParamRule { name: "source_revision_id", required: false, multi: false, kind: QueryKind::SafeSegment { max_chars: 160 } }, QueryParamRule { name: "build_operation_id", required: false, multi: false, kind: QueryKind::SafeSegment { max_chars: 160 } }, QueryParamRule { name: "limit", required: false, multi: false, kind: QueryKind::IntRange { min: 1, max: 128 } }],
+        max_query_len: 640,
+        requires_idempotency: false,
+        allows_empty_body: true,
     },
     RouteRule {
         method: "POST",
@@ -1288,6 +1322,30 @@ const ROUTES: &[RouteRule] = &[
         max_query_len: 384,
         requires_idempotency: false,
         allows_empty_body: false,
+    },
+    RouteRule {
+        method: "GET",
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("source-verifications")],
+        query: &[QueryParamRule { name: "source_revision_id", required: false, multi: false, kind: QueryKind::SafeSegment { max_chars: 160 } }, QueryParamRule { name: "delivery_id", required: false, multi: false, kind: QueryKind::SafeSegment { max_chars: 160 } }, QueryParamRule { name: "limit", required: false, multi: false, kind: QueryKind::IntRange { min: 1, max: 128 } }],
+        max_query_len: 640,
+        requires_idempotency: false,
+        allows_empty_body: true,
+    },
+    RouteRule {
+        method: "POST",
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("source-verifications")],
+        query: &[],
+        max_query_len: 384,
+        requires_idempotency: true,
+        allows_empty_body: false,
+    },
+    RouteRule {
+        method: "GET",
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("projects"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("source-verifications"), SegmentRule::SafeSegment { excluded: &[] }],
+        query: &[],
+        max_query_len: 384,
+        requires_idempotency: false,
+        allows_empty_body: true,
     },
     RouteRule {
         method: "GET",
@@ -1746,6 +1804,14 @@ const ROUTES: &[RouteRule] = &[
         allows_empty_body: false,
     },
     RouteRule {
+        method: "GET",
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("workspaces"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("file")],
+        query: &[QueryParamRule { name: "path", required: true, multi: false, kind: QueryKind::RelativePath { max_chars: 1024, allow_empty: false } }, QueryParamRule { name: "max_bytes", required: false, multi: false, kind: QueryKind::IntRange { min: 1, max: 1048576 } }],
+        max_query_len: 2048,
+        requires_idempotency: false,
+        allows_empty_body: true,
+    },
+    RouteRule {
         method: "POST",
         segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("workspaces"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("files")],
         query: &[],
@@ -1801,6 +1867,22 @@ const ROUTES: &[RouteRule] = &[
         requires_idempotency: false,
         allows_empty_body: true,
     },
+    RouteRule {
+        method: "POST",
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("workspaces"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("quick-edit")],
+        query: &[],
+        max_query_len: 384,
+        requires_idempotency: false,
+        allows_empty_body: false,
+    },
+    RouteRule {
+        method: "GET",
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("workspaces"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("tree")],
+        query: &[QueryParamRule { name: "path", required: false, multi: false, kind: QueryKind::RelativePath { max_chars: 1024, allow_empty: true } }],
+        max_query_len: 2048,
+        requires_idempotency: false,
+        allows_empty_body: true,
+    },
 ];
 
 fn match_segment(rule: SegmentRule, part: &str) -> bool {
@@ -1853,6 +1935,14 @@ fn match_query_value(kind: QueryKind, raw_value: &str) -> Result<Option<String>,
         QueryKind::BranchName { max_len } => {
             let decoded = percent_encoding::percent_decode_str(raw_value).decode_utf8().map_err(|_| ())?;
             if is_safe_branch_name(&decoded, max_len) { Ok(None) } else { Err(()) }
+        }
+        QueryKind::RelativePath { max_chars, allow_empty } => {
+            let decoded = percent_encoding::percent_decode_str(raw_value).decode_utf8().map_err(|_| ())?;
+            if decoded.chars().count() <= max_chars && is_safe_relative_path(&decoded, allow_empty) {
+                Ok(None)
+            } else {
+                Err(())
+            }
         }
         QueryKind::FilterToken { max_len } => {
             if is_safe_filter_token(raw_value, max_len) { Ok(None) } else { Err(()) }

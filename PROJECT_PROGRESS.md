@@ -2,6 +2,35 @@
 
 本文件记录实际开发、验证与交付状态（按 `Asia/Shanghai` 日期记录，运行时间戳采用带时区的 UTC）。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；当前任务拆解与入口见[项目计划](PROJECT_PLAN.md)，已验证能力范围见[支持矩阵](docs/acceptance/support-matrix.md)。
 
+## 2026-12-29 实现按需流程裁剪（只改代码/只测试/只发布）、项目与工作区文件工作台及对话内直接粘贴上传与下载链接（0007 / hub-api-r43）
+
+- **已完成**：
+  - **任务流程裁剪与单任务交付终点覆写**：
+    - [requests.py](packages/contracts/tasks/requests.py)、[control.py](packages/contracts/tasks/control.py)、[facts.py](packages/contracts/tasks/facts.py) 新增向后兼容的 `TaskWorkflowPolicy`（`mode: full | code_only`、`after_code: merge | keep_candidate`、`run_build`、`run_acceptance`、`release_mode: inherit | manual | pack_only | deploy`、`deployment_binding_ids`）与 `resolve_workflow_stages`，扩展 `CompletionBasis`（`workflow_mode`、`completion_stage`）和 `AcceptWorkItemResultRequest`（`merge_attempt_id`、`candidate_only`）。
+    - [project_inputs.py](modules/collaboration/project_inputs.py)、[deliveries.py](modules/projects/deliveries.py)、[deployment_adoption.py](modules/orchestration/deployment_adoption.py)、[integration_handlers.py](modules/orchestration/integration_handlers.py)、[autopilot_completion.py](modules/orchestration/autopilot_completion.py)、[check_execution.py](modules/integration/check_execution.py)、[merge_queue.py](modules/integration/merge_queue.py)、[merge_execution.py](modules/integration/merge_execution.py)、[workflow_evidence.py](modules/integration/workflow_evidence.py) 与 [completion_facts.py](modules/collaboration/completion_facts.py)：支持「只改代码 + 直接合入（跳过 Docker 镜像构建与发布）」和「只改代码 + 仅保留候选改动（不自动入合并队列、允许直接结单或转合入）」，并支持单任务覆盖项目默认发布终点与部署目标环境；全流程模式保持原有强校验不变。
+    - 同步更新任务列表、收件箱进行中流水线与交付进度查询投影（`workflow`、`workflow_stages`、`step_total`）。
+  - **独立源码测试执行器与直接发布增强（`0007_source_verifications`）**：
+    - 新增线性 Alembic 迁移 [0007_source_verifications.py](database/migrations/versions/0007_source_verifications.py)（126 张业务表、110 个索引），更新 [database/tables.py](database/tables.py) 与 [database/permissions.py](database/permissions.py)。
+    - 新增 [source_verifications.py](modules/releases/source_verifications.py)、[source_verification_runner.py](modules/releases/source_verification_runner.py)、[source_verification_ai.py](modules/releases/source_verification_ai.py)，复用既有 `validation` DBOS 队列（保持 10 队列不变），在 [routes_releases.py](services/hub-api/routes_releases.py) 暴露 `POST/GET /api/projects/{project_id}/source-verifications`、详情接口及补齐 `GET /api/projects/{project_id}/source-acceptances`，支持 `acceptance`（无 Docker 时支持纯命令沙箱，关联构建通过后自动写入 `SourceAcceptance` 并唤醒等待中的交付）、`commands` 与只读 `ai_review` 三模式。
+    - 扩展 `POST /api/projects/{project_id}/deliveries`（`StartProjectDeliveryRequest`）支持 `stop_after="release"`（只打包不部署）与 `auto_run_acceptance=True`（缺验收时自动补跑并续推发布）。
+  - **项目裸仓与任务工作区文件浏览、预览、在线读写与流式上传下载**：
+    - 新增 [file_browser.py](modules/repositories/file_browser.py)、[file_writer.py](modules/repositories/file_writer.py)、[modules/workspaces/file_browser.py](modules/workspaces/file_browser.py)、[quick_edit.py](modules/workspaces/quick_edit.py) 与 [routes_files.py](services/hub-api/routes_files.py) 共 13 条路由，在 [middleware.py](services/hub-api/middleware.py) 与 [requests.py](services/hub-api/requests.py) 为二进制上传（128 MiB / 120s）和文本编辑（2 MiB）开辟专用白名单，并在 [database/permissions.py](database/permissions.py) 补齐 `cloudhelm_api` 对 `repositories` 和 `workspaces` 的最小列级 `UPDATE` 授权；支持共享锁按层懒加载树、6 类内容预览、裸仓原子提交（含上传本地目录/ZIP 建仓 `import-upload`）、工作区空闲快捷编辑与单次原子批量上传（运行中拦截 `409 workspace_agent_running`）、ZIP 流式打包下载及 Zip Slip/Zip Bomb/敏感路径防护；接口协议升级至 `hub-api-r43`（224 路径 / 274 操作 / 533 模型）。
+  - **桌面端原生文件通道、4 模式新建入口、文件工作台与对话 CV 上传/美化下载链接**：
+    - Tauri Rust 侧新增 [file_transfer.rs](apps/desktop/src-tauri/src/file_transfer.rs)（零新增 crate 依赖），提供 `hub_pick_and_upload_files`、`hub_upload_inline_files`、`hub_download_file` 与 `hub_fetch_binary_preview` 原生流式命令并实时推送 `cloudhelm://file-transfer-progress`；扩展 [generate-hub-contract.mjs](apps/desktop/scripts/generate-hub-contract.mjs) 与 [security.rs](apps/desktop/src-tauri/src/security.rs) 支持多级相对路径与斜杠分支白名单（同步 533 TS 模型 + 3 别名、229 条 Rust 路由），CSP 放行 `img-src blob:`。
+    - 前端新增 `flow-launcher` 四模式启动器（全流程 / 只改代码 / 只测试 / 只发布）、动态阶段进度条、候选保留态结单卡、版本库直接发布与补测/构建入口；新增左侧一级「文件」页（`ProjectFilesPage`）、任务内「对话 / 文件」切换工作台（`WorkspaceFilesPane`，支持代码高亮/Markdown/图片/敏感/二进制预览、≤1 MiB 在线编辑、增删改重命名、原生上传下载）以及仓库「上传本地代码」建仓入口。
+    - 对话框 [AgentComposer.tsx](apps/desktop/src/components/agent-conversation/AgentComposer.tsx) 支持直接 `Ctrl+V` 粘贴截图/文件与拖拽上传（带图片缩略图芯片与精简回形针按钮，发送时自动附带工作区路径与下载链接）；[MarkdownView.tsx](apps/desktop/src/components/MarkdownView.tsx) 与 [context.py](modules/agent_runtime/context.py) 接入 `cloudhelm-file://` 与相对路径的美化行内超链接下载按钮（点击弹出原生另存为流式下载）。
+- **进行中**：无。
+- **阻塞与风险**：远端环境（`10.8.0.88`）尚未同步更新，按需在确认后执行。
+- **涉及文件**：
+  - 后端、迁移与契约：`database/{tables,permissions}.py`、`database/migrations/versions/0007_source_verifications.py`、`packages/contracts/{tasks,queries,releases,projects,workspaces}/*`、`packages/contracts/openapi/hub.json`、`modules/{tasks,projects,collaboration,integration,releases,orchestration,queries,repositories,workspaces,workflow,agent_runtime}/*`、`services/hub-api/{app,contracts,error_catalog,middleware,requests,routes_files,routes_releases}.py`、`services/hub-worker/{engineering_verification,runtime}.py`、`tests/contracts/{file_management_services,rules/task}.py`、`tests/integration/{collaboration/task_workflow_policy,releases/source_verifications}.py`。
+  - 桌面端：`apps/desktop/src-tauri/tauri.conf.json`、`apps/desktop/src-tauri/src/{bridge,file_transfer,main,routes_generated,security}.rs`、`apps/desktop/scripts/generate-hub-contract.mjs`、`apps/desktop/src/{App,CreateTaskModal,DeployHubPanel,api,hub-contract.generated}.*`、`apps/desktop/src/lib/{navigation,routeLabels}.ts`、`apps/desktop/src/components/{CompletionReportView,DeliveryProgress,HumanWorkspaceEditor,Icons,MarkdownView,PipelineStrip,ReleasePreparation,WorkspaceControlDrawer,markdownFileLink.css}`、`apps/desktop/src/components/{agent-conversation,files,flow-launcher,source-import,workspace}/*`、`apps/desktop/src/__tests__/*`。
+  - 文档与进度：`PROJECT_PLAN.md`、`PROJECT_PROGRESS.md`、`docs/acceptance/{support-matrix,defense-demo-script}.md`、`docs/development/{agent-runtime,checks,hub}.md`。
+- **验证**：
+  - WSL `Ubuntu-24.04`：`tests.contracts.{public_openapi,database_migrations,architecture_boundaries,rules,workspace_git,file_management_services,agent_edits_and_compose_hints,docs_consistency}`、`tests.integration.database.{init_and_roles,incremental_migration}`、`tests.integration.collaboration.task_workflow_policy`、`tests.integration.releases.source_verifications`、`tests.integration.queries.{task_awaiting_reply,consistency}` 均已执行并核验。
+  - Windows 本机：`generate-hub-contract.mjs --check`、`npm --prefix apps/desktop run test`、`npm --prefix apps/desktop run build`、`cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline`（58/58）与 `npm.cmd --prefix apps/desktop run desktop:package`（产出 `cloudhelm-desktop.exe` 与 `CloudHelm_0.35.0_x64-setup.exe`，`6.37 MiB`）全部通过。
+  - 远端环境部署：未执行（按需在确认后增量升级 `10.8.0.88`）。
+- **下一步**：已提交推送 `dev`，待 CI 检查通过后按需同步部署远端 Hub。
+
 ## 2026-12-29 优化 AI 自测体验与提示词、补齐发布验证失败日志留证并修正未完成全流程的任务分组
 
 - **已完成**：
