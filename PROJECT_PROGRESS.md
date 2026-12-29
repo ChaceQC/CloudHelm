@@ -2,6 +2,26 @@
 
 本文件记录实际开发、验证与交付状态（按 `Asia/Shanghai` 日期记录，运行时间戳采用带时区的 UTC）。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；当前任务拆解与入口见[项目计划](PROJECT_PLAN.md)，已验证能力范围见[支持矩阵](docs/acceptance/support-matrix.md)。
 
+## 2026-12-29 完成 Agent Harness 改造步骤五（桌面端 Apple HIG UI/UX 规范与 `hub-api-r40` 接口对齐）
+
+- **已完成**：
+  - **桌面端现状盘点与 HIG 设计规范**：盘点 `apps/desktop/src/styles/`（11 份全局 CSS + 4 份组件 CSS）、全局壳层、导航、快捷键、`windowTheme.ts` 主题机制与 Tauri 原生流，新建 [desktop-ui-ux-hig-spec.md](docs/implementation/desktop-ui-ux-hig-spec.md)。
+  - **三栏布局与视觉体系**：确定「可折叠左侧任务栏（268px / 折叠 56px）+ 中间主对话区（正文限宽 760px、代码/Diff 展宽 960px）+ 可折叠右侧检查器（320px）」三栏方案与 `1360px / 1120px / 1024px` 断点；定义浅色/深色语义色板与 4 层半透明材质及降级规则，实算全部 87+ 组文字、状态与语法高亮色对对比度 ≥ `4.80:1`（浅色 `--text-faint: #5f5f65` 在侧栏选中态达 `4.94:1`）；明确主题升级为 `system / light / dark` 三态并修复 `index.html` 内联 `colorScheme` 残留与首屏底色。
+  - **核心组件交互与无障碍规范**：明确空态居中启动页、左侧任务栏、子 Agent 轨道切换条、连续对话流、GFM Markdown 与 Prism 高亮、6 种 `display_kind` 工具卡、子 Agent 进度卡、常驻底部输入框（续聊/排队/引导/打断/上下文与 TPS）与右侧检查器的状态与交互；制定日常/专家信息分层、快捷键清单、统一 `:focus-visible`、全弹层焦点陷阱与 `prefers-reduced-motion` 规则。
+  - **CSS 变量清单与 `hub-api-r40` 契约对齐**：给出可直接替换 `tokens.css` 的 151 个 CSS 变量（保留 113 个活跃旧变量、删 1 个未引用变量 `--bg-active`、新增 38 个变量）、Prism 主题映射及 2 处混用 `--bg-pre` 旧样式的同步调整清单；逐字段对齐 `hub-api-r40` 接口、权限动作、`/timeline` 升序分页、`agent-session-stream-r1` 5 类 SSE 事件与 11 类帧、`sync-r1` 局部刷新域、Tauri `hub_subscribe_agent_session` 参数上限（`after` 上限 `9_007_199_254_740_991`、缓冲 `512 KiB`）及 `types.ts` 补齐与清理清单。
+  - **入口同步**：在 [PROJECT_PLAN.md](PROJECT_PLAN.md) 补充桌面端 HIG 规范链接。
+- **进行中**：无（步骤五已完成，待按规范推进步骤六桌面端重构）。
+- **阻塞与风险**：无。
+- **涉及文件**：新建 `docs/implementation/desktop-ui-ux-hig-spec.md`；修改 `PROJECT_PLAN.md`、`PROJECT_PROGRESS.md`（保留工作区已有修改 `docs/implementation/agent-harness-conversational-ui-plan.md`）。
+- **验证**：
+  - WSL `Ubuntu-24.04`：`uv run --locked --offline --no-sync python -B -m tests.contracts.docs_consistency`：通过（53 份现行文档 / 8 个源码目录 / 0 违规，`hub-api-r40` 全部协议与链接校验通过，`2026-12-28T17:55:29Z`）。
+  - Windows 本机：
+    - `git diff --check`：通过（0 告警）。
+    - UTF-8（无 BOM）与 LF 换行检查：通过（`desktop-ui-ux-hig-spec.md`，1181 行）。
+    - CSS 变量集合与 WCAG AA 对比度脚本校验：通过（保留 113 / 删除 1 / 新增 38 / 合计 151，12 个 Prism 变量双主题全覆盖，全量色对 ≥ `4.80:1`）。
+  - 未执行：Desktop 前端构建与测试（本次仅完成步骤五 UI/UX 规范文档，代码改造在步骤六执行）。
+- **下一步**：按 [agent-harness-conversational-ui-plan.md](docs/implementation/agent-harness-conversational-ui-plan.md) 步骤六与 [desktop-ui-ux-hig-spec.md](docs/implementation/desktop-ui-ux-hig-spec.md) 重构 Desktop 三栏对话工作台、`tokens.css`、Markdown 高亮、工具卡片与 `hub_subscribe_agent_session`。
+
 ## 2026-12-29 完成 Agent Harness 改造步骤四（工具完整脱敏 IO、会话级时间线与跨 Run SSE、`hub-api-r40` 契约刷新）
 
 - **已完成**：

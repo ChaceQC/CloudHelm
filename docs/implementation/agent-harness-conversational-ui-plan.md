@@ -171,6 +171,7 @@ Worker 并发改造：
 
 ### 3.8 全对话 Markdown 与桌面端三栏工作台
 
+- **UI 与 UX 基准**：桌面端遵循 [Apple Human Interface Guidelines](https://developer.apple.com/cn/design/human-interface-guidelines)，编码前先定好三栏布局、色彩、字体与组件交互规范（见步骤五）。
 - **Markdown**：`apps/desktop` 引入 `react-markdown`、`remark-gfm`、`prism-react-renderer` 替换手写解析器，支持完整 GFM、代码块深浅色语法高亮、复制按钮、流式未闭合代码块容错和安全外链打开，应用到对话里所有文本块。
 - **三栏布局**：
   - **左侧栏**：搜索框 + 新建按钮；上方显示进行中/等待输入的任务（状态点、标题、时间、改动统计 `+N -M`、子 Agent 数量）；下方折叠「已收尾（数量）」；底部保留「发布与环境」「故障」「设置」。
@@ -222,7 +223,7 @@ Worker 并发改造：
 
 ## 五、具体执行步骤
 
-分 6 步推进，每步改完就跑对应测试并提交到 `dev`。
+分 7 步推进，每步改完就跑对应测试并提交到 `dev`。
 
 ---
 
@@ -309,21 +310,39 @@ Worker 并发改造：
 
 ---
 
-### 步骤五：重构 Desktop 三栏对话式工作台、Markdown 高亮与工具卡片
+### 步骤五：桌面端 UI 与 UX 设计（遵循 Apple Human Interface Guidelines）
 
 **做什么**：
-1. 安装 `react-markdown`、`remark-gfm`、`prism-react-renderer` 并锁入 `apps/desktop/package-lock.json`；在 `apps/desktop/src-tauri/src/stream.rs` 和 `main.rs` 新增 `hub_subscribe_agent_session` 命令（并删除旧的 `hub_subscribe_agent_run`）。
-2. 重写 `apps/desktop/src/components/MarkdownView.tsx`：接入 GFM + 代码深浅色语法高亮 + 复制按钮 + 流式未闭合代码块处理，全对话所有文本统一使用。
-3. 新建 `apps/desktop/src/components/agent-conversation/`：
+1. 盘点 `apps/desktop/src/styles/` 现有样式与组件结构，按 [Apple Human Interface Guidelines](https://developer.apple.com/cn/design/human-interface-guidelines) 编写 `docs/implementation/desktop-ui-ux-hig-spec.md`，定清桌面端视觉与交互方案：
+   - **三栏布局与自适应**：采用“左侧边栏 + 中间主对话区 + 右侧检查器”拆分视图，突出对话和代码内容；左右两栏支持独立折叠，窗口变窄时自动收起右侧检查器。
+   - **色彩与材质**：定义浅色和深色两套语义配色（窗口底色、分组表面、分隔线、主次文字、主强调色，以及运行、成功、警告、错误状态色），文本对比度达到 WCAG AA；侧边栏、顶栏与浮起输入区用柔和半透明材质、细边框和轻阴影区分前后层次。
+   - **字体与间距**：确定系统无衬线字体和等宽代码字体的字号、字重与行高，统一 4px/8px 间距网格和圆角大小；对话正文居中限宽方便阅读，代码块和 Diff 按需展宽。
+   - **核心页面与组件交互**：明确空态居中启动页、左侧任务列表（进行中与折叠「已收尾」）、子 Agent 轨道切换条、连续对话流、Markdown 代码块、可展开工具卡片（Diff / 终端 / 代码 / 搜索）、子 Agent 进度卡、常驻底部输入框（空闲续聊 / 引导与排队条 / 上下文占比与 TPS）和右侧检查器的排版、状态切换与动效。
+   - **信息分层与无障碍**：默认视图只保留高频信息，底层请求、Token 明细和原始事件收入专家模式；补齐快捷键、键盘焦点样式、加载/空态/错误反馈，并支持系统减动效（`prefers-reduced-motion`）。
+2. 输出可直接套用的 CSS 变量对照清单（含浅色/深色主题变量和代码块语法高亮配色），并与步骤四的 `hub-api-r40` 接口字段和事件类型对齐。
+
+**验收**：
+- `docs/implementation/desktop-ui-ux-hig-spec.md` 覆盖三栏结构、CSS 变量、核心组件状态、快捷键与无障碍规则，字段与 `hub-api-r40` 一致；
+- `git diff --check` 与 `tests.contracts.docs_consistency` 通过。
+
+---
+
+### 步骤六：重构 Desktop 三栏对话式工作台、Markdown 高亮与工具卡片
+
+**做什么**：
+1. 按步骤五的 `docs/implementation/desktop-ui-ux-hig-spec.md` 重构 `apps/desktop/src/styles/tokens.css` 及布局/组件样式，落地浅色与深色语义配色、三栏材质层次、排版、焦点态和减动效。
+2. 安装 `react-markdown`、`remark-gfm`、`prism-react-renderer` 并锁入 `apps/desktop/package-lock.json`；在 `apps/desktop/src-tauri/src/stream.rs` 和 `main.rs` 新增 `hub_subscribe_agent_session` 命令（并删除旧的 `hub_subscribe_agent_run`）。
+3. 重写 `apps/desktop/src/components/MarkdownView.tsx`：接入 GFM + 代码深浅色语法高亮 + 复制按钮 + 流式未闭合代码块处理，全对话所有文本统一使用。
+4. 新建 `apps/desktop/src/components/agent-conversation/`：
    - `useAgentSessionThread.ts`：加载 `/timeline` + 订阅 `hub_subscribe_agent_session` + 管理 `pendingInputs` 排队消息 + `requestAnimationFrame` 合帧；
    - `AgentThreadFeed.tsx`：单条连续对话流（用户消息、折叠思考、工具卡、子 Agent 卡、Agent Markdown 回复、内联验收/人测/审批卡）；
    - `ToolCallCard.tsx`：默认折叠显示关键参数与耗时；点开按类型渲染红绿 Diff、终端 `stdout`/`stderr`、语法高亮代码或 JSON，超长按需请求 `/tools/{tool_call_id}`；
    - `SubagentCard.tsx`：内联展示并行子 Agent 进度，点击切换查看子会话或直接给子 Agent 发消息；
    - `AgentComposer.tsx`：常驻底部输入框——空闲直接发送续聊并支持切模型/推理强度；运行中切换「引导 / 排队」发送或点停止，底部状态行实时展示当前上下文长度、上下文占比与 TPS，上方展示可编辑/删除/转引导的排队消息条；
    - `NewTaskEmptyStage.tsx`：居中「要在 `<项目名>` 中构建什么？」+ 大输入框 + 仓库/分支/模型/预算轻选条，一步建任务并进入对话流。
-4. 新建 `apps/desktop/src/components/workspace/` 并更新 `App.tsx`：
+5. 新建 `apps/desktop/src/components/workspace/` 并更新 `App.tsx`：
    - `TaskThreadSidebar.tsx`：搜索 + 新建按钮 + 进行中任务 + 折叠「已收尾」任务，保留运维模块导航；
-   - `TaskContextRail.tsx`：可折叠右侧上下文面板（代码改动/Diff/人工接管、分支与合并队列、验收与发布、预算进度条、上下文长度与占比条、实时/平均 TPS 与并发数）；
+   - `TaskContextRail.tsx`：可折叠右侧检查器面板（代码改动/Diff/人工接管、分支与合并队列、验收与发布、预算进度条、上下文长度与占比条、实时/平均 TPS 与并发数）；
    - 保留「专家运维」切换查看底层请求与账单明细。
 
 **直接删除**：
@@ -340,7 +359,7 @@ Worker 并发改造：
 
 ---
 
-### 步骤六：三端真实部署、真实 LLM 并行闭环实测与文档收口
+### 步骤七：三端真实部署、真实 LLM 并行闭环实测与文档收口
 
 **做什么**：
 1. 将新版本部署到 `root@10.8.0.88`（先备份再执行 `database.manage upgrade` 平滑升到 `0004_agent_harness_threads` 并重启 Hub API / Worker），核对与 `root@10.8.0.4` Remote Agent 在线连接；从本地 `school-docs/key.json` 经加密通道配置模型，在本机 Windows 原生 Tauri 窗口直连 `https://10.8.0.88` 跑通完整场景：
