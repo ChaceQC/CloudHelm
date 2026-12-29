@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from modules.queries.project_operation_support import format_release_validation_reason
@@ -139,6 +139,7 @@ class TaskStageInputs:
     has_pending_delivery_release_job: bool = False
     latest_release_job: Mapping[str, Any] | None = None
     has_waiting_input_main_session: bool = False
+    superseded_by_newer_release: bool = False
 
 
 def _trim_text(value: str | None, limit: int = 240) -> str | None:
@@ -188,9 +189,10 @@ def classify_agent_run_outcome(
 def parse_release_validation_row(row: Mapping[str, Any]) -> ReleaseValidationRecord:
     """结合表列与 JSON 载荷还原最新状态的发布验证记录。"""
     payload = dict(row["value_json"])
-    for key in ("state", "stage", "revoked_at", "revoked_reason", "updated_at", "finished_at"):
+    for key in ("state", "stage", "revoked_at", "revoked_reason", "created_at", "updated_at", "finished_at"):
         if key in row:
-            payload[key] = row[key]
+            value = row[key]
+            payload[key] = value.astimezone(UTC) if isinstance(value, datetime) else value
     return ReleaseValidationRecord.model_validate(payload)
 
 
@@ -340,7 +342,12 @@ def _evaluate_completed_progress(inputs: TaskStageInputs) -> tuple[TaskStage, Ta
                 "发布前运行验证清理结果尚未确认，已停止自动打包 Release。",
                 "请核对原验证操作结果，确认无残留后再决定是否重跑发布验证。",
             )
+    if (inputs.pending_autopilot_actions & {"task.after_completed", "task.after_release_check"}) or inputs.has_pending_delivery_release_job:
+        return "preparing_release", None
+    if rv is not None:
         if rv.state == "failed":
+            if inputs.superseded_by_newer_release:
+                return "done", None
             raw_reason = (
                 _trim_text(inputs.latest_release_validation_summary, limit=360)
                 or format_release_validation_reason(rv.reason_code)
@@ -357,21 +364,25 @@ def _evaluate_completed_progress(inputs: TaskStageInputs) -> tuple[TaskStage, Ta
                 "点击「查看验证失败原因」查看具体步骤与容器日志，修复后重新发起发布验证。",
             )
         if rv.state == "revoked":
+            if inputs.superseded_by_newer_release:
+                return "done", None
             return "needs_attention", _attention(
                 "blocked", rv.revoked_reason or "release_validation_revoked",
                 "发布前运行验证已被撤销，需要重新验证后才能创建 Release。", "核对最新构建与验收依据后重新发起发布验证。",
             )
-    if (inputs.pending_autopilot_actions & {"task.after_completed", "task.after_release_check"}) or inputs.has_pending_delivery_release_job:
-        return "preparing_release", None
     job = inputs.latest_release_job
     if job is not None:
         reason = job["reason_code"] or ""
         if job["state"] == "failed":
+            if inputs.superseded_by_newer_release:
+                return "done", None
             return "needs_attention", _attention(
                 "blocked", reason or "release_autopilot_failed",
                 "任务已完成，但自动打包 Release 步骤执行失败。", "查看发布验证与构建记录，确认原因后重试创建 Release。",
             )
         if job["state"] == "waiting_user":
+            if inputs.superseded_by_newer_release:
+                return "done", None
             return "needs_attention", _attention(
                 "blocked", reason or "release_action_required",
                 "任务已完成，打包 Release 还需要你处理。", "核对发起人权限与发布条件后，手动完成发布打包。",

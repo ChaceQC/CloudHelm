@@ -192,13 +192,20 @@ def target_capacity(connection, target, *, exclude_binding_id=None, plan=None) -
     runners = connection.scalars(select(resource_reservations.c.allocation_json["accounted_vector"]).where(
         live_in_pool(pool.host_resource_pool_id),
     ))
-    total = vector_sum((*occupied.values(), pool.unknown_occupancy_upper_bound,
-                        *(ResourceVector.model_validate(value) for value in runners)))
+    runner_vectors = tuple(ResourceVector.model_validate(value) for value in runners)
+    total = vector_sum((*occupied.values(), pool.unknown_occupancy_upper_bound, *runner_vectors))
     remaining = {
         name: min(getattr(target.capacity, name) - getattr(local, name),
                   getattr(capacity, name) - getattr(total, name))
         for name in ResourceVector.model_fields
     }
+    runner_cpu = sum(rv.cpu_millicores for rv in runner_vectors)
+    host_cpu_budget = capacity.cpu_millicores - pool.unknown_occupancy_upper_bound.cpu_millicores - runner_cpu
+    if plan is None:
+        remaining["cpu_millicores"] = min(target.capacity.cpu_millicores, host_cpu_budget)
+    else:
+        plan_cpu = plan.configuration.resources.cpu_millicores
+        remaining["cpu_millicores"] = min(target.capacity.cpu_millicores - plan_cpu, host_cpu_budget - plan_cpu)
     if plan is not None and any(value < 0 for value in remaining.values()):
         raise TaskBoundaryError("remote_target_capacity_unavailable")
     return local, ResourceVector(**{name: max(0, value) for name, value in remaining.items()})

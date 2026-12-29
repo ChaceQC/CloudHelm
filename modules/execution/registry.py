@@ -7,7 +7,106 @@ from database.readiness import require_maintenance_role
 from database.uow import require_transaction
 from modules.workflow.hooks import require_hook
 from packages.contracts.execution.protocol import PoolRegistration, RunnerRegistration
+from packages.contracts.execution.resources import HostResourcePool, ResourceVector, vector_max
 from .tables import resource_pools, resource_runner_credentials, resource_runners
+
+_MAX_RESOURCE_QUANTITY = 9007199254740991
+
+
+def _cap_pool_vector(vector: ResourceVector) -> ResourceVector:
+    return ResourceVector(
+        memory_mib=min(vector.memory_mib, _MAX_RESOURCE_QUANTITY),
+        cpu_millicores=min(vector.cpu_millicores, _MAX_RESOURCE_QUANTITY),
+        disk_bytes=min(vector.disk_bytes, _MAX_RESOURCE_QUANTITY),
+        pids=min(vector.pids, _MAX_RESOURCE_QUANTITY),
+        heavy_slots=min(vector.heavy_slots, 1),
+        preview_slots=min(vector.preview_slots, 1),
+    )
+
+
+def _sum_pool_vectors(left: ResourceVector, right: ResourceVector) -> ResourceVector:
+    return ResourceVector(
+        memory_mib=min(left.memory_mib + right.memory_mib, _MAX_RESOURCE_QUANTITY),
+        cpu_millicores=min(left.cpu_millicores + right.cpu_millicores, _MAX_RESOURCE_QUANTITY),
+        disk_bytes=min(left.disk_bytes + right.disk_bytes, _MAX_RESOURCE_QUANTITY),
+        pids=min(left.pids + right.pids, _MAX_RESOURCE_QUANTITY),
+        heavy_slots=min(left.heavy_slots + right.heavy_slots, 1),
+        preview_slots=min(left.preview_slots + right.preview_slots, 1),
+    )
+
+
+def _expand_ssh_pool_if_applicable(
+    connection,
+    *,
+    row,
+    pool: HostResourcePool,
+    agent_capacity: ResourceVector | None,
+    has_measured_host_capacity: bool,
+) -> bool:
+    old_registration = PoolRegistration.model_validate(row["registration_json"])
+    old_pool = old_registration.pool
+    is_ssh_pool = (
+        old_pool.host_resource_pool_id == f"pool-{pool.physical_host_id}"
+        or (old_pool.capacity_evidence_ref or "").startswith("ssh-capacity-")
+    )
+    if not is_ssh_pool:
+        return False
+
+    merged_executors_list = list(old_pool.executor_instance_ids)
+    seen = set(merged_executors_list)
+    added_executor = False
+    for executor_id in pool.executor_instance_ids:
+        if executor_id not in seen and len(merged_executors_list) < 64:
+            merged_executors_list.append(executor_id)
+            seen.add(executor_id)
+            added_executor = True
+    merged_executors = tuple(merged_executors_list)
+
+    old_measured = old_pool.measured_allocatable_capacity or old_pool.configured_budget
+    if has_measured_host_capacity:
+        incoming_measured = pool.measured_allocatable_capacity or pool.configured_budget
+        new_budget = _cap_pool_vector(vector_max(old_pool.configured_budget, pool.configured_budget))
+        new_measured = _cap_pool_vector(vector_max(old_measured, incoming_measured))
+    elif added_executor:
+        increment = agent_capacity or pool.configured_budget
+        new_budget = _sum_pool_vectors(old_pool.configured_budget, increment)
+        new_measured = _sum_pool_vectors(old_measured, increment)
+    else:
+        new_budget = old_pool.configured_budget
+        new_measured = old_pool.measured_allocatable_capacity
+
+    candidate_pool = HostResourcePool(
+        protocol_revision=old_pool.protocol_revision,
+        host_resource_pool_id=old_pool.host_resource_pool_id,
+        physical_host_id=old_pool.physical_host_id,
+        executor_instance_ids=merged_executors,
+        capacity_revision=old_pool.capacity_revision,
+        configured_budget=new_budget,
+        measured_allocatable_capacity=new_measured,
+        unknown_occupancy_upper_bound=old_pool.unknown_occupancy_upper_bound,
+        host_identity_evidence_ref=old_pool.host_identity_evidence_ref,
+        capacity_evidence_ref=old_pool.capacity_evidence_ref,
+        group_limits_evidence_ref=old_pool.group_limits_evidence_ref,
+    )
+    if candidate_pool == old_pool:
+        return True
+
+    updated_pool = HostResourcePool(
+        **candidate_pool.model_dump(mode="python", exclude={"capacity_revision"}),
+        capacity_revision=old_pool.capacity_revision + 1,
+    )
+    updated_registration = PoolRegistration(
+        protocol_revision=old_registration.protocol_revision,
+        pool=updated_pool,
+        hub_incarnation=old_registration.hub_incarnation,
+        resource_generation=old_registration.resource_generation,
+    )
+    connection.execute(
+        update(resource_pools)
+        .where(resource_pools.c.host_resource_pool_id == old_pool.host_resource_pool_id)
+        .values(registration_json=updated_registration.model_dump(mode="json"))
+    )
+    return True
 
 
 def register_pool_in_uow(
@@ -16,6 +115,9 @@ def register_pool_in_uow(
     *,
     allow_api_bootstrap: bool = False,
     ignore_existing_host: bool = False,
+    expand_existing_ssh_pool: bool = False,
+    agent_capacity: ResourceVector | None = None,
+    has_measured_host_capacity: bool = False,
 ):
     require_transaction(uow.connection)
     if not allow_api_bootstrap:
@@ -28,6 +130,19 @@ def register_pool_in_uow(
     ).with_for_update()).mappings().first()
     payload = registration.model_dump(mode="json")
     if row is not None:
+        if (
+            allow_api_bootstrap
+            and expand_existing_ssh_pool
+            and row["physical_host_id"] == pool.physical_host_id
+            and _expand_ssh_pool_if_applicable(
+                uow.connection,
+                row=row,
+                pool=pool,
+                agent_capacity=agent_capacity,
+                has_measured_host_capacity=has_measured_host_capacity,
+            )
+        ):
+            return
         if ignore_existing_host and row["physical_host_id"] == pool.physical_host_id:
             return
         if row["registration_json"] != payload:

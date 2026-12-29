@@ -97,7 +97,8 @@ def _reserve_group(uow, operation, command_id, request):
     if reservation_taken:
         raise ValueError("new_admission_requires_unique_reservation_identity_after_deduplication")
     deployed = require_hook("delivery.deployed_on_host")(connection, registration.pool.physical_host_id)
-    validate_admission(registration.pool, allocations, resources, deployed=vector_sum(tuple(deployed.values())))
+    deployed_occupied = vector_sum(tuple(deployed.values())).model_copy(update={"cpu_millicores": 0})
+    validate_admission(registration.pool, allocations, resources, deployed=deployed_occupied)
     allocation = ResourceAllocation(identity=identity, creation_request_digest=resources.request_digest,
         allocation_revision=1, state="reserved", accounted_vector=resources.accounted_vector,
         hard_limits=resources.hard_limits)

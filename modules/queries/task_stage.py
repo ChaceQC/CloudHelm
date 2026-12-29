@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, case, func, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.engine import Connection
 
 from database.json_access import json_text
@@ -91,7 +91,10 @@ def _latest_checks(
 
     rv = release_validations.c
     val_row = connection.execute(
-        select(rv.value_json, rv.state, rv.stage, rv.revoked_at, rv.revoked_reason, rv.updated_at, rv.finished_at)
+        select(
+            rv.value_json, rv.state, rv.stage, rv.revoked_at, rv.revoked_reason,
+            rv.created_at, rv.updated_at, rv.finished_at,
+        )
         .where(rv.project_id == project_id, rv.task_id == task_id)
         .order_by(rv.created_at.desc(), rv.operation_id.desc()).limit(1)
     ).mappings().one_or_none()
@@ -249,6 +252,42 @@ def _latest_release_job(
     ).mappings().one_or_none()
 
 
+def _has_newer_valid_release(
+    connection: Connection,
+    project_id: str,
+    *,
+    task_id: str,
+    delivery_id: str,
+    source_id: str | None,
+    target_branch: str | None,
+    baseline_ts: datetime | None,
+) -> bool:
+    if not source_id or not target_branch or baseline_ts is None:
+        return False
+    r, pd = releases.c, project_deliveries.c
+    return connection.scalar(
+        select(r.release_id)
+        .select_from(
+            releases.join(
+                project_deliveries,
+                and_(
+                    pd.project_id == r.project_id,
+                    or_(pd.release_id == r.release_id, r.delivery_id == pd.delivery_id),
+                ),
+            )
+        )
+        .where(
+            r.project_id == project_id,
+            r.revoked_at.is_(None),
+            pd.source_id == source_id,
+            pd.target_branch == target_branch,
+            r.created_at > baseline_ts,
+            or_(r.task_id.is_distinct_from(task_id), r.delivery_id.is_distinct_from(delivery_id)),
+        )
+        .limit(1)
+    ) is not None
+
+
 def _load_completed_inputs(
     connection: Connection, task: Mapping[str, Any], work_items: Sequence[WorkItemView],
     blockers: Sequence[TaskBlocker], composition: CompositionView | None,
@@ -271,12 +310,18 @@ def _load_completed_inputs(
         if diag is not None:
             release_validation_summary = diag.get("summary")
     pending, _ = _pending_background_jobs(connection, task)
-    delivery_id = connection.scalar(
-        select(project_deliveries.c.delivery_id).where(
+    delivery_row = connection.execute(
+        select(
+            project_deliveries.c.delivery_id,
+            project_deliveries.c.source_id,
+            project_deliveries.c.target_branch,
+            project_deliveries.c.created_at,
+        ).where(
             project_deliveries.c.project_id == task["project_id"],
             project_deliveries.c.task_id == task["task_id"],
         )
-    )
+    ).mappings().one_or_none()
+    delivery_id = delivery_row["delivery_id"] if delivery_row is not None else None
     j = autopilot_jobs.c
     has_pending_delivery = delivery_id is not None and connection.scalar(
         select(j.workflow_id).where(
@@ -284,6 +329,27 @@ def _load_completed_inputs(
             j.action.in_(("delivery.after_release_validation", "delivery.after_build")),
         ).limit(1)
     ) is not None
+    superseded = False
+    if delivery_row is not None and delivery_row["source_id"] and delivery_row["target_branch"]:
+        baseline_ts = max(
+            (
+                ts for ts in (
+                    delivery_row["created_at"],
+                    release_check.created_at if release_check is not None else None,
+                )
+                if ts is not None
+            ),
+            default=None,
+        )
+        superseded = _has_newer_valid_release(
+            connection,
+            task["project_id"],
+            task_id=task["task_id"],
+            delivery_id=delivery_id,
+            source_id=delivery_row["source_id"],
+            target_branch=delivery_row["target_branch"],
+            baseline_ts=baseline_ts,
+        )
     return TaskStageInputs(
         task=task, work_items=work_items, blockers=blockers, composition=composition,
         has_release=False, latest_release_validation=release_check,
@@ -291,6 +357,7 @@ def _load_completed_inputs(
         pending_autopilot_actions=pending,
         has_pending_delivery_release_job=has_pending_delivery,
         latest_release_job=_latest_release_job(connection, task, delivery_id),
+        superseded_by_newer_release=superseded,
     )
 
 

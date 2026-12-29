@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
-from sqlalchemy import and_, case, func, select
+from sqlalchemy import and_, case, func, or_, select, tuple_
 from sqlalchemy.engine import Connection
 
 from database.json_access import json_text
@@ -394,6 +394,7 @@ def _load_checks_batch(
                 rv.stage,
                 rv.revoked_at,
                 rv.revoked_reason,
+                rv.created_at,
                 rv.updated_at,
                 rv.finished_at,
             )
@@ -412,6 +413,79 @@ def _load_checks_batch(
     return final_check_by_task, rel_val_by_task, latest_check_at
 
 
+def _load_superseded_release_tasks(
+    connection: Connection,
+    project_id: str,
+    missing_rel_ids: tuple[str, ...],
+    delivery_rows_by_task: Mapping[str, Mapping[str, Any]],
+    rel_val_by_task: Mapping[str, ReleaseValidationRecord],
+) -> set[str]:
+    """按 (source_id, target_branch) 单次聚合有效 Release 最新时间，判定旧任务是否已被新版本替代。"""
+    if not missing_rel_ids:
+        return set()
+    candidates: list[tuple[str, tuple[str, str], datetime]] = []
+    branch_keys: set[tuple[str, str]] = set()
+    for tid in missing_rel_ids:
+        drow = delivery_rows_by_task.get(tid)
+        if drow is None:
+            continue
+        source_id = drow["source_id"]
+        target_branch = drow["target_branch"]
+        if not source_id or not target_branch:
+            continue
+        rel_val = rel_val_by_task.get(tid)
+        baseline_ts = max(
+            (
+                ts for ts in (
+                    drow["created_at"],
+                    rel_val.created_at if rel_val is not None else None,
+                )
+                if ts is not None
+            ),
+            default=None,
+        )
+        if baseline_ts is None:
+            continue
+        key = (source_id, target_branch)
+        candidates.append((tid, key, baseline_ts))
+        branch_keys.add(key)
+    if not branch_keys:
+        return set()
+
+    r, pd = releases.c, project_deliveries.c
+    latest_release_at_by_branch: dict[tuple[str, str], datetime] = {}
+    for row in connection.execute(
+        select(
+            pd.source_id,
+            pd.target_branch,
+            func.max(r.created_at).label("latest_created_at"),
+        )
+        .select_from(
+            releases.join(
+                project_deliveries,
+                and_(
+                    pd.project_id == r.project_id,
+                    or_(pd.release_id == r.release_id, r.delivery_id == pd.delivery_id),
+                ),
+            )
+        )
+        .where(
+            r.project_id == project_id,
+            r.revoked_at.is_(None),
+            tuple_(pd.source_id, pd.target_branch).in_(tuple(branch_keys)),
+        )
+        .group_by(pd.source_id, pd.target_branch)
+    ).mappings():
+        if row["latest_created_at"] is not None:
+            latest_release_at_by_branch[(row["source_id"], row["target_branch"])] = row["latest_created_at"]
+
+    return {
+        tid
+        for tid, key, baseline_ts in candidates
+        if (latest_at := latest_release_at_by_branch.get(key)) is not None and latest_at > baseline_ts
+    }
+
+
 def batch_derive_task_states(
     connection: Connection,
     project_id: str,
@@ -424,16 +498,22 @@ def batch_derive_task_states(
 
     work_items_by_task = _load_work_items(connection, task_ids)
     updated_at_map = _load_updated_at(connection, project_id, task_ids)
-    delivery_by_task = {
-        tid: did
-        for tid, did in connection.execute(
-            select(project_deliveries.c.task_id, project_deliveries.c.delivery_id).where(
-                project_deliveries.c.project_id == project_id,
-                project_deliveries.c.task_id.in_(task_ids),
-            )
-        ).all()
-        if tid
-    }
+    delivery_rows_by_task: dict[str, Mapping[str, Any]] = {}
+    for row in connection.execute(
+        select(
+            project_deliveries.c.task_id,
+            project_deliveries.c.delivery_id,
+            project_deliveries.c.source_id,
+            project_deliveries.c.target_branch,
+            project_deliveries.c.created_at,
+        ).where(
+            project_deliveries.c.project_id == project_id,
+            project_deliveries.c.task_id.in_(task_ids),
+        )
+    ).mappings():
+        if row["task_id"]:
+            delivery_rows_by_task[row["task_id"]] = row
+    delivery_by_task = {tid: row["delivery_id"] for tid, row in delivery_rows_by_task.items()}
 
     active_rows = [
         r for r in task_rows
@@ -501,6 +581,9 @@ def batch_derive_task_states(
 
     final_check_by_task, rel_val_by_task, latest_check_at_by_task = _load_checks_batch(
         connection, project_id, active_ids, awaiting_ev_ids, missing_rel_ids,
+    )
+    superseded_tasks = _load_superseded_release_tasks(
+        connection, project_id, missing_rel_ids, delivery_rows_by_task, rel_val_by_task,
     )
     failed_rv_op_ids = tuple(
         rv.operation_id for rv in rel_val_by_task.values() if rv.state == "failed"
@@ -632,6 +715,7 @@ def batch_derive_task_states(
                 has_pending_delivery_release_job=tid in pending_delivery_tasks,
                 latest_release_job=latest_release_job.get(tid),
                 has_waiting_input_main_session=tid in waiting_input_main_tasks,
+                superseded_by_newer_release=tid in superseded_tasks,
             )
         )
 

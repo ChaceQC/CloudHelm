@@ -340,7 +340,8 @@ def apply_runtime_permissions(connection: Connection) -> None:
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.{table} TO {name}")
         connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.resource_reservations TO {name}")
         # PostgreSQL requires UPDATE on at least one column for SELECT FOR
-        # UPDATE. Capacity and registration columns remain maintenance-only.
+        # UPDATE. Worker remains restricted to lock_revision; API can also
+        # update registration_json during same-host SSH pool expansion.
         connection.exec_driver_sql(f"GRANT UPDATE (lock_revision) ON cloudhelm.resource_pools TO {name}")
         if role == "worker":
             connection.exec_driver_sql(
@@ -361,7 +362,9 @@ def apply_runtime_permissions(connection: Connection) -> None:
                 )
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.projects, cloudhelm.project_policies TO {name}")
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.role_bindings TO {name}")
-            connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.resource_pools TO {name}")
+            connection.exec_driver_sql(
+                f"GRANT INSERT, UPDATE (registration_json) ON cloudhelm.resource_pools TO {name}"
+            )
             connection.exec_driver_sql(
                 f"GRANT INSERT, UPDATE (registration_json, digest, executor_reconciliation) "
                 f"ON cloudhelm.delivery_targets TO {name}"

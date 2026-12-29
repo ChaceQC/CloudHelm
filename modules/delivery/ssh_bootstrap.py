@@ -36,7 +36,7 @@ from modules.execution.registry import register_pool_in_uow
 from modules.identity.actors import AuthenticatedActor
 from packages.contracts.deployments.records import TargetRegistration
 from packages.contracts.execution.protocol import PoolRegistration
-from packages.contracts.execution.resources import HostResourcePool, ResourceVector
+from packages.contracts.execution.resources import HostResourcePool, ResourceVector, vector_max
 from packages.contracts.nodes.remote_bootstrap import (
     RemoteBootstrapRequest,
     RemoteBootstrapResult,
@@ -46,6 +46,23 @@ from packages.contracts.nodes.remote_bootstrap import (
     SshProbeRequest,
     SshProbeResult,
 )
+
+
+def _clamp_pool_slots(vector: ResourceVector) -> ResourceVector:
+    if vector.heavy_slots <= 1 and vector.preview_slots <= 1:
+        return vector
+    return vector.model_copy(update={
+        "heavy_slots": min(vector.heavy_slots, 1),
+        "preview_slots": min(vector.preview_slots, 1),
+    })
+
+
+def _resolve_host_capacity(observed: dict, agent_capacity: ResourceVector) -> tuple[ResourceVector, bool]:
+    raw = observed.get("host_capacity")
+    if not isinstance(raw, dict):
+        return _clamp_pool_slots(agent_capacity), False
+    parsed = ResourceVector.model_validate(raw)
+    return _clamp_pool_slots(vector_max(parsed, agent_capacity)), True
 
 
 def _target_slug(target_id: str) -> str:
@@ -104,6 +121,8 @@ def run_cmd(cmd, **kw):
 
 # 1. Bounded storage mount
 disk_bytes = int(cfg["resources"]["disk_bytes"])
+disk_img = None
+created_loop_disk = False
 if cfg["storage_mode"] == "loopback_ext4":
     mount_root = base_dir / "mnt"
     mount_root.mkdir(parents=True, exist_ok=True)
@@ -114,6 +133,7 @@ if cfg["storage_mode"] == "loopback_ext4":
             fh.truncate(disk_bytes)
         os.chmod(disk_img, 0o600)
         run_cmd(["/usr/sbin/mkfs.ext4", "-q", "-F", "-m", "0", str(disk_img)])
+        created_loop_disk = True
     escaped_mount = subprocess.check_output(["systemd-escape", "-p", "--suffix=mount", str(mount_root)], text=True).strip()
     mount_unit = pathlib.Path("/etc/systemd/system") / escaped_mount
     mount_unit.write_text(
@@ -355,6 +375,63 @@ if not executor_instance:
     raise RuntimeError("remote_agent_executor_instance_not_observed")
 steps.append({{"step": "agent_service_running", "status": "ok", "detail": f"{{agent_unit}} ({{executor_instance}})"}})
 
+# 9. Collect physical host allocatable hardware capacity (stdlib only)
+max_qty = 9007199254740991
+def clamp_qty(value):
+    return max(0, min(int(value), max_qty))
+
+req_cpu = int(cfg["resources"]["cpu_millicores"])
+req_mem = int(cfg["resources"]["memory_mib"])
+req_disk = int(cfg["resources"]["disk_bytes"])
+req_pids = int(cfg["resources"]["pids"])
+
+host_cpu = max(req_cpu, (os.cpu_count() or 1) * 1000)
+
+host_mem = req_mem
+try:
+    for line in pathlib.Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+        if line.startswith("MemTotal:"):
+            parts = line.split()
+            if len(parts) >= 2:
+                total_mib = int(parts[1]) // 1024
+                mem_headroom = min(2048, total_mib // 8)
+                host_mem = max(req_mem, total_mib - mem_headroom)
+            break
+except (OSError, ValueError):
+    pass
+
+host_disk = req_disk
+try:
+    st_parent = os.statvfs(mount_root.parent)
+    avail_disk = int(st_parent.f_bavail) * int(st_parent.f_frsize)
+    if created_loop_disk and disk_img is not None and disk_img.exists():
+        try:
+            st_img = disk_img.stat()
+            avail_disk += max(0, int(getattr(st_img, "st_blocks", 0)) * 512)
+        except OSError:
+            pass
+    disk_headroom = min(2 * 1024**3, avail_disk // 10)
+    host_disk = max(req_disk, avail_disk - disk_headroom)
+except OSError:
+    pass
+
+host_pids = max(req_pids, 4096)
+try:
+    pid_max = int(pathlib.Path("/proc/sys/kernel/pid_max").read_text(encoding="utf-8").strip())
+    if pid_max > 0:
+        host_pids = max(req_pids, min(pid_max // 2, 65536))
+except (OSError, ValueError):
+    pass
+
+host_capacity = {{
+    "cpu_millicores": clamp_qty(host_cpu),
+    "memory_mib": clamp_qty(host_mem),
+    "disk_bytes": clamp_qty(host_disk),
+    "pids": clamp_qty(host_pids),
+    "heavy_slots": 0,
+    "preview_slots": 0,
+}}
+
 print(json.dumps({{
     "physical_host_id": physical_host_id,
     "executor_instance": executor_instance,
@@ -362,6 +439,7 @@ print(json.dumps({{
     "slice_unit": slice_unit,
     "docker_unit": docker_unit,
     "service_unit": agent_unit,
+    "host_capacity": host_capacity,
     "steps": steps,
 }}))
 PYINSTALL
@@ -550,6 +628,7 @@ class RemoteBootstrapApplication:
             capacity=request.resources,
             hard_limits=request.resources,
         )
+        host_capacity, measured_host_capacity = _resolve_host_capacity(observed, registration.capacity)
         proof = collect_target_registration(_PhysicalSshTargetProducer(registration))
         expires_at = datetime.now(timezone.utc) + timedelta(days=request.credential_lifetime_days)
         credential_id = "remcred-" + uuid4().hex[:24]
@@ -562,8 +641,8 @@ class RemoteBootstrapApplication:
                 physical_host_id=registration.physical_host_id,
                 executor_instance_ids=(registration.executor_instance,),
                 capacity_revision=1,
-                configured_budget=registration.capacity,
-                measured_allocatable_capacity=registration.capacity,
+                configured_budget=host_capacity,
+                measured_allocatable_capacity=host_capacity,
                 unknown_occupancy_upper_bound=ResourceVector(),
                 host_identity_evidence_ref=f"ssh-host-{registration.installation_id}",
                 capacity_evidence_ref=f"ssh-capacity-{registration.installation_id}",
@@ -574,6 +653,9 @@ class RemoteBootstrapApplication:
                 PoolRegistration(pool=pool, hub_incarnation=hub_incarnation, resource_generation=1),
                 allow_api_bootstrap=True,
                 ignore_existing_host=True,
+                expand_existing_ssh_pool=True,
+                agent_capacity=registration.capacity,
+                has_measured_host_capacity=measured_host_capacity,
             )
             register_target(uow, project_id, proof, allow_api_bootstrap=True)
             enroll_remote(

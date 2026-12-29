@@ -140,7 +140,7 @@ export function DeploymentResourceFields({
 
       {availableCapacity && (
         <div className="ch-field-hint">
-          节点剩余可用额度：{formatResourceBrief(availableCapacity)}。
+          节点剩余可用额度：{formatResourceBrief(availableCapacity)}（CPU 支持同机多环境共享，内存/磁盘/进程按分配扣减）。
         </div>
       )}
 
@@ -197,7 +197,11 @@ export function DeploymentResourceFields({
                   <span className={fieldBelowMin ? "ch-valid-pill bad" : "ch-field-hint"}>
                     {minLimit !== undefined && `节点硬上限 ≥ ${minLimit}`}
                     {minLimit !== undefined && limit !== undefined && " · "}
-                    {limit !== undefined && `剩余可分配 ${limit}`}
+                    {limit !== undefined && (
+                      field === "cpu_millicores"
+                        ? `单环境可用上限 ${limit}`
+                        : `剩余可分配 ${limit}`
+                    )}
                   </span>
                 )}
               </label>
