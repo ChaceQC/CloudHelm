@@ -36,7 +36,7 @@ def _load_task_context(
     rows = connection.execute(
         select(
             tasks.c.task_id,
-            json_text(decl, "title").label("title"),
+            func.coalesce(tasks.c.display_title, json_text(decl, "title")).label("title"),
             json_text(decl, "goal").label("goal"),
         )
         .select_from(tasks.join(task_declarations, task_declarations.c.declaration_id == tasks.c.declaration_id))

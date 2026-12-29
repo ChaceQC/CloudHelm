@@ -480,6 +480,12 @@
   background: transparent;
   color: var(--text-primary);
   font-size: var(--text-md);
+  outline: none;
+}
+.ch-palette-input:focus,
+.ch-palette-input:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 .ch-palette-list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
 .ch-palette-list > * { flex-shrink: 0; }

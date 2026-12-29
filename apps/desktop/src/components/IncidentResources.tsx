@@ -123,7 +123,7 @@ export function IncidentResources(props: IncidentResourcesProps) {
             >
               {uniqueTaskIds.map((id, idx) => (
                 <option key={id} value={id}>
-                  #{idx + 1} · {id}{task?.task_id === id ? ` · ${task.declaration.title}` : ""}
+                  #{idx + 1} · {id}{task?.task_id === id ? ` · ${task.title || task.declaration.title}` : ""}
                 </option>
               ))}
             </select>

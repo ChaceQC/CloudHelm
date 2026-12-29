@@ -461,7 +461,12 @@
   color: var(--text-primary);
   font-size: var(--text-sm);
 }
-.ch-search-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.ch-search-input:focus,
+.ch-search-input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
 .ch-filter-chips { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 
 .ch-filter-chip {

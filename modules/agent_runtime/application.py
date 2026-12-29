@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import httpx
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
 from pydantic_ai.tools import DeferredToolResults
 from sqlalchemy import select
@@ -78,6 +79,11 @@ from .session_store import append_session_turn_in_uow, update_session_metrics_in
 from .stream_store import AgentRunStreamWriter
 from .subagents import SubagentGateway
 from .tables import agent_histories, agent_runs, agent_session_turns
+from .task_title_generator import (
+    allow_private_model_endpoints_for_scope,
+    finalize_title_task,
+    maybe_generate_and_save_task_title,
+)
 from .tool_errors import rejected_response
 from .tool_io_store import record_tool_call_io_in_uow, record_tool_result_io_in_uow
 from .turn_finish import finish_agent_run
@@ -166,7 +172,8 @@ class AgentRuntimeApplication:
                  build_definition_loader=None, build_result_reader=None,
                  workspace_sandbox_runner=None, sync_workspace_environment=None, candidate_reader=None,
                  deployment_loader=None, engineering_registration=None, preview_installation=None,
-                 web_tool_gateway=None, notification_hub=None, subagent_bridge=None):
+                 web_tool_gateway=None, notification_hub=None, subagent_bridge=None,
+                 title_transport: httpx.AsyncBaseTransport | None = None):
         self.engine, self.client = engine, client
         self.control_engine = control_engine or engine
         self.source_loader = source_loader
@@ -185,6 +192,7 @@ class AgentRuntimeApplication:
         self.web_tool_gateway = web_tool_gateway
         self.notification_hub = notification_hub
         self.subagent_bridge = subagent_bridge
+        self.title_transport = title_transport
 
     def start(self, source_command_id, request: RuntimeStartRequest):
         if isinstance(request.runtime_input, ReadonlyRuntimeInput):
@@ -411,6 +419,7 @@ class AgentRuntimeApplication:
         operations = OperationGateway(self.engine, self.client)
         with UnitOfWork(self.engine) as uow:
             task, _, run, request, _ = current_run(uow, run_id)
+            source_command_id = run["source_command_id"]
             binding = load_binding_for_policy(uow.connection, request.policy, project_id=task["project_id"])
             self._validate_binding(binding, request.policy)
             deferred_results = load_deferred_results_in_uow(
@@ -464,6 +473,7 @@ class AgentRuntimeApplication:
         return await self._run_turn(
             admission, request, binding, gateway, instructions, prompt, history,
             spec=spec, tracker=tracker, deferred_results=deferred_results,
+            source_command_id=source_command_id,
         )
 
     def _load_committed_history_in_uow(self, connection, request: RuntimeStartRequest) -> list[ModelMessage]:
@@ -618,6 +628,7 @@ class AgentRuntimeApplication:
     async def _run_turn(
         self, admission, request: RuntimeStartRequest, binding, gateway, instructions, prompt, history, *,
         spec=None, tracker: ProgressTracker | None = None, deferred_results=None, materials=None,
+        source_command_id: str | None = None,
     ):
         run_id, session_id = request.runtime_input.run_id, request.runtime_input.session_id
         failure: str | None = None
@@ -660,10 +671,49 @@ class AgentRuntimeApplication:
             asyncio.create_task(self._watch_interrupts(session_id, cancel_event, interrupt_event))
             if spec is not None and request.policy.role in CONTINUOUS_CHAT_ROLES else None
         )
+        title_task: asyncio.Task[str | None] | None = None
         try:
             with UnitOfWork(self.engine) as uow:
                 api_key = resolve_worker_api_key(uow.connection, binding)
+                title_command_id: str | None = None
+                if (
+                    spec is not None
+                    and request.policy.role == "developer"
+                    and not history
+                    and deferred_results is None
+                    and (spec.task_goal or "").strip()
+                ):
+                    task_row = uow.connection.execute(
+                        select(tasks_table.c.display_title, tasks_table.c.deleted_at).where(
+                            tasks_table.c.task_id == request.runtime_input.task_id,
+                        )
+                    ).mappings().one_or_none()
+                    if (
+                        task_row is not None
+                        and task_row["deleted_at"] is None
+                        and task_row["display_title"] is None
+                    ):
+                        title_command_id = source_command_id or uow.connection.scalar(
+                            select(agent_runs.c.source_command_id).where(agent_runs.c.run_id == run_id)
+                        )
             turn_api_key = None if binding.auth_mode == "none" and binding.api_protocol == "anthropic_messages" else api_key
+            if title_command_id is not None:
+                title_task = asyncio.create_task(
+                    maybe_generate_and_save_task_title(
+                        self.engine,
+                        task_id=request.runtime_input.task_id,
+                        command_id=title_command_id,
+                        goal=spec.task_goal,
+                        model_name=binding.model.model_id,
+                        base_url=binding.base_url,
+                        api_key=turn_api_key,
+                        auth_mode=binding.auth_mode,
+                        api_protocol=binding.api_protocol,
+                        request_options=eff_opts,
+                        transport=self.title_transport,
+                        allow_private_endpoints=allow_private_model_endpoints_for_scope(binding.scope_kind),
+                    )
+                )
             output = await run_turn(
                 model_name=binding.model.model_id, base_url=binding.base_url, api_key=turn_api_key,
                 auth_mode=binding.auth_mode, api_protocol=binding.api_protocol, request_options=eff_opts,
@@ -691,6 +741,7 @@ class AgentRuntimeApplication:
                         await task
                     except asyncio.CancelledError:
                         pass
+            await finalize_title_task(title_task, timeout_seconds=1.5)
             await stream_writer.close()
 
         packed = _pack_final_history(history, output, request.policy.epoch_id)

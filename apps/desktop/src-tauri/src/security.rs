@@ -282,8 +282,8 @@ mod tests {
 
     #[test]
     fn generated_whitelist_matches_schema_revision_and_excludes_dedicated_channels() {
-        assert_eq!(API_SCHEMA, "hub-api-r40");
-        assert!(GENERATED_ROUTE_COUNT >= 200);
+        assert_eq!(API_SCHEMA, "hub-api-r41");
+        assert_eq!(GENERATED_ROUTE_COUNT, 219);
 
         // 专用认证、SSE、预览鉴权、探活与已部署应用代理通道均被普通白名单严格拦截
         for (method, route) in [
@@ -627,6 +627,14 @@ mod tests {
         assert!(route_allowed("GET", "/api/projects/p1/role-bindings?after=bind-050&limit=50"));
         assert!(route_allowed("PATCH", "/api/projects/p1"));
         assert!(!route_allowed("PATCH", "/api/projects"));
+        assert!(route_allowed("PATCH", "/api/tasks/task-1"));
+        assert!(route_requires_idempotency("PATCH", "/api/tasks/task-1"));
+        assert!(!route_allows_empty_body("PATCH", "/api/tasks/task-1"));
+        assert!(!is_readonly_post("PATCH", "/api/tasks/task-1"));
+        assert!(!is_secret_route("PATCH", "/api/tasks/task-1"));
+        assert!(!route_allowed("PATCH", "/api/tasks"));
+        assert!(!route_allowed("PATCH", "/api/tasks/.."));
+        assert!(!route_allowed("PATCH", "/api/tasks/task-1?title=x"));
         assert!(route_allowed("POST", "/api/tasks/t1/candidate-previews"));
         assert!(route_allowed("POST", "/api/tasks/t1/development-previews"));
         assert!(route_allowed("GET", "/api/preview-environments/env-1/access-request"));

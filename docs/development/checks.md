@@ -48,6 +48,7 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | 全栈联验套件 | `tests.integration.end_to_end_stack`（支持 `--with-unattended`、`--groups`、`--json-out`） | 空库与双空账本联合初始化、独立 API/Worker/Runner/Remote 多进程协作与单实例锁验证，以及十组端到端交付与运维场景（含迁移三态中断核对、本地 Webhook 告警复发链与真实多服务 Docker 换证不重启无关服务） |
 | 研发协作 | `tests.integration.collaboration.autopilot_development` | 单/多 Agent 自动推进、验收、返工、合入完成、发布预检与故障处置 |
 | 研发协作 | `tests.integration.collaboration.task_start` / `task_resume` / `task_cleanup` | 任务启动、暂停恢复、接管交还后自动续跑与软删除清理 |
+| 研发协作 | `tests.integration.collaboration.task_title_and_pin` | 任务占位标题提取、`PATCH /api/tasks/{task_id}` 改名与置顶（含已完成任务、声明不可变与乐观锁）、置顶优先多页游标分页及 `0005_task_title_and_pin` 升降级往返 |
 | 研发协作 | `tests.integration.collaboration.task_source_branch` / `git_push` | 源分支切换、跟踪最新提交、托管仓库推送与自动推送核对 |
 | 研发协作 | `tests.integration.collaboration.session_steer_and_queue` | 连续会话、运行中引导（`steer`）与流式立即打断、排队消息（`queue`）编辑/撤回/转引导、同会话切模型与多会话并发 |
 | 研发协作 | `tests.integration.collaboration.dynamic_subagents` | 动态子 Agent 编排（`write_isolated` / `read_only`）、隔离工作区并行、三方合并与冲突处理、并行子 Agent 后主候选直接入队回归验证、单子 Agent 停止与任务取消级联 |

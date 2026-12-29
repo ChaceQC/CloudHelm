@@ -493,7 +493,7 @@ export function ConversationalWorkspace({
       kind: "diff",
       taskId: task.task_id,
       workItemId: targetId,
-      title: `${task.declaration.title} · 代码改动`,
+      title: `${task.title || task.declaration.title} · 代码改动`,
     });
   }, [task, canReadFull, primaryWorkItemId, nav]);
 
@@ -785,7 +785,7 @@ export function ConversationalWorkspace({
           {task.state === "draft" && !primarySessionId ? (
             <div className="ch-workspace-draft-stage">
               <section className="ch-workspace-draft-card">
-                <h2 style={{ margin: 0, fontSize: 18 }}>{task.declaration.title}</h2>
+                <h2 style={{ margin: 0, fontSize: 18 }}>{task.title || task.declaration.title}</h2>
                 <p className="ch-secondary" style={{ margin: 0, whiteSpace: "pre-wrap" }}>
                   {task.declaration.goal}
                 </p>
@@ -1188,7 +1188,7 @@ export function ConversationalWorkspace({
         description={
           <div className="ch-form-stack">
             <p className="ch-muted">
-              确定删除 <strong>{task.declaration.title}</strong>？删除后无法恢复。
+              确定删除 <strong>{task.title || task.declaration.title}</strong>？删除后无法恢复。
             </p>
             {deleteAction.error && <ErrorNotice code={deleteAction.error} prefix="删除任务失败" />}
           </div>

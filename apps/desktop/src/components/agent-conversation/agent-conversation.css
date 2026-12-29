@@ -1704,6 +1704,11 @@
   outline: none;
   padding: 2px;
 }
+.ch-composer-textarea:focus,
+.ch-composer-textarea:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
 .ch-composer-textarea::placeholder {
   color: var(--text-faint);
 }
@@ -1985,21 +1990,6 @@
   border-color: var(--accent-border);
   box-shadow: var(--shadow-md), 0 0 0 3px var(--accent-ring);
 }
-.ch-empty-title-input {
-  width: 100%;
-  border: none;
-  border-bottom: 1px solid var(--border-subtle);
-  background: transparent;
-  color: var(--text-primary);
-  font-size: var(--text-md);
-  font-weight: var(--weight-medium, 500);
-  padding: 2px 2px 8px;
-  outline: none;
-}
-.ch-empty-title-input::placeholder {
-  color: var(--text-faint);
-  font-weight: var(--weight-regular, 400);
-}
 .ch-empty-goal-textarea {
   width: 100%;
   min-height: 76px;
@@ -2012,6 +2002,11 @@
   resize: none;
   outline: none;
   padding: 2px;
+}
+.ch-empty-goal-textarea:focus,
+.ch-empty-goal-textarea:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 .ch-empty-goal-textarea::placeholder {
   color: var(--text-faint);

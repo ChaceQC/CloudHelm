@@ -412,7 +412,7 @@ def _load_release_task_context(
     task_rows = connection.execute(
         select(
             tasks.c.task_id,
-            declaration["title"].astext.label("title"),
+            func.coalesce(tasks.c.display_title, declaration["title"].astext).label("title"),
             declaration["goal"].astext.label("goal"),
         )
         .select_from(tasks.join(task_declarations, task_declarations.c.declaration_id == tasks.c.declaration_id))

@@ -32,6 +32,7 @@ import {
   IconGitBranch,
   IconGitMerge,
   IconPause,
+  IconPin,
   IconPlay,
   IconRocket,
   IconShield,
@@ -201,6 +202,8 @@ export function TaskContextRail({
 
   if (collapsed) return null;
 
+  const displayTitle = task.title || task.declaration.title;
+  const isPinned = Boolean(task.pinned ?? summaryItem?.pinned);
   const isTerminal = task.state === "completed" || task.state === "cancelled";
   const stage = task.stage ?? (task.state === "completed" ? "done" : "developing");
   const stageLabel = task.state === "cancelled"
@@ -410,9 +413,16 @@ export function TaskContextRail({
             <StatusBadge value={task.state} domain="task" label={stageLabel} />
           </div>
 
-          <h3 className="ch-rail-task-title" title={task.declaration.title}>
-            {task.declaration.title}
-          </h3>
+          <div className="ch-rail-task-title-row">
+            <h3 className="ch-rail-task-title" title={displayTitle}>
+              {displayTitle}
+            </h3>
+            {isPinned && (
+              <span className="ch-rail-task-pin" aria-label="已置顶" title="已置顶">
+                <IconPin size={14} filled />
+              </span>
+            )}
+          </div>
 
           {isExpert && (
             <div className="ch-row ch-row-wrap ch-gap-xs">

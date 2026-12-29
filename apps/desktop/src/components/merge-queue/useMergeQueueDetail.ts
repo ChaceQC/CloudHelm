@@ -107,7 +107,7 @@ export function useMergeQueueDetail({
       onEntryMergedRef.current?.({
         entryId: currentId,
         taskId: view.entry.task_id,
-        taskTitle: task?.declaration.title || `任务 ${shortenId(view.entry.task_id, 10, 4)}`,
+        taskTitle: task?.title || task?.declaration.title || `任务 ${shortenId(view.entry.task_id, 10, 4)}`,
         targetBranch: view.entry.source?.target_branch ?? null,
         verificationReportId: view.entry.verification_report_id,
         buildOperationId: view.entry.build_operation_id,
@@ -115,7 +115,7 @@ export function useMergeQueueDetail({
       });
     }
     prevStateByEntryRef.current = { entryId: currentId, state: currentState };
-  }, [view, task?.declaration.title]);
+  }, [view, task?.title, task?.declaration.title]);
 
   const entry = view?.entry;
   const composition = view?.composition;
@@ -140,7 +140,7 @@ export function useMergeQueueDetail({
   const reconcileRunning = inlineAction.isRunning(reconcileLockKey);
   const reviewSubmitting = reviewAction.isRunning(reviewLockKey);
 
-  const taskTitle = entry ? (task?.declaration.title || `任务 ${shortenId(entry.task_id, 10, 4)}`) : "";
+  const taskTitle = entry ? (task?.title || task?.declaration.title || `任务 ${shortenId(entry.task_id, 10, 4)}`) : "";
   const taskGoal = task?.declaration.goal?.trim() || "";
   const workItemId = entry?.candidate.binding.work_item_id ?? "";
 

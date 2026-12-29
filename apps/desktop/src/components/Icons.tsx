@@ -379,3 +379,17 @@ export const IconBrain = (p: IconProps) => (
     <path d="M14.5 2a3.5 3.5 0 0 1 3.2 4.9A3.5 3.5 0 0 1 19 13a3.5 3.5 0 0 1-2.1 5.9A3 3 0 0 1 12 20V4.5A2.5 2.5 0 0 1 14.5 2z" />
   </Base>
 );
+
+export interface IconPinProps extends IconProps {
+  filled?: boolean;
+}
+
+export const IconPin = ({ filled = false, ...p }: IconPinProps) => (
+  <Base {...p}>
+    <path d="M12 17v5" />
+    <path
+      d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
+      fill={filled ? "currentColor" : "none"}
+    />
+  </Base>
+);

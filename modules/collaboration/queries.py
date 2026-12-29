@@ -1,5 +1,7 @@
 """Current authorized Task views, keeping fixed reports separate from fresh acceptance."""
 
+from datetime import UTC
+
 from sqlalchemy import select
 
 from modules.tasks.command_support import visible_blockers
@@ -70,9 +72,15 @@ def task_view(context, delivery_id: str | None) -> TaskView:
     composition = latest_composition(context.uow.connection, task)
     visible = visible_blockers(context, blockers)
     stage, attention = require_hook("queries.derive_task_stage")(context.uow.connection, task, items, visible, composition)
+    pinned_at = task.get("pinned_at")
+    if pinned_at is not None:
+        pinned_at = pinned_at.astimezone(UTC)
     return TaskView(
         delivery_id=delivery_id,
-        task_id=task["task_id"], project_id=task["project_id"], state=task["state"], version=task["version"],
+        task_id=task["task_id"], project_id=task["project_id"],
+        title=task.get("display_title") or declaration.title,
+        pinned=pinned_at is not None, pinned_at=pinned_at,
+        state=task["state"], version=task["version"],
         control_revision=task["control_revision"], input_validity_revision=task["input_validity_revision"],
         declaration=declaration,
         latest_composition=composition,

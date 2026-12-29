@@ -19,6 +19,7 @@ from modules.tasks.command_support import (
 )
 from modules.collaboration.control_commands import cancel_task, complete_task, reconcile_task, set_task_paused
 from modules.collaboration.delete_commands import delete_task
+from modules.collaboration.metadata_commands import update_task_metadata
 from modules.common.errors import TaskBoundaryError
 from modules.tasks.guards import read_completion_report
 from modules.tasks.guards import read_task
@@ -47,6 +48,7 @@ from packages.contracts.tasks.requests import (
     ReconcileTaskRequest,
     ResumeTaskRequest,
     StartTaskRequest,
+    UpdateTaskMetadataRequest,
 )
 from packages.contracts.tasks.results import (
     BindInitialTaskInputRequest,
@@ -128,6 +130,13 @@ class TaskApplication:
     def delete(self, actor: Actor, task_id: str, request: DeleteTaskRequest, *, idempotency_key: str) -> TaskHttpResult:
         return self._execute(actor, task_id, request, DeleteTaskRequest, idempotency_key, self.control_engine)
 
+    def update_metadata(
+        self, actor: Actor, task_id: str, request: UpdateTaskMetadataRequest, *, idempotency_key: str,
+    ) -> TaskHttpResult:
+        return self._execute(
+            actor, task_id, request, UpdateTaskMetadataRequest, idempotency_key, self.control_engine,
+        )
+
     def invalidate_input(self, actor: Actor, task_id: str, request: InvalidateTaskInputRequest, *, idempotency_key: str) -> TaskHttpResult:
         return self._execute(actor, task_id, request, InvalidateTaskInputRequest, idempotency_key, self.control_engine)
 
@@ -157,6 +166,8 @@ class TaskApplication:
             return reconcile_task(context, request, self.dbos_client)
         if isinstance(request, DeleteTaskRequest):
             return delete_task(context, request)
+        if isinstance(request, UpdateTaskMetadataRequest):
+            return update_task_metadata(context, request)
         if isinstance(request, InvalidateTaskInputRequest):
             return invalidate_input(context, request)
         return register_write_intent(context, request)

@@ -47,7 +47,7 @@
 
 ## 任务启动、连续会话与动态子 Agent
 
-本节核心源码分布在以下模块，HTTP 接口对齐 `hub-api-r40`（完整定义见 [hub.json](../../packages/contracts/openapi/hub.json)）：
+本节核心源码分布在以下模块，HTTP 接口对齐 `hub-api-r41`（完整定义见 [hub.json](../../packages/contracts/openapi/hub.json)）：
 
 | 模块路径 | 职责 |
 | --- | --- |
@@ -63,6 +63,7 @@
 
 | 接口 | 说明 |
 | --- | --- |
+| `PATCH /api/tasks/{task_id}` | 修改任意未删除任务的自定义展示标题（`display_title`）与置顶状态（`pinned_at`），请求体为 `UpdateTaskMetadataRequest`（需携带乐观锁 `expected_version`）；不改变任务运行状态、控制版本与原始任务声明 |
 | `GET /api/tasks/{task_id}/agent-sessions/{session_id}/timeline` | 按 `after` 与 `limit`（1～256，默认 100）分页读取连续对话时间线（`agent_session_turns`），同时返回尚未消费的排队消息（`pending_inputs`） |
 | `GET /api/tasks/{task_id}/agent-sessions/{session_id}/stream` | 会话级实时 SSE 流（`agent-session-stream-r1`，支持 `after` 游标），由 PostgreSQL 频道 `cloudhelm_agent_stream` 与 `cloudhelm_agent_inputs` 唤醒，跨 Run 衔接并推送思考、正文、脱敏工具预览、排队状态、子 Agent 进度与上下文/TPS 指标，空闲期释放数据库连接并按退避复核，每次发新批次前重新检查读取权限 |
 | `POST /api/tasks/{task_id}/agent-sessions/{session_id}/messages` | 向会话发消息（可附 `model_override`）：会话空闲时立即续聊启动新 Run；运行中按 `mode`（`steer` 引导或 `queue` 排队，`steer` 可选 `interrupt_streaming=true`）写入输入队列 |
@@ -80,6 +81,7 @@
 ### 提示词设计、实时指标与历史压缩
 
 - **四套精简提示词与无信封对话**：`modules/agent_runtime/context.py` 按角色维护四套精简提示词，分别面向主会话（`PRIMARY_AGENT_INSTRUCTIONS`）、写代码子 Agent（`SUBAGENT_WRITE_INSTRUCTIONS`）、只读子 Agent（`SUBAGENT_READONLY_INSTRUCTIONS`）以及审查/验收等专员（`REVIEW_INSTRUCTIONS`、`VERIFICATION_INSTRUCTIONS`）。稳定前缀由角色提示词、项目描述符摘要、`AGENTS.md` 与初始仓库文件概览组成，不含动态时间戳和版本号，维持高 Prompt Cache 命中率。
+- **任务标题自动生成**：创建任务时先由首条消息内容自动提取占位标题（去除 Markdown 前缀并在自然标点处截断）。主会话首次启动时，运行时会并行调用模型生成简短的任务标题并自动写入 `display_title`；若用户在自动标题写回前已通过 `PATCH /api/tasks/{task_id}` 手动改名，则保留用户标题不被覆盖。
 - **连续会话与原生追加**：用户首轮需求、后续追问、`steer` 引导与 `queue` 排队消息均直接以纯文本 `UserPromptPart` 进入对话历史，不套 JSON 信封。用户可在同一会话中直接切换模型、推理强度与服务档位，每次请求独立计费。
 - **实时上下文占用与 TPS**：流式传输期间，`modules/agent_runtime/sdk_transport.py` 的 `ObservedSSEStream` 在收到首个内容分片时记录首字耗时（`ttft_ms`），按 0.5 秒节流推送生成耗时（`generation_ms`）与实时输出速率（`output_tps`）；请求结束时按实测 usage 与模型 `context_window_tokens` 计算精确的上下文长度、占用比例与 `output_tps`，推入会话流并将 `last_context_tokens`、`last_context_window_tokens`、`last_output_tps` 写入 `agent_sessions`。
 - **语义保留历史压缩**：当模型历史接近 `context_window_tokens` 的 80% 或 PostgreSQL `jsonb::text` **256 KiB**（`262,144` 字节，含 6 KiB 安全余量 `HISTORY_JSONB_SAFE_MARGIN_BYTES`）硬上限（软阈值 196 KiB）时，`modules/agent_runtime/compaction.py` 不额外调用模型，分三层原地压缩发给模型的历史（`agent_session_turns` 中的展示记录保持完整）：先折叠最早完整工具调用块，再裁剪旧消息正文与过长思考片段，保持工具调用与返回配对完整。折叠摘要（标记 `cloudhelm_history_compaction_v1`）保留任务目标（`task_goal`）、已修改文件清单（`modified_files`）、已读文件（`read_files`）、近期报错（`recent_errors`）与关键检查发现（`key_findings`），并推进 `epoch_id`。

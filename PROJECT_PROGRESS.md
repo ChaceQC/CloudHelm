@@ -2,6 +2,39 @@
 
 本文件记录实际开发、验证与交付状态（按 `Asia/Shanghai` 日期记录，运行时间戳采用带时区的 UTC）。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；当前任务拆解与入口见[项目计划](PROJECT_PLAN.md)，已验证能力范围见[支持矩阵](docs/acceptance/support-matrix.md)。
 
+## 2026-12-29 完成输入框聚焦框清理、AI 自动生成任务标题、左侧右键改名/置顶与远端 Hub 更新部署
+
+- **已完成**：
+  - **去除输入框内层多余蓝色聚焦框**：为 `.ch-empty-goal-textarea`、`.ch-composer-textarea`、`.ch-palette-input`、`.ch-ws-search-input`、`.ch-search-input` 及 `.ch-input`/`.ch-select`/`.ch-textarea` 补齐 `:focus-visible` 的 `outline: none` 抑制，避免 Chromium/WebView2 命中全局 `:focus-visible` 在外层圆角聚焦环内叠出第二层深蓝直角框，同时保留按钮、链接等键盘导航控件的焦点环。
+  - **任务标题自动生成（首条消息占位 + 首轮 AI 自动提炼）**：
+    - 前端 [NewTaskEmptyStage.tsx](apps/desktop/src/components/agent-conversation/NewTaskEmptyStage.tsx) 移除手动填写标题输入栏，仅保留需求正文框与底部提交条，创建瞬间由 `deriveTitleFromGoal` 从首条消息提取占位标题秒级落库。
+    - 后端新增 [task_title_generator.py](modules/agent_runtime/task_title_generator.py) 并接入 [application.py](modules/agent_runtime/application.py) 与 [store.py](modules/tasks/store.py)（`set_task_display_title_if_unset_in_uow`）：主会话首轮并行向当前模型发起轻量流式请求（支持 OpenAI Responses、OpenAI Chat Completions、Anthropic Messages 三协议，带外发 URL 安全校验与 `<think>` 清洗），生成简短标题后条件写入 `tasks.display_title`（`WHERE display_title IS NULL`，不递增 `version`、绝不覆盖用户提前手动改过的标题），并推送 `task.title_generated` 触发前端 `tasks` 域实时刷新；异常或超时静默保留占位标题不影响主会话。
+  - **左侧任务列表右键修改标题与设置置顶（`0005_task_title_and_pin` / `hub-api-r41`）**：
+    - 新增 Alembic 线性迁移 [0005_task_title_and_pin.py](database/migrations/versions/0005_task_title_and_pin.py)（升级至 `125` 张业务表、`107` 个索引），在 `cloudhelm.tasks` 新增 `display_title`、`pinned_at` 列、非空检查约束与置顶分页索引 `ix_tasks_project_pinned_page`，保持 `task_declarations` 不可变。
+    - 上线 `PATCH /api/tasks/{task_id}`（`UpdateTaskMetadataRequest`）与 [metadata_commands.py](modules/collaboration/metadata_commands.py)，支持对进行中和已收尾的全部未删除任务改名、置顶与取消置顶；更新 `list_tasks` 与各关联查询统一读取有效标题并支持置顶优先 4 元组稳定游标分页；升级契约至 `hub-api-r41`（209 路径 / 257 操作 / 518 Schema），重新生成 TS 类型与 Rust 路由白名单（219 条路由）。
+    - 前端 [TaskThreadSidebar.tsx](apps/desktop/src/components/workspace/TaskThreadSidebar.tsx) 右键及 `...` 快捷菜单顶部新增「置顶任务 / 取消置顶」（实心/描边 `IconPin`）与原地行内「修改标题」（Enter 保存、Esc 取消、无双蓝框），同步置顶排序及全界面（对话工作台、右侧检查器、子 Agent 侧边栏、故障修复与合并队列）的任务有效标题展示。
+  - **文档同步、重新打包与远端 Hub 平滑升级**：
+    - 同步更新 9 份现行文档并过 `docs_consistency`（53 份文档 / 0 违规）；在 Windows 重新构建最新原生 `cloudhelm-desktop.exe` 与安装包 `CloudHelm_0.35.0_x64-setup.exe`（`6.10 MiB`）。
+    - 远端 Hub `10.8.0.88`（`L3` / `main`）升级前完成全量二进制数据库备份 `/var/lib/cloudhelm/instances/main/backups/pre-0005-20261229T062254Z.dump`（`10,462,935` 字节，`1,459` 行目录，SHA-256 `aff0f982b5dfc380d0ceffbb5a17f2f35a5de344fae77081d9c0a98397de7cba`，`0600`），同步后端代码后平滑从 `0004_agent_harness_threads` 升至 `0005_task_title_and_pin`（12 条历史任务完整保留），全栈重启就绪；`https://10.8.0.88:19444/health/live` 返回 `200` 与 `X-CloudHelm-Api-Schema: hub-api-r41`，目标节点 `10.8.0.4`（`node-10-8-0-4-791c3941`）自动重连并持续正常心跳。
+- **进行中**：无。
+- **阻塞与风险**：无。
+- **涉及文件**：
+  - 数据库、契约与后端：`database/tables.py`、`database/migrations/versions/0005_task_title_and_pin.py`、`modules/tasks/{tables,store,command_support}.py`、`modules/collaboration/{application,metadata_commands,queries}.py`、`modules/agent_runtime/{application,task_title_generator}.py`、`modules/queries/{pagination,tasks,inbox_collectors,releases,deployments,project_operation_support}.py`、`modules/delivery/deployment_queries.py`、`modules/operations/responses.py`、`modules/releases/commands.py`、`packages/contracts/{tasks/requests,tasks/results,queries/pages}.py`、`packages/contracts/openapi/hub.json`、`services/hub-api/{contracts,error_catalog,routes_tasks}.py`、`tests/integration/collaboration/{task_title_and_pin,task_title_ai_generation}.py`。
+  - 桌面端：`apps/desktop/src/hub-contract.generated.ts`、`apps/desktop/src-tauri/src/{routes_generated,security}.rs`、`apps/desktop/src/{App}.tsx`、`apps/desktop/src/components/{Icons,IncidentResources,MergeEnqueueModal}.tsx`、`apps/desktop/src/components/merge-queue/useMergeQueueDetail.ts`、`apps/desktop/src/components/agent-conversation/{NewTaskEmptyStage,agent-conversation.css,agentConversation.test,index}.*`、`apps/desktop/src/components/workspace/{ConversationalWorkspace,SubagentSidePane,TaskContextRail,TaskThreadSidebar,workspace.css}.*`、`apps/desktop/src/styles/{base,components,shell}.css`、`apps/desktop/src/__tests__/conversationalWorkspace.test.tsx`。
+  - 文档与进度：`PROJECT_PLAN.md`、`PROJECT_PROGRESS.md`、`apps/desktop/README.md`、`packages/contracts/README.md`、`docs/acceptance/{defense-demo-script,support-matrix}.md`、`docs/development/{agent-runtime,checks,desktop,hub}.md`。
+- **验证**：
+  - WSL `Ubuntu-24.04`：
+    - 7 项契约与文档守卫：`tests.contracts.{database_migrations,public_openapi,rules,architecture_boundaries,docs_consistency,node_scripts,stack_runtime}` 全部通过（`0005_task_title_and_pin` / 125 表 / 107 索引；`hub-api-r41` / 209 路径 / 257 操作 / 518 Schema；476 模块文件 / 0 违规；53 文档 / 0 违规）；
+    - 数据库与集成测试：`tests.integration.database.init_and_roles`、`tests.integration.collaboration.task_title_and_pin`、`tests.integration.collaboration.task_title_ai_generation`、`tests.integration.collaboration.session_steer_and_queue`、`tests.integration.queries.consistency` 与 `tests.integration.queries.pagination_and_autopilot_e2e --groups 1` 全部通过。
+  - Windows 本机：
+    - `node apps/desktop/scripts/generate-hub-contract.mjs --check`：通过（`hub-api-r41`，518 个 TS 模型，219 条 Rust 路由）；
+    - `npm.cmd --prefix apps/desktop run test`：通过（13 个测试文件 / 102 条用例全绿）；
+    - `npm.cmd --prefix apps/desktop run build`：通过（539 模块生产构建）；
+    - `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline`：通过（42 条 Rust 单元测试全绿）；
+    - `npm.cmd --prefix apps/desktop run desktop:package`：通过，产出最新 `cloudhelm-desktop.exe` 与 `CloudHelm_0.35.0_x64-setup.exe`（`6.10 MiB`）；
+    - 线上验证：`https://10.8.0.88:19444/health/live` 返回 `200` 且 `X-CloudHelm-Api-Schema: hub-api-r41`，`10.8.0.88` 生产库确认新增列与索引就位、`10.8.0.4` 节点心跳持续正常。
+- **下一步**：按需在最新桌面端体验新建任务 AI 自动生成标题与左侧右键改名/置顶，核对 `dev` 分支后提交推送。
+
 ## 2026-12-29 完成 Agent Harness 改造步骤七（远端升级、真模型并行上线闭环、Apple HIG 全界面打磨与全仓文档测试整理）
 
 - **已完成**：

@@ -73,7 +73,7 @@ def _project_batch_plans(
     if release_ids:
         rel, t, td = releases.c, tasks.c, task_declarations.c
         for rrow in connection.execute(
-            select(rel.release_id, json_text(td.declaration_json, "title").label("title"))
+            select(rel.release_id, func.coalesce(t.display_title, json_text(td.declaration_json, "title")).label("title"))
             .select_from(
                 releases
                 .join(tasks, and_(t.project_id == rel.project_id, t.task_id == rel.task_id))

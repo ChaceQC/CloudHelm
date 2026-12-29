@@ -13,7 +13,7 @@ import { createPortal } from "react-dom";
 import { taskPath } from "../../api";
 import { useHubTime } from "../../lib/hubTime";
 import type { AppPage } from "../../lib/navigation";
-import { TASK_ATTENTION_LABELS, TASK_STAGE_LABELS } from "../../lib/status";
+import { explainCode, TASK_ATTENTION_LABELS, TASK_STAGE_LABELS } from "../../lib/status";
 import { useCommandAction } from "../../lib/useCommandAction";
 import { useUxMode } from "../../lib/uxMode";
 import type { TaskSummaryItem } from "../../types";
@@ -21,11 +21,14 @@ import type { Hub } from "../../useHub";
 import { ConfirmDialog } from "../ConfirmDialog";
 import {
   IconBot,
+  IconCheck,
   IconChevronRight,
   IconClose,
+  IconEdit,
   IconInbox,
   IconMore,
   IconPause,
+  IconPin,
   IconPlay,
   IconRocket,
   IconSearch,
@@ -79,6 +82,7 @@ export interface TaskThreadSidebarProps {
   onOpenConnection: () => void;
   onExpandAndSearch: () => void;
   onCloseOverlay: () => void;
+  onTaskUpdated?: (task: TaskSummaryItem) => void;
   onTaskDeleted?: (taskId: string) => void;
 }
 
@@ -122,6 +126,12 @@ function getTaskDotStyle(task: TaskSummaryItem): { tone: "neutral" | "info" | "w
   if (task.state === "draft") return { tone: "neutral", pulse: false };
   if (task.state === "waiting_input" || task.attention) return { tone: "warn", pulse: false };
   return { tone: "info", pulse: true };
+}
+
+function formatMetadataError(code: string): string {
+  if (code === "task_title_required") return "任务标题不能为空";
+  if (code === "resource_revision_conflict") return "任务已被更新，请刷新后重试";
+  return explainCode(code).title;
 }
 
 function getTaskSecondaryLabel(task: TaskSummaryItem): { text: string; tone: "normal" | "warn" | "danger" | "info" } {
@@ -231,6 +241,7 @@ export function TaskThreadSidebar({
   onOpenConnection,
   onExpandAndSearch,
   onCloseOverlay,
+  onTaskUpdated,
   onTaskDeleted,
 }: TaskThreadSidebarProps) {
   const { isExpert } = useUxMode();
@@ -238,12 +249,18 @@ export function TaskThreadSidebar({
   const overlayRef = useRef<HTMLElement | null>(null);
   const rowRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
 
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
+  const [renamingTaskId, setRenamingTaskId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [renameLocalError, setRenameLocalError] = useState("");
   const [cancelTarget, setCancelTarget] = useState<TaskSummaryItem | null>(null);
   const [cancelReason, setCancelReason] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<TaskSummaryItem | null>(null);
 
+  const pinAction = useCommandAction(hub);
+  const renameAction = useCommandAction(hub);
   const quickAction = useCommandAction(hub);
   const cancelAction = useCommandAction(hub);
   const deleteAction = useCommandAction(hub);
@@ -252,6 +269,23 @@ export function TaskThreadSidebar({
   const overlayLayerId = useOverlayLayer(overlayActive, onCloseOverlay);
   useFocusTrap(overlayActive, overlayRef, overlayLayerId);
   const overlayBackdrop = useBackdropGuard(onCloseOverlay, overlayActive);
+
+  useEffect(() => {
+    if (!renamingTaskId) return;
+    const input = renameInputRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, [renamingTaskId]);
+
+  useEffect(() => {
+    if (!connected || !hasProject) {
+      setRenamingTaskId(null);
+      setRenameDraft("");
+      setRenameLocalError("");
+      renameAction.clearError();
+    }
+  }, [connected, hasProject, renameAction.clearError]);
 
   useEffect(() => {
     if (!menu) return;
@@ -352,8 +386,9 @@ export function TaskThreadSidebar({
   };
 
   const openMenuAt = (task: TaskSummaryItem, clientX: number, clientY: number) => {
+    const isTerminal = task.state === "completed" || task.state === "cancelled";
     const menuWidth = 172;
-    const menuHeight = 140;
+    const menuHeight = isTerminal ? 148 : 224;
     const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
     const vh = typeof window !== "undefined" ? window.innerHeight : 800;
     const left = Math.min(Math.max(8, clientX), Math.max(8, vw - menuWidth - 8));
@@ -362,6 +397,7 @@ export function TaskThreadSidebar({
   };
 
   const handleRowContextMenu = (e: ReactMouseEvent<HTMLElement>, task: TaskSummaryItem) => {
+    if (renamingTaskId === task.task_id) return;
     e.preventDefault();
     openMenuAt(task, e.clientX, e.clientY);
   };
@@ -374,6 +410,94 @@ export function TaskThreadSidebar({
     }
     const rect = e.currentTarget.getBoundingClientRect();
     openMenuAt(task, rect.right - 164, rect.bottom + 4);
+  };
+
+  const runTogglePin = async (task: TaskSummaryItem) => {
+    setMenu(null);
+    const nextPinned = !Boolean(task.pinned);
+    const outcome = await pinAction.run(
+      taskPath(task.task_id),
+      { expected_version: task.version, pinned: nextPinned },
+      "PATCH",
+      {
+        actionKey: `pin:${task.task_id}`,
+        lockKey: `task:${task.task_id}:metadata`,
+        suppressErrorToast: false,
+      },
+    );
+    if (outcome.ok) {
+      const nextVersion = typeof outcome.receipt?.result.version === "number"
+        ? outcome.receipt.result.version
+        : task.version + 1;
+      onTaskUpdated?.({
+        ...task,
+        pinned: nextPinned,
+        pinned_at: nextPinned ? new Date(now).toISOString() : null,
+        version: nextVersion,
+      });
+      onRefreshTasks();
+    }
+  };
+
+  const startRename = (task: TaskSummaryItem) => {
+    setMenu(null);
+    renameAction.clearError();
+    setRenameLocalError("");
+    setRenamingTaskId(task.task_id);
+    setRenameDraft(task.title);
+  };
+
+  const cancelRename = () => {
+    if (renameAction.running) return;
+    renameAction.clearError();
+    setRenameLocalError("");
+    setRenamingTaskId(null);
+    setRenameDraft("");
+  };
+
+  const submitRename = async (task: TaskSummaryItem) => {
+    if (renameAction.running) return;
+    const nextTitle = renameDraft.trim();
+    if (!nextTitle) {
+      renameAction.clearError();
+      setRenameLocalError("标题不能为空");
+      renameInputRef.current?.focus();
+      return;
+    }
+    if (nextTitle === task.title.trim()) {
+      cancelRename();
+      return;
+    }
+    setRenameLocalError("");
+    const outcome = await renameAction.run(
+      taskPath(task.task_id),
+      { expected_version: task.version, title: nextTitle },
+      "PATCH",
+      {
+        actionKey: `rename:${task.task_id}`,
+        lockKey: `task:${task.task_id}:metadata`,
+      },
+    );
+    if (outcome.ok) {
+      const nextVersion = typeof outcome.receipt?.result.version === "number"
+        ? outcome.receipt.result.version
+        : task.version + 1;
+      setRenamingTaskId(null);
+      setRenameDraft("");
+      setRenameLocalError("");
+      onTaskUpdated?.({
+        ...task,
+        title: nextTitle,
+        version: nextVersion,
+      });
+      onRefreshTasks();
+    } else {
+      const serverMsg = typeof outcome.receipt?.result?.message === "string"
+        ? outcome.receipt.result.message.trim()
+        : "";
+      if (serverMsg) renameAction.setError(serverMsg);
+      renameInputRef.current?.focus();
+    }
   };
 
   const runQuickToggle = async (task: TaskSummaryItem) => {
@@ -424,6 +548,12 @@ export function TaskThreadSidebar({
       { actionKey: "delete", lockKey: `task:${deletedId}:delete` },
     );
     if (outcome.ok) {
+      if (renamingTaskId === deletedId) {
+        setRenamingTaskId(null);
+        setRenameDraft("");
+        setRenameLocalError("");
+        renameAction.clearError();
+      }
       setDeleteTarget(null);
       onTaskDeleted?.(deletedId);
       onRefreshTasks();
@@ -440,6 +570,12 @@ export function TaskThreadSidebar({
 
   const renderTaskRow = (task: TaskSummaryItem, isClosed: boolean) => {
     const isSelected = page === "tasks" && !creatingMode && selectedTaskId === task.task_id;
+    const isPinned = Boolean(task.pinned);
+    const isRenaming = renamingTaskId === task.task_id;
+    const renameSubmitting = isRenaming && renameAction.isRunning(`rename:${task.task_id}`);
+    const renameErrorText = isRenaming
+      ? (renameLocalError || (renameAction.error ? formatMetadataError(renameAction.error) : ""))
+      : "";
     const dot = getTaskDotStyle(task);
     const secondary = getTaskSecondaryLabel(task);
     const hasDiff = task.changed_files_count > 0 || task.lines_added > 0 || task.lines_removed > 0;
@@ -447,6 +583,103 @@ export function TaskThreadSidebar({
     const activeSubagents = task.active_subagent_count > 0;
     const relTime = formatShortRelative(task.updated_at || task.created_at, now);
     const isMenuOpen = menu?.task.task_id === task.task_id;
+    const rowClassName = `ch-ws-task-row${isSelected ? " selected" : ""}${isClosed ? " is-closed" : ""}${isPinned ? " is-pinned" : ""}${isRenaming ? " is-editing" : ""}`;
+
+    const line2Content = (
+      <div className="ch-ws-task-line2">
+        <span className={`ch-ws-task-status-label ${secondary.tone}`}>{secondary.text}</span>
+        <span className="ch-ws-task-stats">
+          {hasDiff && (
+            <span title={`${task.changed_files_count} 个文件改动`}>
+              <span className="ch-ws-diff-add">+{task.lines_added}</span>{" "}
+              <span className="ch-ws-diff-del">-{task.lines_removed}</span>
+            </span>
+          )}
+          {hasSubagents && (
+            <span
+              className={`ch-ws-subagent-pill${activeSubagents ? " active" : ""}`}
+              title={activeSubagents
+                ? `${task.active_subagent_count} 个运行中 / 共 ${task.subagent_count} 个子 Agent`
+                : `共 ${task.subagent_count} 个子 Agent`}
+            >
+              {activeSubagents && <span className="ch-ws-dot subagent pulse" style={{ width: 6, height: 6 }} aria-hidden="true" />}
+              <IconBot size={14} />
+              <span>{activeSubagents ? `${task.active_subagent_count} 运行` : task.subagent_count}</span>
+            </span>
+          )}
+        </span>
+      </div>
+    );
+
+    if (isRenaming) {
+      return (
+        <div
+          key={task.task_id}
+          className={`ch-ws-task-row-wrap is-editing${isMenuOpen ? " menu-open" : ""}`}
+          onContextMenu={e => handleRowContextMenu(e, task)}
+        >
+          <div className={rowClassName}>
+            <div className="ch-ws-task-line1 is-editing">
+              <span className={`ch-ws-dot ${dot.tone}${dot.pulse ? " pulse" : ""}`} aria-hidden="true" />
+              <input
+                ref={renameInputRef}
+                type="text"
+                className="ch-ws-task-rename-input"
+                aria-label="编辑任务标题"
+                maxLength={160}
+                disabled={renameSubmitting}
+                value={renameDraft}
+                onChange={e => {
+                  setRenameDraft(e.target.value);
+                  if (renameLocalError) setRenameLocalError("");
+                  if (renameAction.error) renameAction.clearError();
+                }}
+                onKeyDown={e => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void submitRename(task);
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.nativeEvent.stopImmediatePropagation?.();
+                    cancelRename();
+                  }
+                }}
+              />
+              <span className="ch-ws-task-rename-actions">
+                <button
+                  type="button"
+                  className="ch-ws-task-rename-btn confirm"
+                  aria-label="保存标题"
+                  title="保存 (Enter)"
+                  disabled={renameSubmitting}
+                  onClick={() => { void submitRename(task); }}
+                >
+                  <IconCheck size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="ch-ws-task-rename-btn"
+                  aria-label="取消修改标题"
+                  title="取消 (Esc)"
+                  disabled={renameSubmitting}
+                  onClick={cancelRename}
+                >
+                  <IconClose size={14} />
+                </button>
+              </span>
+            </div>
+            {line2Content}
+          </div>
+          {renameErrorText && (
+            <div className="ch-ws-task-rename-error" role="alert">
+              {renameErrorText}
+            </div>
+          )}
+        </div>
+      );
+    }
 
     return (
       <div
@@ -460,7 +693,7 @@ export function TaskThreadSidebar({
             else rowRefs.current.delete(task.task_id);
           }}
           type="button"
-          className={`ch-ws-task-row${isSelected ? " selected" : ""}${isClosed ? " is-closed" : ""}`}
+          className={rowClassName}
           title={task.attention ? `${task.title} · ${task.attention.summary}` : task.title}
           aria-current={isSelected ? "true" : undefined}
           onClick={() => {
@@ -472,31 +705,14 @@ export function TaskThreadSidebar({
           <div className="ch-ws-task-line1">
             <span className={`ch-ws-dot ${dot.tone}${dot.pulse ? " pulse" : ""}`} aria-hidden="true" />
             <span className="ch-ws-task-title">{task.title}</span>
+            {isPinned && (
+              <span className="ch-ws-task-pin" aria-label="已置顶" title="已置顶">
+                <IconPin size={14} filled />
+              </span>
+            )}
             {relTime && <span className="ch-ws-task-time">{relTime}</span>}
           </div>
-          <div className="ch-ws-task-line2">
-            <span className={`ch-ws-task-status-label ${secondary.tone}`}>{secondary.text}</span>
-            <span className="ch-ws-task-stats">
-              {hasDiff && (
-                <span title={`${task.changed_files_count} 个文件改动`}>
-                  <span className="ch-ws-diff-add">+{task.lines_added}</span>{" "}
-                  <span className="ch-ws-diff-del">-{task.lines_removed}</span>
-                </span>
-              )}
-              {hasSubagents && (
-                <span
-                  className={`ch-ws-subagent-pill${activeSubagents ? " active" : ""}`}
-                  title={activeSubagents
-                    ? `${task.active_subagent_count} 个运行中 / 共 ${task.subagent_count} 个子 Agent`
-                    : `共 ${task.subagent_count} 个子 Agent`}
-                >
-                  {activeSubagents && <span className="ch-ws-dot subagent pulse" style={{ width: 6, height: 6 }} aria-hidden="true" />}
-                  <IconBot size={14} />
-                  <span>{activeSubagents ? `${task.active_subagent_count} 运行` : task.subagent_count}</span>
-                </span>
-              )}
-            </span>
-          </div>
+          {line2Content}
         </button>
 
         <button
@@ -827,6 +1043,8 @@ export function TaskThreadSidebar({
     if (!menu || typeof document === "undefined") return null;
     const t = menu.task;
     const isTerminal = t.state === "completed" || t.state === "cancelled";
+    const canEditMeta = hub.can("task.command");
+    const pinBusy = pinAction.isRunning(`pin:${t.task_id}`);
     const canToggle = !isTerminal && !t.cancellation && hub.can("task.command");
     const canCancel = !isTerminal && !t.cancellation && hub.can("task.cancel");
     const canDelete = hub.can("task.command");
@@ -840,6 +1058,27 @@ export function TaskThreadSidebar({
         aria-label={`任务快捷操作：${t.title}`}
         style={{ left: menu.left, top: menu.top }}
       >
+        <button
+          type="button"
+          role="menuitem"
+          className="ch-menu-item"
+          disabled={!canEditMeta || pinBusy}
+          onClick={() => { void runTogglePin(t); }}
+        >
+          <IconPin size={14} filled={Boolean(t.pinned)} />
+          <span>{t.pinned ? "取消置顶" : "置顶任务"}</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          className="ch-menu-item"
+          disabled={!canEditMeta}
+          onClick={() => startRename(t)}
+        >
+          <IconEdit size={14} />
+          <span>修改标题</span>
+        </button>
+        <div className="ch-menu-sep" />
         {!isTerminal && (
           <button
             type="button"

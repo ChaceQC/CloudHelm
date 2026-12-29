@@ -420,6 +420,8 @@ function createSampleTaskSummary(overrides: Partial<TaskSummaryItem> = {}): Task
     task_id: "task-01",
     project_id: "proj-demo",
     title: "重构结算并发锁",
+    pinned: false,
+    pinned_at: null,
     state: "active",
     version: 5,
     control_revision: 2,
@@ -450,6 +452,9 @@ function createSampleTask(overrides: Partial<Task> = {}): Task {
     task_id: "task-01",
     project_id: "proj-demo",
     delivery_id: "deliv-01",
+    title: overrides.declaration?.title ?? "重构结算并发锁",
+    pinned: false,
+    pinned_at: null,
     state: "active",
     version: 5,
     control_revision: 2,
@@ -1013,10 +1018,9 @@ describe("三栏对话工作台核心交互测试", () => {
       });
       expect(screen.getByText("main")).toBeInTheDocument();
 
-      // 不填标题，仅填多行需求正文
-      const titleInput = screen.getByLabelText("任务标题");
+      // 不再提供手动标题输入栏，直接填写多行需求正文自动生成标题
+      expect(screen.queryByLabelText("任务标题")).not.toBeInTheDocument();
       const goalInput = screen.getByLabelText("任务需求描述");
-      expect(titleInput).toHaveValue("");
 
       await user.type(goalInput, "优化结算页并发下单防重逻辑{enter}补充幂等校验与单元测试");
 
@@ -1454,6 +1458,285 @@ describe("三栏对话工作台核心交互测试", () => {
         ["incidents"],
         ["settings"],
       ]);
+    });
+
+    it("右键菜单支持置顶与取消置顶、展示图钉图标并受 task.command 权限控制", async () => {
+      const user = userEvent.setup();
+      const command = vi.fn<Hub["command"]>(async (_route, body) => ({
+        ok: true,
+        receipt: {
+          command_id: "cmd-pin-01",
+          idempotency_key: "idem-pin-01",
+          status: 200,
+          result: {
+            version: Number((body as { expected_version?: number }).expected_version ?? 5) + 1,
+          },
+        },
+      }));
+      const hub = createMockHub({ command });
+      const onRefreshTasks = vi.fn();
+
+      function PinHarness() {
+        const [items, setItems] = useState<TaskSummaryItem[]>([
+          createSampleTaskSummary({
+            task_id: "task-a1",
+            title: "重构结算并发锁",
+            version: 5,
+            pinned: false,
+            pinned_at: null,
+          }),
+        ]);
+        return (
+          <TaskThreadSidebar
+            {...createSidebarBaseProps(hub)}
+            activeTasks={items}
+            onRefreshTasks={onRefreshTasks}
+            onTaskUpdated={updated => {
+              setItems(prev => prev.map(item => (item.task_id === updated.task_id ? updated : item)));
+            }}
+          />
+        );
+      }
+
+      render(<PinHarness />);
+
+      const taskRow = screen.getByRole("button", { name: /^重构结算并发锁/ });
+      expect(taskRow).not.toHaveClass("is-pinned");
+      expect(within(taskRow).queryByLabelText("已置顶")).not.toBeInTheDocument();
+
+      // 右键打开菜单，顶部包含「置顶任务」与「修改标题」
+      fireEvent.contextMenu(taskRow);
+      const menu = screen.getByRole("menu", { name: "任务快捷操作：重构结算并发锁" });
+      const menuItems = within(menu).getAllByRole("menuitem");
+      expect(menuItems[0]).toHaveTextContent("置顶任务");
+      expect(menuItems[1]).toHaveTextContent("修改标题");
+
+      // 点击「置顶任务」发送 PATCH /api/tasks/task-a1
+      await user.click(menuItems[0]);
+
+      await waitFor(() => {
+        expect(command).toHaveBeenCalledWith(
+          "/api/tasks/task-a1",
+          { expected_version: 5, pinned: true },
+          "PATCH",
+          expect.objectContaining({ lockKey: "task:task-a1:metadata" }),
+        );
+      });
+      expect(onRefreshTasks).toHaveBeenCalledTimes(1);
+
+      // 已置顶任务展示实心图钉图标与 is-pinned 样式
+      const pinnedRow = screen.getByRole("button", { name: /^重构结算并发锁/ });
+      expect(pinnedRow).toHaveClass("is-pinned");
+      const pinIndicator = within(pinnedRow).getByLabelText("已置顶");
+      expect(pinIndicator).toHaveAttribute("title", "已置顶");
+      expect(pinIndicator.querySelector('path[fill="currentColor"]')).not.toBeNull();
+
+      // 再次右键菜单变为「取消置顶」，点击后发送 pinned: false
+      fireEvent.contextMenu(pinnedRow);
+      const unpinMenu = screen.getByRole("menu", { name: "任务快捷操作：重构结算并发锁" });
+      const unpinItem = within(unpinMenu).getByRole("menuitem", { name: "取消置顶" });
+      await user.click(unpinItem);
+
+      await waitFor(() => {
+        expect(command).toHaveBeenLastCalledWith(
+          "/api/tasks/task-a1",
+          { expected_version: 6, pinned: false },
+          "PATCH",
+          expect.objectContaining({ lockKey: "task:task-a1:metadata" }),
+        );
+      });
+      expect(screen.getByRole("button", { name: /^重构结算并发锁/ })).not.toHaveClass("is-pinned");
+
+      // 缺少 task.command 权限时置顶与修改标题禁用
+      const readOnlyHub = createMockHub({
+        availableActions: ["resource.read", "operation.query"],
+      });
+      const readOnlyView = render(
+        <TaskThreadSidebar
+          {...createSidebarBaseProps(readOnlyHub)}
+          activeTasks={[createSampleTaskSummary({ task_id: "task-ro", title: "只读成员任务" })]}
+        />,
+      );
+      fireEvent.contextMenu(within(readOnlyView.container).getByRole("button", { name: /^只读成员任务/ }));
+      const roMenu = screen.getByRole("menu", { name: "任务快捷操作：只读成员任务" });
+      expect(within(roMenu).getByRole("menuitem", { name: "置顶任务" })).toBeDisabled();
+      expect(within(roMenu).getByRole("menuitem", { name: "修改标题" })).toBeDisabled();
+    });
+
+    it("右键修改标题原地进入行内编辑态，支持 Enter 保存、Escape 取消及空标题与服务端错误提示", async () => {
+      const user = userEvent.setup();
+      const command = vi.fn<Hub["command"]>()
+        .mockResolvedValueOnce({
+          ok: false,
+          error: "resource_revision_conflict",
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          receipt: {
+            command_id: "cmd-rename-01",
+            idempotency_key: "idem-rename-01",
+            status: 200,
+            result: { version: 6 },
+          },
+        });
+      const hub = createMockHub({ command });
+      const onRefreshTasks = vi.fn();
+
+      function RenameHarness() {
+        const [items, setItems] = useState<TaskSummaryItem[]>([
+          createSampleTaskSummary({
+            task_id: "task-r1",
+            title: "原始结算标题",
+            version: 5,
+          }),
+        ]);
+        return (
+          <TaskThreadSidebar
+            {...createSidebarBaseProps(hub)}
+            selectedTaskId="task-r1"
+            activeTasks={items}
+            onRefreshTasks={onRefreshTasks}
+            onTaskUpdated={updated => {
+              setItems(prev => prev.map(item => (item.task_id === updated.task_id ? updated : item)));
+            }}
+          />
+        );
+      }
+
+      render(<RenameHarness />);
+
+      // 1. 右键进入行内编辑态，输入框自动聚焦并全选当前标题；按 Escape 退出不发请求
+      fireEvent.contextMenu(screen.getByRole("button", { name: /^原始结算标题/ }));
+      await user.click(screen.getByRole("menuitem", { name: "修改标题" }));
+
+      const firstInput = screen.getByLabelText("编辑任务标题") as HTMLInputElement;
+      expect(firstInput).toHaveFocus();
+      expect(firstInput).toHaveValue("原始结算标题");
+      expect(firstInput.selectionStart).toBe(0);
+      expect(firstInput.selectionEnd).toBe("原始结算标题".length);
+
+      await user.clear(firstInput);
+      await user.type(firstInput, "临时未保存标题{Escape}");
+      expect(screen.queryByLabelText("编辑任务标题")).not.toBeInTheDocument();
+      expect(command).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: /^原始结算标题/ })).toBeInTheDocument();
+
+      // 2. 再次进入行内编辑态：空标题按 Enter 提示中文错误且不发请求
+      fireEvent.contextMenu(screen.getByRole("button", { name: /^原始结算标题/ }));
+      await user.click(screen.getByRole("menuitem", { name: "修改标题" }));
+      const secondInput = screen.getByLabelText("编辑任务标题");
+      await user.clear(secondInput);
+      await user.type(secondInput, "   {Enter}");
+      expect(screen.getByRole("alert")).toHaveTextContent("标题不能为空");
+      expect(command).not.toHaveBeenCalled();
+
+      // 3. 输入新标题按 Enter：首次模拟冲突报错，在行下方克制展示中文错误提示
+      await user.clear(secondInput);
+      await user.type(secondInput, "  重构结算幂等锁  {Enter}");
+      await waitFor(() => {
+        expect(command).toHaveBeenCalledTimes(1);
+      });
+      expect(command).toHaveBeenNthCalledWith(
+        1,
+        "/api/tasks/task-r1",
+        { expected_version: 5, title: "重构结算幂等锁" },
+        "PATCH",
+        expect.objectContaining({ lockKey: "task:task-r1:metadata" }),
+      );
+      expect(await screen.findByRole("alert")).toHaveTextContent("任务已被更新，请刷新后重试");
+      expect(screen.getByLabelText("编辑任务标题")).toBeInTheDocument();
+
+      // 4. 再次按 Enter 提交成功，退出编辑态并刷新列表
+      fireEvent.keyDown(screen.getByLabelText("编辑任务标题"), { key: "Enter" });
+      await waitFor(() => {
+        expect(command).toHaveBeenCalledTimes(2);
+      });
+      expect(screen.queryByLabelText("编辑任务标题")).not.toBeInTheDocument();
+      expect(onRefreshTasks).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("button", { name: /^重构结算幂等锁/ })).toBeInTheDocument();
+    });
+
+    it("已收尾任务同样支持右键置顶与原地修改标题", async () => {
+      const user = userEvent.setup();
+      const command = vi.fn<Hub["command"]>(async (_route, body) => ({
+        ok: true,
+        receipt: {
+          command_id: "cmd-closed-meta",
+          idempotency_key: "idem-closed-meta",
+          status: 200,
+          result: {
+            version: Number((body as { expected_version?: number }).expected_version ?? 7) + 1,
+          },
+        },
+      }));
+      const hub = createMockHub({ command });
+      const onRefreshTasks = vi.fn();
+
+      function ClosedMetaHarness() {
+        const [closedItems, setClosedItems] = useState<TaskSummaryItem[]>([
+          createSampleTaskSummary({
+            task_id: "task-c1",
+            title: "历史优惠券修复",
+            state: "completed",
+            stage: "done",
+            version: 7,
+            pinned: false,
+            pinned_at: null,
+          }),
+        ]);
+        return (
+          <TaskThreadSidebar
+            {...createSidebarBaseProps(hub)}
+            closedTasks={closedItems}
+            closedTotalCount={1}
+            closedExpanded
+            onRefreshTasks={onRefreshTasks}
+            onTaskUpdated={updated => {
+              setClosedItems(prev => prev.map(item => (item.task_id === updated.task_id ? updated : item)));
+            }}
+          />
+        );
+      }
+
+      render(<ClosedMetaHarness />);
+
+      const closedRow = screen.getByRole("button", { name: /^历史优惠券修复/ });
+      fireEvent.contextMenu(closedRow);
+      const closedMenu = screen.getByRole("menu", { name: "任务快捷操作：历史优惠券修复" });
+      expect(within(closedMenu).getByRole("menuitem", { name: "置顶任务" })).toBeEnabled();
+      expect(within(closedMenu).getByRole("menuitem", { name: "修改标题" })).toBeEnabled();
+      expect(within(closedMenu).queryByRole("menuitem", { name: "暂停任务" })).not.toBeInTheDocument();
+
+      // 已收尾任务置顶
+      await user.click(within(closedMenu).getByRole("menuitem", { name: "置顶任务" }));
+      await waitFor(() => {
+        expect(command).toHaveBeenCalledWith(
+          "/api/tasks/task-c1",
+          { expected_version: 7, pinned: true },
+          "PATCH",
+          expect.any(Object),
+        );
+      });
+      expect(within(screen.getByRole("button", { name: /^历史优惠券修复/ })).getByLabelText("已置顶")).toBeInTheDocument();
+
+      // 已收尾任务点击修改标题并通过确认按钮保存
+      fireEvent.contextMenu(screen.getByRole("button", { name: /^历史优惠券修复/ }));
+      await user.click(screen.getByRole("menuitem", { name: "修改标题" }));
+      const renameInput = screen.getByLabelText("编辑任务标题");
+      await user.clear(renameInput);
+      await user.type(renameInput, "归档：优惠券过期修复");
+      await user.click(screen.getByRole("button", { name: "保存标题" }));
+
+      await waitFor(() => {
+        expect(command).toHaveBeenLastCalledWith(
+          "/api/tasks/task-c1",
+          { expected_version: 8, title: "归档：优惠券过期修复" },
+          "PATCH",
+          expect.any(Object),
+        );
+      });
+      expect(onRefreshTasks).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("button", { name: /^归档：优惠券过期修复/ })).toBeInTheDocument();
     });
   });
 
@@ -2551,6 +2834,125 @@ describe("三栏对话工作台核心交互测试", () => {
 
       await user.click(screen.getByRole("button", { name: "新建后续任务" }));
       expect(onStartNewTask).toHaveBeenCalledTimes(1);
+    });
+
+    it("TaskContextRail 与 ConversationalWorkspace 优先展示 task.title 而非旧 declaration.title，并在已置顶时展示图钉标记", async () => {
+      const user = userEvent.setup();
+      const nav = createNav();
+      const baseDecl = createSampleTask().declaration;
+      const customTask = createSampleTask({
+        task_id: "task-custom-title",
+        delivery_id: null,
+        title: "自定义展示标题：支付幂等改造",
+        pinned: true,
+        pinned_at: "2026-12-29T01:59:00Z",
+        declaration: {
+          ...baseDecl,
+          title: "旧声明原始标题",
+        },
+      });
+      const agent = createSampleAgentSummary({ task_id: "task-custom-title" });
+      const hub = createMockHub({
+        query: createWorkspaceQueryMock(customTask, agent),
+      });
+
+      const first = render(
+        <UxModeProvider>
+          <ConversationalWorkspace
+            hub={hub}
+            nav={nav}
+            taskId="task-custom-title"
+            summaryItem={createSampleTaskSummary({
+              task_id: "task-custom-title",
+              title: "自定义展示标题：支付幂等改造",
+              pinned: true,
+              pinned_at: "2026-12-29T01:59:00Z",
+            })}
+            creatingMode={false}
+            createFocusSignal={0}
+            inspectorCollapsed={false}
+            inspectorIsOverlay={false}
+            onTaskCreated={vi.fn()}
+            onStartNewTask={vi.fn()}
+            onOpenRawDeclaration={vi.fn()}
+            onCloseInspectorOverlay={vi.fn()}
+          />
+        </UxModeProvider>,
+      );
+
+      // 1. TaskContextRail 优先显示 task.title 与已置顶标记
+      const statusCard = await screen.findByRole("region", { name: "任务状态与控制" });
+      expect(within(statusCard).getByRole("heading", { name: "自定义展示标题：支付幂等改造" })).toBeInTheDocument();
+      expect(within(statusCard).queryByText("旧声明原始标题")).not.toBeInTheDocument();
+      expect(within(statusCard).getByLabelText("已置顶")).toBeInTheDocument();
+
+      // 2. 查看全部 Diff 抽屉使用 task.title
+      const diffCard = screen.getByRole("region", { name: "代码改动与工作区" });
+      await user.click(within(diffCard).getByRole("button", { name: "查看全部 Diff" }));
+      expect(nav.openDrawer).toHaveBeenCalledWith(expect.objectContaining({
+        kind: "diff",
+        taskId: "task-custom-title",
+        title: "自定义展示标题：支付幂等改造 · 代码改动",
+      }));
+
+      // 3. 删除确认弹窗使用 task.title
+      await user.click(within(statusCard).getByRole("button", { name: "删除" }));
+      const deleteDialog = screen.getByRole("dialog", { name: "确认删除此任务？" });
+      expect(within(deleteDialog).getByText("自定义展示标题：支付幂等改造")).toBeInTheDocument();
+      expect(within(deleteDialog).queryByText("旧声明原始标题")).not.toBeInTheDocument();
+      await user.click(within(deleteDialog).getByRole("button", { name: "取消" }));
+
+      // 4. 子 Agent 侧边栏隶属来源条使用 task.title
+      const relCard = screen.getByRole("region", { name: "会话关系" });
+      await user.click(within(relCard).getByRole("button", { name: /补齐支付单测/ }));
+      const sidePane = screen.getByLabelText("子 Agent 侧边栏");
+      const originBar = within(sidePane).getByLabelText("子 Agent 隶属信息");
+      expect(originBar).toHaveTextContent("隶属于 · 自定义展示标题：支付幂等改造");
+      expect(originBar).not.toHaveTextContent("旧声明原始标题");
+
+      first.unmount();
+
+      // 5. 草稿阶段卡片也优先显示 task.title
+      const draftTask = createSampleTask({
+        task_id: "task-draft-title",
+        delivery_id: null,
+        state: "draft",
+        title: "草稿自定义标题",
+        declaration: {
+          ...baseDecl,
+          title: "草稿旧声明标题",
+        },
+      });
+      const draftHub = createMockHub({
+        query: vi.fn(async (route: string) => {
+          if (route === "/api/tasks/task-draft-title") return draftTask;
+          if (route === "/api/projects/proj-demo/model-configs") return createSampleModelCatalog();
+          throw new Error(`未预期的草稿查询：${route}`);
+        }) as unknown as Hub["query"],
+      });
+
+      render(
+        <UxModeProvider>
+          <ConversationalWorkspace
+            hub={draftHub}
+            nav={nav}
+            taskId="task-draft-title"
+            creatingMode={false}
+            createFocusSignal={0}
+            inspectorCollapsed={false}
+            inspectorIsOverlay={false}
+            onTaskCreated={vi.fn()}
+            onStartNewTask={vi.fn()}
+            onOpenRawDeclaration={vi.fn()}
+            onCloseInspectorOverlay={vi.fn()}
+          />
+        </UxModeProvider>,
+      );
+
+      const draftMain = screen.getByRole("main", { name: "对话工作区" });
+      expect(await within(draftMain).findByRole("heading", { name: "草稿自定义标题" })).toBeInTheDocument();
+      expect(within(screen.getByLabelText("任务检查器")).getByRole("heading", { name: "草稿自定义标题" })).toBeInTheDocument();
+      expect(screen.queryByText("草稿旧声明标题")).not.toBeInTheDocument();
     });
 
     it("顶栏 ShellHeader 支持三态主题切换（system / light / dark）与左栏、右栏检查器折叠回调", async () => {

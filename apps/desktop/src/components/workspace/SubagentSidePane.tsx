@@ -347,9 +347,9 @@ export function SubagentSidePane({
 
       {/* 隶属来源条 */}
       <div className="ch-subpane-origin" aria-label="子 Agent 隶属信息">
-        <span className="ch-subpane-origin-task" title={`隶属于 · ${task.declaration.title}`}>
+        <span className="ch-subpane-origin-task" title={`隶属于 · ${task.title || task.declaration.title}`}>
           <span className="ch-subpane-origin-label">隶属于 · </span>
-          <span className="ch-subpane-origin-name">{task.declaration.title}</span>
+          <span className="ch-subpane-origin-name">{task.title || task.declaration.title}</span>
         </span>
 
         <div className="ch-subpane-origin-meta">

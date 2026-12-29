@@ -1,6 +1,6 @@
 # CloudHelm 毕业答辩现场演示脚本
 
-> 对齐版本：软件 `0.35.0` · Hub 协议 `hub-api-r40` · 数据库迁移头 `0004_agent_harness_threads` · 单 Worker `10` 个 DBOS 队列与 `6` 项定时调度
+> 对齐版本：软件 `0.35.0` · Hub 协议 `hub-api-r41` · 数据库迁移头 `0005_task_title_and_pin` · 单 Worker `10` 个 DBOS 队列与 `6` 项定时调度
 > 配套资料：[答辩与交付范围](../design/06-implementation-validation.md#14-答辩与最终交付)、[支持矩阵](support-matrix.md#1-当前组件与协议基线)、[真实 LLM 对照实验报告](llm-experiment-report.md)、[双机半小时容量压测报告](capacity-soak-report.md)、[Desktop 说明](../development/desktop.md)、[Hub 开发与维护](../development/hub.md#2-数据库初始化增量迁移与-10-个-dbos-队列)、[三端首轮联调记录](real-world-three-tier-pilot.md#2-首轮全链路实测记录)、[跨机实测记录](cross-host-verification.md)
 
 本脚本面向毕业答辩现场操作，可直接照步骤讲完三条演示线（两条主线加一条附加应急线），同时附带演示前检查清单、高频追问应答要点和现场波动兜底方案。
@@ -12,7 +12,7 @@
 ### 演示拓扑
 
 - **Windows 原生桌面端**：直接运行 `CloudHelm` 原生安装版，只通过受信任 HTTPS 连接 Hub，演示“普通用户电脑无需安装 Git、Docker 或 Python 即可推进全流程”。
-- **Linux Hub 控制面**（如 `10.8.0.88`，`L3` 档位）：运行 PostgreSQL 16（同库分 `cloudhelm`/`dbos` 两个 schema，125 张业务表、106 个索引）、Hub API、单 Hub Worker、托管 Nginx HTTPS 反代（`19444`）、远端通道（`19443`）与本地 `ResourceHost`。
+- **Linux Hub 控制面**（如 `10.8.0.88`，`L3` 档位）：运行 PostgreSQL 16（同库分 `cloudhelm`/`dbos` 两个 schema，125 张业务表、107 个索引）、Hub API、单 Hub Worker、托管 Nginx HTTPS 反代（`19444`）、远端通道（`19443`）与本地 `ResourceHost`。
 - **独立目标部署节点**（如 `10.8.0.4`）：运行独立 Remote Agent 与专属 `dockerd`，每 5 秒主动向 Hub 上报心跳与容器现场，同机附带跨机 HMAC-SHA256 告警接收终端窗口用于现场展示通知送达。
 
 ### 两套时间节奏表
@@ -53,9 +53,9 @@
 ### 第 1 步：提需求并启动多 Agent 协作分工
 
 1. **怎么点**：
-   - 在顶部栏保持「日常视图」，点击左侧边栏「任务 → 需求任务」，点击「新建需求」。
-   - 输入一个跨模块小需求（例如给示例服务新增状态接口并在前端展示版本信息），核对仓库、目标分支、模型预算与开启人工测试，点击创建后在详情页顶栏点「启动任务」。
-   - 切到任务详情的「开发与会话」页签，观察主会话与动态子 Agent 推进。
+   - 在顶部栏保持「日常视图」，点击左侧边栏「新建任务」。
+   - 在居中的大输入框里直接输入一个跨模块小需求（例如给示例服务新增状态接口并在前端展示版本信息；无需手填标题，系统先生成占位标题，主会话启动后由 AI 并行生成简短标题），核对仓库、目标分支、模型预算与人工测试开关，按 `Ctrl+Enter` 一步创建并自动启动主会话。
+   - 在中间对话区和右侧子 Agent 侧边栏观察主会话与动态子 Agent 推进，必要时可在左侧任务栏右键对重要任务执行置顶或行内改名。
 2. **给评委看什么**：
    - 开发任务统一从主会话（`primary`，使用 `named-r7` 工具）起步；遇到跨模块并行改动或独立审查时，主会话动态派生隔离工作区的写代码子 Agent（`named-subagent-write-r1`）与只读子 Agent（`named-subagent-readonly-r1`）并行推进，实时输出经会话级流 `agent-session-stream-r1` 推送，完成后通过 `agent_integrate` 三方合并回主工作区。
    - 运行中支持用户随时发送引导（`steer`）或排队（`queue`）消息；点击顶栏「专家运维」，在任务标题下方展示三类版本号（任务版本 `vN`、控制版本 `控制 rN`、输入版本 `输入 rN`）以及精确到十进制的费用预留与已发生费用。

@@ -32,6 +32,7 @@ from packages.contracts.tasks.requests import (
     ReconcileTaskRequest,
     ResumeTaskRequest,
     StartTaskRequest,
+    UpdateTaskMetadataRequest,
 )
 from packages.contracts.tasks.results import (
     BindInitialTaskInputRequest,
@@ -63,6 +64,8 @@ def request_action(request: Contract) -> str:
         return "task.cancel"
     if isinstance(request, (ReconcileTaskRequest, TaskAdvanceRequest)) and request.purpose == "cancellation":
         return "task.cancel"
+    if isinstance(request, UpdateTaskMetadataRequest):
+        return "task.command"
     return "fact.archive" if isinstance(request, InvalidateTaskInputRequest) else "task.command"
 
 
@@ -87,6 +90,7 @@ def normalized_request(request: Contract) -> tuple[str, Contract]:
         PauseTaskRequest: TASK_PAUSE_SCHEMA, ResumeTaskRequest: "task-resume-r1",
         ComposeCandidatesRequest: "compose-candidates-r1",
         DeleteTaskRequest: "task-delete-r1",
+        UpdateTaskMetadataRequest: "task-metadata-update-r1",
         AcceptWorkItemResultRequest: "work-item-accept-r2",
         BindInitialTaskInputRequest: "task-initial-input-bind-r1",
         InvalidateTaskInputRequest: "task-input-invalidate-r1",

@@ -9,7 +9,7 @@ export {
   type EmptyStageChipBarProps,
   type EmptyStagePopoverKind,
 } from "./EmptyStagePopovers";
-export { NewTaskEmptyStage, type NewTaskEmptyStageProps } from "./NewTaskEmptyStage";
+export { deriveTitleFromGoal, NewTaskEmptyStage, type NewTaskEmptyStageProps } from "./NewTaskEmptyStage";
 export { SessionTrackBar, type SessionTrackBarProps } from "./SessionTrackBar";
 export { SubagentCard, type SubagentCardProps } from "./SubagentCard";
 export {

@@ -14,10 +14,11 @@ from modules.projects.tables import project_deliveries
 from modules.queries._helpers import scoped_agent_task_id, trim_text
 from modules.queries._task_stage_batch import batch_derive_task_states
 from modules.queries.pagination import (
-    decode_cursor,
-    desc_cursor_filter,
-    encode_cursor,
+    decode_task_cursor,
+    desc_task_cursor_filter,
+    encode_task_cursor,
     escape_like,
+    to_utc,
     validate_page_limit,
 )
 from modules.repositories.tables import repositories, source_revisions
@@ -182,9 +183,9 @@ def list_tasks(
     state: str | None = None,
     search: str | None = None,
 ) -> TaskPage:
-    """按创建时间降序游标分页返回项目任务摘要，批量回填阶段、工作项数与交付关联。"""
+    """按置顶优先、置顶/创建时间降序游标分页返回项目任务摘要，批量回填阶段、工作项数与交付关联。"""
     limit = validate_page_limit(limit)
-    cursor = decode_cursor(after) if after is not None else None
+    cursor = decode_task_cursor(after) if after is not None else None
     if state is not None and state not in _VALID_TASK_STATES:
         raise TaskBoundaryError("invalid_task_state", status_code=422)
     keyword: str | None = None
@@ -216,6 +217,7 @@ def list_tasks(
         filters.append(
             or_(
                 t.task_id.ilike(pattern, escape="\\"),
+                t.display_title.ilike(pattern, escape="\\"),
                 td.declaration_json["title"].astext.ilike(pattern, escape="\\"),
             )
         )
@@ -224,20 +226,29 @@ def list_tasks(
         select(func.count(t.task_id)).select_from(base_from).where(*filters)
     ) or 0
 
+    pinned_flag = case((t.pinned_at.is_not(None), 1), else_=0)
+    sort_ts = func.coalesce(t.pinned_at, t.created_at)
     page_stmt = (
         select(
             tasks,
             td.declaration_json.label("declaration_json"),
-            td.declaration_json["title"].astext.label("title"),
+            func.coalesce(t.display_title, td.declaration_json["title"].astext).label("title"),
             td.declaration_json["target_branch"].astext.label("decl_target_branch"),
         )
         .select_from(base_from)
         .where(*filters)
     )
     if cursor is not None:
-        page_stmt = page_stmt.where(desc_cursor_filter(t.created_at, t.task_id, cursor))
+        page_stmt = page_stmt.where(
+            desc_task_cursor_filter(pinned_flag, sort_ts, t.created_at, t.task_id, cursor)
+        )
     rows = connection.execute(
-        page_stmt.order_by(t.created_at.desc(), t.task_id.desc()).limit(limit + 1)
+        page_stmt.order_by(
+            pinned_flag.desc(),
+            sort_ts.desc(),
+            t.created_at.desc(),
+            t.task_id.desc(),
+        ).limit(limit + 1)
     ).mappings().all()
 
     has_more = len(rows) > limit
@@ -262,11 +273,14 @@ def list_tasks(
         target_branch = row["decl_target_branch"] or del_target_branch
         subagent_count, active_subagent_count = subagent_counts.get(tid, (0, 0))
         changed_files_count, lines_added, lines_removed = change_stats.get(tid, (0, 0, 0))
+        pinned_at = to_utc(row["pinned_at"])
         items.append(
             TaskSummaryItem(
                 task_id=tid,
                 project_id=row["project_id"],
                 title=trim_text(row["title"], 160, fallback=tid) or tid,
+                pinned=pinned_at is not None,
+                pinned_at=pinned_at,
                 state=row["state"],
                 version=int(row["version"]),
                 control_revision=int(row["control_revision"]),
@@ -292,5 +306,15 @@ def list_tasks(
         )
 
     last_row = page_rows[-1]
-    next_cursor = encode_cursor(last_row["created_at"], last_row["task_id"]) if has_more else None
+    if has_more:
+        last_pinned_at = to_utc(last_row["pinned_at"])
+        last_created_at = to_utc(last_row["created_at"])
+        next_cursor = encode_task_cursor(
+            1 if last_pinned_at is not None else 0,
+            last_pinned_at if last_pinned_at is not None else last_created_at,
+            last_created_at,
+            last_row["task_id"],
+        )
+    else:
+        next_cursor = None
     return TaskPage(items=tuple(items), next_cursor=next_cursor, total_count=int(total_count))

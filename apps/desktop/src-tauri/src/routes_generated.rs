@@ -5,7 +5,7 @@ use crate::security::{
     is_safe_filter_token, is_safe_search_query, is_safe_segment, is_safe_service_key,
 };
 
-pub const API_SCHEMA: &str = "hub-api-r40";
+pub const API_SCHEMA: &str = "hub-api-r41";
 
 #[derive(Clone, Copy)]
 enum SegmentRule {
@@ -1368,6 +1368,14 @@ const ROUTES: &[RouteRule] = &[
         max_query_len: 384,
         requires_idempotency: false,
         allows_empty_body: true,
+    },
+    RouteRule {
+        method: "PATCH",
+        segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }],
+        query: &[],
+        max_query_len: 384,
+        requires_idempotency: true,
+        allows_empty_body: false,
     },
     RouteRule {
         method: "GET",

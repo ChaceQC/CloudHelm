@@ -16,6 +16,7 @@ import type {
   TaskAgentSessionSummary,
 } from "../../types";
 import type { Hub } from "../../useHub";
+import { IconPin } from "../Icons";
 import {
   AgentComposer,
   AgentThreadFeed,
@@ -23,6 +24,7 @@ import {
   applyStreamStatus,
   applyTimelineItems,
   buildInitialThreadState,
+  deriveTitleFromGoal,
   describeToolAction,
   formatContextAndTps,
   formatDurationMs,
@@ -742,7 +744,65 @@ describe("核心对话组件交互", () => {
     );
   });
 
-  it("NewTaskEmptyStage 严格按 CreateProjectTask 契约提交且无多余字段", async () => {
+  it("deriveTitleFromGoal 正确处理 Markdown 前缀、多行、长句自然截断与短句直出", () => {
+    // 短句直出（<= 40 字符）
+    expect(deriveTitleFromGoal("为搜索页增加实时高亮提示")).toBe("为搜索页增加实时高亮提示");
+    const exact40 = "一二三四五六七八九十".repeat(4);
+    expect(deriveTitleFromGoal(exact40)).toBe(exact40);
+
+    // 统一换行，跳过空行、代码围栏与分隔线，清理常见 Markdown 前缀并折叠空白
+    expect(deriveTitleFromGoal("\r\n  \r\n```ts\r\n##   重构   桌面端  侧边栏\r\n第二行详情\r\n```")).toBe("重构 桌面端 侧边栏");
+    expect(deriveTitleFromGoal("---\n> - [ ] 1.   实现任务置顶与取消置顶")).toBe("实现任务置顶与取消置顶");
+    expect(deriveTitleFromGoal("* 清理输入框内层蓝色聚焦框")).toBe("清理输入框内层蓝色聚焦框");
+    expect(deriveTitleFromGoal("1. 补充单元测试覆盖率")).toBe("补充单元测试覆盖率");
+    expect(deriveTitleFromGoal("``` 单行围栏内容 ```")).toBe("单行围栏内容");
+    // 不误伤 #issue 编号或加粗语法
+    expect(deriveTitleFromGoal("#123 修复登录态过期跳转")).toBe("#123 修复登录态过期跳转");
+
+    // 长句在 12~44 字符范围内优先按句末标点自然截断
+    expect(
+      deriveTitleFromGoal("重构桌面端任务列表并新增置顶功能。同时清理输入框内层蓝色聚焦框问题并补充完整的单元测试验证。"),
+    ).toBe("重构桌面端任务列表并新增置顶功能");
+    expect(
+      deriveTitleFromGoal("为什么启动桌面端时侧边栏列表会闪烁？请排查初次挂载后的重复查询与滚动条抖动问题并补充回归测试。"),
+    ).toBe("为什么启动桌面端时侧边栏列表会闪烁？");
+
+    // 长句在 12~44 字符范围内无句末标点时按分句标点自然截断
+    expect(
+      deriveTitleFromGoal("清理所有输入框内层聚焦框，去掉新建空态手填标题栏，并补齐自动标题派生规则与边界用例验证"),
+    ).toBe("清理所有输入框内层聚焦框，去掉新建空态手填标题栏");
+
+    // 不把文件名中的英文句点误判为句末截断；无有效标点时取前 40 字符加省略号
+    const withFilename = "Update NewTaskEmptyStage.tsx to derive task titles automatically from the very first message";
+    const derivedFilename = deriveTitleFromGoal(withFilename);
+    expect(derivedFilename).toBe(`${Array.from(withFilename).slice(0, 40).join("").trimEnd()}…`);
+
+    const noPunctLong = "一二三四五六七八九十".repeat(5);
+    expect(deriveTitleFromGoal(noPunctLong)).toBe(`${exact40}…`);
+
+    // 空白或纯标记输入保证返回非空且不超过 160 字符
+    const emptyDerived = deriveTitleFromGoal("   \n```\n---\n");
+    expect(emptyDerived.length).toBeGreaterThan(0);
+    expect(Array.from(emptyDerived).length).toBeLessThanOrEqual(160);
+  });
+
+  it("IconPin 支持描边与实心模式且遵循 Base SVG 规范", () => {
+    const { container, rerender } = render(<IconPin size={14} />);
+    const svg = container.querySelector("svg");
+    expect(svg).toHaveAttribute("width", "14");
+    expect(svg).toHaveAttribute("height", "14");
+    expect(svg).toHaveAttribute("aria-hidden", "true");
+    expect(svg).not.toHaveAttribute("filled");
+    const paths = container.querySelectorAll("path");
+    expect(paths).toHaveLength(2);
+    expect(paths[1]).toHaveAttribute("fill", "none");
+
+    rerender(<IconPin size={16} filled />);
+    expect(container.querySelector("svg")).toHaveAttribute("width", "16");
+    expect(container.querySelectorAll("path")[1]).toHaveAttribute("fill", "currentColor");
+  });
+
+  it("NewTaskEmptyStage 不再渲染手动标题栏并按首行内容自动派生标题提交", async () => {
     const user = userEvent.setup();
     const commandMock = vi.fn(async () => ({
       ok: true,
@@ -834,8 +894,10 @@ describe("核心对话组件交互", () => {
     render(<NewTaskEmptyStage hub={hub} onTaskCreated={onTaskCreated} />);
     await waitFor(() => expect(screen.getAllByText("gpt-5").length).toBeGreaterThanOrEqual(2));
 
+    expect(screen.queryByLabelText("任务标题")).not.toBeInTheDocument();
+
     const goalBox = screen.getByLabelText("任务需求描述");
-    await user.type(goalBox, "为搜索页增加实时高亮提示\n支持快捷键切换结果");
+    await user.type(goalBox, "## 为搜索页增加实时高亮提示\n支持快捷键切换结果");
     await user.click(screen.getByRole("button", { name: "开始构建" }));
 
     await waitFor(() => expect(onTaskCreated).toHaveBeenCalledWith("task-new-1"));

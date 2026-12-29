@@ -10,7 +10,7 @@
 | `workflow/` | 命令持久化信封、业务事件信封与 DBOS 工作流派发参数 |
 | `identity/` | 主体、权限范围、规范化摘要、幂等校验规则与当前登录会话、成员角色视图 |
 | `projects/` | 项目基本配置、自动化策略、项目描述文件、代码来源与部署需求分析 |
-| `tasks/` | 任务生命周期控制、创建与变更请求、状态结果、工作项与返工记录 |
+| `tasks/` | 任务生命周期控制、创建与元数据更新（改名/置顶）请求、状态结果、工作项与返工记录 |
 | `workspaces/` | Git 提交与文件视图、工作区记录、文件上传与修改请求、候选提交及人工接管 |
 | `integration/` | 候选锁定与组合、合并队列、正式验收、产品检查、人工测试与 GitHub Actions |
 | `releases/` | 容器构建请求与记录、OCI 归档校验、镜像仓库来源、Compose 规格与数据库迁移链 |
@@ -27,8 +27,9 @@
 
 ## 近期关键契约说明
 
+- **`tasks/requests.py` 与 `tasks/results.py`**：新增 `UpdateTaskMetadataRequest`（对应 `PATCH /api/tasks/{task_id}`，校验乐观锁 `expected_version`，支持修改任意未删除任务的自定义展示标题 `title` 与置顶状态 `pinned`，空更新或空白标题返回 `422`）；`ProjectDevelopment.title` 改为可选，留空时由 `derive_task_title_from_goal` 清洗 Markdown 并在标点处自然截断生成占位标题；`TaskView` 新增顶层展示 `title`、`pinned` 与 `pinned_at`，`TaskCommandResult.outcome` 新增 `"updated"`。
 - **`agent/subagents.py` 与 `agent/sessions.py`**：定义动态子 Agent 编排参数与结果（`agent_spawn`、`agent_send`、`agent_status`、`agent_wait`、`agent_integrate`、`agent_cancel`），以及连续会话树（`primary`/`subagent_write`/`subagent_readonly`/`specialist`）、运行中插话输入（`steer`/`queue`）与时间线归档契约。`agent/sessions.py` 同时提供实时指标模型 `AgentSessionMetrics`（`context_tokens`、`context_window_tokens`、`context_usage_ratio`、`input_tokens`、`cached_input_tokens`、`output_tokens`、`ttft_ms`、`generation_ms`、`output_tps`）、会话摘要最新指标字段（`last_context_tokens`、`last_context_window_tokens`、`last_output_tps`）、会话流状态心跳帧 `AgentSessionStreamStatus.pending_inputs`（同步当前待发消息队列），以及单次工具调用完整脱敏详情 `AgentToolIoView`（含 6 种 `display_kind`：`diff`/`terminal`/`code`/`search`/`subagent`/`json`，与 `truncated` 截断标记）。
-- **`queries/pages.py`**：`TaskSummaryItem` 补充轻量统计字段（`subagent_count`、`active_subagent_count`、`changed_files_count`、`lines_added`、`lines_removed`），供桌面端左侧任务栏直接展示改动统计与子 Agent 数量。
+- **`queries/pages.py`**：`TaskSummaryItem` 包含置顶字段（`pinned`、`pinned_at`）与轻量统计字段（`subagent_count`、`active_subagent_count`、`changed_files_count`、`lines_added`、`lines_removed`），配合置顶优先分页游标供桌面端左侧任务栏排序展示。
 - **`agent/workspace_edits.py`**：同步单文件编辑参数（`WorkspaceCreateFile`、`WorkspaceApplyPatch`、`WorkspaceDeleteFile`）仅需传入 `workspace_id`、`path` 与编辑内容，由服务端自动核对工作区状态与实时可写范围。
 - **`agent/workspace_sandbox.py`**：放宽隔离开发沙箱的常用测试与调试命令白名单（含多语言工具链、`sqlite3`/`psql`/`redis-cli`、常规文本/文件命令以及 `env`、`timeout`、`xargs`、`sh -c`/`bash -c` 和经语法检查的 `python -c`/`node -e`），通过 `SandboxCommandError` 返回脱敏拒绝原因与可用命令列表，同时拦截网络外联、提权、容器逃逸、敏感路径、危险环境变量及越出 `/workspace` 的路径。
 - **`agent/turns.py` 与 `agent/tool_protocol.py`**：主会话开发角色工具协议升级至 `named-r7`（含基础开发工具与 6 个子 Agent 编排工具），新增写代码子 Agent（`named-subagent-write-r1`）与只读子 Agent（`named-subagent-readonly-r1`）工具协议。

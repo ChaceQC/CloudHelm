@@ -20,6 +20,8 @@ class TaskSummaryItem(Contract):
     task_id: Identifier
     project_id: Identifier
     title: Annotated[str, Field(max_length=160)]
+    pinned: StrictBool = False
+    pinned_at: UtcTimestamp | None = None
     state: TaskState
     version: Revision
     control_revision: Revision

@@ -67,7 +67,7 @@ API 与 Worker 均无建库、建角色或 DDL 权限；Runner 与 Remote Agent 
 
 ## 2. 数据库初始化、增量迁移与 10 个 DBOS 队列
 
-平台数据库采用标准 Alembic 线性迁移链（位于 [`database/migrations/versions/`](../../database/migrations/versions/)），以 `0001_hub_baseline`（对应冻结的 `database/migrations/hub_baseline.sql`）为初装基线，在 `0003_user_login_and_pairing` 基础上升级至当前最新版本 `0004_agent_harness_threads`，共包含 **125 张业务表、106 个索引**（删除 `collaboration_mode`/`default_collaboration_mode` 与旧提案与消息表，扩充 `agent_sessions` 并新增 `agent_session_inputs`、`agent_tool_io`、`agent_session_turns`，后续结构变更均通过顺序迁移脚本平滑升级）：
+平台数据库采用标准 Alembic 线性迁移链（位于 [`database/migrations/versions/`](../../database/migrations/versions/)），以 `0001_hub_baseline`（对应冻结的 `database/migrations/hub_baseline.sql`）为初装基线，经 5 步线性升级至当前最新版本 `0005_task_title_and_pin`，共包含 **125 张业务表、107 个索引**。最新迁移 `0005_task_title_and_pin` 在 `0004_agent_harness_threads` 基础上为 `tasks` 表新增可空的自定义展示标题 `display_title`、置顶时间 `pinned_at` 及置顶优先分页索引 `ix_tasks_project_pinned_page`，后续结构变更均通过顺序迁移脚本平滑升级：
 
 ```bash
 uv sync --locked
@@ -164,7 +164,7 @@ API 启动校验 socket 父目录 `0700`、文件 `0600` 且位于 Linux 原生�
 
 HTTP 接口调用规则：
 
-- **认证、协议头与统一错误体**：登录后携带 `Authorization: Bearer <token>`；JSON 写请求带 `Content-Type: application/json`、`Idempotency-Key` 与 `X-CloudHelm-Api-Schema: hub-api-r40`。旧协议版本报 `api_schema_not_supported`，重复 JSON 键、未知字段与超长正文均拒收。写命令响应统一返回 `X-CloudHelm-Command-Id` 头（有事件时同时返回 `X-CloudHelm-Affected-Domains` 与 `X-CloudHelm-Affected-Bindings`）；所有错误响应通过 `ApiErrorResponse` 返回 `{ code, message, hint, blocking_object_ids }`，直接提供简体中文说明与排障提示；`sync-r1` 事件流同步下发 `affected_domains` 与 `affected_binding_ids`。
+- **认证、协议头与统一错误体**：登录后携带 `Authorization: Bearer <token>`；JSON 写请求带 `Content-Type: application/json`、`Idempotency-Key` 与 `X-CloudHelm-Api-Schema: hub-api-r41`。旧协议版本报 `api_schema_not_supported`，重复 JSON 键、未知字段与超长正文均拒收。写命令响应统一返回 `X-CloudHelm-Command-Id` 头（有事件时同时返回 `X-CloudHelm-Affected-Domains` 与 `X-CloudHelm-Affected-Bindings`）；所有错误响应通过 `ApiErrorResponse` 返回 `{ code, message, hint, blocking_object_ids }`，直接提供简体中文说明与排障提示；`sync-r1` 事件流同步下发 `affected_domains` 与 `affected_binding_ids`。
 - **完整接口定义**：见 [hub.json](../../packages/contracts/openapi/hub.json) 与[契约目录总览](contracts-overview.md)。所有核心写接口校验预期版本号与 `control_revision`；HTTP `202` 仅表示请求已受理，业务完成状态以对应查询接口或完成报告为准。
 
 | 功能域 | 常用接口入口 |
@@ -172,7 +172,7 @@ HTTP 接口调用规则：
 | 认证、会话与项目 | `POST /api/auth/{login,pairing/exchange,pairing-codes,password,logout}`、`GET /api/auth/me`、`GET/POST /api/projects`、`PATCH /api/projects/{project_id}`、`GET/POST .../automation-settings`、`.../role-bindings` |
 | 查询与增量同步 | `GET /api/projects/{project_id}/{overview,inbox,events,tasks,releases,deployment-plans,incidents,operations,deliveries}`、`GET .../deliveries/{delivery_id}` |
 | 源码、构建与分析 | `GET/POST .../repositories`、`POST .../repositories/{repository_id}/{fetches,pushes}`、`GET .../source-revisions`、`POST .../source-revisions/{source_revision_id}/deployment-requirements`、`.../deployment-analyses`、`GET/POST .../builds`（见[工程手册](engineering.md)） |
-| 任务与 Agent | `POST /api/projects/{project_id}/tasks`、`POST /api/tasks/{task_id}/{start,pause,resume,complete,cancel,reconcile,delete}`、`GET .../agent-sessions/{session_id}/{timeline,stream,tools/{tool_call_id}}`、`POST .../agent-sessions/{session_id}/{messages,stop,delete}`、`PATCH/DELETE .../agent-sessions/{session_id}/messages/{input_id}`、`GET .../agent-summary` 与 `GET .../agent-runs/{run_id}`（见[Agent 运行时](agent-runtime.md)） |
+| 任务与 Agent | `POST /api/projects/{project_id}/{tasks,project-tasks}`、`PATCH /api/tasks/{task_id}`（改标题与置顶）、`POST /api/tasks/{task_id}/{start,pause,resume,complete,cancel,reconcile,delete}`、`GET .../agent-sessions/{session_id}/{timeline,stream,tools/{tool_call_id}}`、`POST .../agent-sessions/{session_id}/{messages,stop,delete}`、`PATCH/DELETE .../agent-sessions/{session_id}/messages/{input_id}`、`GET .../agent-summary` 与 `GET .../agent-runs/{run_id}`（见[Agent 运行时](agent-runtime.md)） |
 | 交付与环境 | `GET/POST /api/projects/{project_id}/environments`、`.../prepare-deployment`、`GET .../deployment-operations/{operation_id}`（见[归档交付](delivery.md)） |
 | 监控、日志与故障 | `GET/POST .../probes`、`.../services/{service}/logs`、`.../notification-channels`、`/incidents`（见[持续运维](operations.md)） |
 | 健康检查 | `GET /health/live`、`GET /api/health/stack` |

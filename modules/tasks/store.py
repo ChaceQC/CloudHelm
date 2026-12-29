@@ -77,6 +77,26 @@ def restore_task_completed_in_uow(
     ).mappings().one()
 
 
+def set_task_display_title_if_unset_in_uow(
+    connection: Connection,
+    *,
+    task_id: str,
+    display_title: str,
+) -> Mapping[str, Any] | None:
+    """仅当任务未删除且展示标题尚未设置时写入展示标题，不递增 version。"""
+    require_transaction(connection)
+    return connection.execute(
+        update(tasks)
+        .where(
+            tasks.c.task_id == task_id,
+            tasks.c.deleted_at.is_(None),
+            tasks.c.display_title.is_(None),
+        )
+        .values(display_title=display_title)
+        .returning(*tasks.c)
+    ).mappings().one_or_none()
+
+
 def insert_task_input_in_uow(connection: Connection, values: dict[str, Any]) -> None:
     require_transaction(connection)
     connection.execute(insert(task_inputs).values(**values))

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.engine import RowMapping
 
 from modules.common.text_safety import safe_context_text
@@ -104,7 +104,7 @@ def fetch_task_titles(db, project_id: str, task_ids: Iterable[str | None]) -> di
         return {}
     t, d = tasks.c, task_declarations.c
     rows = db.execute(
-        select(t.task_id, d.declaration_json["title"].astext.label("title"))
+        select(t.task_id, func.coalesce(t.display_title, d.declaration_json["title"].astext).label("title"))
         .select_from(
             tasks.join(
                 task_declarations,

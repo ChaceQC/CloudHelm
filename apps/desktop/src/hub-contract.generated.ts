@@ -1,6 +1,6 @@
 // 由 apps/desktop/scripts/generate-hub-contract.mjs 根据 packages/contracts/openapi/hub.json 自动生成，请勿手工修改。
 
-export const HUB_API_SCHEMA_REVISION = "hub-api-r40" as const;
+export const HUB_API_SCHEMA_REVISION = "hub-api-r41" as const;
 
 export type AcceptVerificationRequest = {
   "expected_version": number;
@@ -972,7 +972,7 @@ export type CreateProjectApiRequest = {
 };
 
 export type CreateProjectTask = {
-  "title": string;
+  "title"?: string | null;
   "goal": string;
   "budget": TaskBudget;
   "resource_policy": "project-development";
@@ -3409,7 +3409,7 @@ export type ProjectDeliveryCommandResult = {
 };
 
 export type ProjectDevelopment = {
-  "title": string;
+  "title"?: string | null;
   "goal": string;
   "budget": TaskBudget;
   "resource_policy": "project-development";
@@ -5043,7 +5043,7 @@ export type TaskBudget = {
 export type TaskCommandResult = {
   "command_id": string;
   "task_id": string;
-  "outcome": "created" | "started" | "paused" | "resumed" | "completed" | "cancellation_requested" | "cancelled" | "deleted" | "already_completed" | "already_cancelled" | "reconciled" | "rejected" | "blocked" | "input_invalidated" | "impact_archived" | "write_intent_registered" | "reconciliation_requested" | "input_bound" | "work_item_accepted" | "planned" | "ready";
+  "outcome": "created" | "started" | "paused" | "resumed" | "updated" | "completed" | "cancellation_requested" | "cancelled" | "deleted" | "already_completed" | "already_cancelled" | "reconciled" | "rejected" | "blocked" | "input_invalidated" | "impact_archived" | "write_intent_registered" | "reconciliation_requested" | "input_bound" | "work_item_accepted" | "planned" | "ready";
   "code": string;
   "state": "draft" | "active" | "paused" | "waiting_input" | "completed" | "failed" | "cancelled";
   "version": number;
@@ -5124,6 +5124,8 @@ export type TaskSummaryItem = {
   "task_id": string;
   "project_id": string;
   "title": string;
+  "pinned": boolean;
+  "pinned_at": string | null;
   "state": "draft" | "active" | "paused" | "waiting_input" | "completed" | "failed" | "cancelled";
   "version": number;
   "control_revision": number;
@@ -5151,6 +5153,9 @@ export type TaskView = {
   "task_id": string;
   "project_id": string;
   "delivery_id": string | null;
+  "title": string;
+  "pinned": boolean;
+  "pinned_at": string | null;
   "state": "draft" | "active" | "paused" | "waiting_input" | "completed" | "failed" | "cancelled";
   "version": number;
   "control_revision": number;
@@ -5212,6 +5217,12 @@ export type UpdateSessionMessageRequest = {
   "mode"?: "steer" | "queue" | null;
   "interrupt_streaming"?: boolean | null;
   "model_override"?: SessionModelOverride | null;
+};
+
+export type UpdateTaskMetadataRequest = {
+  "expected_version": number;
+  "title"?: string | null;
+  "pinned"?: boolean | null;
 };
 
 export type UpsertModelConfigRequest = {

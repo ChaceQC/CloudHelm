@@ -11,8 +11,8 @@
 | 日常开发分支 | `dev`（合入 `main` 须经 PR 且 CI `仓库验证 / check` 通过） | [GitHub 协作与合并流程](docs/GitHub协作与合并流程.md) |
 | 软件版本 | `0.35.0` | [pyproject.toml](pyproject.toml) |
 | 工作流应用版本 | `0.21.0`（DBOS Python `3.2.0`，单 Worker 10 队列） | [Hub Worker 说明](services/hub-worker/README.md) |
-| 对外接口协议 | Hub API `hub-api-r40`、Remote `0.16.0`、Runner `0.4.0`、`overview-r1`、`sync-r1`、`inbox-r1`、`agent-session-stream-r1` | [契约目录](packages/contracts/README.md) · [OpenAPI 快照](packages/contracts/openapi/) |
-| 数据库与迁移方式 | 线性 Alembic 增量迁移（基线 `0001_hub_baseline` → 当前 `0004_agent_harness_threads`，业务表 `cloudhelm` 125 张 / 106 索引，与 `dbos` 分 Schema） | [Hub 数据库初始化与增量迁移](docs/development/hub.md#2-数据库初始化增量迁移与-10-个-dbos-队列) |
+| 对外接口协议 | Hub API `hub-api-r41`、Remote `0.16.0`、Runner `0.4.0`、`overview-r1`、`sync-r1`、`inbox-r1`、`agent-session-stream-r1` | [契约目录](packages/contracts/README.md) · [OpenAPI 快照](packages/contracts/openapi/) |
+| 数据库与迁移方式 | 线性 Alembic 增量迁移（基线 `0001_hub_baseline` → 当前 `0005_task_title_and_pin`，5 步线性链，业务表 `cloudhelm` 125 张 / 107 索引，与 `dbos` 分 Schema） | [Hub 数据库初始化与增量迁移](docs/development/hub.md#2-数据库初始化增量迁移与-10-个-dbos-队列) |
 
 各组件保持同版配对；平台数据库支持空库初始化与标准 Alembic 线性增量升级（`database.manage upgrade`），保留原有项目、任务和运行数据。业务应用数据库按 Release 绑定的线性迁移链升级，与平台迁移互不影响。
 
@@ -32,15 +32,16 @@
 
 ### 步骤七交付核对（已完成）
 
-- [x] **远端 Hub 升级与节点重连**：`10.8.0.88`（`https://10.8.0.88:19444`，`hub-api-r40`）先做全量二进制数据库备份，再从 `0003_user_login_and_pairing` 平滑升至 `0004_agent_harness_threads`（125 张业务表、106 个索引，5 条历史会话完整保留），远端节点 `10.8.0.4` 自动重连。
+- [x] **远端 Hub 升级与节点重连**：`10.8.0.88`（`https://10.8.0.88:19444`）先做全量二进制数据库备份，再从 `0003_user_login_and_pairing` 平滑升至 `0004_agent_harness_threads`（5 条历史会话完整保留），远端节点 `10.8.0.4` 自动重连。
 - [x] **真实模型端到端交付验证与缺陷修复**：原生 Windows 桌面端直连 `deepseek-flash` 跑通流式对话、工具 IO、`queue`/`steer` 流式打断，以及双模块并行子 Agent（2 写隔离 + 1 只读审查）合并、验收、合入并真实部署上线 `10.8.0.4:58180`；同步修复任务取消未清理开发环境与可选子工作项阻塞主候选入队 2 项后端缺陷并补齐回归测试。
-- [x] **桌面端 Apple HIG 全面打磨、原生打包与动态巡检**：同步 `hub-api-r40`（517 个 TS 模型、218 条 Rust 路由），完成任务工作台互斥右侧功能栏与多标签子 Agent 侧边栏、其余 4 界面减噪重构及浏览器行为屏蔽；通过 `13` 个 Vitest 测试文件 `96` 条前端用例、`42` 条 Rust 单元测试、`539` 模块 Vite 生产构建，产出 `CloudHelm_0.35.0_x64-setup.exe`（`6.09 MiB`），在最新版原生 `cloudhelm-desktop.exe` 上完成全 5 界面 `1440×900` 浅/深色与 `1100×800` 窄屏零溢出动态巡检。
+- [x] **桌面端 Apple HIG 全面打磨、原生打包与动态巡检**：完成任务工作台互斥右侧功能栏与多标签子 Agent 侧边栏、其余 4 界面减噪重构及浏览器行为屏蔽；产出 `CloudHelm_0.35.0_x64-setup.exe`（`6.09 MiB`），在最新版原生 `cloudhelm-desktop.exe` 上完成全 5 界面 `1440×900` 浅/深色与 `1100×800` 窄屏零溢出动态巡检。
+- [x] **任务自动标题、改名与置顶（`0005_task_title_and_pin` / `hub-api-r41`）**：新增第 5 步线性迁移 `0005_task_title_and_pin`（125 张业务表、107 个索引）与 `PATCH /api/tasks/{task_id}`（`UpdateTaskMetadataRequest`），OpenAPI 升级至 `hub-api-r41`（209 条路径 / 257 个操作 / 518 个模型，桌面端同步 `518` 个 TS 模型与 `219` 条 Rust 路由）；新建任务空态移除手动标题栏，先由首条消息提取占位标题并在主会话首次启动时由 AI 并行生成简短标题（已手动改名不覆盖），左侧任务栏支持置顶优先排序与右键/快捷菜单「置顶任务 / 取消置顶」「修改标题」行内编辑，并去除输入框内多余的蓝色聚焦框。
 - [x] **文档与测试整理**：删除过时测试并迁移修复 10 个历史测试与夹具模块，同步刷新全仓手册、支持矩阵与进度记录，定向清理 WSL 临时测试容器与悬空旧镜像，跑通全量契约检查（9 项非文档 + `docs_consistency` 53 份文档 0 违规）及核心/历史集成回归。
 
 ### 当前执行入口与回归命令
 
-- **当前状态**：全部工程治理、三端实机联调、跨机实测（`O-02`～`O-06`）、真实模型对照实验、双机半小时混合负载压测与 Agent Harness 及对话式协作桌面端改造（步骤一～步骤七）均已完成；后续仅按需要补充外部可选条件验证（原生 4 核 8GiB 24 小时压测、Linux 桌面安装包与公网商业证书）。
-- **测试基线**：WSL 端全套 9 项非文档契约检查 + `docs_consistency`（53 份文档 0 违规）、7 项核心集成回归与迁移修复的 9 项历史查询/协作/工具网关/E2E 回归全部通过；Windows 桌面端 `generate-hub-contract.mjs --check`（517 个 TS 模型、218 条 Rust 路由）、`13` 个 Vitest 测试文件 `96` 条前端用例、`42` 条 Rust 单元测试、`539` 模块 Vite 生产构建与 NSIS 安装包（`6.09 MiB`）全部通过。
+- **当前状态**：全部工程治理、三端实机联调、跨机实测（`O-02`～`O-06`）、真实模型对照实验、双机半小时混合负载压测、Agent Harness 及对话式协作桌面端改造（步骤一～步骤七）与任务自动标题/改名/置顶升级均已完成；后续仅按需要补充外部可选条件验证（原生 4 核 8GiB 24 小时压测、Linux 桌面安装包与公网商业证书）。
+- **测试基线**：WSL 端全套非文档契约检查 + `docs_consistency`（53 份文档 0 违规）、核心与历史集成回归及新增 `tests.integration.collaboration.task_title_and_pin`；Windows 桌面端契约校验 `generate-hub-contract.mjs --check` 已对齐 `hub-api-r41`（518 个 TS 模型、219 条 Rust 路由），其余前后端构建与打包核验状态以[项目进度](PROJECT_PROGRESS.md)为准。
 - **日常回归命令**：全部静态契约、架构/文档防漂移校验、领域集成测试与通用端到端测试入口见[日常检查与测试命令](docs/development/checks.md)，多进程全链路综合套件入口为 `uv run --locked --offline --no-sync python -B -m tests.integration.end_to_end_stack --with-unattended`。
 
 ## 3. 已完成的正式实验与答辩交付归档

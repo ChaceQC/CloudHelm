@@ -37,7 +37,7 @@ export function MergeEnqueueModal({
     if (tasks) {
       return tasks.map(t => ({
         task_id: t.task_id,
-        title: t.declaration.title,
+        title: t.title || t.declaration.title,
         state: t.state,
         activeReady: t.state === "active" && !t.ordinary_progress_closed && !t.cancellation,
       }));

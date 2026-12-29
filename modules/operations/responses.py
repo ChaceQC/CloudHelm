@@ -334,7 +334,7 @@ def _load_tasks(connection, task_ids: set[str]) -> dict[str, tuple[str, str | No
             t.cancel_requested_at,
             t.cancel_reason,
             t.deleted_at,
-            td.declaration_json["title"].astext.label("title"),
+            func.coalesce(t.display_title, td.declaration_json["title"].astext).label("title"),
             tr.created_at.label("completed_at"),
         )
         .select_from(

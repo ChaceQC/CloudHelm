@@ -34,9 +34,99 @@ const REQUIRED_CREATE_PERMISSIONS = [
   "operation.query",
 ] as const;
 
-function deriveTitleFromGoal(goal: string): string {
-  const firstLine = goal.replace(/\r\n/g, "\n").split("\n").map(line => line.trim()).find(Boolean) ?? "";
-  return Array.from(firstLine).slice(0, 60).join("").trim();
+const TITLE_SOFT_LIMIT = 40;
+const TITLE_HARD_LIMIT = 160;
+const TITLE_PUNCT_MIN = 12;
+const TITLE_PUNCT_MAX = 44;
+const FALLBACK_TASK_TITLE = "新建任务";
+
+const SENTENCE_END_PUNCT = new Set(["。", "！", "？", ".", "!", "?"]);
+const CLAUSE_PUNCT = new Set(["；", ";", "，", ","]);
+const KEEP_TRAILING_PUNCT = new Set(["！", "？", "!", "?"]);
+
+function stripLeadingMarkdown(rawLine: string): string {
+  let line = rawLine.trim();
+  if (!line) return "";
+  if (/^(?:`{3,}|~{3,})\s*[A-Za-z0-9_+#.-]*\s*$/.test(line)) return "";
+  if (/^(?:[-*_]\s*){3,}$/.test(line)) return "";
+
+  line = line.replace(/^(?:`{3,}|~{3,})\s*/, "").replace(/\s*(?:`{3,}|~{3,})$/, "").trim();
+
+  let prev = "";
+  while (line !== prev) {
+    prev = line;
+    line = line
+      .replace(/^>+\s*/, "")
+      .replace(/^#{1,6}(?:\s+|$)/, "")
+      .replace(/^[-*+]\s+\[[ xX]\](?:\s+|$)/, "")
+      .replace(/^[-*+]\s+/, "")
+      .replace(/^\d+[.)]\s+/, "")
+      .trim();
+  }
+  return line.replace(/\s+/g, " ").trim();
+}
+
+function isSentenceOrClausePunct(chars: string[], idx: number): "sentence" | "clause" | null {
+  const ch = chars[idx];
+  if (SENTENCE_END_PUNCT.has(ch)) {
+    if (ch === ".") {
+      const prev = idx > 0 ? chars[idx - 1] : "";
+      const next = idx + 1 < chars.length ? chars[idx + 1] : "";
+      if (/[A-Za-z0-9]/.test(prev) && /[A-Za-z0-9]/.test(next)) return null;
+    }
+    return "sentence";
+  }
+  if (CLAUSE_PUNCT.has(ch)) {
+    if (ch === ",") {
+      const prev = idx > 0 ? chars[idx - 1] : "";
+      const next = idx + 1 < chars.length ? chars[idx + 1] : "";
+      if (/[0-9]/.test(prev) && /[0-9]/.test(next)) return null;
+    }
+    return "clause";
+  }
+  return null;
+}
+
+export function deriveTitleFromGoal(goal: string): string {
+  const lines = goal.replace(/\r\n?/g, "\n").split("\n");
+  let firstMeaningful = "";
+  for (const rawLine of lines) {
+    const cleaned = stripLeadingMarkdown(rawLine);
+    if (cleaned) {
+      firstMeaningful = cleaned;
+      break;
+    }
+  }
+  if (!firstMeaningful) return FALLBACK_TASK_TITLE;
+
+  const chars = Array.from(firstMeaningful);
+  if (chars.length <= TITLE_SOFT_LIMIT) {
+    return firstMeaningful;
+  }
+
+  const maxScan = Math.min(TITLE_PUNCT_MAX, chars.length);
+  let firstSentenceIdx = -1;
+  let lastClauseIdx = -1;
+  for (let i = TITLE_PUNCT_MIN; i < maxScan; i += 1) {
+    const kind = isSentenceOrClausePunct(chars, i);
+    if (kind === "sentence" && firstSentenceIdx === -1) {
+      firstSentenceIdx = i;
+    } else if (kind === "clause") {
+      lastClauseIdx = i;
+    }
+  }
+
+  const cutIdx = firstSentenceIdx !== -1 ? firstSentenceIdx : lastClauseIdx;
+  if (cutIdx !== -1) {
+    const end = KEEP_TRAILING_PUNCT.has(chars[cutIdx]) ? cutIdx + 1 : cutIdx;
+    const truncated = chars.slice(0, end).join("").trim();
+    if (truncated) {
+      return Array.from(truncated).slice(0, TITLE_HARD_LIMIT).join("");
+    }
+  }
+
+  const fallback = `${chars.slice(0, TITLE_SOFT_LIMIT).join("").trimEnd()}…`;
+  return Array.from(fallback).slice(0, TITLE_HARD_LIMIT).join("") || FALLBACK_TASK_TITLE;
 }
 
 function revisionToSourceRef(repo: RepositoryView, rev: SourceRevisionView): EngineeringRef {
@@ -67,7 +157,6 @@ export function NewTaskEmptyStage({
   const projectHumanTestRequired = defaults?.default_human_test === "required";
   const projectSkipForbidden = projectHumanTestRequired && !defaults?.default_human_test_skip_allowed;
 
-  const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
   const [selectedRepoId, setSelectedRepoId] = useState("");
   const [selectedRevisionId, setSelectedRevisionId] = useState("");
@@ -231,8 +320,8 @@ export function NewTaskEmptyStage({
   const handleSubmit = async () => {
     if (submitting || disabledReason || !sourceRef) return;
     const trimmedGoal = goal.trim();
-    const resolvedTitle = title.trim() || deriveTitleFromGoal(trimmedGoal);
-    if (!resolvedTitle) return;
+    if (!trimmedGoal) return;
+    const resolvedTitle = deriveTitleFromGoal(trimmedGoal);
 
     // 严格遵守 CreateProjectTask 契约（extra="forbid"），绝不附加未定义字段
     const payload: CreateProjectTask = {
@@ -262,7 +351,6 @@ export function NewTaskEmptyStage({
         const result = outcome.receipt?.result;
         const taskObj = (result?.task as Record<string, unknown> | undefined) ?? result;
         const createdId = typeof taskObj?.task_id === "string" ? taskObj.task_id : "";
-        setTitle("");
         setGoal("");
         if (createdId) onTaskCreated(createdId);
       } else if (outcome.error) {
@@ -336,14 +424,6 @@ export function NewTaskEmptyStage({
         {errorCode && <ErrorNotice code={errorCode} prefix="创建任务失败" />}
 
         <div className="ch-empty-composer">
-          <input
-            className="ch-empty-title-input"
-            value={title}
-            maxLength={160}
-            placeholder="任务标题（选填，留空自动取正文首行前 60 字）"
-            aria-label="任务标题"
-            onChange={e => setTitle(e.target.value)}
-          />
           <textarea
             ref={goalRef}
             className="ch-empty-goal-textarea"

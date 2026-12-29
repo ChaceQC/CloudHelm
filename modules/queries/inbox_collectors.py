@@ -129,7 +129,7 @@ def load_task_titles_batch(connection, project_id: str, task_ids: Sequence[str],
         return
     t, td = tasks.c, task_declarations.c
     for row in connection.execute(
-        select(t.task_id, json_text(td.declaration_json, "title").label("title"))
+        select(t.task_id, func.coalesce(t.display_title, json_text(td.declaration_json, "title")).label("title"))
         .select_from(tasks.join(task_declarations, td.declaration_id == t.declaration_id))
         .where(t.project_id == project_id, t.task_id.in_(missing))
     ).mappings():
@@ -169,7 +169,7 @@ def _load_task_declarations_and_assignments(
     for row in connection.execute(
         select(
             t.task_id, t.declaration_id,
-            json_text(td.declaration_json, "title").label("title"),
+            func.coalesce(t.display_title, json_text(td.declaration_json, "title")).label("title"),
             json_text(td.declaration_json, "goal").label("goal"),
         )
         .select_from(tasks.join(task_declarations, td.declaration_id == t.declaration_id))
@@ -317,7 +317,11 @@ def collect_task_bundle(uow, actor, project_id: str) -> TaskInboxBundle:
         .group_by(ev.aggregate_id).subquery()
     )
     fetched_rows = connection.execute(
-        select(tasks, td.declaration_json.label("declaration_json"), json_text(td.declaration_json, "title").label("title"))
+        select(
+            tasks,
+            td.declaration_json.label("declaration_json"),
+            func.coalesce(t.display_title, json_text(td.declaration_json, "title")).label("title"),
+        )
         .select_from(
             tasks.join(task_declarations, (td.project_id == t.project_id) & (td.declaration_id == t.declaration_id))
             .outerjoin(last_ev, last_ev.c.task_id == t.task_id)

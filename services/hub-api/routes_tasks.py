@@ -21,6 +21,7 @@ from packages.contracts.tasks.requests import (
     ReconcileTaskRequest,
     ResumeTaskRequest,
     StartTaskRequest,
+    UpdateTaskMetadataRequest,
 )
 from packages.contracts.tasks.results import TaskCommandResult, TaskCreateRejection, TaskView
 from .auth import control_actor, get_runtime, normal_actor
@@ -81,6 +82,20 @@ def task_create(request: Request, project_id: Identifier, actor: NormalActor, id
 @router.get("/api/tasks/{task_id}", response_model=TaskView, name="tasks.query")
 def task_query(request: Request, task_id: Identifier, actor: ControlActor):
     return get_runtime(request).tasks.query(actor, task_id)
+
+
+@router.patch("/api/tasks/{task_id}", response_model=TaskCommandResult,
+              responses=_COMMAND_RESPONSES, name="tasks.update_metadata")
+def task_update_metadata(
+    request: Request,
+    task_id: Identifier,
+    actor: ControlActor,
+    idempotency_key: IdempotencyKey,
+    body: UpdateTaskMetadataRequest = Depends(strict_body(UpdateTaskMetadataRequest)),
+):
+    return _result(
+        get_runtime(request).tasks.update_metadata(actor, task_id, body, idempotency_key=idempotency_key)
+    )
 
 
 @router.get("/api/tasks/{task_id}/completion-report", response_model=TaskCompletionReport, name="tasks.report")

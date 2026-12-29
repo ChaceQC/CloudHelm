@@ -90,6 +90,28 @@ function isClosedTaskState(state: TaskSummaryItem["state"]): boolean {
   return state === "completed" || state === "cancelled";
 }
 
+function parseTimestampMs(iso: string | null | undefined): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function comparePinnedPriority(a: TaskSummaryItem, b: TaskSummaryItem): number {
+  const pinnedDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+  if (pinnedDiff !== 0) return pinnedDiff;
+  if (a.pinned && b.pinned) {
+    const pinTimeDiff = parseTimestampMs(b.pinned_at) - parseTimestampMs(a.pinned_at);
+    if (pinTimeDiff !== 0) return pinTimeDiff;
+  }
+  return 0;
+}
+
+function compareClosedTasksPinnedFirst(a: TaskSummaryItem, b: TaskSummaryItem): number {
+  const pinOrder = comparePinnedPriority(a, b);
+  if (pinOrder !== 0) return pinOrder;
+  return parseTimestampMs(b.updated_at || b.created_at) - parseTimestampMs(a.updated_at || a.created_at);
+}
+
 const LOADING_FALLBACK = (
   <div className="ch-single-pane">
     <EmptyState title="正在加载页面…" />
@@ -357,24 +379,22 @@ function AppShell() {
     const map = new Map<string, TaskSummaryItem>();
     for (const item of completedTasksPage.items) map.set(item.task_id, item);
     for (const item of cancelledTasksPage.items) map.set(item.task_id, item);
-    return [...map.values()].sort(
-      (a, b) => Date.parse(b.updated_at || b.created_at) - Date.parse(a.updated_at || a.created_at),
-    );
+    return [...map.values()].sort(compareClosedTasksPinnedFirst);
   }, [completedTasksPage.items, cancelledTasksPage.items]);
 
-  const displayedActiveTasks = useMemo(
-    () => (isSearching
+  const displayedActiveTasks = useMemo(() => {
+    const list = isSearching
       ? searchTasksPage.items.filter(item => !isClosedTaskState(item.state))
-      : activeTasksPage.items),
-    [isSearching, searchTasksPage.items, activeTasksPage.items],
-  );
+      : activeTasksPage.items;
+    return [...list].sort(comparePinnedPriority);
+  }, [isSearching, searchTasksPage.items, activeTasksPage.items]);
 
-  const displayedClosedTasks = useMemo(
-    () => (isSearching
-      ? searchTasksPage.items.filter(item => isClosedTaskState(item.state))
-      : mergedClosedTasks),
-    [isSearching, searchTasksPage.items, mergedClosedTasks],
-  );
+  const displayedClosedTasks = useMemo(() => {
+    if (!isSearching) return mergedClosedTasks;
+    return searchTasksPage.items
+      .filter(item => isClosedTaskState(item.state))
+      .sort(comparePinnedPriority);
+  }, [isSearching, searchTasksPage.items, mergedClosedTasks]);
 
   const closedTotalCount = useMemo(() => {
     if (isSearching) return displayedClosedTasks.length;
@@ -690,6 +710,30 @@ function AppShell() {
     setThemePref(prev => nextThemePreference(prev));
   }, []);
 
+  const handleTaskUpdated = useCallback((updated: TaskSummaryItem) => {
+    if (activeTasksPage.items.some(item => item.task_id === updated.task_id)) {
+      activeTasksPage.patchItem(updated);
+    }
+    if (completedTasksPage.items.some(item => item.task_id === updated.task_id)) {
+      completedTasksPage.patchItem(updated);
+    }
+    if (cancelledTasksPage.items.some(item => item.task_id === updated.task_id)) {
+      cancelledTasksPage.patchItem(updated);
+    }
+    if (searchTasksPage.items.some(item => item.task_id === updated.task_id)) {
+      searchTasksPage.patchItem(updated);
+    }
+  }, [
+    activeTasksPage.items,
+    activeTasksPage.patchItem,
+    completedTasksPage.items,
+    completedTasksPage.patchItem,
+    cancelledTasksPage.items,
+    cancelledTasksPage.patchItem,
+    searchTasksPage.items,
+    searchTasksPage.patchItem,
+  ]);
+
   const handleTaskDeleted = useCallback((deletedId: string) => {
     activeTasksPage.removeItem(deletedId);
     completedTasksPage.removeItem(deletedId);
@@ -755,6 +799,7 @@ function AppShell() {
             onOpenConnection={openConnection}
             onExpandAndSearch={expandSidebarAndFocusSearch}
             onCloseOverlay={() => setOverlaySidebarOpen(false)}
+            onTaskUpdated={handleTaskUpdated}
             onTaskDeleted={handleTaskDeleted}
           />
         )}

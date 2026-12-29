@@ -2,13 +2,13 @@
 
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, StrictBool, model_validator
 
 from packages.contracts.common.primitives import Contract, Identifier, Revision
-from packages.contracts.common.references import EngineeringRef, expect_kind
+from packages.contracts.common.references import EngineeringRef, UtcTimestamp, expect_kind
 from packages.contracts.integration.composition import CompositionView
 from packages.contracts.tasks.control import CancellationIntent, TaskState
-from packages.contracts.tasks.requests import TaskDeclaration
+from packages.contracts.tasks.requests import PublicTitle, TaskDeclaration
 
 WorkItemState = Literal[
     "pending", "ready", "running", "blocked", "submitted", "accepted", "failed", "cancelled",
@@ -75,6 +75,9 @@ class TaskView(Contract):
     task_id: Identifier
     project_id: Identifier
     delivery_id: Identifier | None
+    title: PublicTitle
+    pinned: StrictBool = False
+    pinned_at: UtcTimestamp | None = None
     state: TaskState
     version: Revision
     control_revision: Revision
@@ -97,7 +100,7 @@ class TaskCommandResult(Contract):
     command_id: Identifier
     task_id: Identifier
     outcome: Literal[
-        "created", "started", "paused", "resumed", "completed", "cancellation_requested", "cancelled", "deleted",
+        "created", "started", "paused", "resumed", "updated", "completed", "cancellation_requested", "cancelled", "deleted",
         "already_completed", "already_cancelled", "reconciled", "rejected", "blocked",
         "input_invalidated", "impact_archived", "write_intent_registered",
         "reconciliation_requested", "input_bound", "work_item_accepted", "planned", "ready",

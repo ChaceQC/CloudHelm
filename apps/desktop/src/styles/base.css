@@ -241,7 +241,12 @@ h1, h2, h3, h4, h5, h6 { font-weight: var(--weight-semibold); }
 .ch-input-sm, .ch-select-sm { height: 28px; padding: 0 8px; font-size: var(--text-sm); }
 .ch-textarea { padding: 8px 10px; line-height: 1.5; resize: vertical; min-height: 76px; }
 
-.ch-input:focus, .ch-select:focus, .ch-textarea:focus {
+.ch-input:focus,
+.ch-input:focus-visible,
+.ch-select:focus,
+.ch-select:focus-visible,
+.ch-textarea:focus,
+.ch-textarea:focus-visible {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-ring);

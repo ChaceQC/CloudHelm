@@ -2,7 +2,7 @@
 
 from sqlalchemy import (
     BigInteger, Boolean, CheckConstraint, Column, DateTime, ForeignKey, ForeignKeyConstraint,
-    Index, String, Table, UniqueConstraint, func,
+    Index, String, Table, UniqueConstraint, case, func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -53,6 +53,8 @@ tasks = Table(
     Column("cancel_reason", String(160)),
     Column("cancel_control_revision", BigInteger),
     Column("completion_report_id", String(160)),
+    Column("display_title", String(160)),
+    Column("pinned_at", DateTime(timezone=True)),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("deleted_at", DateTime(timezone=True)),
     UniqueConstraint("project_id", "task_id", name="uq_task_project_owner"),
@@ -78,12 +80,22 @@ tasks = Table(
     ),
     CheckConstraint("state <> 'cancelled' OR cancel_requested_at IS NOT NULL", name="cancelled_has_intent"),
     CheckConstraint("(state NOT IN ('completed', 'cancelled') AND cancel_requested_at IS NULL) OR ordinary_progress_closed", name="terminal_progress_closed"),
+    CheckConstraint("display_title IS NULL OR length(btrim(display_title)) BETWEEN 1 AND 160", name="display_title_nonempty"),
 )
 Index(
     "ix_tasks_project_page",
     tasks.c.project_id,
     tasks.c.created_at,
     tasks.c.task_id,
+    postgresql_where=tasks.c.deleted_at.is_(None),
+)
+Index(
+    "ix_tasks_project_pinned_page",
+    tasks.c.project_id,
+    case((tasks.c.pinned_at.is_not(None), 1), else_=0).desc(),
+    func.coalesce(tasks.c.pinned_at, tasks.c.created_at).desc(),
+    tasks.c.created_at.desc(),
+    tasks.c.task_id.desc(),
     postgresql_where=tasks.c.deleted_at.is_(None),
 )
 
