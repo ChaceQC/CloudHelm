@@ -618,8 +618,9 @@ describe("AgentComposer、ComposerQueueStrip 与 ComposerModelPopover", () => {
       />,
     );
 
-    // 常规态 (<75%)：底部触发器展示上下文窗口、累计消耗与速度
-    const trigger = screen.getByRole("button", { name: /上下文 60k \/ 200k \(30%\) · 累计 182k · 42\.3 tok\/s/ });
+    // 常规态 (<75%)：底部简略触发器只展示上下文占比与速度，不塞累计文字撑换行
+    const trigger = screen.getByRole("button", { name: /60k \/ 200k \(30%\) · 42\.3 tok\/s/ });
+    expect(trigger).not.toHaveTextContent("累计");
     expect(trigger).not.toHaveClass("warn");
     expect(trigger).not.toHaveClass("danger");
 
@@ -667,7 +668,7 @@ describe("AgentComposer、ComposerQueueStrip 与 ComposerModelPopover", () => {
         metrics={warnMetrics}
       />,
     );
-    const warnTrigger = screen.getByRole("button", { name: /上下文 164k \/ 200k \(82%\)/ });
+    const warnTrigger = screen.getByRole("button", { name: /164k \/ 200k \(82%\)/ });
     expect(warnTrigger).toHaveClass("warn");
     fireEvent.mouseEnter(warnTrigger.parentElement as HTMLElement);
     const liveTooltip = screen.getByRole("tooltip");
@@ -694,7 +695,7 @@ describe("AgentComposer、ComposerQueueStrip 与 ComposerModelPopover", () => {
         metrics={dangerMetrics}
       />,
     );
-    const dangerTrigger = screen.getByRole("button", { name: /上下文 184k \/ 200k \(92%\)/ });
+    const dangerTrigger = screen.getByRole("button", { name: /184k \/ 200k \(92%\)/ });
     expect(dangerTrigger).toHaveClass("danger");
   });
 

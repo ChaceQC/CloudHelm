@@ -1892,8 +1892,8 @@ describe("三栏对话工作台核心交互测试", () => {
       );
       expect(within(ctxCard).getByText("256k")).toBeInTheDocument();
       expect(within(ctxCard).getByText("入 240k · 出 16k")).toBeInTheDocument();
-      expect(within(ctxCard).getByText("120k · 50%")).toBeInTheDocument();
-      expect(within(ctxCard).getByText("写入 5k")).toBeInTheDocument();
+      expect(within(ctxCard).getByText("50%")).toBeInTheDocument();
+      expect(within(ctxCard).getByText("命中 120k · 写 5k")).toBeInTheDocument();
       expect(within(ctxCard).getByText("46.8 tok/s")).toBeInTheDocument();
       expect(within(ctxCard).getByText("2 / 3")).toBeInTheDocument();
 

@@ -283,16 +283,25 @@ export function TaskContextRail({
     ? (hasKnownUsage ? formatTokenCount(usage.total_tokens) : "待核对")
     : "—";
   const cumulativeBreakdown = hasUsage && usage
+    ? (hasKnownUsage
+      ? `入 ${formatTokenCount(usage.input_tokens)} · 出 ${formatTokenCount(usage.output_tokens)}`
+      : `${usage.unknown_usage_request_count} 次待核对`)
+    : "";
+  const cumulativeTooltip = hasUsage && usage
     ? [
-        hasKnownUsage ? `入 ${formatTokenCount(usage.input_tokens)} · 出 ${formatTokenCount(usage.output_tokens)}` : null,
+        hasKnownUsage ? `总计 ${formatTokenCount(usage.total_tokens)}（入 ${formatTokenCount(usage.input_tokens)} / 出 ${formatTokenCount(usage.output_tokens)}）` : "暂无完整用量",
+        `共 ${usage.request_count} 次请求`,
         usage.unknown_usage_request_count > 0 ? `含 ${usage.unknown_usage_request_count} 次待核对` : null,
       ].filter(Boolean).join(" · ")
-    : "";
-  const cumulativeCacheText = hasKnownUsage && usage
-    ? `${formatTokenCount(usage.cached_input_tokens)} · ${formatCacheHitRateFromTokens(usage.input_tokens, usage.cached_input_tokens)}`
+    : undefined;
+  const cumulativeCacheRateText = hasKnownUsage && usage
+    ? formatCacheHitRateFromTokens(usage.input_tokens, usage.cached_input_tokens)
     : "—";
-  const cumulativeCacheWriteSub = hasKnownUsage && usage && usage.cache_write_tokens > 0
-    ? `写入 ${formatTokenCount(usage.cache_write_tokens)}`
+  const cumulativeCacheSub = hasKnownUsage && usage
+    ? [
+        `命中 ${formatTokenCount(usage.cached_input_tokens)}`,
+        usage.cache_write_tokens > 0 ? `写 ${formatTokenCount(usage.cache_write_tokens)}` : null,
+      ].filter(Boolean).join(" · ")
     : "";
 
   // 子 Agent 并发计数
@@ -774,57 +783,56 @@ export function TaskContextRail({
               <IconZap size={14} />
               <span>上下文与用量</span>
             </h2>
-            <span className="ch-mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+            <span className="ch-mono" style={{ fontSize: 11, color: "var(--text-secondary)", whiteSpace: "nowrap" }}>
               {ctxReading}
             </span>
           </div>
 
-          <div className="ch-rail-ctx-group">
-            <span className="ch-rail-metric-label">当前上下文窗口</span>
+          <div
+            className="ch-ctx-track"
+            role="progressbar"
+            aria-label="当前会话上下文占用比例"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={ctxPct}
+          >
             <div
-              className="ch-ctx-track"
-              role="progressbar"
-              aria-label="当前会话上下文占用比例"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={ctxPct}
-            >
-              <div
-                className={`ch-ctx-fill ${ctxBarClass}`.trim()}
-                style={{ width: `${Math.min(100, Math.max(0, ctxPct))}%` }}
-              />
-            </div>
+              className={`ch-ctx-fill ${ctxBarClass}`.trim()}
+              style={{ width: `${Math.min(100, Math.max(0, ctxPct))}%` }}
+            />
           </div>
 
           <div className="ch-rail-metric-grid">
-            <div className="ch-rail-metric-box">
+            <div className="ch-rail-metric-box" title={cumulativeTooltip}>
               <span className="ch-rail-metric-label">会话累计消耗</span>
               <span className="ch-rail-metric-value">{cumulativeTotalText}</span>
               {cumulativeBreakdown && (
                 <span className="ch-rail-metric-sub">{cumulativeBreakdown}</span>
               )}
             </div>
-            <div className="ch-rail-metric-box">
+            <div className="ch-rail-metric-box" title={cumulativeCacheSub || undefined}>
               <span className="ch-rail-metric-label">累计缓存命中</span>
-              <span className="ch-rail-metric-value">{cumulativeCacheText}</span>
-              {cumulativeCacheWriteSub && (
-                <span className="ch-rail-metric-sub">{cumulativeCacheWriteSub}</span>
+              <span className="ch-rail-metric-value">{cumulativeCacheRateText}</span>
+              {cumulativeCacheSub && (
+                <span className="ch-rail-metric-sub">{cumulativeCacheSub}</span>
               )}
             </div>
             <div className="ch-rail-metric-box">
               <span className="ch-rail-metric-label">最新生成速度</span>
-              <span className="ch-rail-metric-value">{tpsText}</span>
-              {effectiveMetrics.live === true && (
-                <span className="ch-rail-metric-sub">流式实时</span>
-              )}
+              <span className="ch-rail-metric-value">
+                {effectiveMetrics.live === true && (
+                  <span className="ch-ws-dot active pulse" style={{ width: 6, height: 6 }} aria-hidden="true" />
+                )}
+                <span>{tpsText}</span>
+              </span>
             </div>
             <div className="ch-rail-metric-box">
               <span className="ch-rail-metric-label">并发子 Agent</span>
               <span className="ch-rail-metric-value">
                 {activeSubagentCount > 0 && (
-                  <span className="ch-ws-dot subagent pulse" style={{ width: 7, height: 7 }} aria-hidden="true" />
+                  <span className="ch-ws-dot subagent pulse" style={{ width: 6, height: 6 }} aria-hidden="true" />
                 )}
-                <IconBot size={14} />
+                <IconBot size={13} />
                 <span>{activeSubagentCount} / {subagentTotal}</span>
               </span>
             </div>

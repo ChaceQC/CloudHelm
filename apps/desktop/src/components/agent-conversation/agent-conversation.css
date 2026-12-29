@@ -2000,15 +2000,19 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  min-height: 36px;
+  min-height: 34px;
   flex-wrap: wrap;
 }
 .ch-composer-bar-left,
 .ch-composer-bar-right {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.ch-composer-bar-right {
+  flex-shrink: 0;
+  margin-left: auto;
 }
 
 /* 模型切选与上下文/TPS 浮层 */
@@ -2052,16 +2056,19 @@
 .ch-metric-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 7px;
+  gap: 4px;
+  height: 24px;
+  padding: 0 5px;
   border: none;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-size: 11px;
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: default;
 }
 .ch-metric-trigger.warn { color: var(--warn-fg); font-weight: var(--weight-medium, 500); }
@@ -2156,12 +2163,6 @@
 .ch-metric-note.is-warn {
   color: var(--warn-fg);
 }
-@media (max-width: 960px) {
-  .ch-metric-trigger-cum {
-    display: none;
-  }
-}
-
 /* 排队/引导切换与停止钮 */
 .ch-mode-pill-group {
   display: inline-flex;

@@ -163,10 +163,7 @@ export function ComposerModelPopover({
   );
 
   const ariaSummaryParts: string[] = [];
-  if (contextWindow.text) ariaSummaryParts.push(`上下文 ${contextWindow.text}`);
-  if (hasUsage && usage) {
-    ariaSummaryParts.push(hasKnownUsage ? `累计 ${formatTokenCount(usage.total_tokens)}` : "累计待核对");
-  }
+  if (contextWindow.text) ariaSummaryParts.push(contextWindow.text);
   if (tpsText) ariaSummaryParts.push(tpsText);
   const triggerAriaLabel = ariaSummaryParts.length > 0
     ? `上下文与用量：${ariaSummaryParts.join(" · ")}`
@@ -295,19 +292,13 @@ export function ComposerModelPopover({
           onBlur={() => setMetricsOpen(false)}
         >
           {contextWindow.text ? (
-            <span>上下文 {contextWindow.text}</span>
-          ) : !hasUsage && !tpsText ? (
+            <span>{contextWindow.text}</span>
+          ) : !tpsText ? (
             <span>—</span>
           ) : null}
-          {hasUsage && usage && (
-            <span className="ch-metric-trigger-cum">
-              {contextWindow.text ? "· " : ""}
-              {hasKnownUsage ? `累计 ${formatTokenCount(usage.total_tokens)}` : "累计待核对"}
-            </span>
-          )}
           {tpsText && (
             <span>
-              {(contextWindow.text || hasUsage) ? "· " : ""}
+              {contextWindow.text ? "· " : ""}
               {tpsText}
             </span>
           )}

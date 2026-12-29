@@ -2,6 +2,20 @@
 
 本文件记录实际开发、验证与交付状态（按 `Asia/Shanghai` 日期记录，运行时间戳采用带时区的 UTC）。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；当前任务拆解与入口见[项目计划](PROJECT_PLAN.md)，已验证能力范围见[支持矩阵](docs/acceptance/support-matrix.md)。
 
+## 2026-12-29 精简输入框底栏指标展示与右侧上下文用量卡片排版
+
+- **已完成**：
+  - [ComposerModelPopover.tsx](apps/desktop/src/components/agent-conversation/ComposerModelPopover.tsx) 与 [agent-conversation.css](apps/desktop/src/components/agent-conversation/agent-conversation.css)：底栏简略指标仅展示当前上下文占比和生成速度（如 `42.8k / 500k (9%) · 13.8 tok/s`），去掉多余的「上下文」前缀与行内「累计」文案，并将触发器字号缩至 `11px`、单行不换行，避免把右侧「排队/引导」「加入队列」「停止」按钮挤到第二行（完整两段明细仍在悬停浮层中查看）。
+  - [TaskContextRail.tsx](apps/desktop/src/components/workspace/TaskContextRail.tsx) 与 [workspace.css](apps/desktop/src/components/workspace/workspace.css)：去掉进度条上方冗余的「当前上下文窗口」标签；2×2 卡片统一收紧字号（标签 `11px`、数值 `12.5px`、副文 `10.5px` 单行省略），左侧「会话累计消耗」展示 `总计 + 入/出`（待核对明细收纳至 `title` 提示，避免折成三行），右侧「累计缓存命中」改为 `命中率% + 命中量` 与左侧对齐，「最新生成速度」流式态改用行内小圆点。
+  - 同步更新 [agentComposerAndQueue.test.tsx](apps/desktop/src/__tests__/agentComposerAndQueue.test.tsx) 与 [conversationalWorkspace.test.tsx](apps/desktop/src/__tests__/conversationalWorkspace.test.tsx) 断言。
+- **进行中**：无。
+- **阻塞与风险**：本机正在运行的 `cloudhelm-desktop.exe` 占用发布产物文件，待用户关闭窗口后重新执行 `desktop:package` 替换可执行文件与安装包（本次为纯前端样式改动，无需重部署远端服务）。
+- **涉及文件**：`apps/desktop/src/components/agent-conversation/{ComposerModelPopover.tsx,agent-conversation.css}`、`apps/desktop/src/components/workspace/{TaskContextRail.tsx,workspace.css}`、`apps/desktop/src/__tests__/{agentComposerAndQueue,conversationalWorkspace}.test.tsx`、`PROJECT_PROGRESS.md`。
+- **验证**：
+  - Windows 本机：`npm.cmd --prefix apps/desktop run test`（14 文件 / 116 用例全部通过）、`npm.cmd --prefix apps/desktop run build`（`tsc --noEmit` + `vite build` 通过）、`git diff --check` 通过。
+  - `desktop:package`：未执行（避免强行关闭用户正在使用的 `cloudhelm-desktop.exe`）。
+- **下一步**：用户关闭当前客户端窗口后重新打包替换。
+
 ## 2026-12-29 完成无上限会话流与本地加密缓存、旧对话上滑分页、4 MiB 上下文连续累加与双口径 Token、多文件批量写及等待回复阶段（0006 / hub-api-r42）
 
 - **已完成**：
