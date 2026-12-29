@@ -1258,6 +1258,229 @@ describe("动态进度条与下一步快捷衔接", () => {
     expect(within(keepCard).getByText("只留改动")).toBeInTheDocument();
   });
 
+  it("单工作项 state=submitted 且 submitted_candidate_id=null、stage=awaiting_reply 时，第 1 步「开发」为 done 且展示快捷测试与发布按钮", () => {
+    const hub = makeHub({ query: makeQueryMock() });
+    const nav = makeNav();
+    const commonCallbacks = {
+      onCloseOverlay: vi.fn(),
+      onStartTask: vi.fn(),
+      onPauseOrResume: vi.fn(),
+      onOpenCancel: vi.fn(),
+      onOpenDelete: vi.fn(),
+      onOpenDiff: vi.fn(),
+      onOpenTakeover: vi.fn(),
+      onOpenVerification: vi.fn(),
+      onOpenHumanTest: vi.fn(),
+      onOpenCompletionReport: vi.fn(),
+      onOpenRework: vi.fn(),
+      onRefreshAgent: vi.fn(),
+    };
+
+    const submittedNoCandidateIdTask = makeTask({
+      state: "active",
+      stage: "awaiting_reply",
+      work_items: [
+        {
+          work_item_id: "wi-single",
+          revision: 2,
+          state: "submitted",
+          required: true,
+          goal: "单工作项完成开发等待下一步",
+          blocked_reason: null,
+          accepted_input_set_ref: null,
+          owner_session_id: "sess-1",
+          waiting_for: [],
+          submitted_candidate_id: null,
+          dependency_candidates: {},
+        },
+      ],
+    });
+
+    const { rerender } = render(
+      <UxModeProvider>
+        <TaskContextRail
+          hub={hub}
+          task={submittedNoCandidateIdTask}
+          summaryItem={makeTaskSummary({ state: "active", stage: "awaiting_reply" })}
+          mergeView={null}
+          reports={[]}
+          reworkIssues={[]}
+          humanTests={[]}
+          delivery={null}
+          collapsed={false}
+          isOverlay={false}
+          starting={false}
+          toggling={false}
+          canOpenDiff
+          nav={nav}
+          {...commonCallbacks}
+        />
+      </UxModeProvider>,
+    );
+
+    const progressCard = screen.getByRole("region", { name: "交付、验收与人测进度" });
+    const steps = within(progressCard).getAllByRole("listitem");
+    expect(steps[0]).toHaveTextContent("开发");
+    expect(steps[0]).toHaveClass("ch-rail-step", "done");
+    expect(steps[0]).not.toHaveClass("pending");
+    expect(within(progressCard).getByRole("button", { name: "拿当前代码去测试" })).toBeInTheDocument();
+    expect(within(progressCard).getByRole("button", { name: "拿当前代码去发布" })).toBeInTheDocument();
+
+    // keep_candidate 模式下同样应把「开发」置为 done、「候选」置为 warn
+    const keepSubmittedTask = makeTask(
+      {
+        state: "active",
+        stage: "awaiting_reply",
+        work_items: submittedNoCandidateIdTask.work_items,
+      },
+      { mode: "code_only", after_code: "keep_candidate", run_build: false, run_acceptance: false, release_mode: "manual" },
+    );
+    rerender(
+      <UxModeProvider>
+        <TaskContextRail
+          hub={hub}
+          task={keepSubmittedTask}
+          summaryItem={makeTaskSummary(
+            { state: "active", stage: "awaiting_reply", workflow_stages: ["start", "develop"] },
+            { mode: "code_only", after_code: "keep_candidate", run_build: false, run_acceptance: false, release_mode: "manual" },
+          )}
+          mergeView={null}
+          reports={[]}
+          reworkIssues={[]}
+          humanTests={[]}
+          delivery={null}
+          collapsed={false}
+          isOverlay={false}
+          starting={false}
+          toggling={false}
+          canOpenDiff
+          nav={nav}
+          {...commonCallbacks}
+        />
+      </UxModeProvider>,
+    );
+
+    const keepCard = screen.getByRole("region", { name: "交付、验收与人测进度" });
+    const keepSteps = within(keepCard).getAllByRole("listitem");
+    expect(keepSteps[0]).toHaveClass("ch-rail-step", "done");
+    expect(keepSteps[1]).toHaveClass("ch-rail-step", "warn");
+    expect(within(keepCard).getByRole("button", { name: "拿当前代码去测试" })).toBeInTheDocument();
+    expect(within(keepCard).getByRole("button", { name: "拿当前代码去发布" })).toBeInTheDocument();
+  });
+
+  it("工作项 state=accepted 时同样判定为已提交候选；未提交且 awaiting_reply 时保持 pending 且隐藏快捷按钮", () => {
+    const hub = makeHub({ query: makeQueryMock() });
+    const nav = makeNav();
+    const commonCallbacks = {
+      onCloseOverlay: vi.fn(),
+      onStartTask: vi.fn(),
+      onPauseOrResume: vi.fn(),
+      onOpenCancel: vi.fn(),
+      onOpenDelete: vi.fn(),
+      onOpenDiff: vi.fn(),
+      onOpenTakeover: vi.fn(),
+      onOpenVerification: vi.fn(),
+      onOpenHumanTest: vi.fn(),
+      onOpenCompletionReport: vi.fn(),
+      onOpenRework: vi.fn(),
+      onRefreshAgent: vi.fn(),
+    };
+
+    const acceptedTask = makeTask({
+      state: "active",
+      stage: "awaiting_reply",
+      work_items: [
+        {
+          work_item_id: "wi-accepted",
+          revision: 3,
+          state: "accepted",
+          required: true,
+          goal: "已验收工作项",
+          blocked_reason: null,
+          accepted_input_set_ref: null,
+          owner_session_id: "sess-1",
+          waiting_for: [],
+          submitted_candidate_id: null,
+          dependency_candidates: {},
+        },
+      ],
+    });
+
+    const { rerender } = render(
+      <UxModeProvider>
+        <TaskContextRail
+          hub={hub}
+          task={acceptedTask}
+          summaryItem={makeTaskSummary({ state: "active", stage: "awaiting_reply" })}
+          mergeView={null}
+          reports={[]}
+          reworkIssues={[]}
+          humanTests={[]}
+          delivery={null}
+          collapsed={false}
+          isOverlay={false}
+          starting={false}
+          toggling={false}
+          canOpenDiff
+          nav={nav}
+          {...commonCallbacks}
+        />
+      </UxModeProvider>,
+    );
+
+    const acceptedCard = screen.getByRole("region", { name: "交付、验收与人测进度" });
+    expect(within(acceptedCard).getAllByRole("listitem")[0]).toHaveClass("ch-rail-step", "done");
+    expect(within(acceptedCard).getByRole("button", { name: "拿当前代码去测试" })).toBeInTheDocument();
+    expect(within(acceptedCard).getByRole("button", { name: "拿当前代码去发布" })).toBeInTheDocument();
+
+    const unsubmittedTask = makeTask({
+      state: "active",
+      stage: "awaiting_reply",
+      work_items: [
+        {
+          work_item_id: "wi-running",
+          revision: 1,
+          state: "running",
+          required: true,
+          goal: "尚未提交代码候选",
+          blocked_reason: null,
+          accepted_input_set_ref: null,
+          owner_session_id: "sess-1",
+          waiting_for: [],
+          submitted_candidate_id: null,
+          dependency_candidates: {},
+        },
+      ],
+    });
+
+    rerender(
+      <UxModeProvider>
+        <TaskContextRail
+          hub={hub}
+          task={unsubmittedTask}
+          summaryItem={makeTaskSummary({ state: "active", stage: "awaiting_reply" })}
+          mergeView={null}
+          reports={[]}
+          reworkIssues={[]}
+          humanTests={[]}
+          delivery={null}
+          collapsed={false}
+          isOverlay={false}
+          starting={false}
+          toggling={false}
+          canOpenDiff
+          nav={nav}
+          {...commonCallbacks}
+        />
+      </UxModeProvider>,
+    );
+
+    const pendingCard = screen.getByRole("region", { name: "交付、验收与人测进度" });
+    expect(within(pendingCard).getAllByRole("listitem")[0]).toHaveClass("ch-rail-step", "pending");
+    expect(within(pendingCard).queryByRole("button", { name: "拿当前代码去测试" })).not.toBeInTheDocument();
+    expect(within(pendingCard).queryByRole("button", { name: "拿当前代码去发布" })).not.toBeInTheDocument();
+  });
+
   it("DeliveryProgress 按 workflow_stages 裁剪未勾选阶段；CompletionReportView 对 merged_code_only 展示直白说明与快捷入口", async () => {
     const user = userEvent.setup();
     const hub = makeHub({

@@ -25,7 +25,11 @@ from packages.contracts.common.references import EngineeringRef
 from packages.contracts.tasks.requests import TASK_EVENT_SCHEMA
 from .agent_start import AUTO_CONTINUE_REASONS
 from .agent_waits import resume_ready_waits_in_uow
-from .development import resolve_candidate_handoff_in_uow, restore_untouched_candidate_in_uow
+from .development import (
+    promote_unannounced_submitted_candidate_in_uow,
+    resolve_candidate_handoff_in_uow,
+    restore_untouched_candidate_in_uow,
+)
 from .input_scope import request_for_current_input
 from .operations import operation_payload_digest, register_wait_in_uow
 from .review import resolve_review_handoff_in_uow
@@ -95,9 +99,12 @@ def _resolve_interruption(
 def _resolve_deliveries_in_uow(
     uow, task, actor, authorization, stored, run, request, handoff, *,
     current: bool, run_cancelled: bool, failure: str | None, authorized: bool,
+    has_pending: bool = False,
 ) -> tuple[dict[str, Any] | None, Any, tuple[EngineeringRef, ...]]:
     candidate_restored = False
-    if current and handoff is not None:
+    if current and failure is None and handoff is not None:
+        if not has_pending:
+            handoff = promote_unannounced_submitted_candidate_in_uow(uow, task, run, request, handoff)
         try:
             with uow.connection.begin_nested():
                 candidate_restored = bool(resolve_candidate_handoff_in_uow(uow, run, request, handoff, task=task))
@@ -138,7 +145,7 @@ def _resolve_deliveries_in_uow(
             payload=TaskChangedEvent(result=command_result(task_ctx, "ready", "work_item_candidate_submitted")),
         )
     delivery_refs: tuple[EngineeringRef, ...] = ()
-    if current and handoff is not None and handoff.get("reason") in _DELIVERY_REASONS:
+    if current and failure is None and handoff is not None and handoff.get("reason") in _DELIVERY_REASONS:
         revision = (
             "agent-review-r1" if request.context.review
             else "agent-verification-r1" if request.context.verification
@@ -291,6 +298,7 @@ def finish_agent_run(
         handoff, task, delivery_refs = _resolve_deliveries_in_uow(
             uow, task, actor, authorization, stored, run, request, handoff,
             current=current, run_cancelled=run_cancelled, failure=failure, authorized=authorized,
+            has_pending=bool(pending),
         )
         state = "interrupted" if interruption else ("failed" if failure else "succeeded")
         handoff_reason = handoff.get("reason") if isinstance(handoff, dict) else None

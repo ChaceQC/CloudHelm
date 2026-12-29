@@ -882,6 +882,14 @@ async def run_harness_loop(
         initial_history_len=len(message_history), latest_committed=list(message_history),
         epoch_id=epoch_id, admitted=admitted,
     )
+    if deferred_results is not None and deferred_results.calls:
+        for call_result in deferred_results.calls.values():
+            changed, candidate_op = _candidate_op_from_result("await_operation", call_result)
+            if changed and candidate_op:
+                if progress_tracker is not None:
+                    progress_tracker.candidate_operation_id = candidate_op
+                else:
+                    active_state.candidate_operation_id = candidate_op
     current_history = list(active_state.latest_committed)
     current_prompt, current_deferred = prompt, deferred_results
     step_retries = total_retries = 0

@@ -922,6 +922,7 @@ fn decode_base64_bounded(input: &str, max_bytes: Option<usize>) -> Result<Vec<u8
 }
 
 /// 标准 RFC 4648 Base64 解码，忽略 ASCII 空白并校验字符与填充，不引入任何外部 crate 依赖。
+#[cfg(test)]
 pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     decode_base64_bounded(input, None)
 }

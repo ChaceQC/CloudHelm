@@ -460,7 +460,20 @@ export function ConversationalWorkspace({
   const handleRefreshSummary = useCallback(() => {
     agentQuery.reload();
     taskQuery.reload();
-  }, [agentQuery.reload, taskQuery.reload]);
+    mergeQueue.reload();
+    verificationsQuery.reload();
+    reworkQuery.reload();
+    humanTestsQuery.reload();
+    deliveryQuery.reload();
+  }, [
+    agentQuery.reload,
+    taskQuery.reload,
+    mergeQueue.reload,
+    verificationsQuery.reload,
+    reworkQuery.reload,
+    humanTestsQuery.reload,
+    deliveryQuery.reload,
+  ]);
 
   const thread = useAgentSessionThread({
     hub,

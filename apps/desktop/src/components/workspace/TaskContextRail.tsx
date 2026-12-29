@@ -108,6 +108,13 @@ export interface TaskContextRailProps {
 type PipelineTone = "done" | "active" | "warn" | "danger" | "pending";
 type RailStepKey = "dev" | "candidate" | "verify" | "merge" | "release";
 
+function hasTaskFrozenCandidate(task: Task, mergeView: TaskMergeQueueView | null): boolean {
+  const hasSubmittedWorkItem = task.work_items.some(
+    w => Boolean(w.submitted_candidate_id) || w.state === "submitted" || w.state === "accepted",
+  );
+  return (mergeView?.candidates.length ?? 0) > 0 || hasSubmittedWorkItem;
+}
+
 function computeDynamicSteps(
   task: Task,
   summaryItem: TaskSummaryItem | null | undefined,
@@ -127,8 +134,7 @@ function computeDynamicSteps(
   const hasMerged = Boolean(mergeView?.entries.some(e => e.state === "merged")) || task.state === "completed";
   const hasConflict = Boolean(mergeView?.entries.some(e => e.state === "conflict"));
   const hasRelease = Boolean(delivery?.release_id);
-  const hasFrozenCandidate = (mergeView?.candidates.length ?? 0) > 0
-    || task.work_items.some(w => Boolean(w.submitted_candidate_id));
+  const hasFrozenCandidate = hasTaskFrozenCandidate(task, mergeView);
   const isKeepCandidate = workflow?.after_code === "keep_candidate";
   const isCodeOnlySkipBuild = workflow?.mode === "code_only" && !workflow.run_build && !workflow.run_acceptance;
 
@@ -136,7 +142,7 @@ function computeDynamicSteps(
   let dev: PipelineTone = "active";
   if (
     task.state === "completed"
-    || (isKeepCandidate && hasFrozenCandidate)
+    || hasFrozenCandidate
     || (!isKeepCandidate && hasMerged)
     || ["verifying", "merging", "completing", "preparing_release", "done"].includes(stage)
   ) {
@@ -347,8 +353,7 @@ export function TaskContextRail({
   const workflowBadges = describeWorkflowBadges(workflow);
   const isCodeOnly = workflow?.mode === "code_only";
   const steps = computeDynamicSteps(task, summaryItem, reports, mergeView, delivery);
-  const hasFrozenCandidate = (mergeView?.candidates.length ?? 0) > 0
-    || task.work_items.some(w => Boolean(w.submitted_candidate_id));
+  const hasFrozenCandidate = hasTaskFrozenCandidate(task, mergeView);
   const showQuickNext = task.state === "completed" || hasFrozenCandidate;
   const quickSourceRevisionId = resolveTaskSourceRevisionId(task, mergeView, delivery);
   const latestReport = reports[0] ?? null;

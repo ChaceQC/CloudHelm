@@ -1,5 +1,8 @@
 """Durable acceptance/start/stop protocol shared by independent Runner instances."""
 
+import logging
+import re
+
 from packages.contracts.execution.protocol import (
     LIFECYCLE_PROTOCOL,
     ExecutorReceipt,
@@ -9,6 +12,19 @@ from packages.contracts.execution.protocol import (
 )
 from packages.contracts.execution.resources import ResourceAllocation, ResourceRequest, validate_admission
 from .resource_ledger import ResourceLedger
+
+logger = logging.getLogger(__name__)
+_SAFE_CODE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,95}$")
+
+
+def _safe_error_code(error: Exception) -> str:
+    code = getattr(error, "code", None)
+    if isinstance(code, str) and _SAFE_CODE_RE.fullmatch(code):
+        return code
+    text = str(error)
+    if _SAFE_CODE_RE.fullmatch(text):
+        return text
+    return type(error).__name__
 
 
 class ResourceRunner:
@@ -84,7 +100,12 @@ class ResourceRunner:
             try:
                 check_current_start()
                 self.boundary.check_capability(request)
-            except Exception:
+            except Exception as error:
+                logger.warning(
+                    "resource_start_gate_closed reservation_id=%s code=%s",
+                    reservation_id,
+                    _safe_error_code(error),
+                )
                 return self._save(db, request, previous, state="closed_unstarted", disk_reclaimed=True,
                                   evidence={"start_gate_closed": True})
             binding = self.boundary.binding(request)
