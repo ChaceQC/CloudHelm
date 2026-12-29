@@ -181,8 +181,8 @@ Task 完成业务条件见 [D01 §2.1](01-domain-collaboration.md#21-首条链�
 Agent 执行引擎采用“**外层 Turn Loop + 内层 PydanticAI `agent.iter()` 步进循环**”两层结构，替换黑盒式单次调用：
 
 1. **步前准入核对**：每一步开始前在短事务内校验当前用户权限、对象状态、`control_revision` 取消标记与剩余预算，不通过则立即停步。
-2. **流式推理与实时指标采集**：经 `ObservedSSEStream` 建立流式请求，同时监听取消信号与 `cloudhelm_agent_inputs` 的立即打断引导信号；收到首个思考或正文分片时记录 `first_token_at`，流结束后计算并写入 `ttft_ms`（首字耗时）、`generation_ms`（首字到结束耗时）、`output_tps`（生成速率）以及最近一次请求的 `context_tokens`、`context_window_tokens` 与上下文占用比例，并推送至会话流与回写会话最新指标。
-3. **步间引导与自动压缩**：每次工具返回后，步间钩子拉取 `agent_session_inputs` 中待处理的 `steer` 消息直接注入对话历史（若勾选 `interrupt_streaming=true` 且当前无在途工具，则直接中止当前流式输出、保留已完成历史并转入新引导）；同时执行无进展循环检测，并在历史接近 `context_window_tokens` 的 80% 或 256 KiB 存储上限时原地压缩发给模型的历史（不动 `agent_session_turns` 展示记录）。
+2. **流式推理与实时指标采集**：经 `ObservedSSEStream` 建立流式请求，同时监听取消信号与 `cloudhelm_agent_inputs` 的立即打断引导信号；收到首个思考或正文分片时记录 `first_token_at`，流式期间的心跳指标仅在内存更新、不高频写库打断文本合并；流结束后计算并持久化最近一次精确请求明细（`ttft_ms`、`generation_ms`、`output_tps`、`context_tokens`、`context_window_tokens` 与输入/缓存/输出 Token）到 `agent_sessions`，并与跨 Run 聚合的会话累计 Token 消耗分开呈现。
+3. **步间引导与自动压缩**：每次工具返回后，步间钩子拉取 `agent_session_inputs` 中待处理的 `steer` 消息直接注入对话历史（若勾选 `interrupt_streaming=true` 且当前无在途工具，则直接中止当前流式输出、保留已完成历史并转入新引导）；同时执行无进展循环检测，并在历史接近 `context_window_tokens` 的 80% 或 4 MiB 存储上限时先剥离重复 `instructions` 与早期思考签名、优先裁剪超长工具输出并按迟滞余量原地压缩发给模型的历史（不动 `agent_session_turns` 展示记录）。
 4. **结尾排队衔接**：当前推理自然停下前检查 `agent_session_inputs` 中待发的 `queue` 消息，若存在则在同一 Turn Loop 协程内连续消费；收尾短事务再次核查刚刚到达的待发输入，确保不漏唤醒。
 
 内置/外部工具、流式回调与自动重试均须保证出站前实时鉴权与预算校验，流式事件不反向改写业务状态。工作流采用 `DBOSPortableJSONSerializer`，检查点只存脱敏后的精简状态与工程引用，完整对话、工具 IO 与大输出存业务表或制品存储，凭据仅在具体执行步骤内部按引用解密。

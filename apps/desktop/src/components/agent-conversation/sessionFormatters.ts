@@ -190,8 +190,14 @@ export function formatTokenCount(n?: number | null): string {
   return String(Math.round(n));
 }
 
-export function formatContextAndTps(metrics?: AgentSessionMetrics | null): FormattedContextAndTps {
-  if (!metrics) return { compact: "—", ratioPercent: null, tone: "normal" };
+export interface FormattedContextWindow {
+  text: string;
+  ratioPercent: number | null;
+  tone: "normal" | "warn" | "danger";
+}
+
+export function formatContextWindow(metrics?: AgentSessionMetrics | null): FormattedContextWindow {
+  if (!metrics) return { text: "", ratioPercent: null, tone: "normal" };
   const ctx = typeof metrics.context_tokens === "number" && Number.isFinite(metrics.context_tokens)
     ? metrics.context_tokens
     : null;
@@ -204,36 +210,50 @@ export function formatContextAndTps(metrics?: AgentSessionMetrics | null): Forma
       ? ctx / win
       : null;
   const ratioPercent = rawRatio !== null ? Math.max(0, Math.round(rawRatio * 100)) : null;
-  const tone: FormattedContextAndTps["tone"] =
+  const tone: FormattedContextWindow["tone"] =
     ratioPercent !== null && ratioPercent >= 90
       ? "danger"
       : ratioPercent !== null && ratioPercent >= 75
         ? "warn"
         : "normal";
 
-  const parts: string[] = [];
+  let text = "";
   if (ctx !== null && win !== null) {
-    parts.push(`${formatTokenCount(ctx)} / ${formatTokenCount(win)}${ratioPercent !== null ? ` (${ratioPercent}%)` : ""}`);
+    text = `${formatTokenCount(ctx)} / ${formatTokenCount(win)}${ratioPercent !== null ? ` (${ratioPercent}%)` : ""}`;
   } else if (ctx !== null) {
-    parts.push(`${formatTokenCount(ctx)} tokens`);
+    text = `${formatTokenCount(ctx)} tokens`;
   }
-  if (typeof metrics.output_tps === "number" && Number.isFinite(metrics.output_tps) && metrics.output_tps > 0) {
+  return { text, ratioPercent, tone };
+}
+
+export function formatContextAndTps(metrics?: AgentSessionMetrics | null): FormattedContextAndTps {
+  const ctxWindow = formatContextWindow(metrics);
+  const parts: string[] = [];
+  if (ctxWindow.text) parts.push(ctxWindow.text);
+  if (typeof metrics?.output_tps === "number" && Number.isFinite(metrics.output_tps) && metrics.output_tps > 0) {
     parts.push(`${metrics.output_tps.toFixed(1)} tok/s`);
   }
   return {
     compact: parts.length > 0 ? parts.join(" · ") : "—",
-    ratioPercent,
-    tone,
+    ratioPercent: ctxWindow.ratioPercent,
+    tone: ctxWindow.tone,
   };
+}
+
+export function formatCacheHitRateFromTokens(
+  inputTokens?: number | null,
+  cachedTokens?: number | null,
+): string {
+  if (typeof inputTokens !== "number" || inputTokens <= 0 || typeof cachedTokens !== "number" || cachedTokens < 0) {
+    return "—";
+  }
+  const pct = Math.min(100, Math.round((cachedTokens / inputTokens) * 100));
+  return `${pct}%`;
 }
 
 export function formatCacheHitRate(metrics?: AgentSessionMetrics | null): string {
   if (!metrics) return "—";
-  const input = metrics.input_tokens;
-  const cached = metrics.cached_input_tokens;
-  if (typeof input !== "number" || input <= 0 || typeof cached !== "number" || cached < 0) return "—";
-  const pct = Math.min(100, Math.round((cached / input) * 100));
-  return `${pct}%`;
+  return formatCacheHitRateFromTokens(metrics.input_tokens, metrics.cached_input_tokens);
 }
 
 function retryReasonLabel(reason: string): string {

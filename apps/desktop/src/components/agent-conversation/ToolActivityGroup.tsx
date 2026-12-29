@@ -140,9 +140,12 @@ export function groupFeedItems(items: readonly ConversationFeedItem[]): GroupedF
     // 至少 2 个步骤且包含工具调用时归入汇总组；单个孤立工具或孤立思考保留单卡展示
     if (buffer.length >= 2 && toolCount >= 1) {
       const hasFollowingContent = j < items.length;
+      const groupKey = hasFollowingContent
+        ? `group-end:${buffer[buffer.length - 1].key}`
+        : `group-open:${buffer[0].key}`;
       result.push({
         kind: "activity_group",
-        key: `group:${buffer[0].key}`,
+        key: groupKey,
         items: buffer,
         hasFollowingContent,
       });
@@ -211,6 +214,10 @@ export interface ToolActivityGroupProps {
   groupKey: string;
   items: readonly ActivityItem[];
   hasFollowingContent: boolean;
+  manualExpanded?: boolean;
+  onToggleExpanded?: (groupKey: string, next: boolean) => void;
+  toolExpandedOverrides?: Readonly<Record<string, boolean>>;
+  onToggleToolExpanded?: (key: string, next: boolean) => void;
   thinkingOverrides: Readonly<Record<string, boolean>>;
   onToggleThinking: (key: string, next: boolean) => void;
   loadToolIo?: (toolCallId: string, options?: { force?: boolean }) => Promise<AgentToolIoView>;
@@ -220,8 +227,13 @@ export interface ToolActivityGroupProps {
 }
 
 export function ToolActivityGroup({
+  groupKey,
   items,
   hasFollowingContent,
+  manualExpanded: controlledExpanded,
+  onToggleExpanded,
+  toolExpandedOverrides,
+  onToggleToolExpanded,
   thinkingOverrides,
   onToggleThinking,
   loadToolIo,
@@ -231,14 +243,32 @@ export function ToolActivityGroup({
 }: ToolActivityGroupProps) {
   const listId = useId();
   const summary = useMemo(() => formatActivitySummary(items), [items]);
-  const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
+  const [localManualExpanded, setLocalManualExpanded] = useState<boolean | null>(null);
+
+  // 兼容顶部边界处单卡升级为折叠组：若组内任一步骤此前被手动展开，则保持折叠组展开
+  const hasManuallyOpenedChild = useMemo(
+    () => items.some(item => (
+      item.kind === "tool_call"
+        ? toolExpandedOverrides?.[item.key] === true
+        : thinkingOverrides[item.key] === true
+    )),
+    [items, toolExpandedOverrides, thinkingOverrides],
+  );
 
   // 执行中或尚未出现后续正文且条数适中时默认展开；已结束的大段历史步骤默认收起，用户点击后以手动选择为准
-  const defaultExpanded = summary.runningCount > 0 || (!hasFollowingContent && items.length <= 6);
-  const expanded = manualExpanded !== null ? manualExpanded : defaultExpanded;
+  const defaultExpanded = summary.runningCount > 0 || (!hasFollowingContent && items.length <= 6) || hasManuallyOpenedChild;
+  const effectiveManual = controlledExpanded !== undefined ? controlledExpanded : localManualExpanded;
+  const expanded = effectiveManual !== null ? effectiveManual : defaultExpanded;
+
+  const handleToggle = () => {
+    const next = !expanded;
+    if (onToggleExpanded) onToggleExpanded(groupKey, next);
+    else setLocalManualExpanded(next);
+  };
 
   return (
     <section
+      data-feed-key={groupKey}
       className={`ch-activity-group${expanded ? " is-expanded" : ""}${summary.failedCount > 0 ? " has-failed" : ""}`}
       aria-label="工具执行汇总"
     >
@@ -247,7 +277,7 @@ export function ToolActivityGroup({
         className="ch-activity-summary"
         aria-expanded={expanded}
         aria-controls={listId}
-        onClick={() => setManualExpanded(!expanded)}
+        onClick={handleToggle}
       >
         <span className="ch-activity-summary-left">
           <span className="ch-activity-summary-icon">
@@ -281,6 +311,8 @@ export function ToolActivityGroup({
                 key={item.key}
                 item={item}
                 compact
+                expandedOverride={toolExpandedOverrides?.[item.key]}
+                onToggleExpanded={onToggleToolExpanded}
                 loadToolIo={loadToolIo}
                 cachedIo={getCachedToolIo?.(item.toolCallId)}
                 onSelectSubagent={onSelectSubagent}

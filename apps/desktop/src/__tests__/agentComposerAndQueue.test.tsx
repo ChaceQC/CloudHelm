@@ -575,7 +575,7 @@ describe("AgentComposer、ComposerQueueStrip 与 ComposerModelPopover", () => {
     expect(onAfterWrite).toHaveBeenCalledTimes(3);
   });
 
-  it("实时上下文与 TPS 指标按 <75% / 75–90% / ≥90% 阈值展示样式，悬停与聚焦时展开明细浮层", () => {
+  it("双口径上下文与累计用量按 <75% / 75–90% / ≥90% 阈值展示样式，悬停与聚焦时分两段展示最近一次请求与本会话累计消耗", () => {
     // 边界阈值单测校验
     expect(formatContextAndTps({ context_tokens: 148000, context_window_tokens: 200000 }).tone).toBe("normal");
     expect(formatContextAndTps({ context_tokens: 150000, context_window_tokens: 200000 }).tone).toBe("warn");
@@ -584,14 +584,26 @@ describe("AgentComposer、ComposerQueueStrip 与 ComposerModelPopover", () => {
 
     const hub = createMockHub();
     const normalMetrics: AgentSessionMetrics = {
+      live: false,
       context_tokens: 60000,
       context_window_tokens: 200000,
       input_tokens: 50000,
       cached_input_tokens: 25000,
+      cache_write_tokens: 3000,
       output_tokens: 1200,
       ttft_ms: 420,
       generation_ms: 3500,
       output_tps: 42.3,
+      session_usage: {
+        request_count: 5,
+        known_usage_request_count: 4,
+        unknown_usage_request_count: 1,
+        input_tokens: 170000,
+        cached_input_tokens: 85000,
+        cache_write_tokens: 6000,
+        output_tokens: 12400,
+        total_tokens: 182400,
+      },
     };
 
     const { rerender } = render(
@@ -606,32 +618,41 @@ describe("AgentComposer、ComposerQueueStrip 与 ComposerModelPopover", () => {
       />,
     );
 
-    // 常规态 (<75%)
-    const trigger = screen.getByRole("button", { name: /上下文与速度：60k \/ 200k \(30%\) · 42\.3 tok\/s/ });
+    // 常规态 (<75%)：底部触发器展示上下文窗口、累计消耗与速度
+    const trigger = screen.getByRole("button", { name: /上下文 60k \/ 200k \(30%\) · 累计 182k · 42\.3 tok\/s/ });
     expect(trigger).not.toHaveClass("warn");
     expect(trigger).not.toHaveClass("danger");
 
-    // 聚焦展开明细浮层
+    // 聚焦展开双段明细浮层，不再显示旧的误导标题
     fireEvent.focus(trigger);
     const tooltip = screen.getByRole("tooltip");
-    expect(within(tooltip).getByText("本轮上下文与生成指标")).toBeInTheDocument();
+    expect(within(tooltip).queryByText("本轮上下文与生成指标")).not.toBeInTheDocument();
+    expect(within(tooltip).getByText("当前上下文窗口（最近一次请求）")).toBeInTheDocument();
+    expect(within(tooltip).getByText("本会话累计消耗")).toBeInTheDocument();
     expect(within(tooltip).getByRole("progressbar", { name: "上下文占用比例" })).toHaveAttribute(
       "aria-valuenow",
       "30",
     );
     expect(within(tooltip).getByText("50k")).toBeInTheDocument();
+    expect(within(tooltip).getByText("含缓存写入 3k")).toBeInTheDocument();
     expect(within(tooltip).getByText("25k · 50%")).toBeInTheDocument();
     expect(within(tooltip).getByText("1.2k")).toBeInTheDocument();
-    expect(within(tooltip).getByText("420ms")).toBeInTheDocument();
-    expect(within(tooltip).getByText("3.5s")).toBeInTheDocument();
-    expect(within(tooltip).getByText("42.3 tok/s")).toBeInTheDocument();
+    expect(within(tooltip).getByText("42.3 tok/s · 420ms")).toBeInTheDocument();
+    expect(within(tooltip).getByText("耗时 3.5s")).toBeInTheDocument();
+    expect(within(tooltip).getByText("182k · 5 次请求")).toBeInTheDocument();
+    expect(within(tooltip).getByText(/含 1 次请求缺少用量数据待核对/)).toBeInTheDocument();
+    expect(within(tooltip).getByText("170k")).toBeInTheDocument();
+    expect(within(tooltip).getByText("85k · 50%")).toBeInTheDocument();
+    expect(within(tooltip).getByText("12.4k")).toBeInTheDocument();
+    expect(within(tooltip).getByText("6k")).toBeInTheDocument();
 
     fireEvent.blur(trigger);
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 
-    // 警告态 (75%–90%) 并通过鼠标悬停打开浮层
+    // 警告态 (75%–90%) + 流式实时速率提示
     const warnMetrics: AgentSessionMetrics = {
       ...normalMetrics,
+      live: true,
       context_tokens: 164000,
       context_window_tokens: 200000,
     };
@@ -640,22 +661,25 @@ describe("AgentComposer、ComposerQueueStrip 与 ComposerModelPopover", () => {
         hub={hub}
         taskId="task-01"
         sessionId="sess-01"
-        sessionState="idle"
+        sessionState="running"
         versionTriple={VERSION_TRIPLE}
         pendingInputs={[]}
         metrics={warnMetrics}
       />,
     );
-    const warnTrigger = screen.getByRole("button", { name: /164k \/ 200k \(82%\)/ });
+    const warnTrigger = screen.getByRole("button", { name: /上下文 164k \/ 200k \(82%\)/ });
     expect(warnTrigger).toHaveClass("warn");
     fireEvent.mouseEnter(warnTrigger.parentElement as HTMLElement);
-    expect(screen.getByRole("tooltip")).toBeInTheDocument();
+    const liveTooltip = screen.getByRole("tooltip");
+    expect(within(liveTooltip).getByText("实时速度 · TTFT")).toBeInTheDocument();
+    expect(within(liveTooltip).getByText(/速率为实时值，输入\/输出 Token 保留上次已完成请求的精确统计/)).toBeInTheDocument();
     fireEvent.mouseLeave(warnTrigger.parentElement as HTMLElement);
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 
     // 危险态 (≥90%)
     const dangerMetrics: AgentSessionMetrics = {
       ...normalMetrics,
+      live: false,
       context_tokens: 184000,
       context_window_tokens: 200000,
     };
@@ -670,7 +694,7 @@ describe("AgentComposer、ComposerQueueStrip 与 ComposerModelPopover", () => {
         metrics={dangerMetrics}
       />,
     );
-    const dangerTrigger = screen.getByRole("button", { name: /184k \/ 200k \(92%\)/ });
+    const dangerTrigger = screen.getByRole("button", { name: /上下文 184k \/ 200k \(92%\)/ });
     expect(dangerTrigger).toHaveClass("danger");
   });
 

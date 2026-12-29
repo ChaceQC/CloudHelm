@@ -45,11 +45,13 @@ from packages.contracts.agent.workspace_sandbox import WORKSPACE_INSPECT_SCHEMAS
 from packages.contracts.agent.workspace_tools import CODE_TOOL_SCHEMAS, WORKSPACE_TOOL_SCHEMAS
 from .admission import RuntimeAdmission, current_run
 from .billing import RuntimeBilling
+from .billing_totals import read_session_token_totals
 from .compaction import (
     HISTORY_HARD_LIMIT_BYTES,
     _effective_hard_limit,
     _jsonb_text_bytes,
     compact_history_if_needed,
+    strip_redundant_instructions,
 )
 from .compose_tools import WorkspaceInspectGateway
 from .context import (
@@ -76,7 +78,7 @@ from .session_inputs import (
     read_consumed_input_content_in_uow,
 )
 from .session_store import append_session_turn_in_uow, update_session_metrics_in_uow
-from .stream_store import AgentRunStreamWriter
+from .stream_store import AgentRunStreamWriter, mark_archived_stream_seq_in_uow
 from .subagents import SubagentGateway
 from .tables import agent_histories, agent_runs, agent_session_turns
 from .task_title_generator import (
@@ -152,7 +154,7 @@ def _pack_final_history(
     if output.deferred is None:
         raw, effective_epoch, _ = compact_history_if_needed(base_history, output.messages, epoch_id=target_epoch)
     else:
-        combined = [*base_history, *output.messages]
+        combined = strip_redundant_instructions([*base_history, *output.messages])
         effective_epoch = target_epoch
         if _jsonb_text_bytes(combined) > _effective_hard_limit(HISTORY_HARD_LIMIT_BYTES):
             raw, effective_epoch, _ = compact_history_if_needed(base_history, output.messages, epoch_id=target_epoch)
@@ -418,8 +420,9 @@ class AgentRuntimeApplication:
 
         operations = OperationGateway(self.engine, self.client)
         with UnitOfWork(self.engine) as uow:
-            task, _, run, request, _ = current_run(uow, run_id)
+            task, session, run, request, _ = current_run(uow, run_id)
             source_command_id = run["source_command_id"]
+            initial_context_tokens = session["last_context_tokens"]
             binding = load_binding_for_policy(uow.connection, request.policy, project_id=task["project_id"])
             self._validate_binding(binding, request.policy)
             deferred_results = load_deferred_results_in_uow(
@@ -474,6 +477,7 @@ class AgentRuntimeApplication:
             admission, request, binding, gateway, instructions, prompt, history,
             spec=spec, tracker=tracker, deferred_results=deferred_results,
             source_command_id=source_command_id,
+            initial_context_tokens=initial_context_tokens,
         )
 
     def _load_committed_history_in_uow(self, connection, request: RuntimeStartRequest) -> list[ModelMessage]:
@@ -495,6 +499,7 @@ class AgentRuntimeApplication:
         self, request: RuntimeStartRequest, *, stream_writer: AgentRunStreamWriter,
         spec, tracker: ProgressTracker | None, cancel_event: asyncio.Event,
         interrupt_event: asyncio.Event, cancel_reason_holder: list[str | None],
+        current_request_sequence=None,
     ) -> HarnessCallbacks:
         run_id = request.runtime_input.run_id
         session_id = request.runtime_input.session_id
@@ -576,18 +581,69 @@ class AgentRuntimeApplication:
             return await asyncio.to_thread(_sync)
 
         async def _on_metrics(metrics: dict[str, Any]) -> None:
-            if spec is not None:
-                await stream_writer.emit({"kind": "metrics", "metrics": metrics})
             if metrics.get("live") is False:
                 def _sync():
                     with UnitOfWork(self.engine) as uow:
                         update_session_metrics_in_uow(
-                            uow.connection, session_id=session_id,
+                            uow.connection,
+                            session_id=session_id,
                             context_tokens=metrics.get("context_tokens"),
                             context_window_tokens=metrics.get("context_window_tokens"),
                             output_tps=metrics.get("output_tps"),
+                            input_tokens=metrics.get("input_tokens"),
+                            cached_input_tokens=metrics.get("cached_input_tokens"),
+                            cache_write_tokens=metrics.get("cache_write_tokens"),
+                            output_tokens=metrics.get("output_tokens"),
+                            ttft_ms=metrics.get("ttft_ms"),
+                            generation_ms=metrics.get("generation_ms"),
                         )
-                await asyncio.to_thread(_sync)
+                        return read_session_token_totals(uow.connection, (session_id,)).get(session_id)
+
+                session_usage = await asyncio.to_thread(_sync)
+                enriched = dict(metrics)
+                if session_usage is not None:
+                    enriched["session_usage"] = session_usage.model_dump(mode="json")
+                if spec is not None:
+                    await stream_writer.emit({"kind": "metrics", "metrics": enriched})
+                return
+            if spec is not None:
+                await stream_writer.emit({"kind": "metrics", "metrics": metrics})
+
+        async def _on_step_archived() -> None:
+            if spec is None:
+                return
+            await stream_writer.flush()
+
+            def _sync() -> None:
+                with UnitOfWork(self.engine) as uow:
+                    mark_archived_stream_seq_in_uow(uow.connection, session_id)
+
+            await asyncio.to_thread(_sync)
+
+        async def _on_step_turns_archived(items) -> None:
+            if spec is None:
+                return
+            await stream_writer.flush()
+
+            def _sync() -> None:
+                with UnitOfWork(self.engine) as uow:
+                    for kind, payload in items:
+                        tool_call_id = (
+                            payload.get("tool_call_id")
+                            if isinstance(payload.get("tool_call_id"), str)
+                            else None
+                        )
+                        append_session_turn_in_uow(
+                            uow.connection,
+                            session_id=session_id,
+                            kind=kind,
+                            payload=payload,
+                            run_id=run_id,
+                            tool_call_id=tool_call_id,
+                        )
+                    mark_archived_stream_seq_in_uow(uow.connection, session_id)
+
+            await asyncio.to_thread(_sync)
 
         return HarnessCallbacks(
             stop_reason=combined_stop_reason,
@@ -601,6 +657,9 @@ class AgentRuntimeApplication:
             on_tool_io_call=_on_tool_io_call,
             on_tool_io_result=_on_tool_io_result,
             on_metrics=_on_metrics,
+            current_request_sequence=current_request_sequence,
+            on_step_archived=_on_step_archived if spec is not None else None,
+            on_step_turns_archived=_on_step_turns_archived if spec is not None else None,
         )
 
     async def _watch_interrupts(
@@ -628,7 +687,7 @@ class AgentRuntimeApplication:
     async def _run_turn(
         self, admission, request: RuntimeStartRequest, binding, gateway, instructions, prompt, history, *,
         spec=None, tracker: ProgressTracker | None = None, deferred_results=None, materials=None,
-        source_command_id: str | None = None,
+        source_command_id: str | None = None, initial_context_tokens: int | None = None,
     ):
         run_id, session_id = request.runtime_input.run_id, request.runtime_input.session_id
         failure: str | None = None
@@ -640,6 +699,7 @@ class AgentRuntimeApplication:
         callbacks = self._build_harness_callbacks(
             request, stream_writer=stream_writer, spec=spec, tracker=tracker,
             cancel_event=cancel_event, interrupt_event=interrupt_event, cancel_reason_holder=cancel_reason_holder,
+            current_request_sequence=lambda: request_seq,
         )
 
         async def _watch_cancellation() -> None:
@@ -724,6 +784,7 @@ class AgentRuntimeApplication:
                 deferred_results=DeferredToolResults(calls=deferred_results) if deferred_results else None,
                 on_stream_event=callbacks.on_stream_event, prompt_cache_key=session_id,
                 epoch_id=request.policy.epoch_id, context_window_tokens=binding.model.context_window_tokens,
+                initial_context_tokens=initial_context_tokens,
                 callbacks=callbacks, progress_tracker=tracker,
             )
         except RuntimeFailure as error:

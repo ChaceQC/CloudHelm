@@ -49,7 +49,7 @@ export function SubagentCard({
   };
 
   return (
-    <article className="ch-subagent-card" aria-label={`子 Agent ${title}`}>
+    <article data-feed-key={item.key} className="ch-subagent-card" aria-label={`子 Agent ${title}`}>
       <div className="ch-subagent-head">
         <div className="ch-subagent-title-wrap">
           <h4 className="ch-subagent-title">{title}</h4>

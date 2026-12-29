@@ -110,16 +110,31 @@ async def run_turn(
     stop_reason: Callable[[], str | None] | None = None, cancel_event: asyncio.Event | None = None,
     on_stream_event: StreamEventCallback | None = None, prompt_cache_key: str | None = None,
     epoch_id: str | None = None, context_window_tokens: int | None = None,
+    initial_context_tokens: int | None = None,
     callbacks: HarnessCallbacks | None = None, progress_tracker: ProgressTracker | None = None,
 ) -> TurnOutput:
     """在内存中执行流式对话与工具步进循环，持久化由调用方负责。"""
     effective_callbacks = _merge_callbacks(
         callbacks, stop_reason=stop_reason, cancel_event=cancel_event, on_stream_event=on_stream_event,
     )
-    state = HarnessRunState(initial_history_len=len(message_history), latest_committed=list(message_history), epoch_id=epoch_id)
+    initial_ctx = (
+        initial_context_tokens
+        if type(initial_context_tokens) is int and initial_context_tokens >= 0
+        else None
+    )
+    state = HarnessRunState(
+        initial_history_len=len(message_history),
+        latest_committed=list(message_history),
+        epoch_id=epoch_id,
+        pending_context_tokens=initial_ctx,
+    )
     try:
         validate_deferred_frontier(message_history, deferred_results)
         base_history = list(repair_messages(message_history, repair_last_response=False))
+        if len(base_history) != len(message_history) or any(
+            repaired is not orig for repaired, orig in zip(base_history, message_history)
+        ):
+            state.full_history_replaced = True
         state.initial_history_len = len(base_history)
         state.latest_committed = list(base_history)
         return await _execute_turn_client(

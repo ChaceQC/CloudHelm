@@ -268,11 +268,12 @@ def resolve_stream_tool_display_kind(tool_name: str) -> ToolDisplayKind:
     return NAMED_TOOL_DISPLAY_KINDS.get(tool_name, "json")
 
 
-def _translate_part_start(part: Any) -> dict[str, Any] | None:
+def _translate_part_start(part: Any, *, part_index: int | None = None) -> dict[str, Any] | None:
+    extra = {"part_index": part_index} if type(part_index) is int and part_index >= 0 else {}
     if isinstance(part, ThinkingPart) and part.content:
-        return {"kind": "thinking_delta", "text": part.content}
+        return {"kind": "thinking_delta", "text": part.content, **extra}
     if isinstance(part, TextPart) and part.content:
-        return {"kind": "text_delta", "text": part.content}
+        return {"kind": "text_delta", "text": part.content, **extra}
     if isinstance(part, ToolCallPart):
         if part.tool_name == "final_result":
             return {"kind": "handoff_started"}
@@ -327,25 +328,63 @@ def _translate_tool_result(result: Any, tool_started_at: dict[str, float] | None
     return None
 
 
-def translate_stream_event(event: Any, tool_started_at: dict[str, float] | None = None) -> dict[str, Any] | None:
-    """将 SDK 流事件转为前端实时展示事件字典。"""
+def _translate_deferred_requests(event: DeferredToolRequestsEvent) -> list[dict[str, Any]]:
+    requests = getattr(event, "requests", None)
+    calls = [
+        part
+        for group in (getattr(requests, "calls", None), getattr(requests, "approvals", None))
+        if group
+        for part in group
+        if getattr(part, "tool_call_id", None)
+    ]
+    if not calls:
+        return [{
+            "kind": "status",
+            "session_state": "waiting_external",
+            "summary": "agent_operation_waiting",
+        }]
+    frames: list[dict[str, Any]] = []
+    for part in calls:
+        raw_name = getattr(part, "tool_name", None) or ""
+        action = resolve_stream_tool_action(raw_name) if raw_name else None
+        frames.append({
+            "kind": "tool_result",
+            "tool_call_id": part.tool_call_id,
+            "tool_name": action,
+            "action": action,
+            "display_kind": resolve_stream_tool_display_kind(raw_name) if raw_name else "json",
+            "tool_status": "deferred",
+            "summary": "agent_operation_waiting",
+        })
+    return frames
+
+
+def translate_stream_events(
+    event: Any, tool_started_at: dict[str, float] | None = None,
+) -> list[dict[str, Any]]:
+    """将 SDK 流事件转为零条或多条前端实时展示事件字典（不发缺 tool_call_id 的 tool_result）。"""
+    if isinstance(event, DeferredToolRequestsEvent):
+        return _translate_deferred_requests(event)
     if isinstance(event, PartStartEvent):
-        return _translate_part_start(event.part)
+        translated = _translate_part_start(event.part, part_index=getattr(event, "index", None))
+        return [translated] if translated is not None else []
     if isinstance(event, PartDeltaEvent):
         delta = event.delta
+        part_index = getattr(event, "index", None)
+        extra = {"part_index": part_index} if type(part_index) is int and part_index >= 0 else {}
         if isinstance(delta, ThinkingPartDelta) and delta.content_delta:
-            return {"kind": "thinking_delta", "text": delta.content_delta}
+            return [{"kind": "thinking_delta", "text": delta.content_delta, **extra}]
         if isinstance(delta, TextPartDelta) and delta.content_delta:
-            return {"kind": "text_delta", "text": delta.content_delta}
-        return None
+            return [{"kind": "text_delta", "text": delta.content_delta, **extra}]
+        return []
     if isinstance(event, PartEndEvent):
-        return {"kind": "flush"} if isinstance(event.part, (ThinkingPart, TextPart)) else None
+        return [{"kind": "flush"}] if isinstance(event.part, (ThinkingPart, TextPart)) else []
     if isinstance(event, FunctionToolCallEvent):
         part = event.part
         action = resolve_stream_tool_action(part.tool_name)
         if tool_started_at is not None and part.tool_call_id:
             tool_started_at[part.tool_call_id] = time.perf_counter()
-        return {
+        return [{
             "kind": "tool_call",
             "tool_call_id": part.tool_call_id,
             "tool_name": action,
@@ -353,12 +392,17 @@ def translate_stream_event(event: Any, tool_started_at: dict[str, float] | None 
             "display_kind": resolve_stream_tool_display_kind(part.tool_name),
             "tool_status": "executing",
             "arguments_summary": summarize_tool_arguments(action, part.args),
-        }
+        }]
     if isinstance(event, FunctionToolResultEvent):
-        return _translate_tool_result(event.part, tool_started_at)
-    if isinstance(event, DeferredToolRequestsEvent):
-        return {"kind": "tool_result", "tool_status": "deferred", "summary": "agent_operation_waiting"}
-    return None
+        translated = _translate_tool_result(event.part, tool_started_at)
+        return [translated] if translated is not None else []
+    return []
+
+
+def translate_stream_event(event: Any, tool_started_at: dict[str, float] | None = None) -> dict[str, Any] | None:
+    """将 SDK 流事件转为单条前端实时展示事件字典（兼容调用入口）。"""
+    events = translate_stream_events(event, tool_started_at)
+    return events[0] if events else None
 
 
 def _build_anthropic_model(

@@ -332,13 +332,22 @@ def _recover_write_command_in_uow(uow, actor, task, origin_run_id: str, tool_cal
     except ValidationError:
         return ToolFailed(f"上次 {action} 回执无法解析，请先查询工作区状态。")
     if action in {"workspace.create_file", "workspace.apply_patch", "workspace.delete_file"} and result.outcome == "accepted":
-        registration = read_workspace_registration(uow.connection, result.operation_id)
+        intent, _ = read_workspace_operation(uow.connection, result.operation_id)
+        registration = read_workspace_registration(uow.connection, intent)
         if registration is not None:
+            if registration.receipt.outcome != "applied":
+                return rejected_response(
+                    "workspace_file_not_applied",
+                    workspace_id=result.workspace_id,
+                    path=intent.request.path,
+                    operation_id=result.operation_id,
+                )
             after_file = registration.receipt.after_file
             return {
                 "status": "applied",
                 "action": action,
                 "workspace_id": result.workspace_id,
+                "path": intent.request.path,
                 "operation_id": result.operation_id,
                 "workspace_revision": registration.binding_after.workspace_revision,
                 "write_generation": registration.binding_after.write_generation,

@@ -33,7 +33,7 @@ from .sdk_protocol import (
     CONTINUOUS_CHAT_ROLES, RuntimeFailure, RuntimeStop, StreamEventCallback, TurnOutput,
     build_turn_output, classify_retryable_error, emit_safe, extract_retry_committed,
     is_incomplete_turn_result, resolve_stream_tool_action, resolve_stream_tool_display_kind,
-    tool_call_frontier, translate_stream_event,
+    tool_call_frontier, translate_stream_events,
 )
 from .sdk_transport import AdmittedTransport, MetricsCallback
 from .tool_summaries import summarize_tool_arguments
@@ -163,6 +163,9 @@ class HarnessCallbacks:
     on_tool_io_call: Callable[[dict[str, Any]], Awaitable[bool]] | None = None
     on_tool_io_result: Callable[[dict[str, Any]], Awaitable[bool]] | None = None
     on_metrics: MetricsCallback | None = None
+    current_request_sequence: Callable[[], int] | None = None
+    on_step_archived: Callable[[], Awaitable[None]] | None = None
+    on_step_turns_archived: Callable[[Sequence[tuple[str, dict[str, Any]]]], Awaitable[None]] | None = None
 
 
 @dataclass
@@ -175,6 +178,7 @@ class HarnessRunState:
     has_pending_model_switch: bool = False
     candidate_operation_id: str | None = None
     pending_context_tokens: int | None = None
+    step_request_sequence: int = 0
     attempt_captured: list[ModelMessage] = field(default_factory=list)
     admitted: AdmittedTransport | None = None
 
@@ -259,11 +263,31 @@ async def _invoke_tool_io_safe(
         return False
 
 
-def _translate_safe(event: Any, tool_started_at: dict[str, float]) -> dict[str, Any] | None:
+def _translate_all_safe(event: Any, tool_started_at: dict[str, float]) -> list[dict[str, Any]]:
     try:
-        return translate_stream_event(event, tool_started_at)
+        return translate_stream_events(event, tool_started_at)
     except Exception:
-        return None
+        return []
+
+
+def _resolve_request_sequence(callbacks: HarnessCallbacks, state: HarnessRunState) -> int:
+    if callbacks.current_request_sequence is not None:
+        try:
+            seq = callbacks.current_request_sequence()
+            if type(seq) is int and seq >= 1:
+                return seq
+        except Exception:
+            pass
+    return max(1, state.step_request_sequence)
+
+
+async def _invoke_step_archived_safe(callback: Callable[[], Awaitable[None]] | None) -> None:
+    if callback is None:
+        return
+    try:
+        await callback()
+    except Exception:
+        return
 
 
 async def _emit_consumed_inputs(
@@ -418,25 +442,29 @@ async def _prepare_model_request_node(
 
 async def _record_stream_event(
     ev: Any, *, tool_started_at: dict[str, float], callbacks: HarnessCallbacks,
-    thinking_chunks: list[str], text_chunks: list[str],
+    state: HarnessRunState, thinking_by_part: dict[int, list[str]], text_by_part: dict[int, list[str]],
 ) -> None:
-    translated = _translate_safe(ev, tool_started_at)
-    if translated is None:
+    events = _translate_all_safe(ev, tool_started_at)
+    if not events:
         return
-    kind = translated.get("kind")
-    if kind == "thinking_delta" and isinstance(translated.get("text"), str):
-        thinking_chunks.append(translated["text"])
-    elif kind == "text_delta" and isinstance(translated.get("text"), str):
-        text_chunks.append(translated["text"])
-    await emit_safe(callbacks.on_stream_event, translated)
+    req_seq = _resolve_request_sequence(callbacks, state)
+    for translated in events:
+        kind = translated.get("kind")
+        if kind in {"thinking_delta", "text_delta"} and isinstance(translated.get("text"), str):
+            raw_idx = translated.get("part_index")
+            part_index = raw_idx if type(raw_idx) is int and raw_idx >= 0 else 0
+            translated = {**translated, "request_sequence": req_seq, "part_index": part_index}
+            target = thinking_by_part if kind == "thinking_delta" else text_by_part
+            target.setdefault(part_index, []).append(translated["text"])
+        await emit_safe(callbacks.on_stream_event, translated)
 
 
 async def _consume_request_stream(
     request_stream: Any, *, committed_on_interrupt: list[ModelMessage], callbacks: HarnessCallbacks,
-    tracker: ProgressTracker | None, tool_started_at: dict[str, float],
-) -> tuple[str, str]:
-    thinking_chunks: list[str] = []
-    text_chunks: list[str] = []
+    state: HarnessRunState, tracker: ProgressTracker | None, tool_started_at: dict[str, float],
+) -> tuple[list[tuple[int, str]], list[tuple[int, str]]]:
+    thinking_by_part: dict[int, list[str]] = {}
+    text_by_part: dict[int, list[str]] = {}
     stream_iter = aiter(request_stream)
     cancel_task = asyncio.create_task(callbacks.cancel_event.wait()) if callbacks.cancel_event is not None else None
     interrupt_task = (
@@ -473,13 +501,23 @@ async def _consume_request_stream(
                     break
                 next_task = None
                 await _record_stream_event(
-                    ev, tool_started_at=tool_started_at, callbacks=callbacks,
-                    thinking_chunks=thinking_chunks, text_chunks=text_chunks,
+                    ev, tool_started_at=tool_started_at, callbacks=callbacks, state=state,
+                    thinking_by_part=thinking_by_part, text_by_part=text_by_part,
                 )
     finally:
         for task in (next_task, cancel_task, interrupt_task):
             await _drain_task(task)
-    return "".join(thinking_chunks).strip(), "".join(text_chunks).strip()
+    thinking_parts = [
+        (part_idx, text)
+        for part_idx, chunks in thinking_by_part.items()
+        if (text := "".join(chunks).strip())
+    ]
+    text_parts = [
+        (part_idx, text)
+        for part_idx, chunks in text_by_part.items()
+        if (text := "".join(chunks).strip())
+    ]
+    return thinking_parts, text_parts
 
 
 async def _handle_model_request_node(
@@ -490,18 +528,33 @@ async def _handle_model_request_node(
     committed_on_interrupt = await _prepare_model_request_node(
         node, agent_run, callbacks=callbacks, state=state, tracker=tracker, context_window_tokens=context_window_tokens,
     )
+    state.step_request_sequence += 1
     async with node.stream(agent_run.ctx) as request_stream:
-        thinking_text, assistant_text = await _consume_request_stream(
+        thinking_parts, text_parts = await _consume_request_stream(
             request_stream, committed_on_interrupt=committed_on_interrupt, callbacks=callbacks,
-            tracker=tracker, tool_started_at=tool_started_at,
+            state=state, tracker=tracker, tool_started_at=tool_started_at,
         )
         response = request_stream.response
     _refresh_context_tokens(state, admitted)
     if _response_is_complete(response, admitted, api_protocol):
-        if thinking_text:
-            await _emit_turn_item_safe(callbacks.on_turn_item, "thinking", {"text": thinking_text})
-        if assistant_text:
-            await _emit_turn_item_safe(callbacks.on_turn_item, "assistant_text", {"text": assistant_text})
+        step_req_seq = _resolve_request_sequence(callbacks, state)
+        step_turns: list[tuple[str, dict[str, Any]]] = [
+            ("thinking", {"text": thinking_text, "request_sequence": step_req_seq, "part_index": part_index})
+            for part_index, thinking_text in thinking_parts
+        ] + [
+            ("assistant_text", {"text": assistant_text, "request_sequence": step_req_seq, "part_index": part_index})
+            for part_index, assistant_text in text_parts
+        ]
+        if callbacks.on_step_turns_archived is not None:
+            try:
+                await callbacks.on_step_turns_archived(step_turns)
+            except Exception:
+                pass
+        else:
+            await emit_safe(callbacks.on_stream_event, {"kind": "flush"})
+            for kind, payload in step_turns:
+                await _emit_turn_item_safe(callbacks.on_turn_item, kind, payload)
+            await _invoke_step_archived_safe(callbacks.on_step_archived)
     return await agent_run.next(node)
 
 
@@ -566,7 +619,8 @@ async def _handle_tool_event(
         except Exception:
             call_args_by_id.setdefault(ev.part.tool_call_id, {})
             raw_call_args = ev.part.args
-    translated = _translate_safe(ev, tool_started_at)
+    events = _translate_all_safe(ev, tool_started_at)
+    translated = events[0] if events else None
     if isinstance(ev, FunctionToolCallEvent) and ev.part.tool_call_id and callbacks.on_tool_io_call is not None:
         raw_name = ev.part.tool_name or ""
         action = resolve_stream_tool_action(raw_name) if raw_name else ""
@@ -585,8 +639,8 @@ async def _handle_tool_event(
             ev.part, args_dict=call_args_by_id.get(call_id, {}), translated=translated,
             callbacks=callbacks, state=state, tracker=tracker,
         )
-    if translated is not None:
-        await emit_safe(callbacks.on_stream_event, translated)
+    for item in events:
+        await emit_safe(callbacks.on_stream_event, item)
 
 
 async def _handle_call_tools_node(
@@ -601,6 +655,7 @@ async def _handle_call_tools_node(
                 call_args_by_id[call_part.tool_call_id] = call_part.args_as_dict()
             except Exception:
                 call_args_by_id[call_part.tool_call_id] = {}
+    saw_tool_event = False
     async with node.stream(agent_run.ctx) as tool_stream:
         stream_iter = aiter(tool_stream)
         cancel_task = asyncio.create_task(callbacks.cancel_event.wait()) if callbacks.cancel_event is not None else None
@@ -622,6 +677,7 @@ async def _handle_call_tools_node(
                     next_task = None
                     break
                 next_task = None
+                saw_tool_event = True
                 await _handle_tool_event(
                     ev, call_args_by_id=call_args_by_id, tool_started_at=tool_started_at,
                     callbacks=callbacks, state=state, tracker=tracker,
@@ -629,6 +685,8 @@ async def _handle_call_tools_node(
         finally:
             await _drain_task(next_task)
             await _drain_task(cancel_task)
+    if saw_tool_event:
+        await _invoke_step_archived_safe(callbacks.on_step_archived)
     _check_stop(callbacks, tracker)
     return await agent_run.next(node)
 

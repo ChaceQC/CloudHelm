@@ -14,14 +14,14 @@ from unittest.mock import patch
 
 import httpx
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from database.connection import create_engine_from_settings
 from database.notifications import AGENT_STREAM_CHANNEL, PostgresNotificationHub, notify_in_uow
 from database.uow import UnitOfWork
 from modules.agent_runtime.subagents import SubagentGateway
-from modules.agent_runtime.tables import agent_run_stream_chunks
+from modules.agent_runtime.tables import agent_run_stream_chunks, agent_sessions
 from modules.collaboration.task_entry import TaskAgentApplication
 from modules.workspaces.workspace_views import read_task_workspace_descriptor
 from modules.collaboration.application import TaskApplication
@@ -66,10 +66,20 @@ from tests.integration.queries._support import (
 def _append_chunk_in_tx(engine, session_id: str, run_id: str, seq: int, text_value: str) -> float:
     """用独立事务写入单条展示日志片段并通过 pg_notify 唤醒会话流订阅者，返回提交完成时间戳。"""
     with UnitOfWork(engine) as uow:
+        session_seq = int(
+            uow.connection.scalar(
+                update(agent_sessions)
+                .where(agent_sessions.c.session_id == session_id)
+                .values(last_stream_seq=agent_sessions.c.last_stream_seq + 1)
+                .returning(agent_sessions.c.last_stream_seq)
+            )
+        )
         uow.connection.execute(
             pg_insert(agent_run_stream_chunks).values(
                 run_id=run_id,
                 seq=seq,
+                session_id=session_id,
+                session_seq=session_seq,
                 kind="text_delta",
                 payload_json={"text": text_value},
             ).on_conflict_do_nothing()

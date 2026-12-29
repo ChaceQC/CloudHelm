@@ -1,6 +1,6 @@
 # CloudHelm 毕业答辩现场演示脚本
 
-> 对齐版本：软件 `0.35.0` · Hub 协议 `hub-api-r41` · 数据库迁移头 `0005_task_title_and_pin` · 单 Worker `10` 个 DBOS 队列与 `6` 项定时调度
+> 对齐版本：软件 `0.35.0` · Hub 协议 `hub-api-r42` · 数据库迁移头 `0006_stream_context_and_tokens` · 单 Worker `10` 个 DBOS 队列与 `6` 项定时调度
 > 配套资料：[答辩与交付范围](../design/06-implementation-validation.md#14-答辩与最终交付)、[支持矩阵](support-matrix.md#1-当前组件与协议基线)、[真实 LLM 对照实验报告](llm-experiment-report.md)、[双机半小时容量压测报告](capacity-soak-report.md)、[Desktop 说明](../development/desktop.md)、[Hub 开发与维护](../development/hub.md#2-数据库初始化增量迁移与-10-个-dbos-队列)、[三端首轮联调记录](real-world-three-tier-pilot.md#2-首轮全链路实测记录)、[跨机实测记录](cross-host-verification.md)
 
 本脚本面向毕业答辩现场操作，可直接照步骤讲完三条演示线（两条主线加一条附加应急线），同时附带演示前检查清单、高频追问应答要点和现场波动兜底方案。
@@ -12,7 +12,7 @@
 ### 演示拓扑
 
 - **Windows 原生桌面端**：直接运行 `CloudHelm` 原生安装版，只通过受信任 HTTPS 连接 Hub，演示“普通用户电脑无需安装 Git、Docker 或 Python 即可推进全流程”。
-- **Linux Hub 控制面**（如 `10.8.0.88`，`L3` 档位）：运行 PostgreSQL 16（同库分 `cloudhelm`/`dbos` 两个 schema，125 张业务表、107 个索引）、Hub API、单 Hub Worker、托管 Nginx HTTPS 反代（`19444`）、远端通道（`19443`）与本地 `ResourceHost`。
+- **Linux Hub 控制面**（如 `10.8.0.88`，`L3` 档位）：运行 PostgreSQL 16（同库分 `cloudhelm`/`dbos` 两个 schema，125 张业务表、108 个索引）、Hub API、单 Hub Worker、托管 Nginx HTTPS 反代（`19444`）、远端通道（`19443`）与本地 `ResourceHost`。
 - **独立目标部署节点**（如 `10.8.0.4`）：运行独立 Remote Agent 与专属 `dockerd`，每 5 秒主动向 Hub 上报心跳与容器现场，同机附带跨机 HMAC-SHA256 告警接收终端窗口用于现场展示通知送达。
 
 ### 两套时间节奏表
@@ -252,7 +252,7 @@
 
 - **直接结论**：都能独立运行——桌面端只是轻量交互界面，线上业务运行在目标机专属容器中，两边都做了运行解耦。
 - **展开要点**：
-  - Windows Desktop 安装包内不含 Git、Docker 或 Python，本地只用 SQLite 存最多 100 条未确认写命令日志（不保存令牌、密码或业务代码），主窗口关闭时自动清理临时预览目录，且不会打断 Hub 上正在自动推进的研发任务或后台监控告警。
+  - Windows Desktop 安装包内不含 Git、Docker 或 Python，本地仅用 SQLite 保存最多 100 条未确认写命令日志，以及按账号隔离的 AES-256-GCM + DPAPI 本地加密对话缓存（不保存明文令牌、密码或本地源码仓库，忘记凭据、`401` 或删除任务时彻底销毁），主窗口关闭时自动清理临时预览目录，且不会打断 Hub 上正在自动推进的研发任务或后台监控告警。
   - 目标机上的业务容器运行在独立 `dockerd` 中，Hub 断网或目标机重启后业务容器照常对外服务；真正遇到断网又急需止血时，预授权管理员还可以走本机应急流程恢复服务，等重连后再安全交还控制权。
 
 ---

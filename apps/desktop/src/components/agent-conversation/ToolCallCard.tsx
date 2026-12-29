@@ -56,6 +56,8 @@ export interface ToolCallCardProps {
   onSelectSubagent?: (childSessionId: string) => void;
   onOpenOperation?: (operationId: string) => void;
   defaultExpanded?: boolean;
+  expandedOverride?: boolean;
+  onToggleExpanded?: (key: string, next: boolean) => void;
   compact?: boolean;
 }
 
@@ -296,13 +298,16 @@ export function ToolCallCard({
   onSelectSubagent,
   onOpenOperation,
   defaultExpanded = false,
+  expandedOverride,
+  onToggleExpanded,
   compact = false,
 }: ToolCallCardProps) {
   const { isExpert } = useUxMode();
   const threadCtx = useContext(ToolCallThreadContext);
   const effectiveHub = hub ?? threadCtx.hub;
   const bodyId = useId();
-  const [expanded, setExpanded] = useState(defaultExpanded);
+  const [localExpanded, setLocalExpanded] = useState(defaultExpanded);
+  const expanded = expandedOverride !== undefined ? expandedOverride : localExpanded;
   const [io, setIo] = useState<AgentToolIoView | null>(cachedIo ?? null);
   const [loadingIo, setLoadingIo] = useState(false);
   const [ioError, setIoError] = useState("");
@@ -403,6 +408,7 @@ export function ToolCallCard({
 
   return (
     <div
+      data-feed-key={compact ? undefined : item.key}
       className={`ch-tool-card${compact ? " is-compact" : ""}${expanded ? " is-expanded" : ""}${isWide ? " is-wide" : ""}${isFailed ? " is-failed" : ""}`}
     >
       <button
@@ -410,7 +416,11 @@ export function ToolCallCard({
         className="ch-tool-head"
         aria-expanded={expanded}
         aria-controls={bodyId}
-        onClick={() => setExpanded(prev => !prev)}
+        onClick={() => {
+          const next = !expanded;
+          if (onToggleExpanded) onToggleExpanded(item.key, next);
+          else setLocalExpanded(next);
+        }}
       >
         <span className="ch-tool-head-left">
           {!compact && <IconChevronRight size={14} className={`ch-tool-chevron${expanded ? " open" : ""}`} />}

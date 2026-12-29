@@ -31,6 +31,15 @@ agent_sessions = Table(
     Column("last_context_tokens", Integer),
     Column("last_context_window_tokens", Integer),
     Column("last_output_tps", Numeric(12, 2)),
+    Column("last_stream_seq", BigInteger, nullable=False, server_default="0"),
+    Column("archived_stream_seq", BigInteger, nullable=False, server_default="0"),
+    Column("stream_retained_from", BigInteger, nullable=False, server_default="0"),
+    Column("last_input_tokens", Integer),
+    Column("last_cached_input_tokens", Integer),
+    Column("last_cache_write_tokens", Integer),
+    Column("last_output_tokens", Integer),
+    Column("last_ttft_ms", Integer),
+    Column("last_generation_ms", Integer),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("deleted_at", DateTime(timezone=True)),
     ForeignKeyConstraint(["task_id", "work_item_id"],
@@ -52,6 +61,19 @@ agent_sessions = Table(
         "AND (last_context_window_tokens IS NULL OR last_context_window_tokens >= 1) "
         "AND (last_output_tps IS NULL OR last_output_tps >= 0)",
         name="context_metrics_nonnegative",
+    ),
+    CheckConstraint(
+        "last_stream_seq >= 0 AND archived_stream_seq >= 0 AND stream_retained_from >= 0",
+        name="stream_cursors_nonnegative",
+    ),
+    CheckConstraint(
+        "(last_input_tokens IS NULL OR last_input_tokens >= 0) "
+        "AND (last_cached_input_tokens IS NULL OR last_cached_input_tokens >= 0) "
+        "AND (last_cache_write_tokens IS NULL OR last_cache_write_tokens >= 0) "
+        "AND (last_output_tokens IS NULL OR last_output_tokens >= 0) "
+        "AND (last_ttft_ms IS NULL OR last_ttft_ms >= 0) "
+        "AND (last_generation_ms IS NULL OR last_generation_ms >= 0)",
+        name="last_request_metrics_nonnegative",
     ),
 )
 Index("ix_agent_sessions_parent_session_id", agent_sessions.c.parent_session_id)
@@ -107,17 +129,20 @@ agent_histories = Table(
     Column("session_id", String(160), ForeignKey("cloudhelm.agent_sessions.session_id"), primary_key=True),
     Column("value_json", JSONB, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    CheckConstraint("octet_length(value_json::text) <= 262144", name="value_bounded"),
+    CheckConstraint("octet_length(value_json::text) <= 4194304", name="value_bounded"),
 )
 
 agent_run_stream_chunks = Table(
     "agent_run_stream_chunks", metadata,
     Column("run_id", String(160), ForeignKey("cloudhelm.agent_runs.run_id"), primary_key=True),
     Column("seq", Integer, primary_key=True),
+    Column("session_id", String(160), ForeignKey("cloudhelm.agent_sessions.session_id"), nullable=False),
+    Column("session_seq", BigInteger, nullable=False),
     Column("kind", String(32), nullable=False),
     Column("payload_json", JSONB, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
-    CheckConstraint("seq BETWEEN 1 AND 4096", name="seq_bounded"),
+    CheckConstraint("seq >= 1", name="seq_positive"),
+    CheckConstraint("session_seq >= 1", name="session_seq_positive"),
     CheckConstraint(
         "kind IN ('request_started', 'thinking_delta', 'text_delta', 'tool_call', 'tool_result', "
         "'handoff_started', 'user_message', 'input_queue', 'subagent', 'metrics', 'status', 'truncated')",
@@ -126,6 +151,12 @@ agent_run_stream_chunks = Table(
     CheckConstraint("octet_length(payload_json::text) <= 16384", name="payload_bounded"),
 )
 Index("ix_agent_run_stream_chunks_created_at", agent_run_stream_chunks.c.created_at)
+Index(
+    "uq_agent_run_stream_chunks_session_seq",
+    agent_run_stream_chunks.c.session_id,
+    agent_run_stream_chunks.c.session_seq,
+    unique=True,
+)
 
 agent_session_inputs = Table(
     "agent_session_inputs", metadata,

@@ -442,6 +442,7 @@ export function ConversationalWorkspace({
     sessionId: primarySessionId,
     sessionSummary: primarySession,
     streamMode: subagentGetsStream ? "polling" : "auto",
+    taskTerminal: task ? (task.state === "completed" || task.state === "cancelled") : false,
     onSubagentHint: handleSubagentHint,
     onRefreshSummary: handleRefreshSummary,
     enabled: Boolean(activeTaskId && primarySessionId),
@@ -827,7 +828,9 @@ export function ConversationalWorkspace({
                 state={thread.state}
                 hub={hub}
                 loading={thread.loading}
+                loadingOlder={thread.loadingOlder}
                 timelineError={thread.timelineError}
+                olderError={thread.olderError}
                 streamConnection={thread.streamConnection}
                 streamErrorCode={thread.streamErrorCode}
                 sessions={sessions}
@@ -840,6 +843,7 @@ export function ConversationalWorkspace({
                 canStopSubagent={hub.can("task.command")}
                 onOpenOperation={opId => nav.openOperation({ operationId: opId, autoQuery: true })}
                 onReloadTimeline={() => { void thread.reloadTimeline(); }}
+                onLoadOlder={() => { void thread.loadOlderTimeline(); }}
                 onReconnect={thread.reconnectNow}
                 inlineCards={(
                   <TaskInlineCards

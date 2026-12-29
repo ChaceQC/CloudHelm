@@ -84,6 +84,7 @@ def _status_signature(status: AgentSessionStreamStatus):
         for item in status.pending_inputs
     )
     metrics = status.metrics
+    usage = metrics.session_usage if metrics is not None else None
     metrics_signature = (
         (
             metrics.context_tokens,
@@ -91,10 +92,23 @@ def _status_signature(status: AgentSessionStreamStatus):
             metrics.context_usage_ratio,
             metrics.input_tokens,
             metrics.cached_input_tokens,
+            metrics.cache_write_tokens,
             metrics.output_tokens,
             metrics.ttft_ms,
             metrics.generation_ms,
             metrics.output_tps,
+            (
+                usage.request_count,
+                usage.known_usage_request_count,
+                usage.unknown_usage_request_count,
+                usage.input_tokens,
+                usage.cached_input_tokens,
+                usage.cache_write_tokens,
+                usage.output_tokens,
+                usage.total_tokens,
+            )
+            if usage is not None
+            else None,
         )
         if metrics is not None
         else None
@@ -146,6 +160,13 @@ async def _stream_session_frames(
     last_signature = _status_signature(status)
     idle_step = 0
     try:
+        if getattr(first_batch, "reset_required", False):
+            yield _sse_frame("reset", {
+                "code": "stream_cursor_expired",
+                "session_id": session_id,
+                "cursor": status.cursor,
+            })
+            return
         for chunk in chunks:
             yield _sse_frame("chunk", chunk.model_dump(mode="json"))
         yield _sse_frame("status", status.model_dump(mode="json"))
@@ -174,6 +195,13 @@ async def _stream_session_frames(
                 return
             except DatabaseFailure:
                 yield _sse_frame("unavailable", {"code": "stream_unavailable"})
+                return
+            if getattr(batch, "reset_required", False):
+                yield _sse_frame("reset", {
+                    "code": "stream_cursor_expired",
+                    "session_id": session_id,
+                    "cursor": batch.status.cursor,
+                })
                 return
             status, chunks = batch.status, batch.chunks
             cursor = status.cursor
@@ -205,11 +233,17 @@ def query_agent_session_timeline(
     task_id: Identifier,
     session_id: Identifier,
     actor: ControlActor,
-    after: Annotated[int, Query(ge=0, le=SESSION_STREAM_MAX_CURSOR)] = 0,
+    after: Annotated[int | None, Query(ge=0, le=SESSION_STREAM_MAX_CURSOR)] = None,
+    before: Annotated[int | None, Query(ge=1, le=SESSION_STREAM_MAX_CURSOR)] = None,
+    tail: bool = False,
     limit: Annotated[int, Query(ge=1, le=256)] = 100,
 ):
+    if after is not None and before is not None:
+        raise TaskBoundaryError("request_schema_invalid", status_code=422)
+    if tail and (after is not None or before is not None):
+        raise TaskBoundaryError("request_schema_invalid", status_code=422)
     return get_runtime(request).agents.session_timeline(
-        actor, task_id, session_id, after=after, limit=limit,
+        actor, task_id, session_id, after=after, before=before, tail=tail, limit=limit,
     )
 
 
@@ -245,7 +279,7 @@ async def stream_agent_session(
         if subscription is not None:
             subscription.close()
         raise
-    if first_batch.session_terminal:
+    if first_batch.session_terminal or getattr(first_batch, "reset_required", False):
         if subscription is not None:
             subscription.close()
             subscription = None

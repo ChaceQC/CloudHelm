@@ -15,7 +15,8 @@ import type {
 import { IconChevronDown, IconSliders } from "../Icons";
 import {
   formatCacheHitRate,
-  formatContextAndTps,
+  formatCacheHitRateFromTokens,
+  formatContextWindow,
   formatDurationMs,
   formatTokenCount,
 } from "./sessionFormatters";
@@ -138,18 +139,38 @@ export function ComposerModelPopover({
     onChangeOverride(isCleared ? null : next);
   };
 
-  const formattedMetrics = useMemo(() => formatContextAndTps(metrics), [metrics]);
+  const contextWindow = useMemo(() => formatContextWindow(metrics), [metrics]);
+  const usage = metrics?.session_usage ?? null;
+  const hasUsage = Boolean(usage && usage.request_count > 0);
+  const hasKnownUsage = Boolean(usage && usage.known_usage_request_count > 0);
+  const isStreaming = metrics?.live === true;
+  const tpsText = typeof metrics?.output_tps === "number" && Number.isFinite(metrics.output_tps) && metrics.output_tps > 0
+    ? `${metrics.output_tps.toFixed(1)} tok/s`
+    : null;
+
   const hasDetailedMetrics = Boolean(
-    metrics
-    && (
+    hasUsage
+    || (metrics && (
       metrics.input_tokens != null
       || metrics.output_tokens != null
       || metrics.cached_input_tokens != null
+      || metrics.cache_write_tokens != null
       || metrics.ttft_ms != null
       || metrics.generation_ms != null
       || metrics.context_tokens != null
-    ),
+      || metrics.output_tps != null
+    )),
   );
+
+  const ariaSummaryParts: string[] = [];
+  if (contextWindow.text) ariaSummaryParts.push(`上下文 ${contextWindow.text}`);
+  if (hasUsage && usage) {
+    ariaSummaryParts.push(hasKnownUsage ? `累计 ${formatTokenCount(usage.total_tokens)}` : "累计待核对");
+  }
+  if (tpsText) ariaSummaryParts.push(tpsText);
+  const triggerAriaLabel = ariaSummaryParts.length > 0
+    ? `上下文与用量：${ariaSummaryParts.join(" · ")}`
+    : "上下文与用量：暂无读数";
 
   const chipTitle = activeEffort ? `${activeModelName} · ${activeEffort}` : activeModelName;
   const selectedKey = activeConfigId && activeModelName ? `${activeConfigId}::${activeModelName}` : "";
@@ -268,74 +289,158 @@ export function ComposerModelPopover({
       >
         <button
           type="button"
-          className={`ch-metric-trigger${formattedMetrics.tone !== "normal" ? ` ${formattedMetrics.tone}` : ""}`}
-          aria-label={`上下文与速度：${formattedMetrics.compact}`}
+          className={`ch-metric-trigger${contextWindow.tone !== "normal" ? ` ${contextWindow.tone}` : ""}`}
+          aria-label={triggerAriaLabel}
           onFocus={() => { if (hasDetailedMetrics) setMetricsOpen(true); }}
           onBlur={() => setMetricsOpen(false)}
         >
-          <span>{formattedMetrics.compact}</span>
+          {contextWindow.text ? (
+            <span>上下文 {contextWindow.text}</span>
+          ) : !hasUsage && !tpsText ? (
+            <span>—</span>
+          ) : null}
+          {hasUsage && usage && (
+            <span className="ch-metric-trigger-cum">
+              {contextWindow.text ? "· " : ""}
+              {hasKnownUsage ? `累计 ${formatTokenCount(usage.total_tokens)}` : "累计待核对"}
+            </span>
+          )}
+          {tpsText && (
+            <span>
+              {(contextWindow.text || hasUsage) ? "· " : ""}
+              {tpsText}
+            </span>
+          )}
         </button>
 
         {metricsOpen && hasDetailedMetrics && (
-          <div className="ch-conv-popover" role="tooltip" style={{ minWidth: 250 }}>
-            <strong style={{ fontSize: "var(--text-xs)" }}>本轮上下文与生成指标</strong>
-            {formattedMetrics.ratioPercent !== null && (
-              <div
-                role="progressbar"
-                aria-label="上下文占用比例"
-                aria-valuenow={formattedMetrics.ratioPercent}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                style={{
-                  height: 6,
-                  borderRadius: "var(--radius-full)",
-                  background: "var(--border-subtle)",
-                  overflow: "hidden",
-                }}
-              >
+          <div className="ch-conv-popover ch-metric-popover" role="tooltip">
+            <div className="ch-metric-section">
+              <div className="ch-metric-section-head">
+                <strong>当前上下文窗口（最近一次请求）</strong>
+                <span className="ch-metric-head-val">{contextWindow.text || "暂无读数"}</span>
+              </div>
+
+              {contextWindow.ratioPercent !== null && (
                 <div
+                  role="progressbar"
+                  aria-label="上下文占用比例"
+                  aria-valuenow={contextWindow.ratioPercent}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
                   style={{
-                    height: "100%",
-                    width: `${Math.min(100, formattedMetrics.ratioPercent)}%`,
-                    background: formattedMetrics.tone === "danger"
-                      ? "var(--danger-dot)"
-                      : formattedMetrics.tone === "warn"
-                        ? "var(--warn-dot)"
-                        : "var(--accent)",
+                    height: 6,
+                    borderRadius: "var(--radius-full)",
+                    background: "var(--border-subtle)",
+                    overflow: "hidden",
                   }}
-                />
+                >
+                  <div
+                    style={{
+                      height: "100%",
+                      width: `${Math.min(100, contextWindow.ratioPercent)}%`,
+                      background: contextWindow.tone === "danger"
+                        ? "var(--danger-dot)"
+                        : contextWindow.tone === "warn"
+                          ? "var(--warn-dot)"
+                          : "var(--accent)",
+                    }}
+                  />
+                </div>
+              )}
+
+              <div className="ch-metric-grid">
+                <div className="ch-metric-cell">
+                  <span className="ch-metric-label">本次输入</span>
+                  <span className="ch-metric-value">{formatTokenCount(metrics?.input_tokens)}</span>
+                  {typeof metrics?.cache_write_tokens === "number" && metrics.cache_write_tokens > 0 && (
+                    <span className="ch-metric-sub">含缓存写入 {formatTokenCount(metrics.cache_write_tokens)}</span>
+                  )}
+                </div>
+                <div className="ch-metric-cell">
+                  <span className="ch-metric-label">本次缓存命中 / 命中率</span>
+                  <span className="ch-metric-value">
+                    {formatTokenCount(metrics?.cached_input_tokens)} · {formatCacheHitRate(metrics)}
+                  </span>
+                </div>
+                <div className="ch-metric-cell">
+                  <span className="ch-metric-label">本次输出</span>
+                  <span className="ch-metric-value">{formatTokenCount(metrics?.output_tokens)}</span>
+                </div>
+                <div className="ch-metric-cell">
+                  <span className="ch-metric-label">
+                    {isStreaming ? "实时速度 · TTFT" : "生成速度 · TTFT"}
+                  </span>
+                  <span className="ch-metric-value">
+                    {tpsText ?? "—"} · {formatDurationMs(metrics?.ttft_ms)}
+                  </span>
+                  {typeof metrics?.generation_ms === "number" && (
+                    <span className="ch-metric-sub">
+                      {isStreaming ? "已生成" : "耗时"} {formatDurationMs(metrics.generation_ms)}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {isStreaming && (
+                <span className="ch-metric-note">
+                  正在生成：速率为实时值，输入/输出 Token 保留上次已完成请求的精确统计。
+                </span>
+              )}
+            </div>
+
+            {hasUsage && usage && (
+              <div className="ch-metric-section is-divided">
+                <div className="ch-metric-section-head">
+                  <strong>本会话累计消耗</strong>
+                  <span className="ch-metric-head-val">
+                    {hasKnownUsage ? formatTokenCount(usage.total_tokens) : "待核对"} · {usage.request_count} 次请求
+                  </span>
+                </div>
+
+                {usage.unknown_usage_request_count > 0 && (
+                  <span className="ch-metric-note is-warn">
+                    含 {usage.unknown_usage_request_count} 次请求缺少用量数据待核对，未计入汇总。
+                  </span>
+                )}
+
+                <div className="ch-metric-grid">
+                  <div className="ch-metric-cell">
+                    <span className="ch-metric-label">累计输入</span>
+                    <span className="ch-metric-value">
+                      {hasKnownUsage ? formatTokenCount(usage.input_tokens) : "—"}
+                    </span>
+                  </div>
+                  <div className="ch-metric-cell">
+                    <span className="ch-metric-label">累计缓存命中 / 平均命中率</span>
+                    <span className="ch-metric-value">
+                      {hasKnownUsage
+                        ? `${formatTokenCount(usage.cached_input_tokens)} · ${formatCacheHitRateFromTokens(usage.input_tokens, usage.cached_input_tokens)}`
+                        : "—"}
+                    </span>
+                  </div>
+                  <div className="ch-metric-cell">
+                    <span className="ch-metric-label">累计输出</span>
+                    <span className="ch-metric-value">
+                      {hasKnownUsage ? formatTokenCount(usage.output_tokens) : "—"}
+                    </span>
+                  </div>
+                  {usage.cache_write_tokens > 0 ? (
+                    <div className="ch-metric-cell">
+                      <span className="ch-metric-label">累计缓存写入</span>
+                      <span className="ch-metric-value">{formatTokenCount(usage.cache_write_tokens)}</span>
+                    </div>
+                  ) : (
+                    <div className="ch-metric-cell">
+                      <span className="ch-metric-label">已核对请求</span>
+                      <span className="ch-metric-value">
+                        {usage.known_usage_request_count} / {usage.request_count}
+                      </span>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
-            <div className="ch-metric-grid">
-              <div className="ch-metric-cell">
-                <span className="ch-metric-label">输入 Token</span>
-                <span className="ch-metric-value">{formatTokenCount(metrics?.input_tokens)}</span>
-              </div>
-              <div className="ch-metric-cell">
-                <span className="ch-metric-label">缓存命中 / 命中率</span>
-                <span className="ch-metric-value">
-                  {formatTokenCount(metrics?.cached_input_tokens)} · {formatCacheHitRate(metrics)}
-                </span>
-              </div>
-              <div className="ch-metric-cell">
-                <span className="ch-metric-label">输出 Token</span>
-                <span className="ch-metric-value">{formatTokenCount(metrics?.output_tokens)}</span>
-              </div>
-              <div className="ch-metric-cell">
-                <span className="ch-metric-label">首字耗时 (TTFT)</span>
-                <span className="ch-metric-value">{formatDurationMs(metrics?.ttft_ms)}</span>
-              </div>
-              <div className="ch-metric-cell">
-                <span className="ch-metric-label">生成耗时</span>
-                <span className="ch-metric-value">{formatDurationMs(metrics?.generation_ms)}</span>
-              </div>
-              <div className="ch-metric-cell">
-                <span className="ch-metric-label">生成速率</span>
-                <span className="ch-metric-value">
-                  {metrics?.output_tps != null ? `${metrics.output_tps.toFixed(1)} tok/s` : "—"}
-                </span>
-              </div>
-            </div>
           </div>
         )}
       </div>

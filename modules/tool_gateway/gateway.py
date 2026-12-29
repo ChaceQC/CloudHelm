@@ -19,6 +19,11 @@ Route = Callable[[Any, str], Awaitable[Any]]
 ToolAdmission = Callable[[str], Awaitable[None]]
 
 MAX_READ_ONLY_BATCH = 8
+WORKSPACE_EDIT_TOOL_NAMES = frozenset({
+    "workspace_create_file",
+    "workspace_apply_patch",
+    "workspace_delete_file",
+})
 BATCH_SEQUENTIAL_TOOL_NAMES = frozenset({"agent_spawn"})
 
 
@@ -70,12 +75,16 @@ class ToolGateway:
     def tools(self) -> list[Tool[Any]]:
         available = [tool for tool in NAMED_TOOL_PROTOCOLS[self._protocol_revision] if tool.action in self._routes]
         read_only_names = {tool.model_name for tool in available if tool.read_only}
+        read_or_edit_names = read_only_names | {
+            tool.model_name for tool in available if tool.model_name in WORKSPACE_EDIT_TOOL_NAMES
+        }
         batch_sequential_names = {
             tool.model_name for tool in available if tool.model_name in BATCH_SEQUENTIAL_TOOL_NAMES
         }
 
         def register(declaration: NamedToolDeclaration) -> Tool[Any]:
-            # 检查本轮完整工具批次：仅允许纯只读工具并发，或同批多个 agent_spawn 按序执行。
+            # 检查本轮完整工具批次：允许纯只读并发、只读与工作区文件写混合（经 barrier 按序落盘），
+            # 以及同批多个 agent_spawn 按序执行；沙箱、提交候选、构建和等待工具必须单独调用。
             async def invoke_named(ctx: RunContext[Any], arguments: declaration.parameters) -> Any:
                 response = next(message for message in reversed(ctx.messages) if isinstance(message, ModelResponse))
                 calls = response.tool_calls
@@ -83,13 +92,14 @@ class ToolGateway:
                     raise ModelRetry(f"单轮最多批量调用 {MAX_READ_ONLY_BATCH} 个工具，请分批执行。")
                 if len(calls) > 1:
                     all_read_only = all(call.tool_name in read_only_names for call in calls)
+                    all_read_or_edit = all(call.tool_name in read_or_edit_names for call in calls)
                     all_batch_spawn = bool(batch_sequential_names) and all(
                         call.tool_name in batch_sequential_names for call in calls
                     )
-                    if not (all_read_only or all_batch_spawn):
+                    if not (all_read_only or all_read_or_edit or all_batch_spawn):
                         raise ModelRetry(
-                            "写操作、沙箱和等待工具不能与其他工具合并调用，请单独发起；"
-                            "仅只读工具或同批多个 agent_spawn 可合并调用。"
+                            "沙箱执行、提交候选、构建和等待等工具不能与其他工具合并调用，请单独发起；"
+                            "只读工具、工作区文件写工具（create/patch/delete）或同批多个 agent_spawn 可合并调用。"
                         )
                 return await self._invoke(declaration.action, arguments, ctx.tool_call_id)
 

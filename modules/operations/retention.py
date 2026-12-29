@@ -18,6 +18,7 @@ from database.uow import UnitOfWork
 from modules.agent_runtime.retention import (
     prune_agent_run_stream_chunks_in_uow,
     prune_agent_tool_io_in_uow,
+    prune_archived_delta_stream_chunks_in_uow,
 )
 from modules.agent_runtime.tables import agent_runs
 from modules.delivery.deployment_tables import target_observations
@@ -103,6 +104,7 @@ class RetentionPolicy:
     probe_samples_days: int = 7
     remote_samples_hours: int = 24
     stream_chunks_days: int = 7
+    archived_delta_chunks_minutes: int = 60
     tool_io_days: int = 7
     outbox_hours: int = 24
     sync_events_days: int = 7
@@ -117,6 +119,7 @@ class RetentionPolicy:
         _validate_int_range("probe_samples_days", self.probe_samples_days, minimum=1)
         _validate_int_range("remote_samples_hours", self.remote_samples_hours, minimum=1)
         _validate_int_range("stream_chunks_days", self.stream_chunks_days, minimum=1)
+        _validate_int_range("archived_delta_chunks_minutes", self.archived_delta_chunks_minutes, minimum=1)
         _validate_int_range("tool_io_days", self.tool_io_days, minimum=1)
         _validate_int_range("outbox_hours", self.outbox_hours, minimum=1)
         _validate_int_range("sync_events_days", self.sync_events_days, minimum=1)
@@ -157,6 +160,10 @@ class RetentionPolicy:
         return timedelta(days=self.stream_chunks_days)
 
     @property
+    def archived_delta_chunks_retention(self) -> timedelta:
+        return timedelta(minutes=self.archived_delta_chunks_minutes)
+
+    @property
     def tool_io_retention(self) -> timedelta:
         return timedelta(days=self.tool_io_days)
 
@@ -182,6 +189,9 @@ class RetentionPolicy:
             probe_samples_days=_read_env_int(values, "CLOUDHELM_RETENTION_PROBE_SAMPLES_DAYS", 7),
             remote_samples_hours=_read_env_int(values, "CLOUDHELM_RETENTION_REMOTE_SAMPLES_HOURS", 24),
             stream_chunks_days=_read_env_int(values, "CLOUDHELM_RETENTION_STREAM_CHUNKS_DAYS", 7),
+            archived_delta_chunks_minutes=_read_env_int(
+                values, "CLOUDHELM_RETENTION_ARCHIVED_DELTA_MINUTES", 60,
+            ),
             tool_io_days=_read_env_int(values, "CLOUDHELM_RETENTION_TOOL_IO_DAYS", 7),
             outbox_hours=_read_env_int(values, "CLOUDHELM_RETENTION_OUTBOX_HOURS", 24),
             sync_events_days=_read_env_int(values, "CLOUDHELM_RETENTION_SYNC_EVENTS_DAYS", 7),
@@ -454,6 +464,17 @@ def _cleanup_stream_chunks(engine: Engine, cutoff: datetime, policy: RetentionPo
     return _run_batched_deletes(engine, policy, _batch)
 
 
+def _cleanup_archived_delta_stream_chunks(engine: Engine, cutoff: datetime, policy: RetentionPolicy) -> int:
+    def _batch(connection: Connection) -> int:
+        return prune_archived_delta_stream_chunks_in_uow(
+            connection,
+            cutoff=cutoff,
+            batch_size=policy.batch_size,
+        )
+
+    return _run_batched_deletes(engine, policy, _batch)
+
+
 def _cleanup_tool_io(engine: Engine, cutoff: datetime, policy: RetentionPolicy) -> int:
     def _batch(connection: Connection) -> int:
         return prune_agent_tool_io_in_uow(
@@ -542,6 +563,9 @@ def cleanup_business_tables(
     probe_deleted = _cleanup_probe_samples(engine, current - active_policy.probe_samples_retention, active_policy)
     remote_deleted = _cleanup_remote_samples(engine, current - active_policy.remote_samples_retention, active_policy)
     chunks_deleted = _cleanup_stream_chunks(engine, current - active_policy.stream_chunks_retention, active_policy)
+    chunks_deleted += _cleanup_archived_delta_stream_chunks(
+        engine, current - active_policy.archived_delta_chunks_retention, active_policy,
+    )
     tool_io_deleted = _cleanup_tool_io(engine, current - active_policy.tool_io_retention, active_policy)
     outbox_deleted = _cleanup_outbox(engine, current - active_policy.outbox_retention, active_policy)
     sync_deleted = _cleanup_sync_dispatch_events(engine, current - active_policy.sync_events_retention, active_policy)

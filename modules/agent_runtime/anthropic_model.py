@@ -116,6 +116,35 @@ def _convert_messages(
     return ("\n\n".join(system_parts) if system_parts else None), wire
 
 
+_EPHEMERAL_CACHE_CONTROL: dict[str, str] = {"type": "ephemeral"}
+_CACHEABLE_BLOCK_TYPES = frozenset({"text", "tool_result", "tool_use"})
+
+
+def _apply_prompt_cache_control(
+    system_text: str | None,
+    wire_messages: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]]]:
+    """在 Anthropic system 块与最后一条历史消息的最后一个可缓存块上附加 ephemeral cache_control。"""
+    system_blocks = (
+        [{"type": "text", "text": system_text, "cache_control": dict(_EPHEMERAL_CACHE_CONTROL)}]
+        if system_text
+        else None
+    )
+    if not wire_messages:
+        return system_blocks, wire_messages
+    marked_messages = [
+        {"role": msg["role"], "content": [dict(blk) for blk in msg["content"]]}
+        for msg in wire_messages
+    ]
+    for msg in reversed(marked_messages):
+        content = msg["content"]
+        for idx in range(len(content) - 1, -1, -1):
+            if content[idx].get("type") in _CACHEABLE_BLOCK_TYPES:
+                content[idx]["cache_control"] = dict(_EPHEMERAL_CACHE_CONTROL)
+                return system_blocks, marked_messages
+    return system_blocks, marked_messages
+
+
 def _build_tools_and_choice(
     params: ModelRequestParameters, settings: Mapping[str, Any],
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
@@ -286,14 +315,15 @@ class AnthropicMessagesModel(Model):
         smap: Mapping[str, Any] = settings or {}
         instr = [p.content for p in (self._get_instruction_parts(messages, params) or ())]
         system_text, wire_messages = _convert_messages(messages, instr)
+        system_blocks, cached_messages = _apply_prompt_cache_control(system_text, wire_messages)
         payload: dict[str, Any] = {
-            "model": self._model_name, "messages": wire_messages,
+            "model": self._model_name, "messages": cached_messages,
             "max_tokens": int(smap.get("max_tokens") or _DEFAULT_MAX_TOKENS),
         }
         if stream:
             payload["stream"] = True
-        if system_text:
-            payload["system"] = system_text
+        if system_blocks:
+            payload["system"] = system_blocks
         for key in ("temperature", "top_p"):
             if smap.get(key) is not None:
                 payload[key] = smap[key]

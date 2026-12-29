@@ -1,8 +1,14 @@
+use crate::conv_cache::{BeforeReadResult, ConvCacheHandle, PutTurnsParams, TailReadResult};
+use crate::conv_crypto::compute_scope_id_from_account;
 use crate::journal::JournalStore;
 use crate::security::{self, API_SCHEMA, MAX_BYTES};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{sync::Mutex, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
 #[derive(Clone)]
@@ -26,6 +32,7 @@ pub struct HubState {
     pub stream: Mutex<Option<(String, tauri::async_runtime::JoinHandle<()>)>>,
     pub agent_stream: Mutex<Option<(String, tauri::async_runtime::JoinHandle<()>)>>,
     pub service_logs_stream: Mutex<Option<(String, tauri::async_runtime::JoinHandle<()>)>>,
+    pub conv_cache: Mutex<Option<Arc<ConvCacheHandle>>>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -356,31 +363,95 @@ fn format_api_error_for_ipc(reply: &Reply, fallback_code: &str) -> String {
     fallback_code.to_owned()
 }
 
+fn conv_cache_root(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| "conv_cache_unavailable")?
+        .join("conv-cache"))
+}
+
+fn active_conv_cache(state: &HubState) -> Option<Arc<ConvCacheHandle>> {
+    let session_guard = state.session.lock().ok()?;
+    if session_guard.current.is_none() {
+        return None;
+    }
+    let cache_guard = state.conv_cache.lock().ok()?;
+    cache_guard.clone()
+}
+
+fn destroy_conv_cache_for_account(app: &AppHandle, account: &str) {
+    if let Ok(root) = conv_cache_root(app) {
+        let scope_id = compute_scope_id_from_account(account);
+        let _ = ConvCacheHandle::destroy_scope_dir(&root, &scope_id);
+    }
+}
+
+fn take_conv_cache_for_generation(state: &HubState, generation: &str) -> Option<Arc<ConvCacheHandle>> {
+    let session_guard = state.session.lock().ok()?;
+    if session_guard.current.as_ref().map(|s| s.generation.as_str()) != Some(generation) {
+        return None;
+    }
+    let mut cache_guard = state.conv_cache.lock().ok()?;
+    cache_guard.take()
+}
+
+async fn revoke_conv_cache_on_401(app: &AppHandle, state: &HubState, generation: &str, account: &str) {
+    let handle = take_conv_cache_for_generation(state, generation);
+    let root = conv_cache_root(app).ok();
+    let scope_id = compute_scope_id_from_account(account);
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(cache) = handle {
+            let _ = cache.close_and_destroy();
+        } else if let Some(cache_root) = root {
+            let _ = ConvCacheHandle::destroy_scope_dir(&cache_root, &scope_id);
+        }
+    })
+    .await;
+}
+
+pub fn close_conv_cache_on_exit(state: &HubState) {
+    if let Ok(mut cache_guard) = state.conv_cache.lock() {
+        if let Some(handle) = cache_guard.take() {
+            handle.close();
+        }
+    }
+}
+
 fn close_session_locally(
     app: &AppHandle,
     state: &HubState,
 ) -> Result<(String, Option<Session>), String> {
     crate::preview::close_all(app);
     crate::deployed_app::close_all(app);
-    let mut guard = state.session.lock().map_err(|_| "session_unavailable")?;
-    guard.generation = guard.generation.checked_add(1).ok_or("session_unavailable")?;
-    let previous = guard.current.take();
-    let mut stream = state.stream.lock().map_err(|_| "session_unavailable")?;
-    if let Some((_, handle)) = stream.take() {
-        handle.abort();
+    let (next_generation, previous, detached_cache) = {
+        let mut guard = state.session.lock().map_err(|_| "session_unavailable")?;
+        guard.generation = guard.generation.checked_add(1).ok_or("session_unavailable")?;
+        let previous = guard.current.take();
+        let mut stream = state.stream.lock().map_err(|_| "session_unavailable")?;
+        if let Some((_, handle)) = stream.take() {
+            handle.abort();
+        }
+        let mut agent_stream = state.agent_stream.lock().map_err(|_| "session_unavailable")?;
+        if let Some((_, handle)) = agent_stream.take() {
+            handle.abort();
+        }
+        let mut service_logs_stream = state
+            .service_logs_stream
+            .lock()
+            .map_err(|_| "session_unavailable")?;
+        if let Some((_, handle)) = service_logs_stream.take() {
+            handle.abort();
+        }
+        let mut conv_cache = state.conv_cache.lock().map_err(|_| "session_unavailable")?;
+        let detached_cache = conv_cache.take();
+        (guard.generation.to_string(), previous, detached_cache)
+    };
+    // 普通退出或切换连接时立即清零内存 DEK 并关闭 SQLite 连接，保留磁盘加密文件。
+    if let Some(cache) = detached_cache {
+        cache.close();
     }
-    let mut agent_stream = state.agent_stream.lock().map_err(|_| "session_unavailable")?;
-    if let Some((_, handle)) = agent_stream.take() {
-        handle.abort();
-    }
-    let mut service_logs_stream = state
-        .service_logs_stream
-        .lock()
-        .map_err(|_| "session_unavailable")?;
-    if let Some((_, handle)) = service_logs_stream.take() {
-        handle.abort();
-    }
-    Ok((guard.generation.to_string(), previous))
+    Ok((next_generation, previous))
 }
 
 fn delete_keyring_credential(base: &str) -> Result<(), String> {
@@ -392,6 +463,7 @@ fn delete_keyring_credential(base: &str) -> Result<(), String> {
 }
 
 async fn establish_authenticated_session(
+    app: &AppHandle,
     state: &HubState,
     generation: String,
     base: String,
@@ -430,17 +502,45 @@ async fn establish_authenticated_session(
         .map_err(|_| "credential_store_unavailable")??;
     }
 
-    let mut guard = state.session.lock().map_err(|_| "session_unavailable")?;
-    if guard.generation.to_string() != generation || guard.current.is_some() {
-        return Err("session_changed".into());
+    let opened_cache = match conv_cache_root(app) {
+        Ok(cache_root) => {
+            let cache_base = base.clone();
+            let cache_user = user.to_owned();
+            tauri::async_runtime::spawn_blocking(move || {
+                ConvCacheHandle::open(&cache_root, &cache_base, &cache_user).ok().map(Arc::new)
+            })
+            .await
+            .ok()
+            .flatten()
+        }
+        Err(_) => None,
+    };
+
+    let previous_cache = {
+        let mut guard = state.session.lock().map_err(|_| "session_unavailable")?;
+        if guard.generation.to_string() != generation || guard.current.is_some() {
+            drop(guard);
+            if let Some(cache) = opened_cache {
+                cache.close();
+            }
+            return Err("session_changed".into());
+        }
+        guard.current = Some(Session {
+            base,
+            client,
+            generation: generation.clone(),
+            account,
+            token,
+        });
+        let mut cache_guard = state.conv_cache.lock().map_err(|_| "session_unavailable")?;
+        match opened_cache {
+            Some(handle) => cache_guard.replace(handle),
+            None => cache_guard.take(),
+        }
+    };
+    if let Some(old_cache) = previous_cache {
+        old_cache.close();
     }
-    guard.current = Some(Session {
-        base,
-        client,
-        generation: generation.clone(),
-        account,
-        token,
-    });
     Ok(Connected {
         identity,
         generation,
@@ -466,6 +566,7 @@ pub fn hub_transition(
     let (next_generation, previous) = close_session_locally(window.app_handle(), &state)?;
     if forget {
         if let Some(current) = previous {
+            destroy_conv_cache_for_account(window.app_handle(), &current.account);
             delete_keyring_credential(&current.base)?;
         }
     }
@@ -510,6 +611,7 @@ pub async fn hub_connect(
         return Err(format_api_error_for_ipc(&reply, "authentication_failed"));
     }
     establish_authenticated_session(
+        window.app_handle(),
         &state,
         generation,
         base,
@@ -570,7 +672,17 @@ pub async fn hub_login_password(
         .get("identity")
         .cloned()
         .ok_or("response_schema_invalid")?;
-    establish_authenticated_session(&state, generation, base, client, token, identity, true).await
+    establish_authenticated_session(
+        window.app_handle(),
+        &state,
+        generation,
+        base,
+        client,
+        token,
+        identity,
+        true,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -616,7 +728,17 @@ pub async fn hub_login_pairing(
         .get("identity")
         .cloned()
         .ok_or("response_schema_invalid")?;
-    establish_authenticated_session(&state, generation, base, client, token, identity, true).await
+    establish_authenticated_session(
+        window.app_handle(),
+        &state,
+        generation,
+        base,
+        client,
+        token,
+        identity,
+        true,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -654,6 +776,10 @@ pub async fn hub_change_password(
     )
     .await?;
     selected_session(&state, &session.generation)?;
+    if reply.status == 401 {
+        revoke_conv_cache_on_401(window.app_handle(), &state, &session.generation, &session.account)
+            .await;
+    }
     if reply.status != 200 {
         return Err(format_api_error_for_ipc(&reply, "request_failed"));
     }
@@ -687,9 +813,17 @@ pub async fn hub_logout(
     if forget {
         if let Some(current) = previous {
             let base = current.base;
-            tauri::async_runtime::spawn_blocking(move || delete_keyring_credential(&base))
-                .await
-                .map_err(|_| "credential_delete_failed")??;
+            let account = current.account;
+            let cache_root = conv_cache_root(window.app_handle()).ok();
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Some(root) = cache_root {
+                    let scope_id = compute_scope_id_from_account(&account);
+                    let _ = ConvCacheHandle::destroy_scope_dir(&root, &scope_id);
+                }
+                delete_keyring_credential(&base)
+            })
+            .await
+            .map_err(|_| "credential_delete_failed")??;
         }
     }
     Ok(next_generation)
@@ -1062,6 +1196,9 @@ async fn send(
     let response = builder.send().await.map_err(|_| "request_unconfirmed")?;
     let allow_markdown = security::is_markdown_route(&request.method, &request.route);
     let reply = bounded_reply_with_mode(response, allow_markdown).await?;
+    if reply.status == 401 {
+        revoke_conv_cache_on_401(app, state, &session.generation, &session.account).await;
+    }
     let result = if let Some((key, command_id)) = command_key
         .and_then(|key| registered_command_id(&reply).map(|id| (key, id.to_owned())))
     {
@@ -1222,6 +1359,10 @@ pub async fn hub_submit_secret(
         .map_err(|_| "request_unconfirmed")?;
     let reply = bounded_reply(response).await?;
     selected_session(&state, &session.generation)?;
+    if reply.status == 401 {
+        revoke_conv_cache_on_401(window.app_handle(), &state, &session.generation, &session.account)
+            .await;
+    }
     Ok(reply)
 }
 
@@ -1237,6 +1378,214 @@ pub async fn hub_ack(
     security::trusted(&window)?;
     let current = selected_session(&state, &generation)?;
     journal.settle(&app, current.account, key).await
+}
+
+#[tauri::command]
+pub async fn hub_conv_cache_read_tail(
+    window: WebviewWindow,
+    state: State<'_, HubState>,
+    project_id: String,
+    task_id: String,
+    session_id: String,
+    limit: u32,
+) -> Result<TailReadResult, String> {
+    security::trusted(&window)?;
+    let Some(cache) = active_conv_cache(&state) else {
+        return Ok(TailReadResult::empty());
+    };
+    if !security::is_safe_segment(&project_id)
+        || !security::is_safe_segment(&task_id)
+        || !security::is_safe_segment(&session_id)
+    {
+        return Ok(TailReadResult::empty());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        cache.read_tail(&project_id, &task_id, &session_id, limit as usize)
+    })
+    .await
+    .map_err(|_| "conv_cache_unavailable".to_owned())?
+}
+
+#[tauri::command]
+pub async fn hub_conv_cache_read_before(
+    window: WebviewWindow,
+    state: State<'_, HubState>,
+    project_id: String,
+    task_id: String,
+    session_id: String,
+    before_turn_seq: i64,
+    limit: u32,
+) -> Result<BeforeReadResult, String> {
+    security::trusted(&window)?;
+    let Some(cache) = active_conv_cache(&state) else {
+        return Ok(BeforeReadResult::miss());
+    };
+    if !security::is_safe_segment(&project_id)
+        || !security::is_safe_segment(&task_id)
+        || !security::is_safe_segment(&session_id)
+    {
+        return Ok(BeforeReadResult::miss());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        cache.read_before(
+            &project_id,
+            &task_id,
+            &session_id,
+            before_turn_seq,
+            limit as usize,
+        )
+    })
+    .await
+    .map_err(|_| "conv_cache_unavailable".to_owned())?
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn hub_conv_cache_put_turns(
+    window: WebviewWindow,
+    state: State<'_, HubState>,
+    project_id: String,
+    task_id: String,
+    session_id: String,
+    items: Vec<Value>,
+    range_start: Option<i64>,
+    range_end: Option<i64>,
+    reached_start: Option<bool>,
+    stream_cursor: Option<i64>,
+) -> Result<(), String> {
+    security::trusted(&window)?;
+    let Some(cache) = active_conv_cache(&state) else {
+        return Ok(());
+    };
+    if !security::is_safe_segment(&project_id)
+        || !security::is_safe_segment(&task_id)
+        || !security::is_safe_segment(&session_id)
+    {
+        return Ok(());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        cache.put_turns(PutTurnsParams {
+            project_id: &project_id,
+            task_id: &task_id,
+            session_id: &session_id,
+            items: &items,
+            range_start,
+            range_end,
+            reached_start: reached_start.unwrap_or(false),
+            stream_cursor,
+        })
+    })
+    .await
+    .map_err(|_| "conv_cache_unavailable".to_owned())?
+}
+
+#[tauri::command]
+pub async fn hub_conv_cache_read_tool_io(
+    window: WebviewWindow,
+    state: State<'_, HubState>,
+    project_id: String,
+    task_id: String,
+    session_id: String,
+    tool_call_id: String,
+) -> Result<Option<Value>, String> {
+    security::trusted(&window)?;
+    let Some(cache) = active_conv_cache(&state) else {
+        return Ok(None);
+    };
+    if !security::is_safe_segment(&project_id)
+        || !security::is_safe_segment(&task_id)
+        || !security::is_safe_segment(&session_id)
+        || !security::is_safe_segment(&tool_call_id)
+    {
+        return Ok(None);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        cache.read_tool_io(&project_id, &task_id, &session_id, &tool_call_id)
+    })
+    .await
+    .map_err(|_| "conv_cache_unavailable".to_owned())?
+}
+
+#[tauri::command]
+pub async fn hub_conv_cache_put_tool_io(
+    window: WebviewWindow,
+    state: State<'_, HubState>,
+    project_id: String,
+    task_id: String,
+    session_id: String,
+    tool_call_id: String,
+    payload: Value,
+) -> Result<(), String> {
+    security::trusted(&window)?;
+    let Some(cache) = active_conv_cache(&state) else {
+        return Ok(());
+    };
+    if !security::is_safe_segment(&project_id)
+        || !security::is_safe_segment(&task_id)
+        || !security::is_safe_segment(&session_id)
+        || !security::is_safe_segment(&tool_call_id)
+    {
+        return Ok(());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        cache.put_tool_io(&project_id, &task_id, &session_id, &tool_call_id, &payload)
+    })
+    .await
+    .map_err(|_| "conv_cache_unavailable".to_owned())?
+}
+
+#[tauri::command]
+pub async fn hub_conv_cache_purge_project(
+    window: WebviewWindow,
+    state: State<'_, HubState>,
+    project_id: String,
+) -> Result<(), String> {
+    security::trusted(&window)?;
+    let Some(cache) = active_conv_cache(&state) else {
+        return Ok(());
+    };
+    if !security::is_safe_segment(&project_id) {
+        return Ok(());
+    }
+    tauri::async_runtime::spawn_blocking(move || cache.purge_project(&project_id))
+        .await
+        .map_err(|_| "conv_cache_unavailable".to_owned())?
+}
+
+#[tauri::command]
+pub async fn hub_conv_cache_purge_task(
+    window: WebviewWindow,
+    state: State<'_, HubState>,
+    task_id: String,
+) -> Result<(), String> {
+    security::trusted(&window)?;
+    let Some(cache) = active_conv_cache(&state) else {
+        return Ok(());
+    };
+    if !security::is_safe_segment(&task_id) {
+        return Ok(());
+    }
+    tauri::async_runtime::spawn_blocking(move || cache.purge_task(&task_id))
+        .await
+        .map_err(|_| "conv_cache_unavailable".to_owned())?
+}
+
+#[tauri::command]
+pub async fn hub_conv_cache_purge_session(
+    window: WebviewWindow,
+    state: State<'_, HubState>,
+    session_id: String,
+) -> Result<(), String> {
+    security::trusted(&window)?;
+    let Some(cache) = active_conv_cache(&state) else {
+        return Ok(());
+    };
+    if !security::is_safe_segment(&session_id) {
+        return Ok(());
+    }
+    tauri::async_runtime::spawn_blocking(move || cache.purge_session(&session_id))
+        .await
+        .map_err(|_| "conv_cache_unavailable".to_owned())?
 }
 
 #[cfg(test)]
@@ -1917,5 +2266,85 @@ mod tests {
                 "应拒绝非法主题值: {invalid:?}"
             );
         }
+    }
+
+    #[test]
+    fn conv_cache_lifecycle_hooks_enforce_login_detach_and_401_destroy() {
+        use super::{active_conv_cache, close_conv_cache_on_exit, take_conv_cache_for_generation};
+        use crate::conv_cache::{ConvCacheHandle, PutTurnsParams, DEFAULT_MAX_ACCOUNT_BYTES};
+        use crate::conv_crypto::{compute_scope_id_from_account, random_key};
+        use zeroize::Zeroizing;
+
+        let root = std::env::temp_dir().join(format!(
+            "cloudhelm-bridge-conv-lifecycle-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let kek = random_key().unwrap();
+        let account = "https://hub.example.test|u1";
+        let scope_id = compute_scope_id_from_account(account);
+        let handle = Arc::new(
+            ConvCacheHandle::open_with_kek(
+                &root,
+                scope_id.clone(),
+                Zeroizing::new(*kek),
+                DEFAULT_MAX_ACCOUNT_BYTES,
+            )
+            .unwrap(),
+        );
+        handle
+            .put_turns(PutTurnsParams {
+                project_id: "p1",
+                task_id: "t1",
+                session_id: "s1",
+                items: &[json!({
+                    "session_id": "s1",
+                    "turn_seq": 1,
+                    "run_id": "r1",
+                    "kind": "user_message",
+                    "payload": { "text": "hello" },
+                    "created_at": "2026-12-29T08:00:00Z"
+                })],
+                range_start: Some(1),
+                range_end: Some(1),
+                reached_start: true,
+                stream_cursor: Some(1),
+            })
+            .unwrap();
+        let scope_dir = handle.scope_dir().to_path_buf();
+
+        // 未登录态（current = None）不得暴露活跃缓存句柄
+        let state = HubState::default();
+        *state.conv_cache.lock().unwrap() = Some(Arc::clone(&handle));
+        assert!(active_conv_cache(&state).is_none());
+
+        // 登录后应可读取，普通卸载应清零内存密钥并关闭句柄但保留磁盘文件
+        let state = state_with_generation("1");
+        *state.conv_cache.lock().unwrap() = Some(Arc::clone(&handle));
+        assert!(active_conv_cache(&state).is_some());
+        close_conv_cache_on_exit(&state);
+        assert!(state.conv_cache.lock().unwrap().is_none());
+        assert!(!handle.is_open(), "普通退出后应立即卸载内存密钥并关闭连接");
+        assert!(scope_dir.exists(), "普通退出（forget=false）应保留磁盘加密文件");
+
+        // 重新打开后仍可解密读取；模拟 401 吊销应销毁磁盘整个 <scope_hash> 目录
+        let reopened = Arc::new(
+            ConvCacheHandle::open_with_kek(
+                &root,
+                scope_id,
+                Zeroizing::new(*kek),
+                DEFAULT_MAX_ACCOUNT_BYTES,
+            )
+            .unwrap(),
+        );
+        assert_eq!(reopened.read_tail("p1", "t1", "s1", 5).unwrap().items.len(), 1);
+        *state.conv_cache.lock().unwrap() = Some(Arc::clone(&reopened));
+        assert!(take_conv_cache_for_generation(&state, "wrong-gen").is_none());
+        let revoked = take_conv_cache_for_generation(&state, "1").expect("当前代次应取出缓存句柄");
+        revoked.close_and_destroy().unwrap();
+        assert!(!revoked.is_open());
+        assert!(!scope_dir.exists(), "401 吊销必须彻底删除账号加密目录");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

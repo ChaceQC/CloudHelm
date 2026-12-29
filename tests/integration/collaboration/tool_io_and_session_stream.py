@@ -79,7 +79,6 @@ from tests.integration.queries._support import (
 PROJECT = "handbook"
 MODEL_PRIMARY = "model-step4-primary"
 SYNC_EPOCH = "step4-test-epoch"
-MAX_STREAM_CHUNKS = 4096
 
 _WORKSPACE_ID_RE = re.compile(r"(?m)^-\s*工作区\s*ID\s*[:：]\s*(\S+)")
 _BARE_DOTENV_RE = re.compile(r"(?<![A-Za-z0-9_.-])\.env(?![A-Za-z0-9_.-])")
@@ -1391,8 +1390,7 @@ def _verify_group4_session_sse_and_stop(
     assert r1_chunks and r2_chunks, (len(r1_chunks), len(r2_chunks))
     all_seqs = [int(c["seq"]) for c in chunk_frames]
     assert all_seqs == sorted(all_seqs) and len(all_seqs) == len(set(all_seqs)), all_seqs
-    assert all(int(c["seq"]) > MAX_STREAM_CHUNKS for c in r2_chunks), r2_chunks
-    assert max(int(c["seq"]) for c in r1_chunks) < min(int(c["seq"]) for c in r2_chunks), (r1_chunks, r2_chunks)
+    assert max(int(c["seq"]) for c in r1_chunks) + 1 == min(int(c["seq"]) for c in r2_chunks), (r1_chunks, r2_chunks)
 
     # 4b. 测试 POST /stop：运行中返回 202 stop_requested，空闲时返回 200 already_idle
     srow_r2 = _wait_session_state(hub, session_id, min_version=srow_r1["version"] + 1)

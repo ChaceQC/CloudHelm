@@ -16,7 +16,7 @@ export const STATUS_META: Record<string, StatusInfo> = {
   live: s("实时同步", "success"), offline: s("离线 · 只读", "warn"), revoked: s("登录已失效", "danger"),
   forbidden: s("无权访问项目", "danger"), incompatible: s("协议不兼容", "danger"),
   draft: s("草稿", "neutral"), active: s("进行中", "info"), paused: s("已暂停", "warn"),
-  waiting_input: s("等待输入", "warn"), pending: s("待处理", "neutral"), ready: s("已就绪", "info"),
+  waiting_input: s("等待输入", "warn"), awaiting_reply: s("等待回复", "neutral"), pending: s("待处理", "neutral"), ready: s("已就绪", "info"),
   running: s("推进中", "info"), blocked: s("已阻塞", "warn"), submitted: s("已提交", "info"),
   accepted: s("已接收", "info"), registered: s("已登记", "success"), completed: s("已完成", "success"),
   failed: s("失败", "danger"), cancelled: s("已取消", "neutral"),
@@ -152,6 +152,7 @@ export const INVESTIGATION_ACTION_LABELS: Record<string, string> = {
 
 export const TASK_STAGE_LABELS: Record<string, string> = {
   starting: "正在启动", planning: "自动拆分分工", developing: "自动开发中",
+  awaiting_reply: "等待回复",
   composing: "自动组合代码", verifying: "构建与验收中", merging: "自动合入中",
   completing: "自动完成中", preparing_release: "准备发布中",
   needs_attention: "需要你处理", done: "已完成",

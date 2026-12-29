@@ -555,6 +555,17 @@ function createSampleSessionSummary(
     last_context_tokens: 120000,
     last_context_window_tokens: 200000,
     last_output_tps: 46.8,
+    last_metrics: null,
+    cumulative_usage: {
+      request_count: 4,
+      known_usage_request_count: 4,
+      unknown_usage_request_count: 0,
+      input_tokens: 240000,
+      cached_input_tokens: 120000,
+      cache_write_tokens: 5000,
+      output_tokens: 16000,
+      total_tokens: 256000,
+    },
     runs: [
       {
         run_id: "run-primary-01",
@@ -1872,13 +1883,17 @@ describe("三栏对话工作台核心交互测试", () => {
       await user.click(within(deliveryCard).getByRole("button", { name: /关联交付进度/ }));
       expect(nav.openDelivery).toHaveBeenCalledWith("deliv-01");
 
-      // 5. 上下文与速度卡（长度、占比进度条、output_tps 与并发子 Agent 计数）
-      const ctxCard = screen.getByRole("region", { name: "上下文与速度" });
+      // 5. 上下文与用量卡（当前上下文窗口、会话累计消耗、累计缓存命中、最新生成速度与并发子 Agent）
+      const ctxCard = screen.getByRole("region", { name: "上下文与用量" });
       expect(within(ctxCard).getByText("120k / 200k (60%)")).toBeInTheDocument();
       expect(within(ctxCard).getByRole("progressbar", { name: "当前会话上下文占用比例" })).toHaveAttribute(
         "aria-valuenow",
         "60",
       );
+      expect(within(ctxCard).getByText("256k")).toBeInTheDocument();
+      expect(within(ctxCard).getByText("入 240k · 出 16k")).toBeInTheDocument();
+      expect(within(ctxCard).getByText("120k · 50%")).toBeInTheDocument();
+      expect(within(ctxCard).getByText("写入 5k")).toBeInTheDocument();
       expect(within(ctxCard).getByText("46.8 tok/s")).toBeInTheDocument();
       expect(within(ctxCard).getByText("2 / 3")).toBeInTheDocument();
 
@@ -2240,6 +2255,10 @@ describe("三栏对话工作台核心交互测试", () => {
         task_id: task.task_id,
         next_cursor: 2,
         has_more: false,
+        prev_cursor: null,
+        has_older: false,
+        latest_turn_seq: 2,
+        stream_cursor: 10,
         pending_inputs: [],
         items: [
           {
@@ -2278,6 +2297,10 @@ describe("三栏对话工作台核心交互测试", () => {
         task_id: task.task_id,
         next_cursor: 1,
         has_more: false,
+        prev_cursor: null,
+        has_older: false,
+        latest_turn_seq: 1,
+        stream_cursor: 5,
         pending_inputs: [],
         items: [
           {
@@ -2298,6 +2321,10 @@ describe("三栏对话工作台核心交互测试", () => {
         task_id: task.task_id,
         next_cursor: 1,
         has_more: false,
+        prev_cursor: null,
+        has_older: false,
+        latest_turn_seq: 1,
+        stream_cursor: 5,
         pending_inputs: [],
         items: [
           {
@@ -2318,6 +2345,10 @@ describe("三栏对话工作台核心交互测试", () => {
         task_id: task.task_id,
         next_cursor: 1,
         has_more: false,
+        prev_cursor: null,
+        has_older: false,
+        latest_turn_seq: 1,
+        stream_cursor: 5,
         pending_inputs: [],
         items: [
           {
@@ -3040,6 +3071,128 @@ describe("三栏对话工作台核心交互测试", () => {
       // 非任务对话页隐藏右栏检查器按钮
       rerender(<InteractiveHeader inspectorAvailable={false} />);
       expect(screen.queryByRole("button", { name: /任务检查器/ })).not.toBeInTheDocument();
+    });
+
+    it("awaiting_reply 阶段在左侧任务栏与右侧检查器均以平静中性色显示「等待回复」，不亮蓝色进行中圆点", () => {
+      const hub = createMockHub();
+      const nav = createNav();
+      const fixedNow = Date.parse("2026-12-29T02:00:00Z");
+      const awaitingSummary: TaskSummaryItem = createSampleTaskSummary({
+        task_id: "task-await-01",
+        title: "澄清部署端口需求",
+        state: "active",
+        stage: "awaiting_reply",
+        attention: null,
+        changed_files_count: 0,
+        lines_added: 0,
+        lines_removed: 0,
+        subagent_count: 0,
+        active_subagent_count: 0,
+      });
+      const awaitingTask = createSampleTask({
+        task_id: "task-await-01",
+        title: "澄清部署端口需求",
+        state: "active",
+        stage: "awaiting_reply",
+        attention: null,
+      });
+
+      const { container } = render(
+        <HubClock value={() => fixedNow}>
+          <UxModeProvider>
+            <TaskThreadSidebar
+              hub={hub}
+              page="tasks"
+              collapsed={false}
+              isOverlay={false}
+              connected
+              hasProject
+              creatingMode={false}
+              selectedTaskId="task-await-01"
+              search=""
+              isSearching={false}
+              activeTasks={[awaitingSummary]}
+              activeLoading={false}
+              activeLoadingMore={false}
+              activeHasMore={false}
+              activeError=""
+              closedTasks={[]}
+              closedTotalCount={0}
+              closedExpanded={false}
+              closedLoading={false}
+              closedLoadingMore={false}
+              closedHasMore={false}
+              closedError=""
+              inboxCount={0}
+              deployBadgeCount={0}
+              incidentCount={0}
+              userName="林清"
+              onSearchChange={vi.fn()}
+              onSelectTask={vi.fn()}
+              onNewTask={vi.fn()}
+              onToggleClosedExpanded={vi.fn()}
+              onLoadMoreActive={vi.fn()}
+              onLoadMoreClosed={vi.fn()}
+              onRefreshTasks={vi.fn()}
+              onSelectPage={vi.fn()}
+              onOpenConnection={vi.fn()}
+              onExpandAndSearch={vi.fn()}
+              onCloseOverlay={vi.fn()}
+            />
+            <TaskContextRail
+              hub={hub}
+              task={awaitingTask}
+              summaryItem={awaitingSummary}
+              agent={createSampleAgentSummary({ task_id: "task-await-01" })}
+              activeSession={createSampleSessionSummary({ state: "waiting_input" })}
+              mergeView={null}
+              reports={[]}
+              reworkIssues={[]}
+              humanTests={[]}
+              delivery={null}
+              collapsed={false}
+              isOverlay={false}
+              starting={false}
+              toggling={false}
+              canOpenDiff={false}
+              nav={nav}
+              onCloseOverlay={vi.fn()}
+              onStartTask={vi.fn()}
+              onPauseOrResume={vi.fn()}
+              onOpenCancel={vi.fn()}
+              onOpenDelete={vi.fn()}
+              onOpenDiff={vi.fn()}
+              onOpenTakeover={vi.fn()}
+              onOpenVerification={vi.fn()}
+              onOpenHumanTest={vi.fn()}
+              onOpenCompletionReport={vi.fn()}
+              onOpenRework={vi.fn()}
+              onRefreshAgent={vi.fn()}
+            />
+          </UxModeProvider>
+        </HubClock>,
+      );
+
+      // 侧边栏：中性圆点（无 info / pulse）与 muted 文本「等待回复」
+      const taskRow = container.querySelector(".ch-ws-task-row") as HTMLElement;
+      const dot = taskRow.querySelector(".ch-ws-dot") as HTMLElement;
+      expect(dot).toHaveClass("neutral");
+      expect(dot).not.toHaveClass("info");
+      expect(dot).not.toHaveClass("pulse");
+      const statusLabel = taskRow.querySelector(".ch-ws-task-status-label") as HTMLElement;
+      expect(statusLabel).toHaveTextContent("等待回复");
+      expect(statusLabel).toHaveClass("muted");
+
+      // 检查器：顶部状态徽标为 neutral「等待回复」，且四阶段条「开发」步不为 active 蓝高亮
+      const statusCard = screen.getByRole("region", { name: "任务状态与控制" });
+      const badge = statusCard.querySelector(".ch-status") as HTMLElement;
+      expect(badge).toHaveClass("neutral");
+      expect(badge).toHaveTextContent("等待回复");
+      const deliveryCard = screen.getByRole("region", { name: "交付、验收与人测进度" });
+      const devStep = within(deliveryCard).getAllByRole("listitem")[0];
+      expect(devStep).toHaveTextContent("开发");
+      expect(devStep).toHaveClass("pending");
+      expect(devStep).not.toHaveClass("active");
     });
   });
 });

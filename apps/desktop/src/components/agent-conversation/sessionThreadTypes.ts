@@ -55,6 +55,7 @@ export interface ThinkingFeedItem {
   seq?: number;
   runId: string | null;
   requestSequence?: number | null;
+  partIndex?: number | null;
   text: string;
   streaming: boolean;
   createdAt: string;
@@ -69,6 +70,7 @@ export interface AssistantTextFeedItem {
   seq?: number;
   runId: string | null;
   requestSequence?: number | null;
+  partIndex?: number | null;
   text: string;
   streaming: boolean;
   createdAt: string;
@@ -181,10 +183,14 @@ export interface SessionThreadState {
   requestCount: number;
   cursor: number;
   lastAppliedSeq: number;
+  earliestTurnSeq: number | null;
   lastTurnSeq: number;
+  hasOlder: boolean;
+  prependSeq: number;
   items: ConversationFeedItem[];
   pendingInputs: AgentSessionInputView[];
   metrics: AgentSessionMetrics;
+  isStreamingMetrics: boolean;
   currentRequest: ActiveRequestMeta | null;
   retryNotice: SessionRetryNotice | null;
   statusHint: string | null;

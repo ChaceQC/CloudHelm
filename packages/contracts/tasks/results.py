@@ -17,6 +17,7 @@ TaskStage = Literal[
     "starting",
     "planning",
     "developing",
+    "awaiting_reply",
     "composing",
     "verifying",
     "merging",

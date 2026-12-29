@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef } from "react";
 import { codeOf } from "../api";
 import { collectEventEffects, type PendingEventEffects } from "../lib/syncDomains";
 import type { Connection, SyncEvent, SyncNotice } from "../types";
+import { purgeProjectConvCache } from "./convCache";
 import { isValidSyncBatch, processBatchEvents } from "./syncHelpers";
 import {
   EMPTY_ENVIRONMENTS, EVENT_LIMIT, isBatchData, noticeCode,
@@ -143,6 +144,7 @@ export function useHubStream({
       return;
     }
     if (notice.kind === "not_found") {
+      void purgeProjectConvCache(value.projectId);
       clearProjectCache({ keepFeedback: true });
       setProjectAccessDenied(true);
       setProjectAccessError("找不到该项目或当前账号无权查看");

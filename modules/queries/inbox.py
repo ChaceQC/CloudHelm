@@ -27,6 +27,7 @@ from packages.contracts.queries.inbox import (
     InboxPipelineItem, InboxTaskAttention, InboxTruncation, ProjectInbox,
 )
 
+# waiting_input 对应的 awaiting_reply 阶段不在后台自动运行，也不产生待处理警报，故不收入进行中流水线。
 _RUNNING_STAGE_META: dict[str, tuple[int, str]] = {
     "starting": (1, "正在初始化任务与工作区"),
     "planning": (1, "正在由协调 Agent 拆解任务分工"),

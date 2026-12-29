@@ -6,6 +6,7 @@ import {
   diffChangedBindings, INITIAL_DOMAIN_REVS, type DomainRevs, type PendingEventEffects,
 } from "../lib/syncDomains";
 import type { Connection, Project, ProjectInbox, ProjectOverview, SyncEvent } from "../types";
+import { purgeProjectConvCache, purgeTaskConvCache } from "./convCache";
 import { invalidateEffectsCache } from "./syncHelpers";
 import {
   EVENT_DEBOUNCE_MS, isProjectScopedRoute, safeInvoke,
@@ -154,6 +155,9 @@ export function useHubSync({
     });
     if (deletedTaskIds.size > 0) {
       setInbox(prev => pruneDeletedTasksFromInbox(prev, deletedTaskIds));
+      for (const taskId of deletedTaskIds) {
+        void purgeTaskConvCache(taskId);
+      }
     }
   }, []);
 
@@ -320,6 +324,7 @@ export function useHubSync({
       if (!applies()) return;
       if (reason instanceof HubError && reason.status === 401) { onRevokeSession(); return; }
       if (reason instanceof HubError && reason.status === 403) {
+        void purgeProjectConvCache(id);
         clearProjectCache({ keepFeedback: true });
         setProjectAccessDenied(true);
         setProjectAccessError("当前账号无权查看该项目");
@@ -351,6 +356,7 @@ export function useHubSync({
   ) => {
     const expected = refs.epochRef.current;
     if (!id || !generation || !matches(generation, expected) || refs.projectRef.current !== id) return;
+    void purgeProjectConvCache(id);
     clearProjectCache({ keepFeedback: true });
     setProjectAccessDenied(false);
     setProjectAccessError("");

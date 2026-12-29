@@ -982,6 +982,8 @@ def _assert_task_views_consistent(
         assert task_id not in atts, (task_id, inbox)
         assert pipes[task_id]["stage"] == detail["stage"]
         assert pipes[task_id]["state"] == detail["state"]
+    elif detail["stage"] == "awaiting_reply":
+        assert task_id not in pipes and task_id not in atts and task_id not in hts, (task_id, inbox)
 
     progress = None
     if delivery_id is not None:
@@ -2377,6 +2379,97 @@ def run_task_stage_consistency(fixture, hub) -> dict[str, object]:
             assert res_g["progress"]["current"]["kind"] == "agent_run", res_g["progress"]["current"]
             assert res_g["progress"]["current"]["object_id"] == primary_run_id
             checks_passed.append("primary_rework_suggested_consistent_across_all_views")
+
+            # ---- (h) 主开发会话停在 waiting_input 时四端一致返回 awaiting_reply，续跑后立即恢复 developing ----
+            with UnitOfWork(hub.api.normal) as uow:
+                th_created = create_bound_task(
+                    uow,
+                    hub.actor,
+                    project_id,
+                    proj_rev,
+                    "case-h",
+                    source_ref,
+                    project_checks(None),
+                    title="主会话等待回复阶段一致",
+                    goal="验证主开发会话停在 waiting_input 时详情、列表与收件箱一致返回 awaiting_reply",
+                    budget={"amount": "2", "currency": "USD"},
+                    human_test="disabled",
+                    client=hub.client,
+                )
+                th_id = th_created.task.task_id
+                th_wi = uow.connection.scalar(
+                    select(work_items.c.work_item_id).where(work_items.c.task_id == th_id).limit(1)
+                )
+                assert th_wi is not None
+                uow.connection.execute(
+                    update(work_items).where(work_items.c.work_item_id == th_wi).values(state="running")
+                )
+                run_env_h, _ = _save_seed_command(uow, hub.actor, project_id, "seed-awaiting-reply-r1", "case-h")
+                th_sid = f"sess-awaiting-{uuid4().hex[:8]}"
+                th_run1 = f"run-awaiting-1-{uuid4().hex[:8]}"
+                now_h = _db_now(hub.api.normal)
+                uow.connection.execute(insert(agent_sessions).values(
+                    session_id=th_sid,
+                    session_kind="primary",
+                    title="主开发会话-等待回复",
+                    task_id=th_id,
+                    work_item_id=th_wi,
+                    source_command_id=run_env_h.command_id,
+                    state="waiting_input",
+                    epoch_id="epoch-consistency",
+                    last_activity_at=now_h,
+                ))
+                uow.connection.execute(insert(agent_runs).values(
+                    run_id=th_run1,
+                    session_id=th_sid,
+                    source_command_id=run_env_h.command_id,
+                    workflow_id=f"wf-{th_run1}",
+                    request_digest=_sha256_text(th_run1),
+                    start_json={"policy": {"role": "developer"}, "context": {"work_item_id": th_wi}},
+                    state="succeeded",
+                    result_json={
+                        "turn": {"reason_code": "agent_waiting_input"},
+                        "handoff": {"reason": "agent_waiting_input", "summary": "已完成初稿，等待下一步指令。"},
+                    },
+                    created_at=now_h,
+                ))
+
+            _assert_task_views_consistent(
+                api,
+                project_id,
+                th_id,
+                expected_stage="awaiting_reply",
+                expected_attention_kind=None,
+            )
+
+            # 启动新 Run 后单查、批查和收件箱应立即恢复为 developing
+            with UnitOfWork(hub.api.normal) as uow:
+                th_run2 = f"run-awaiting-2-{uuid4().hex[:8]}"
+                uow.connection.execute(
+                    update(agent_sessions)
+                    .where(agent_sessions.c.session_id == th_sid)
+                    .values(state="queued", last_activity_at=now_h + timedelta(seconds=5))
+                )
+                uow.connection.execute(insert(agent_runs).values(
+                    run_id=th_run2,
+                    session_id=th_sid,
+                    source_command_id=run_env_h.command_id,
+                    workflow_id=f"wf-{th_run2}",
+                    request_digest=_sha256_text(th_run2),
+                    start_json={"policy": {"role": "developer"}, "context": {"work_item_id": th_wi}},
+                    state="queued",
+                    result_json=None,
+                    created_at=now_h + timedelta(seconds=5),
+                ))
+
+            _assert_task_views_consistent(
+                api,
+                project_id,
+                th_id,
+                expected_stage="developing",
+                expected_attention_kind=None,
+            )
+            checks_passed.append("primary_waiting_input_awaiting_reply_and_resume_consistent")
 
         return {
             "group": "task_stage",

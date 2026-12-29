@@ -108,6 +108,33 @@ def _load_updated_at(connection: Connection, project_id: str, task_ids: tuple[st
     return {task_id: last_at for task_id, last_at in rows if last_at is not None}
 
 
+def _load_waiting_input_main_sessions(connection: Connection, task_ids: tuple[str, ...]) -> set[str]:
+    if not task_ids:
+        return set()
+    s = agent_sessions.c
+    waiting: set[str] = set()
+    for row in connection.execute(
+        select(s.task_id, s.state)
+        .where(
+            s.task_id.in_(task_ids),
+            s.deleted_at.is_(None),
+            s.parent_session_id.is_(None),
+            s.session_kind == "primary",
+        )
+        .distinct(s.task_id, s.work_item_id)
+        .order_by(
+            s.task_id,
+            s.work_item_id,
+            s.last_activity_at.desc(),
+            s.created_at.desc(),
+            s.session_id.desc(),
+        )
+    ).mappings():
+        if row["state"] == "waiting_input":
+            waiting.add(row["task_id"])
+    return waiting
+
+
 def _load_agent_activity(
     connection: Connection, task_ids: tuple[str, ...],
 ) -> tuple[dict[str, frozenset[str]], dict[str, list[Mapping[str, Any]]]]:
@@ -450,6 +477,7 @@ def batch_derive_task_states(
             active_ht.setdefault(row["task_id"], row)
 
     active_roles_by_task, latest_runs_by_task = _load_agent_activity(connection, active_ids)
+    waiting_input_main_tasks = _load_waiting_input_main_sessions(connection, active_ids)
     pending_actions, ht_rework_tasks, latest_finished, latest_release_job, pending_delivery_tasks = (
         _load_autopilot_jobs(connection, project_id, dynamic_rows, delivery_by_task)
     )
@@ -586,6 +614,7 @@ def batch_derive_task_states(
                 has_release=tid in has_release_tasks,
                 has_pending_delivery_release_job=tid in pending_delivery_tasks,
                 latest_release_job=latest_release_job.get(tid),
+                has_waiting_input_main_session=tid in waiting_input_main_tasks,
             )
         )
 

@@ -67,7 +67,7 @@ API 与 Worker 均无建库、建角色或 DDL 权限；Runner 与 Remote Agent 
 
 ## 2. 数据库初始化、增量迁移与 10 个 DBOS 队列
 
-平台数据库采用标准 Alembic 线性迁移链（位于 [`database/migrations/versions/`](../../database/migrations/versions/)），以 `0001_hub_baseline`（对应冻结的 `database/migrations/hub_baseline.sql`）为初装基线，经 5 步线性升级至当前最新版本 `0005_task_title_and_pin`，共包含 **125 张业务表、107 个索引**。最新迁移 `0005_task_title_and_pin` 在 `0004_agent_harness_threads` 基础上为 `tasks` 表新增可空的自定义展示标题 `display_title`、置顶时间 `pinned_at` 及置顶优先分页索引 `ix_tasks_project_pinned_page`，后续结构变更均通过顺序迁移脚本平滑升级：
+平台数据库采用标准 Alembic 线性迁移链（位于 [`database/migrations/versions/`](../../database/migrations/versions/)），以 `0001_hub_baseline`（对应冻结的 `database/migrations/hub_baseline.sql`）为初装基线，经 6 步线性升级至当前最新版本 `0006_stream_context_and_tokens`，共包含 **125 张业务表、108 个索引**。最新迁移 `0006_stream_context_and_tokens` 在 `0005_task_title_and_pin` 基础上取消 `agent_run_stream_chunks` 的 4096 序号上限并新增 `session_id`、`session_seq` 及唯一索引 `uq_agent_run_stream_chunks_session_seq`，为 `agent_sessions` 新增流游标与归档水位列（`last_stream_seq`、`archived_stream_seq`、`stream_retained_from`）及最近一次精确请求明细列（`last_input_tokens`、`last_cached_input_tokens`、`last_cache_write_tokens`、`last_output_tokens`、`last_ttft_ms`、`last_generation_ms`），并将 `agent_histories` 约束上限由 256 KiB 提升至 4 MiB；后续结构变更均通过顺序迁移脚本平滑升级：
 
 ```bash
 uv sync --locked
@@ -116,7 +116,8 @@ Worker 启动后注册以下 6 项 DBOS 定时调度：
 | `CLOUDHELM_RETENTION_OBSERVATIONS_DAYS` | `7` | `delivery_target_observations` 与 `drift_records`（保留每环境最新 1 条及活跃故障引用） |
 | `CLOUDHELM_RETENTION_PROBE_SAMPLES_DAYS` | `7` | `probe_samples`（下限 24 小时，每条策略至少保留最新 16 条） |
 | `CLOUDHELM_RETENTION_REMOTE_SAMPLES_HOURS` | `24` | `delivery_remote_samples`（远端时间校对样本） |
-| `CLOUDHELM_RETENTION_STREAM_CHUNKS_DAYS` | `7` | `agent_run_stream_chunks`（仅清已结束 Run 的流式分片，不动排队或运行中的记录） |
+| `CLOUDHELM_RETENTION_STREAM_CHUNKS_DAYS` | `7` | `agent_run_stream_chunks`（仅清已结束 Run 的流式分片，并同步推进 `agent_sessions.stream_retained_from`，不动排队或运行中的记录） |
+| `CLOUDHELM_RETENTION_ARCHIVED_DELTA_MINUTES` | `60` | 已归档进 `agent_session_turns` 的旧 `thinking_delta`/`text_delta` 流式分片，按分钟滚动清理并推进 `agent_sessions.stream_retained_from` |
 | `CLOUDHELM_RETENTION_TOOL_IO_DAYS` | `7` | `agent_tool_io`（仅清已结束 Run 的工具完整脱敏 IO，不动排队或运行中的记录） |
 | `CLOUDHELM_RETENTION_OUTBOX_HOURS` | `24` | 已分发的 `outbox` 记录（不动未分发记录） |
 | `CLOUDHELM_RETENTION_SYNC_EVENTS_DAYS` | `7` | `sync_dispatch_events`（同事务推进 `sync_streams.retained_from`） |
@@ -164,7 +165,7 @@ API 启动校验 socket 父目录 `0700`、文件 `0600` 且位于 Linux 原生�
 
 HTTP 接口调用规则：
 
-- **认证、协议头与统一错误体**：登录后携带 `Authorization: Bearer <token>`；JSON 写请求带 `Content-Type: application/json`、`Idempotency-Key` 与 `X-CloudHelm-Api-Schema: hub-api-r41`。旧协议版本报 `api_schema_not_supported`，重复 JSON 键、未知字段与超长正文均拒收。写命令响应统一返回 `X-CloudHelm-Command-Id` 头（有事件时同时返回 `X-CloudHelm-Affected-Domains` 与 `X-CloudHelm-Affected-Bindings`）；所有错误响应通过 `ApiErrorResponse` 返回 `{ code, message, hint, blocking_object_ids }`，直接提供简体中文说明与排障提示；`sync-r1` 事件流同步下发 `affected_domains` 与 `affected_binding_ids`。
+- **认证、协议头与统一错误体**：登录后携带 `Authorization: Bearer <token>`；JSON 写请求带 `Content-Type: application/json`、`Idempotency-Key` 与 `X-CloudHelm-Api-Schema: hub-api-r42`。旧协议版本报 `api_schema_not_supported`，重复 JSON 键、未知字段与超长正文均拒收。写命令响应统一返回 `X-CloudHelm-Command-Id` 头（有事件时同时返回 `X-CloudHelm-Affected-Domains` 与 `X-CloudHelm-Affected-Bindings`）；所有错误响应通过 `ApiErrorResponse` 返回 `{ code, message, hint, blocking_object_ids }`，直接提供简体中文说明与排障提示；`sync-r1` 事件流同步下发 `affected_domains` 与 `affected_binding_ids`。
 - **完整接口定义**：见 [hub.json](../../packages/contracts/openapi/hub.json) 与[契约目录总览](contracts-overview.md)。所有核心写接口校验预期版本号与 `control_revision`；HTTP `202` 仅表示请求已受理，业务完成状态以对应查询接口或完成报告为准。
 
 | 功能域 | 常用接口入口 |

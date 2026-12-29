@@ -131,6 +131,7 @@ class TaskStageInputs:
     has_release: bool = False
     has_pending_delivery_release_job: bool = False
     latest_release_job: Mapping[str, Any] | None = None
+    has_waiting_input_main_session: bool = False
 
 
 def _trim_text(value: str | None, limit: int = 240) -> str | None:
@@ -263,6 +264,30 @@ def _attention_from_run(latest_runs: Sequence[Mapping[str, Any]], work_items: Se
     return None
 
 
+def _latest_developer_run_waiting_input(
+    latest_runs: Sequence[Mapping[str, Any]],
+    work_items: Sequence[Any],
+) -> bool:
+    by_item = {item.work_item_id: item for item in work_items}
+    seen_items: set[str | None] = set()
+    for row in latest_runs:
+        if row.get("role") != "developer":
+            continue
+        work_item_id = row.get("work_item_id")
+        if work_item_id in seen_items:
+            continue
+        seen_items.add(work_item_id)
+        item = by_item.get(work_item_id)
+        if item is not None and item.state in {"submitted", "accepted"}:
+            continue
+        if row.get("state") != "succeeded":
+            continue
+        reason, _ = extract_run_reason(row.get("result_json"))
+        if reason == "agent_waiting_input":
+            return True
+    return False
+
+
 def _attention(kind: str, code: str, summary: str, next_action: str) -> TaskAttention:
     return TaskAttention(kind=kind, code=code, summary=summary, next_action=next_action)
 
@@ -289,6 +314,8 @@ def _evaluate_job_attention(job: Mapping[str, Any] | None, latest_progress_at: d
     if job["state"] == "failed":
         return _attention("blocked", reason or "autopilot_execution_failed", "后台自动推进步骤执行失败，已暂停继续调度。", "查看执行明细定位原因后决定重试或接管处理。")
     if job["state"] == "waiting_user":
+        if reason == "agent_waiting_input":
+            return None
         return _attention("blocked", reason or "task_action_required", "任务正在等待你处理。", "查看当前工作项和最近的执行记录，处理待办后继续。")
     return None
 
@@ -363,6 +390,7 @@ def _evaluate_merged_progress(
     has_active_human_test: bool, *, active_roles: frozenset[str] | set[str],
     run_attention: TaskAttention | None, pending_rework_job: bool,
     pending_completion_job: bool, job_attention: TaskAttention | None,
+    awaiting_reply: bool = False,
 ) -> tuple[TaskStage, TaskAttention | None]:
     if active_roles & _DEVELOPMENT_ACTIVE_ROLES:
         return "developing", None
@@ -401,6 +429,8 @@ def _evaluate_merged_progress(
                 summary="代码已合入目标分支，但仍有未解决的阻塞返工项，暂不能完成任务。",
                 next_action="查看并处理未解决的返工项后再完成任务。",
             )
+        if not active_roles and awaiting_reply:
+            return "awaiting_reply", None
         return "developing", None
 
     if pending_completion_job:
@@ -428,12 +458,14 @@ def _evaluate_merge_progress(
     pending_rework_job: bool = False, pending_merge_job: bool = False,
     pending_check_job: bool = False, pending_completion_job: bool = False,
     job_attention: TaskAttention | None = None,
+    awaiting_reply: bool = False,
 ) -> tuple[TaskStage, TaskAttention | None]:
     if entry.state == "merged":
         return _evaluate_merged_progress(
             work_items, blockers, composition, has_active_human_test, active_roles=active_roles,
             run_attention=run_attention, pending_rework_job=pending_rework_job,
             pending_completion_job=pending_completion_job, job_attention=job_attention,
+            awaiting_reply=awaiting_reply,
         )
     if entry.state == "conflict":
         if pending_merge_job:
@@ -543,6 +575,16 @@ def evaluate_task_progress(inputs: TaskStageInputs) -> tuple[TaskStage, TaskAtte
         latest_progress_at = max((ts for ts in (latest_run_at, inputs.latest_merge_at, inputs.latest_check_at) if ts is not None), default=None)
         job_attention = _evaluate_job_attention(inputs.latest_finished_job, latest_progress_at)
 
+    main_awaiting_reply = (
+        not active_roles
+        and not (pending - {"task.start_initial"})
+        and not human_test_rework
+        and (
+            inputs.has_waiting_input_main_session
+            or _latest_developer_run_waiting_input(inputs.latest_runs, work_items)
+        )
+    )
+
     merge_entry, composition = inputs.latest_merge_entry, inputs.composition
     if merge_entry is not None:
         return _evaluate_merge_progress(
@@ -556,6 +598,7 @@ def evaluate_task_progress(inputs: TaskStageInputs) -> tuple[TaskStage, TaskAtte
             pending_check_job="task.after_final_check" in pending,
             pending_completion_job=bool(pending & {"task.after_merge_applied", "task.after_human_test"}),
             job_attention=job_attention,
+            awaiting_reply=main_awaiting_reply,
         )
 
     if composition is not None and (comp_result := _evaluate_composition_progress(
@@ -575,5 +618,8 @@ def evaluate_task_progress(inputs: TaskStageInputs) -> tuple[TaskStage, TaskAtte
     if not required_items or all(item.state == "pending" for item in required_items):
         attention = initial_permission_attention_from_reason(inputs.initial_permission_denied_reason)
         return ("needs_attention", attention) if attention is not None else ("starting", None)
+
+    if main_awaiting_reply:
+        return "awaiting_reply", None
 
     return "developing", None

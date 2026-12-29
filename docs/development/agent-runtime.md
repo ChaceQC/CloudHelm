@@ -47,7 +47,7 @@
 
 ## 任务启动、连续会话与动态子 Agent
 
-本节核心源码分布在以下模块，HTTP 接口对齐 `hub-api-r41`（完整定义见 [hub.json](../../packages/contracts/openapi/hub.json)）：
+本节核心源码分布在以下模块，HTTP 接口对齐 `hub-api-r42`（完整定义见 [hub.json](../../packages/contracts/openapi/hub.json)）：
 
 | 模块路径 | 职责 |
 | --- | --- |
@@ -55,8 +55,10 @@
 | `modules/agent_runtime/session_inputs.py` | 会话输入队列（`agent_session_inputs`）的发消息、编辑排队、撤回排队、排队转引导、步间认领 `steer` 与结尾认领 `queue` |
 | `modules/agent_runtime/subagents.py` | 主会话动态子 Agent 编排网关，实现 `agent_spawn`、`agent_send`、`agent_status`、`agent_wait`、`agent_integrate`、`agent_cancel` |
 | `modules/agent_runtime/tool_io_store.py` | 按 `(session_id, tool_call_id)` 将脱敏后的工具完整入参、输出（每侧 64 KiB 上限，留 2 KiB 安全余量按 62 KiB 裁剪）与 `display_kind` 写入 `agent_tool_io` |
-| `modules/agent_runtime/session_timeline.py` | 分页读取连续对话时间线（`agent_session_turns`）、按需查询单次工具完整 IO，以及跨 Run 自动衔接的会话级 SSE 增量读取 |
-| `modules/agent_runtime/sdk_transport.py` | 请求前准入与配额校验（`AdmittedTransport`），以及 `ObservedSSEStream` 按 0.5 秒节流推送实时上下文/TPS 指标并在请求结束时回写 `last_context_tokens`、`last_context_window_tokens`、`last_output_tps` 到 `agent_sessions` |
+| `modules/agent_runtime/stream_store.py` | 取消 4096 限制的会话级单调递增实时流写入器（`session_seq`），每段思考/正文携带 `(request_sequence, part_index)` 步骤键，流式 `metrics` 心跳只在内存缓存不写库打断文本合并 |
+| `modules/agent_runtime/session_timeline.py` | 支持正序（`after`）、倒序翻旧（`before`）与尾部优先（`tail`）读取连续对话时间线并返回 `stream_cursor`，按需查询单次工具完整 IO，以及基于 `session_seq` 的 SSE 增量读取（游标过期时触发 `reset`） |
+| `modules/agent_runtime/sdk_transport.py` | 请求前准入与配额校验（`AdmittedTransport`），以及 `ObservedSSEStream` 按 0.5 秒节流推送实时指标并在请求结束时将最近一次精确请求明细与上下文/TPS 写回 `agent_sessions` |
+| `modules/agent_runtime/billing_totals.py` | 按会话跨 Run 聚合累计请求数与输入、缓存命中、缓存写入、输出及总 Token 用量（`AgentSessionCumulativeUsage`），缺 usage 的请求单独计数 |
 | `modules/agent_runtime/context.py` | 按角色组装四套精简系统提示词、稳定缓存前缀与无 JSON 信封的自然文本首轮及续跑消息 |
 
 ### 主要 HTTP 接口
@@ -64,8 +66,8 @@
 | 接口 | 说明 |
 | --- | --- |
 | `PATCH /api/tasks/{task_id}` | 修改任意未删除任务的自定义展示标题（`display_title`）与置顶状态（`pinned_at`），请求体为 `UpdateTaskMetadataRequest`（需携带乐观锁 `expected_version`）；不改变任务运行状态、控制版本与原始任务声明 |
-| `GET /api/tasks/{task_id}/agent-sessions/{session_id}/timeline` | 按 `after` 与 `limit`（1～256，默认 100）分页读取连续对话时间线（`agent_session_turns`），同时返回尚未消费的排队消息（`pending_inputs`） |
-| `GET /api/tasks/{task_id}/agent-sessions/{session_id}/stream` | 会话级实时 SSE 流（`agent-session-stream-r1`，支持 `after` 游标），由 PostgreSQL 频道 `cloudhelm_agent_stream` 与 `cloudhelm_agent_inputs` 唤醒，跨 Run 衔接并推送思考、正文、脱敏工具预览、排队状态、子 Agent 进度与上下文/TPS 指标，空闲期释放数据库连接并按退避复核，每次发新批次前重新检查读取权限 |
+| `GET /api/tasks/{task_id}/agent-sessions/{session_id}/timeline` | 支持正序（`after`）、向上翻旧（`before`）与尾部优先（`tail=true`，旧对话打开默认拉取最新 50 条）读取连续对话时间线（`limit` 1～256，默认 100），同时返回待消费排队消息（`pending_inputs`）、`prev_cursor`/`has_older`、`latest_turn_seq` 与实时流衔接水位 `stream_cursor` |
+| `GET /api/tasks/{task_id}/agent-sessions/{session_id}/stream` | 会话级实时 SSE 流（`agent-session-stream-r1`，取消 4096 条硬上限，按会话级单调递增 `session_seq` 游标读取），由 PostgreSQL 频道 `cloudhelm_agent_stream` 与 `cloudhelm_agent_inputs` 唤醒，跨 Run 衔接并推送带 `(request_sequence, part_index)` 步骤键的思考/正文、脱敏工具预览、排队状态、子 Agent 进度与指标；当已归档旧分片被滚动清理导致游标落后于 `stream_retained_from` 时，推送 `reset`（`stream_cursor_expired`）引导重拉时间线；空闲期释放数据库连接并按退避复核，每次发新批次前重新检查读取权限 |
 | `POST /api/tasks/{task_id}/agent-sessions/{session_id}/messages` | 向会话发消息（可附 `model_override`）：会话空闲时立即续聊启动新 Run；运行中按 `mode`（`steer` 引导或 `queue` 排队，`steer` 可选 `interrupt_streaming=true`）写入输入队列 |
 | `PATCH / DELETE /api/tasks/{task_id}/agent-sessions/{session_id}/messages/{input_id}` | 修改尚未消费的排队消息内容、切换为 `steer` 或调整模型覆盖，或直接撤回该条排队消息 |
 | `GET /api/tasks/{task_id}/agent-sessions/{session_id}/tools/{tool_call_id}` | 按需查看单次工具调用脱敏后的完整入参、输出、展示类型（`display_kind`）与耗时 |
@@ -83,8 +85,8 @@
 - **四套精简提示词与无信封对话**：`modules/agent_runtime/context.py` 按角色维护四套精简提示词，分别面向主会话（`PRIMARY_AGENT_INSTRUCTIONS`）、写代码子 Agent（`SUBAGENT_WRITE_INSTRUCTIONS`）、只读子 Agent（`SUBAGENT_READONLY_INSTRUCTIONS`）以及审查/验收等专员（`REVIEW_INSTRUCTIONS`、`VERIFICATION_INSTRUCTIONS`）。稳定前缀由角色提示词、项目描述符摘要、`AGENTS.md` 与初始仓库文件概览组成，不含动态时间戳和版本号，维持高 Prompt Cache 命中率。
 - **任务标题自动生成**：创建任务时先由首条消息内容自动提取占位标题（去除 Markdown 前缀并在自然标点处截断）。主会话首次启动时，运行时会并行调用模型生成简短的任务标题并自动写入 `display_title`；若用户在自动标题写回前已通过 `PATCH /api/tasks/{task_id}` 手动改名，则保留用户标题不被覆盖。
 - **连续会话与原生追加**：用户首轮需求、后续追问、`steer` 引导与 `queue` 排队消息均直接以纯文本 `UserPromptPart` 进入对话历史，不套 JSON 信封。用户可在同一会话中直接切换模型、推理强度与服务档位，每次请求独立计费。
-- **实时上下文占用与 TPS**：流式传输期间，`modules/agent_runtime/sdk_transport.py` 的 `ObservedSSEStream` 在收到首个内容分片时记录首字耗时（`ttft_ms`），按 0.5 秒节流推送生成耗时（`generation_ms`）与实时输出速率（`output_tps`）；请求结束时按实测 usage 与模型 `context_window_tokens` 计算精确的上下文长度、占用比例与 `output_tps`，推入会话流并将 `last_context_tokens`、`last_context_window_tokens`、`last_output_tps` 写入 `agent_sessions`。
-- **语义保留历史压缩**：当模型历史接近 `context_window_tokens` 的 80% 或 PostgreSQL `jsonb::text` **256 KiB**（`262,144` 字节，含 6 KiB 安全余量 `HISTORY_JSONB_SAFE_MARGIN_BYTES`）硬上限（软阈值 196 KiB）时，`modules/agent_runtime/compaction.py` 不额外调用模型，分三层原地压缩发给模型的历史（`agent_session_turns` 中的展示记录保持完整）：先折叠最早完整工具调用块，再裁剪旧消息正文与过长思考片段，保持工具调用与返回配对完整。折叠摘要（标记 `cloudhelm_history_compaction_v1`）保留任务目标（`task_goal`）、已修改文件清单（`modified_files`）、已读文件（`read_files`）、近期报错（`recent_errors`）与关键检查发现（`key_findings`），并推进 `epoch_id`。
+- **实时上下文窗口与本会话累计消耗**：流式传输期间，`modules/agent_runtime/sdk_transport.py` 的 `ObservedSSEStream` 在收到首个内容分片时记录首字耗时（`ttft_ms`），按 0.5 秒节流生成实时指标（`live=true`，由 `stream_store.py` 缓存在内存而不高频写库，避免打断文本分片合并）；请求结束时按实测 usage 与模型 `context_window_tokens` 计算精确的上下文长度、占用比例与 `output_tps`，并将 `last_context_tokens`、`last_context_window_tokens`、`last_output_tps` 及最近一次请求明细（`last_input_tokens`、`last_cached_input_tokens`、`last_cache_write_tokens`、`last_output_tokens`、`last_ttft_ms`、`last_generation_ms`）写入 `agent_sessions`。同时 `modules/agent_runtime/billing_totals.py` 按会话跨 Run 聚合累计请求数与输入、缓存命中、缓存写入、输出及总 Token（`AgentSessionCumulativeUsage`，缺 usage 的请求单独计入 `unknown_usage_request_count`，不自行估算），清晰拆开「当前上下文窗口」与「本会话累计消耗」。
+- **4 MiB 连续上下文与前缀保护压缩**：`agent_histories` 的 PostgreSQL `jsonb::text` 存储上限由 256 KiB 提升至 **4 MiB**（`4,194,304` 字节，含 6 KiB 安全余量 `HISTORY_JSONB_SAFE_MARGIN_BYTES`，软阈值 **3 MiB**）。`modules/agent_runtime/compaction.py` 不额外调用模型，先做无损瘦身（剥离历史 `ModelRequest` 重复携带的 `instructions`，并清理已结束早期轮次的 `ThinkingPart.signature` 与 `provider_details`）；当历史体积接近 3 MiB 软阈值或模型输入达到 `context_window_tokens` 的 **80%** 时，带迟滞余量一次性压缩（例如按窗口触发时压缩至约 55% 目标、按字节触发时压缩至约 65%，避免反复触发）。压缩优先裁剪早期超长工具输出而不改写 `messages[0]`，保护 Prompt Cache 稳定前缀；仅在裁剪工具输出后仍超限时才折叠最早完整工具调用块并写入语义摘要（`cloudhelm_history_compaction_v1`，保留 `task_goal`、`modified_files`、`read_files`、`recent_errors` 与 `key_findings`），保持工具调用与返回配对完整并推进 `epoch_id`，`agent_session_turns` 中的展示记录始终完整。
 - **思考输出截断保护**：模型在思考阶段触及 `max_output_tokens` 且未产生工具调用或正文时，保留已生成的思考摘要供下一轮续跑接力。
 
 ### 运行中插话、动态子 Agent 编排与并行执行
@@ -114,7 +116,7 @@
 
 ### 主会话开发工具（`named-r7`）
 
-内循环开启 `parallel_tool_calls=True`，单轮最多并发 8 个只读工具调用（`MAX_READ_ONLY_BATCH = 8`）；所有写入、沙箱执行、提交、构建和等待工具须单独调用，不能与其他工具合并。模型侧使用下划线记名工具名，Gateway 内部动作名带点分隔（写代码子 Agent 使用 `named-subagent-write-r1` 仅开放工作区读写、同步编辑与沙箱自测，只读子 Agent 使用 `named-subagent-readonly-r1` 仅开放工作区只读工具）：
+内循环开启 `parallel_tool_calls=True`，单轮最多批量调用 8 个工具（`MAX_READ_ONLY_BATCH = 8`）。`ToolGateway` 支持纯只读工具并发、同轮多个工作区文件写操作（`workspace_create_file` / `workspace_apply_patch` / `workspace_delete_file`）、**「只读 + 写文件」混合批次**（通过顺序屏障隔离并发只读，再按序逐一落盘写操作），以及同批多个 `agent_spawn` 按序派生；沙箱执行、提交候选、构建和等待工具须单独调用，不能与其他工具合并。模型侧使用下划线记名工具名，Gateway 内部动作名带点分隔（写代码子 Agent 使用 `named-subagent-write-r1` 仅开放工作区读写、同步编辑与沙箱自测，只读子 Agent 使用 `named-subagent-readonly-r1` 仅开放工作区只读工具）：
 
 | 分类 | 工具（内部动作名） | 能力与约束 |
 | --- | --- | --- |
@@ -150,4 +152,5 @@
 uv run --locked --offline --no-sync python -B -m tests.integration.collaboration.session_steer_and_queue
 uv run --locked --offline --no-sync python -B -m tests.integration.collaboration.dynamic_subagents
 uv run --locked --offline --no-sync python -B -m tests.integration.collaboration.tool_io_and_session_stream
+uv run --locked --offline --no-sync python -B -m tests.integration.collaboration.stream_context_and_tokens
 ```

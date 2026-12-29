@@ -149,6 +149,22 @@ def _has_active_human_test(connection: Connection, task_id: str) -> bool:
     ) is not None
 
 
+def _has_waiting_input_main_session(connection: Connection, task_id: str) -> bool:
+    s = agent_sessions.c
+    latest_states = connection.scalars(
+        select(s.state)
+        .where(
+            s.task_id == task_id,
+            s.deleted_at.is_(None),
+            s.parent_session_id.is_(None),
+            s.session_kind == "primary",
+        )
+        .distinct(s.work_item_id)
+        .order_by(s.work_item_id, s.last_activity_at.desc(), s.created_at.desc(), s.session_id.desc())
+    )
+    return any(state == "waiting_input" for state in latest_states)
+
+
 def _agent_activity(connection: Connection, task_id: str) -> tuple[frozenset[str], list[Mapping[str, Any]]]:
     r, s = agent_runs.c, agent_sessions.c
     active_rows = connection.execute(
@@ -274,6 +290,7 @@ def _load_active_inputs(
 ) -> TaskStageInputs:
     final_check, release_check, latest_check_at = _latest_checks(connection, task["project_id"], task["task_id"])
     active_roles, latest_runs = _agent_activity(connection, task["task_id"])
+    has_waiting_main = _has_waiting_input_main_session(connection, task["task_id"])
     pending, human_test_rework = _pending_background_jobs(connection, task)
     latest_finished = _latest_finished_job(connection, task) if not pending and not human_test_rework else None
     merge_entry = _latest_merge_entry(connection, task["task_id"])
@@ -296,6 +313,7 @@ def _load_active_inputs(
         latest_check_at=latest_check_at, has_active_human_test=has_active_ht,
         has_unknown_dev_op=has_unknown_dev, has_unknown_merge_op=has_unknown_merge,
         initial_permission_denied_reason=init_perm_reason,
+        has_waiting_input_main_session=has_waiting_main,
     )
 
 

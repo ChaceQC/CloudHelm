@@ -520,6 +520,7 @@ dependencies = [
 name = "cloudhelm-desktop"
 version = "0.35.0"
 dependencies = [
+ "flate2",
  "keyring",
  "percent-encoding",
  "reqwest 0.12.28",
@@ -527,11 +528,14 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tokio",
  "webview2-com",
+ "windows-sys 0.60.2",
  "wry",
+ "zeroize",
 ]
 
 [[package]]

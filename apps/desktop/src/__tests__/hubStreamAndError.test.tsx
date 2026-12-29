@@ -103,6 +103,8 @@ function createSessionSummary(
     last_context_tokens: 40000,
     last_context_window_tokens: 200000,
     last_output_tps: 35.5,
+    last_metrics: null,
+    cumulative_usage: null,
     runs: [
       {
         run_id: "run-001",
@@ -422,6 +424,10 @@ describe("Agent 实时流归并、重启终态一致性与关联故障识别", (
         task_id: "task-demo-01",
         next_cursor: 3,
         has_more: false,
+        prev_cursor: null,
+        has_older: false,
+        latest_turn_seq: 3,
+        stream_cursor: 6,
         pending_inputs: [createPendingInput({ input_id: "inp-q-1", mode: "queue", content: "顺便检查端口" })],
         items: [
           {
@@ -536,6 +542,10 @@ describe("Agent 实时流归并、重启终态一致性与关联故障识别", (
         task_id: "task-demo-01",
         next_cursor: 4,
         has_more: false,
+        prev_cursor: null,
+        has_older: false,
+        latest_turn_seq: 4,
+        stream_cursor: 9,
         pending_inputs: [],
         items: [
           {
@@ -597,10 +607,11 @@ describe("Agent 实时流归并、重启终态一致性与关联故障识别", (
       );
       expect(parseRetrySummary("普通请求说明")).toBeNull();
 
-      // mergeMetrics：保护已落盘的精确 context_tokens 不被不含精确用量的流估算覆盖
+      // mergeMetrics：live === true 流式实时速率保护已落盘的精确 context_tokens，非 live 持久化值可更新
       const exactMetrics = mergeMetrics(
         {},
         {
+          live: false,
           context_tokens: 60000,
           context_window_tokens: 200000,
           input_tokens: 58000,
@@ -611,20 +622,24 @@ describe("Agent 实时流归并、重启终态一致性与关联故障识别", (
       expect(exactMetrics.context_usage_ratio).toBeCloseTo(0.3);
 
       const protectedMetrics = mergeMetrics(exactMetrics, {
+        live: true,
         context_tokens: 45000,
         context_usage_ratio: 0.225,
         output_tps: 48.0,
       });
+      expect(protectedMetrics.live).toBe(true);
       expect(protectedMetrics.context_tokens).toBe(60000);
       expect(protectedMetrics.context_usage_ratio).toBeCloseTo(0.3);
       expect(protectedMetrics.output_tps).toBe(48.0);
 
-      // 含有精确 input_tokens/output_tokens 时正常刷新 context_tokens
+      // 非 live 持久化指标（含精确用量或仅汇总 context_tokens）均可正常刷新 context_tokens
       const updatedExact = mergeMetrics(protectedMetrics, {
+        live: false,
         context_tokens: 80000,
         input_tokens: 76000,
         output_tokens: 4000,
       });
+      expect(updatedExact.live).toBe(false);
       expect(updatedExact.context_tokens).toBe(80000);
       expect(updatedExact.context_usage_ratio).toBeCloseTo(0.4);
 

@@ -256,6 +256,7 @@ class ObservedSSEStream(httpx.AsyncByteStream):
         )
         input_tokens = usage.get("input_tokens")
         cached_input_tokens = usage.get("cached_input_tokens")
+        cache_write_tokens = usage.get("cache_write_tokens")
         output_tokens = usage.get("output_tokens")
         context_tokens = input_tokens + (output_tokens or 0) if input_tokens is not None else None
         context_window_tokens = self._context_window_tokens
@@ -279,6 +280,7 @@ class ObservedSSEStream(httpx.AsyncByteStream):
             "generation_ms": generation_ms,
             "input_tokens": input_tokens,
             "cached_input_tokens": cached_input_tokens,
+            "cache_write_tokens": cache_write_tokens,
             "output_tokens": output_tokens,
             "context_tokens": context_tokens,
             "context_window_tokens": context_window_tokens,

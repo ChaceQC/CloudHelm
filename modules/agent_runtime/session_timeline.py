@@ -1,15 +1,15 @@
-"""会话级对话时间线、脱敏工具 IO 查询与跨 Run 连续 SSE 增量读取。"""
+"""会话级对话时间线（正序/倒序/尾部）、脱敏工具 IO 查询与单调会话游标 SSE 增量读取。"""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import TracebackType
 from typing import Any, Self
 
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.engine import Connection
 
 from database.notifications import AGENT_INPUTS_CHANNEL, AGENT_STREAM_CHANNEL
@@ -25,12 +25,12 @@ from packages.contracts.agent.sessions import (
     AgentSessionTurnItem,
     AgentToolIoView,
 )
+from .billing_totals import read_session_token_totals
 from .session_inputs import list_pending_inputs_in_uow
 from .stream_store import (
-    MAX_STREAM_CHUNKS,
     STREAM_READ_BATCH_LIMIT,
-    _build_session_status_metrics,
     _build_stream_frame,
+    build_session_metrics_from_row,
 )
 from .tables import agent_run_stream_chunks, agent_runs, agent_session_turns, agent_sessions, agent_tool_io
 
@@ -38,7 +38,6 @@ SESSION_STREAM_MAX_CURSOR = 9_007_199_254_740_991
 
 _MAX_TIMELINE_LIMIT = 256
 _MAX_TOOL_DURATION_MS = 86_400_000
-_RUN_QUERY_CHUNK_SIZE = 128
 _ACTIVE_RUN_STATES = frozenset({"queued", "running"})
 _TERMINAL_TASK_STATES = frozenset({"completed", "cancelled"})
 
@@ -55,12 +54,13 @@ __all__ = (
 
 @dataclass(frozen=True, slots=True)
 class AgentSessionStreamBatch:
-    """单次会话级流增量读取结果，附带所属项目与会话终态判定。"""
+    """单次会话级流增量读取结果，附带所属项目、终态判定与游标过期重置信号。"""
 
     status: AgentSessionStreamStatus
     chunks: tuple[AgentSessionStreamFrame, ...]
     project_id: str
     session_terminal: bool
+    reset_required: bool = False
 
 
 def _as_utc(value: Any) -> Any:
@@ -69,8 +69,8 @@ def _as_utc(value: Any) -> Any:
     return value
 
 
-def _validate_cursor(after: int) -> None:
-    if type(after) is not int or after < 0 or after > SESSION_STREAM_MAX_CURSOR:
+def _validate_cursor(value: int, *, minimum: int = 0) -> None:
+    if type(value) is not int or value < minimum or value > SESSION_STREAM_MAX_CURSOR:
         raise TaskBoundaryError("request_schema_invalid", status_code=422)
 
 
@@ -84,18 +84,28 @@ def _authorize_session_read_in_uow(
     resource = task_resource(task)
     authorize_current(uow, actor, resource, "resource.read")
     authorize_current(uow, actor, resource, "operation.query")
+    s = agent_sessions.c
     session = uow.connection.execute(
         select(
-            agent_sessions.c.session_id,
-            agent_sessions.c.state,
-            agent_sessions.c.last_context_tokens,
-            agent_sessions.c.last_context_window_tokens,
-            agent_sessions.c.last_output_tps,
+            s.session_id,
+            s.state,
+            s.last_context_tokens,
+            s.last_context_window_tokens,
+            s.last_output_tps,
+            s.last_stream_seq,
+            s.archived_stream_seq,
+            s.stream_retained_from,
+            s.last_input_tokens,
+            s.last_cached_input_tokens,
+            s.last_cache_write_tokens,
+            s.last_output_tokens,
+            s.last_ttft_ms,
+            s.last_generation_ms,
         )
         .where(
-            agent_sessions.c.session_id == session_id,
-            agent_sessions.c.task_id == task_id,
-            agent_sessions.c.deleted_at.is_(None),
+            s.session_id == session_id,
+            s.task_id == task_id,
+            s.deleted_at.is_(None),
         )
     ).mappings().one_or_none()
     if session is None:
@@ -113,61 +123,132 @@ def pause_session_in_uow(connection: Connection, *, session_id: str) -> None:
     )
 
 
+def _row_to_turn_item(row: Mapping[str, Any]) -> AgentSessionTurnItem:
+    return AgentSessionTurnItem(
+        session_id=row["session_id"],
+        turn_seq=int(row["turn_seq"]),
+        run_id=row["run_id"],
+        kind=row["kind"],
+        input_id=row["input_id"],
+        tool_call_id=row["tool_call_id"],
+        child_session_id=row["child_session_id"],
+        payload=row["payload_json"] if isinstance(row["payload_json"], dict) else {},
+        created_at=_as_utc(row["created_at"]),
+    )
+
+
+def _select_turn_columns():
+    t = agent_session_turns.c
+    return select(
+        t.session_id,
+        t.turn_seq,
+        t.run_id,
+        t.kind,
+        t.input_id,
+        t.tool_call_id,
+        t.child_session_id,
+        t.payload_json,
+        t.created_at,
+    )
+
+
 def read_session_timeline(
     engine,
     actor,
     task_id: str,
     session_id: str,
     *,
-    after: int = 0,
+    after: int | None = None,
+    before: int | None = None,
+    tail: bool = False,
     limit: int = 100,
 ) -> AgentSessionTimelinePage:
-    """按 turn_seq 游标分页读取会话对话时间线与当前待消费输入队列。"""
+    """按正序（after）、倒序翻旧（before）或尾部最新页（tail）读取时间线、待发输入与流衔接水位。"""
     validate_actor(actor)
-    _validate_cursor(after)
+    if not isinstance(tail, bool):
+        raise TaskBoundaryError("request_schema_invalid", status_code=422)
+    if after is not None:
+        _validate_cursor(after, minimum=0)
+    if before is not None:
+        _validate_cursor(before, minimum=1)
+    if after is not None and before is not None:
+        raise TaskBoundaryError("request_schema_invalid", status_code=422)
+    if tail and (after is not None or before is not None):
+        raise TaskBoundaryError("request_schema_invalid", status_code=422)
     if type(limit) is not int or limit < 1 or limit > _MAX_TIMELINE_LIMIT:
         raise TaskBoundaryError("request_schema_invalid", status_code=422)
 
+    t = agent_session_turns.c
     with UnitOfWork(engine) as uow:
-        _authorize_session_read_in_uow(uow, actor, task_id, session_id)
-        rows = uow.connection.execute(
-            select(
-                agent_session_turns.c.session_id,
-                agent_session_turns.c.turn_seq,
-                agent_session_turns.c.run_id,
-                agent_session_turns.c.kind,
-                agent_session_turns.c.input_id,
-                agent_session_turns.c.tool_call_id,
-                agent_session_turns.c.child_session_id,
-                agent_session_turns.c.payload_json,
-                agent_session_turns.c.created_at,
+        _, session = _authorize_session_read_in_uow(uow, actor, task_id, session_id)
+        latest_turn_seq = int(
+            uow.connection.scalar(
+                select(func.coalesce(func.max(t.turn_seq), 0)).where(t.session_id == session_id)
             )
-            .where(
-                agent_session_turns.c.session_id == session_id,
-                agent_session_turns.c.turn_seq > after,
+            or 0
+        )
+        has_active_run = (
+            uow.connection.scalar(
+                select(agent_runs.c.run_id)
+                .where(
+                    agent_runs.c.session_id == session_id,
+                    agent_runs.c.state.in_(tuple(_ACTIVE_RUN_STATES)),
+                )
+                .limit(1)
             )
-            .order_by(agent_session_turns.c.turn_seq.asc())
-            .limit(limit + 1)
-        ).mappings().all()
+            is not None
+        )
+        stream_cursor = (
+            int(session["archived_stream_seq"] or 0)
+            if has_active_run
+            else int(session["last_stream_seq"] or 0)
+        )
         pending_inputs = list_pending_inputs_in_uow(uow.connection, session_id)
 
-    has_more = len(rows) > limit
-    page_rows = rows[:limit]
-    items = tuple(
-        AgentSessionTurnItem(
-            session_id=row["session_id"],
-            turn_seq=int(row["turn_seq"]),
-            run_id=row["run_id"],
-            kind=row["kind"],
-            input_id=row["input_id"],
-            tool_call_id=row["tool_call_id"],
-            child_session_id=row["child_session_id"],
-            payload=row["payload_json"] if isinstance(row["payload_json"], dict) else {},
-            created_at=_as_utc(row["created_at"]),
-        )
-        for row in page_rows
-    )
-    next_cursor = items[-1].turn_seq if has_more and items else None
+        if tail or before is not None:
+            query = _select_turn_columns().where(t.session_id == session_id)
+            if before is not None:
+                query = query.where(t.turn_seq < before)
+            rows = uow.connection.execute(
+                query.order_by(t.turn_seq.desc()).limit(limit + 1)
+            ).mappings().all()
+            has_older = len(rows) > limit
+            page_rows = list(reversed(rows[:limit]))
+            items = tuple(_row_to_turn_item(row) for row in page_rows)
+            prev_cursor = items[0].turn_seq if has_older and items else None
+            if tail:
+                has_more = False
+                next_cursor = None
+            else:
+                has_more = bool(items) and items[-1].turn_seq < latest_turn_seq
+                next_cursor = items[-1].turn_seq if has_more and items else None
+        else:
+            effective_after = after if after is not None else 0
+            rows = uow.connection.execute(
+                _select_turn_columns()
+                .where(t.session_id == session_id, t.turn_seq > effective_after)
+                .order_by(t.turn_seq.asc())
+                .limit(limit + 1)
+            ).mappings().all()
+            has_more = len(rows) > limit
+            page_rows = rows[:limit]
+            items = tuple(_row_to_turn_item(row) for row in page_rows)
+            next_cursor = items[-1].turn_seq if has_more and items else None
+            if effective_after > 0 and items:
+                older_exists = (
+                    uow.connection.scalar(
+                        select(t.turn_seq)
+                        .where(t.session_id == session_id, t.turn_seq < items[0].turn_seq)
+                        .limit(1)
+                    )
+                    is not None
+                )
+                has_older = older_exists
+                prev_cursor = items[0].turn_seq if older_exists else None
+            else:
+                has_older = False
+                prev_cursor = None
+
     return AgentSessionTimelinePage(
         session_id=session_id,
         task_id=task_id,
@@ -175,6 +256,10 @@ def read_session_timeline(
         pending_inputs=pending_inputs,
         next_cursor=next_cursor,
         has_more=has_more,
+        prev_cursor=prev_cursor,
+        has_older=has_older,
+        latest_turn_seq=latest_turn_seq,
+        stream_cursor=stream_cursor,
     )
 
 
@@ -236,62 +321,15 @@ def read_session_tool_io(
     )
 
 
-def _query_cross_run_chunks(
-    connection: Connection,
-    runs: Sequence[Mapping[str, Any]],
-    *,
-    after: int,
-) -> list[tuple[int, str, Mapping[str, Any]]]:
-    start_run_index = after // MAX_STREAM_CHUNKS
-    boundary_seq = after % MAX_STREAM_CHUNKS
-    candidate_runs = [(idx, row["run_id"]) for idx, row in enumerate(runs) if idx >= start_run_index]
-    if not candidate_runs:
-        return []
-
-    remaining = STREAM_READ_BATCH_LIMIT
-    collected: list[tuple[int, str, Mapping[str, Any]]] = []
-    for offset in range(0, len(candidate_runs), _RUN_QUERY_CHUNK_SIZE):
-        if remaining <= 0:
-            break
-        group = candidate_runs[offset : offset + _RUN_QUERY_CHUNK_SIZE]
-        index_by_run = {run_id: idx for idx, run_id in group}
-        conditions = []
-        later_run_ids: list[str] = []
-        for idx, run_id in group:
-            if idx == start_run_index:
-                conditions.append(
-                    and_(
-                        agent_run_stream_chunks.c.run_id == run_id,
-                        agent_run_stream_chunks.c.seq > boundary_seq,
-                    )
-                )
-            else:
-                later_run_ids.append(run_id)
-        if later_run_ids:
-            conditions.append(
-                and_(
-                    agent_run_stream_chunks.c.run_id.in_(later_run_ids),
-                    agent_run_stream_chunks.c.seq > 0,
-                )
-            )
-        order_expr = case(index_by_run, value=agent_run_stream_chunks.c.run_id)
-        rows = connection.execute(
-            select(
-                agent_run_stream_chunks.c.run_id,
-                agent_run_stream_chunks.c.seq,
-                agent_run_stream_chunks.c.kind,
-                agent_run_stream_chunks.c.payload_json,
-                agent_run_stream_chunks.c.created_at,
-            )
-            .where(or_(*conditions) if len(conditions) > 1 else conditions[0])
-            .order_by(order_expr.asc(), agent_run_stream_chunks.c.seq.asc())
-            .limit(remaining)
-        ).mappings().all()
-        for row in rows:
-            run_id = row["run_id"]
-            collected.append((index_by_run[run_id], run_id, row))
-        remaining -= len(rows)
-    return collected
+def _read_current_session_run_in_uow(connection: Connection, session_id: str) -> Mapping[str, Any] | None:
+    r = agent_runs.c
+    active_priority = case((r.state.in_(tuple(_ACTIVE_RUN_STATES)), 0), else_=1)
+    return connection.execute(
+        select(r.run_id, r.state, r.request_count)
+        .where(r.session_id == session_id)
+        .order_by(active_priority.asc(), r.created_at.desc(), r.run_id.desc())
+        .limit(1)
+    ).mappings().one_or_none()
 
 
 def read_session_stream_batch(
@@ -302,48 +340,65 @@ def read_session_stream_batch(
     *,
     after: int = 0,
 ) -> AgentSessionStreamBatch:
-    """在单次短事务内跨 Run 按单调会话游标增量读取实时帧、状态与待发输入。"""
+    """在单次短事务内按单调会话游标 session_seq 增量读取实时帧、状态、指标与待发输入。"""
     validate_actor(actor)
-    _validate_cursor(after)
+    _validate_cursor(after, minimum=0)
+    c = agent_run_stream_chunks.c
     with UnitOfWork(engine) as uow:
         task, session = _authorize_session_read_in_uow(uow, actor, task_id, session_id)
         project_id = task["project_id"]
         task_state = task["state"]
         session_state = session["state"]
-        metrics = _build_session_status_metrics(
-            session["last_context_tokens"],
-            session["last_context_window_tokens"],
-            session["last_output_tps"],
-        )
-        runs = uow.connection.execute(
-            select(
-                agent_runs.c.run_id,
-                agent_runs.c.state,
-                agent_runs.c.request_count,
-                agent_runs.c.created_at,
-            )
-            .where(agent_runs.c.session_id == session_id)
-            .order_by(agent_runs.c.created_at.asc(), agent_runs.c.run_id.asc())
-        ).mappings().all()
-        chunk_rows = _query_cross_run_chunks(uow.connection, runs, after=after)
+        retained_from = int(session["stream_retained_from"] or 0)
+        last_stream_seq = int(session["last_stream_seq"] or 0)
+        archived_stream_seq = int(session["archived_stream_seq"] or 0)
+
+        current_run = _read_current_session_run_in_uow(uow.connection, session_id)
+        has_active_run = current_run is not None and current_run["state"] in _ACTIVE_RUN_STATES
+        cumulative_usage = read_session_token_totals(uow.connection, (session_id,)).get(session_id)
+        metrics = build_session_metrics_from_row(session, cumulative_usage=cumulative_usage)
         pending_inputs = list_pending_inputs_in_uow(uow.connection, session_id)
+
+        reset_required = after < retained_from
+        if reset_required:
+            chunk_rows: list[Mapping[str, Any]] = []
+        else:
+            chunk_rows = list(
+                uow.connection.execute(
+                    select(
+                        c.run_id,
+                        c.session_seq,
+                        c.kind,
+                        c.payload_json,
+                        c.created_at,
+                    )
+                    .where(
+                        c.session_id == session_id,
+                        c.session_seq > after,
+                    )
+                    .order_by(c.session_seq.asc())
+                    .limit(STREAM_READ_BATCH_LIMIT)
+                ).mappings().all()
+            )
 
     frames = tuple(
         _build_stream_frame(
             session_id,
-            run_id,
+            row["run_id"],
             {
-                "seq": run_index * MAX_STREAM_CHUNKS + int(row["seq"]),
+                "seq": int(row["session_seq"]),
                 "kind": row["kind"],
                 "payload_json": row["payload_json"],
                 "created_at": _as_utc(row["created_at"]),
             },
         )
-        for run_index, run_id, row in chunk_rows
+        for row in chunk_rows
     )
-    active_run = next((row for row in reversed(runs) if row["state"] in _ACTIVE_RUN_STATES), None)
-    current_run = active_run if active_run is not None else (runs[-1] if runs else None)
-    cursor = frames[-1].seq if frames else after
+    if reset_required:
+        cursor = max(retained_from, archived_stream_seq if has_active_run else last_stream_seq)
+    else:
+        cursor = frames[-1].seq if frames else after
+
     status = AgentSessionStreamStatus(
         session_id=session_id,
         run_id=current_run["run_id"] if current_run is not None else None,
@@ -355,7 +410,8 @@ def read_session_stream_batch(
         metrics=metrics,
     )
     session_terminal = (
-        active_run is None
+        not reset_required
+        and not has_active_run
         and (session_state == "completed" or task_state in _TERMINAL_TASK_STATES)
         and len(frames) < STREAM_READ_BATCH_LIMIT
     )
@@ -364,6 +420,7 @@ def read_session_stream_batch(
         chunks=frames,
         project_id=project_id,
         session_terminal=session_terminal,
+        reset_required=reset_required,
     )
 
 

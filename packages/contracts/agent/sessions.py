@@ -325,7 +325,7 @@ class AgentSessionTurnItem(Contract):
 
 
 class AgentSessionTimelinePage(Contract):
-    """会话对话时间线的分页查询结果，附带当前待消费输入列表。"""
+    """会话对话时间线的分页查询结果，附带当前待消费输入列表、最新游标与流衔接水位。"""
 
     session_id: Identifier
     task_id: Identifier
@@ -333,20 +333,40 @@ class AgentSessionTimelinePage(Contract):
     pending_inputs: tuple[AgentSessionInputView, ...] = Field(default=(), max_length=64)
     next_cursor: int | None = Field(default=None, strict=True, ge=1)
     has_more: StrictBool = False
+    prev_cursor: int | None = Field(default=None, strict=True, ge=1)
+    has_older: StrictBool = False
+    latest_turn_seq: int = Field(default=0, strict=True, ge=0)
+    stream_cursor: int = Field(default=0, strict=True, ge=0)
+
+
+class AgentSessionCumulativeUsage(Contract):
+    """会话跨 Run 累计模型请求与 Token 用量统计（缺失用量的请求单独计数，不自行估算）。"""
+
+    request_count: int = Field(default=0, strict=True, ge=0)
+    known_usage_request_count: int = Field(default=0, strict=True, ge=0)
+    unknown_usage_request_count: int = Field(default=0, strict=True, ge=0)
+    input_tokens: int = Field(default=0, strict=True, ge=0)
+    cached_input_tokens: int = Field(default=0, strict=True, ge=0)
+    cache_write_tokens: int = Field(default=0, strict=True, ge=0)
+    output_tokens: int = Field(default=0, strict=True, ge=0)
+    total_tokens: int = Field(default=0, strict=True, ge=0)
 
 
 class AgentSessionMetrics(Contract):
-    """会话最新的上下文占用与流式生成速度指标。"""
+    """会话最新的上下文占用、精确请求用量、流式生成速度及跨 Run 累计用量指标。"""
 
+    live: StrictBool | None = None
     context_tokens: int | None = Field(default=None, strict=True, ge=0)
     context_window_tokens: int | None = Field(default=None, strict=True, ge=1)
     context_usage_ratio: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
     input_tokens: int | None = Field(default=None, strict=True, ge=0)
     cached_input_tokens: int | None = Field(default=None, strict=True, ge=0)
+    cache_write_tokens: int | None = Field(default=None, strict=True, ge=0)
     output_tokens: int | None = Field(default=None, strict=True, ge=0)
     ttft_ms: int | None = Field(default=None, strict=True, ge=0, le=86_400_000)
     generation_ms: int | None = Field(default=None, strict=True, ge=0, le=86_400_000)
     output_tps: float | None = Field(default=None, ge=0.0, allow_inf_nan=False)
+    session_usage: AgentSessionCumulativeUsage | None = None
 
 
 class TaskAgentDiff(Contract):
@@ -435,6 +455,8 @@ class TaskAgentSessionSummary(Contract):
     last_context_tokens: int | None = Field(default=None, strict=True, ge=0)
     last_context_window_tokens: int | None = Field(default=None, strict=True, ge=1)
     last_output_tps: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    last_metrics: AgentSessionMetrics | None = None
+    cumulative_usage: AgentSessionCumulativeUsage | None = None
     runs: tuple[TaskAgentRunSummary, ...] = Field(default=(), max_length=8)
 
 
@@ -630,6 +652,7 @@ class AgentSessionStreamFrame(Contract):
     kind: AgentSessionStreamFrameKind
     created_at: UtcTimestamp
     request_sequence: int | None = Field(default=None, strict=True, ge=1)
+    part_index: int | None = Field(default=None, strict=True, ge=0)
     request_record_id: Identifier | None = None
     model_name: SafeIdentifier | None = None
     api_protocol: ApiProtocol | None = None

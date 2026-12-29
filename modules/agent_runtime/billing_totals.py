@@ -1,11 +1,12 @@
 """按任务、工作项、分析或故障追溯每次请求的最新费用。"""
 
+from collections.abc import Sequence
 from decimal import Decimal
 
-from sqlalchemy import Select, Subquery, case, func, select, true
+from sqlalchemy import BigInteger, Select, Subquery, case, cast, func, select, true
 from sqlalchemy.engine import Connection
 
-from packages.contracts.agent.sessions import TaskAgentBudgetSummary
+from packages.contracts.agent.sessions import AgentSessionCumulativeUsage, TaskAgentBudgetSummary
 from packages.contracts.identity.auth import canonical_decimal
 from packages.contracts.tasks.requests import TaskBudget
 from .billing_tables import agent_model_request_results
@@ -96,3 +97,82 @@ def read_task_budgets(
         key: budget_summary(by_item.get(key), budget.currency, limit, task_remaining=remaining)
         for key, limit in limits.items()
     }
+
+
+def read_session_token_totals(
+    connection: Connection,
+    session_ids: Sequence[str],
+) -> dict[str, AgentSessionCumulativeUsage]:
+    """按 session_id 聚合跨 Run 最新观察的 Token 用量；缺少用量的请求单独计数，不自行估算。"""
+    unique_ids = list(dict.fromkeys(sid for sid in session_ids if isinstance(sid, str) and sid))
+    if not unique_ids:
+        return {}
+
+    req = agent_model_requests.c
+    run = agent_runs.c
+    obs = agent_model_request_results.c
+    requests = (
+        select(
+            run.session_id.label("session_id"),
+            req.request_record_id.label("request_record_id"),
+        )
+        .select_from(agent_model_requests.join(agent_runs, req.run_id == run.run_id))
+        .where(run.session_id.in_(unique_ids))
+        .subquery("session_model_requests")
+    )
+    latest = (
+        select(obs.result_json)
+        .where(obs.request_record_id == requests.c.request_record_id)
+        .order_by(obs.revision.desc())
+        .limit(1)
+        .lateral("latest_session_token_obs")
+    )
+    usage_json = latest.c.result_json["usage"]
+
+    def _nonneg_usage_int(field_name: str):
+        node = usage_json[field_name]
+        numeric_text = case(
+            (func.jsonb_typeof(node) == "number", node.astext),
+            else_=None,
+        )
+        value = cast(numeric_text, BigInteger)
+        return case((value >= 0, value), else_=None)
+
+    in_tok = _nonneg_usage_int("input_tokens")
+    cached_tok = _nonneg_usage_int("cached_input_tokens")
+    cache_write_tok = _nonneg_usage_int("cache_write_tokens")
+    out_tok = _nonneg_usage_int("output_tokens")
+    known_usage = in_tok.is_not(None) & out_tok.is_not(None)
+
+    rows = connection.execute(
+        select(
+            requests.c.session_id,
+            func.count().label("request_count"),
+            func.count().filter(known_usage).label("known_usage_request_count"),
+            func.count().filter(~known_usage).label("unknown_usage_request_count"),
+            func.coalesce(func.sum(in_tok), 0).label("input_tokens"),
+            func.coalesce(func.sum(cached_tok), 0).label("cached_input_tokens"),
+            func.coalesce(func.sum(cache_write_tok), 0).label("cache_write_tokens"),
+            func.coalesce(func.sum(out_tok), 0).label("output_tokens"),
+        )
+        .select_from(requests.outerjoin(latest, true()))
+        .group_by(requests.c.session_id)
+    ).mappings().all()
+
+    totals: dict[str, AgentSessionCumulativeUsage] = {
+        sid: AgentSessionCumulativeUsage() for sid in unique_ids
+    }
+    for row in rows:
+        input_tokens = int(row["input_tokens"] or 0)
+        output_tokens = int(row["output_tokens"] or 0)
+        totals[str(row["session_id"])] = AgentSessionCumulativeUsage(
+            request_count=int(row["request_count"] or 0),
+            known_usage_request_count=int(row["known_usage_request_count"] or 0),
+            unknown_usage_request_count=int(row["unknown_usage_request_count"] or 0),
+            input_tokens=input_tokens,
+            cached_input_tokens=int(row["cached_input_tokens"] or 0),
+            cache_write_tokens=int(row["cache_write_tokens"] or 0),
+            output_tokens=output_tokens,
+            total_tokens=input_tokens + output_tokens,
+        )
+    return totals

@@ -11,6 +11,7 @@ import time
 from unittest.mock import patch
 
 import httpx
+from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.messages import (
     ModelMessagesTypeAdapter,
     ModelRequest,
@@ -32,7 +33,8 @@ from modules.agent_runtime.compaction import (
     compact_history_if_needed,
 )
 from modules.agent_runtime.context import assemble_context, read_context_spec_in_uow
-from modules.agent_runtime.tables import agent_runs
+from modules.agent_runtime.operations import load_interrupted_tool_results_in_uow
+from modules.agent_runtime.tables import agent_histories, agent_runs
 from modules.agent_runtime.workspace_edits import WorkspaceEditGateway
 from modules.agent_runtime.workspace_tools import WorkspaceCodeGateway
 from modules.collaboration.application import TaskApplication
@@ -120,19 +122,31 @@ def _setup_site_run(hub, executor, *, writable_globs: tuple[str, ...]):
 
 
 def check_readonly_concurrency_and_sync_edits(hub, executor) -> dict[str, object]:
-    """组 1：只读并发、同步单文件编辑（含幂等）及报错现场线索。"""
+    """组 1：只读并发、同轮多文件批量写与混合批次、中断恢复及报错现场线索。"""
     task_id, session_id, run_id, workspace_id, agents = _setup_site_run(
         hub, executor, writable_globs=("site/**",),
     )
 
-    # 1.1 通过真实 ToolGateway + run_turn 验证：6 个只读工具真正并发、混合写工具被 ModelRetry 拒绝、超 8 个只读被拒绝
+    # 1.1 通过真实 ToolGateway + run_turn 验证：
+    # - 6 个只读工具真正并发；
+    # - 只读 + 写文件混合批次与同路径 create -> patch -> read 按序落盘；
+    # - 同轮多文件混合写（create/patch/delete + 越界写部分拒绝）版本连续递增；
+    # - 写文件 + workspace_submit_candidate / await_operation 混合仍触发 ModelRetry 且不落盘；
+    # - 超 8 个工具仍触发 ModelRetry。
+    initial_ws = workspace_status(hub, workspace_id)
+    initial_rev = initial_ws.binding.workspace_revision
+    initial_gen = initial_ws.binding.write_generation
+
     inflight = 0
     max_inflight = 0
     inflight_lock = threading.Lock()
     concurrent_barrier = threading.Barrier(6, timeout=5.0)
     batch_state = {
         "step": 0,
-        "mixed_retry_seen": False,
+        "read_write_mix_ok": False,
+        "multi_write_ok": False,
+        "submit_mix_retry_seen": False,
+        "await_mix_retry_seen": False,
         "over_limit_retry_seen": False,
         "concurrent_returns": 0,
     }
@@ -157,6 +171,14 @@ def check_readonly_concurrency_and_sync_edits(hub, executor) -> dict[str, object
                 with inflight_lock:
                     inflight -= 1
 
+    def _tool_returns_by_prefix(messages: list[dict], prefix: str) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for msg in messages:
+            cid = msg.get("tool_call_id") or ""
+            if msg.get("role") == "tool" and cid.startswith(prefix):
+                out[cid] = json.loads(msg["content"])
+        return out
+
     def concurrency_router(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         model = body["model"]
@@ -176,35 +198,118 @@ def check_readonly_concurrency_and_sync_edits(hub, executor) -> dict[str, object
             ])
         if step == 1:
             # 核对 6 个只读返回全部成功
-            tool_msgs = [m for m in messages if m.get("role") == "tool" and (m.get("tool_call_id") or "").startswith("ro-")]
-            assert len(tool_msgs) == 6, f"应收到 6 条并发只读结果，实际 {len(tool_msgs)}"
-            for msg in tool_msgs:
-                parsed = json.loads(msg["content"])
+            ro_results = _tool_returns_by_prefix(messages, "ro-")
+            assert len(ro_results) == 6, f"应收到 6 条并发只读结果，实际 {len(ro_results)}"
+            for parsed in ro_results.values():
                 assert parsed.get("status") != "rejected", parsed
-            batch_state["concurrent_returns"] = len(tool_msgs)
-            # 发起只读 + 写混合批次 -> 预期触发 ModelRetry 且写工具未落盘
+            batch_state["concurrent_returns"] = len(ro_results)
+            # 发起只读 + 写文件混合批次，且对同一路径先 create 再 patch 再 read，验证 barrier 隔离与声明顺序生效
             return _sse_tool_calls(model, [
-                ("mix-1", "workspace_read_file", {"workspace_id": workspace_id, "path": "site/src/index.html"}),
-                ("mix-2", "workspace_create_file", {
+                ("rw-read-1", "workspace_read_file", {"workspace_id": workspace_id, "path": "site/src/index.html"}),
+                ("rw-create", "workspace_create_file", {
+                    "workspace_id": workspace_id,
+                    "path": "site/src/batch_same.js",
+                    "content_utf8": "export const version = 1;\nexport const label = 'init';\n",
+                }),
+                ("rw-patch", "workspace_apply_patch", {
+                    "workspace_id": workspace_id,
+                    "path": "site/src/batch_same.js",
+                    "old_text": "export const version = 1;",
+                    "new_text": "export const version = 2;",
+                }),
+                ("rw-read-2", "workspace_read_file", {"workspace_id": workspace_id, "path": "site/src/batch_same.js"}),
+            ])
+        if step == 2:
+            rw_results = _tool_returns_by_prefix(messages, "rw-")
+            assert len(rw_results) == 4, rw_results
+            assert rw_results["rw-read-1"].get("status") != "rejected", rw_results["rw-read-1"]
+            assert rw_results["rw-create"]["status"] == "applied", rw_results["rw-create"]
+            assert rw_results["rw-create"]["workspace_revision"] == initial_rev + 1, rw_results["rw-create"]
+            assert rw_results["rw-patch"]["status"] == "applied", rw_results["rw-patch"]
+            assert rw_results["rw-patch"]["workspace_revision"] == initial_rev + 2, rw_results["rw-patch"]
+            assert "export const version = 2;" in rw_results["rw-read-2"].get("content", ""), rw_results["rw-read-2"]
+            batch_state["read_write_mix_ok"] = True
+            # 同轮多文件混合写（不同文件 create / patch / delete + 1 个越界写部分拒绝）
+            return _sse_tool_calls(model, [
+                ("mw-create-del", "workspace_create_file", {
+                    "workspace_id": workspace_id,
+                    "path": "site/src/batch_temp.js",
+                    "content_utf8": "export const temp = true;\n",
+                }),
+                ("mw-create-keep", "workspace_create_file", {
+                    "workspace_id": workspace_id,
+                    "path": "site/src/batch_keep.js",
+                    "content_utf8": "export const keep = 42;\n",
+                }),
+                ("mw-outside", "workspace_create_file", {
+                    "workspace_id": workspace_id,
+                    "path": "outside_denied.txt",
+                    "content_utf8": "should be denied\n",
+                }),
+                ("mw-patch", "workspace_apply_patch", {
+                    "workspace_id": workspace_id,
+                    "path": "site/src/batch_same.js",
+                    "old_text": "export const label = 'init';",
+                    "new_text": "export const label = 'updated';",
+                }),
+                ("mw-delete", "workspace_delete_file", {
+                    "workspace_id": workspace_id,
+                    "path": "site/src/batch_temp.js",
+                }),
+            ])
+        if step == 3:
+            mw_results = _tool_returns_by_prefix(messages, "mw-")
+            assert len(mw_results) == 5, mw_results
+            assert mw_results["mw-create-del"]["status"] == "applied"
+            assert mw_results["mw-create-del"]["workspace_revision"] == initial_rev + 3
+            assert mw_results["mw-create-keep"]["status"] == "applied"
+            assert mw_results["mw-create-keep"]["workspace_revision"] == initial_rev + 4
+            assert mw_results["mw-outside"]["status"] == "rejected"
+            assert mw_results["mw-outside"]["code"] == "workspace_path_not_assigned"
+            assert mw_results["mw-outside"]["reason"] == "outside_writable_globs"
+            assert mw_results["mw-patch"]["status"] == "applied"
+            assert mw_results["mw-patch"]["workspace_revision"] == initial_rev + 5
+            assert mw_results["mw-delete"]["status"] == "applied"
+            assert mw_results["mw-delete"]["workspace_revision"] == initial_rev + 6
+            assert mw_results["mw-delete"]["file_digest"] is None
+            batch_state["multi_write_ok"] = True
+            # 写文件 + 提交候选混合批次 -> 仍应触发 ModelRetry 且写文件未落盘
+            return _sse_tool_calls(model, [
+                ("badsub-1", "workspace_create_file", {
                     "workspace_id": workspace_id,
                     "path": "site/src/should_not_exist.js",
                     "content_utf8": "export const nope = 1;\n",
                 }),
+                ("badsub-2", "workspace_submit_candidate", {"workspace_id": workspace_id}),
             ])
-        if step == 2:
-            mix_msgs = [m for m in messages if m.get("role") == "tool" and (m.get("tool_call_id") or "").startswith("mix-")]
-            assert any("写操作" in str(m.get("content", "")) for m in mix_msgs), mix_msgs
-            batch_state["mixed_retry_seen"] = True
+        if step == 4:
+            badsub_msgs = [m for m in messages if m.get("role") == "tool" and (m.get("tool_call_id") or "").startswith("badsub-")]
+            assert any("不能与其他工具合并调用" in str(m.get("content", "")) for m in badsub_msgs), badsub_msgs
+            batch_state["submit_mix_retry_seen"] = True
+            # 写文件 + 等待工具混合批次 -> 同样应触发 ModelRetry 且写文件未落盘
+            return _sse_tool_calls(model, [
+                ("badwait-1", "workspace_apply_patch", {
+                    "workspace_id": workspace_id,
+                    "path": "site/src/batch_same.js",
+                    "old_text": "export const version = 2;",
+                    "new_text": "export const version = 999; // SHOULD_NOT_APPLY",
+                }),
+                ("badwait-2", "await_operation", {"operation_id": "op-fake-wait"}),
+            ])
+        if step == 5:
+            badwait_msgs = [m for m in messages if m.get("role") == "tool" and (m.get("tool_call_id") or "").startswith("badwait-")]
+            assert any("不能与其他工具合并调用" in str(m.get("content", "")) for m in badwait_msgs), badwait_msgs
+            batch_state["await_mix_retry_seen"] = True
             # 发起 9 个只读工具调用 -> 超过 MAX_READ_ONLY_BATCH=8 触发 ModelRetry
             return _sse_tool_calls(model, [
                 (f"over-{idx}", "workspace_list_directory", {"workspace_id": workspace_id, "path": ""})
                 for idx in range(9)
             ])
-        if step == 3:
+        if step == 6:
             over_msgs = [m for m in messages if m.get("role") == "tool" and (m.get("tool_call_id") or "").startswith("over-")]
             assert any("8" in str(m.get("content", "")) for m in over_msgs), over_msgs
             batch_state["over_limit_retry_seen"] = True
-            return _sse_text_response(model, "已完成并发只读与批次限制核验，继续检查同步编辑与报错线索。")
+            return _sse_text_response(model, "已完成并发只读、同轮多文件批量写与批次限制核验。")
         raise AssertionError(f"意外的模型请求轮次 step={step}")
 
     agents.workspace_reader = timed_read_ws
@@ -221,12 +326,30 @@ def check_readonly_concurrency_and_sync_edits(hub, executor) -> dict[str, object
     assert turn_res["turn"]["reason_code"] == "agent_waiting_input", turn_res
     assert batch_state["concurrent_returns"] == 6
     assert max_inflight == 6, f"6 个只读工具未能同时并发，最大同时在途数={max_inflight}"
-    assert batch_state["mixed_retry_seen"] is True
+    assert batch_state["read_write_mix_ok"] is True
+    assert batch_state["multi_write_ok"] is True
+    assert batch_state["submit_mix_retry_seen"] is True
+    assert batch_state["await_mix_retry_seen"] is True
     assert batch_state["over_limit_retry_seen"] is True
 
-    # 确认混合批次里的写文件并未落盘
+    # Agent 正常停止等待用户输入后，任务阶段应为 awaiting_reply 且无待处理警报
+    task_waiting = hub.tasks.query(hub.actor, task_id)
+    assert task_waiting.stage == "awaiting_reply" and task_waiting.attention is None, (
+        task_waiting.stage, task_waiting.attention,
+    )
+
+    # 确认合法批量写已按序落盘、版本号连续递增 +6，越界与被拒混合批次里的写文件均未落盘
     ws_after_ro = workspace_status(hub, workspace_id)
-    assert all(item.path != "site/src/should_not_exist.js" for item in ws_after_ro.files)
+    assert ws_after_ro.binding.workspace_revision == initial_rev + 6, ws_after_ro.binding
+    assert ws_after_ro.binding.write_generation == initial_gen + 6, ws_after_ro.binding
+    ws_paths = {item.path for item in ws_after_ro.files}
+    assert "site/src/batch_same.js" in ws_paths and "site/src/batch_keep.js" in ws_paths, ws_paths
+    for absent in (
+        "site/src/batch_temp.js",
+        "outside_denied.txt",
+        "site/src/should_not_exist.js",
+    ):
+        assert absent not in ws_paths, absent
 
     # 1.2 启动一个新的活跃 Run 供直接测试 WorkspaceEditGateway / WorkspaceCodeGateway 与上下文检查
     summary = hub.agents.summary(hub.actor, task_id)
@@ -242,6 +365,7 @@ def check_readonly_concurrency_and_sync_edits(hub, executor) -> dict[str, object
         idempotency_key="inner-loop-run-2",
     )
     assert code == 202, run2.code
+    assert hub.tasks.query(hub.actor, task_id).stage == "developing"
     RuntimeAdmission(hub.worker.normal, run2.run_id).begin()
 
     # 在本轮编辑推进工作项版本前组装上下文，供组 2 校验精简结构、自然文本提示词与中文系统指令
@@ -263,6 +387,13 @@ def check_readonly_concurrency_and_sync_edits(hub, executor) -> dict[str, object
         apply_edit=executor.apply_workspace_mutation_sync,
     )
     code_gw = WorkspaceCodeGateway(hub.worker.normal, executor.read_workspace_code)
+    same_after_batch = code_gw.query(
+        run2.run_id, "workspace.read_file",
+        WorkspaceReadFile(workspace_id=workspace_id, path="site/src/batch_same.js"),
+    )
+    assert "export const version = 2;" in same_after_batch["content"], same_after_batch
+    assert "export const label = 'updated';" in same_after_batch["content"], same_after_batch
+    assert "SHOULD_NOT_APPLY" not in same_after_batch["content"], same_after_batch
 
     base_rev = ws_after_ro.binding.workspace_revision
     base_gen = ws_after_ro.binding.write_generation
@@ -465,10 +596,89 @@ def check_readonly_concurrency_and_sync_edits(hub, executor) -> dict[str, object
     else:
         raise AssertionError("未在白名单中的 perl 应当抛出 SandboxCommandError")
 
+    # 1.4 回归测试 operations.py 中断恢复路径：
+    # 同轮多文件写中第 1 个已落盘注册、第 2 个未受理即中断，续跑时能正确读回已落盘注册结果而不报错。
+    rec_created = edit_gw.submit(
+        run2.run_id,
+        "recover-write-ok",
+        "workspace.create_file",
+        WorkspaceCreateFile(
+            workspace_id=workspace_id,
+            path="site/src/recover_ok.js",
+            content_utf8="export const recovered = true;\n",
+        ),
+    )
+    assert rec_created["status"] == "applied", rec_created
+    pending_calls = [
+        ToolCallPart(
+            tool_name="workspace_create_file",
+            args={
+                "workspace_id": workspace_id,
+                "path": "site/src/recover_ok.js",
+                "content_utf8": "export const recovered = true;\n",
+            },
+            tool_call_id="recover-write-ok",
+        ),
+        ToolCallPart(
+            tool_name="workspace_apply_patch",
+            args={
+                "workspace_id": workspace_id,
+                "path": "site/src/recover_ok.js",
+                "old_text": "recovered = true",
+                "new_text": "recovered = false",
+            },
+            tool_call_id="recover-write-unaccepted",
+        ),
+    ]
+    with UnitOfWork(hub.worker.normal) as uow:
+        prev_hist_raw = uow.connection.scalar(
+            select(agent_histories.c.value_json).where(
+                agent_histories.c.session_id == session_id,
+                agent_histories.c.history_key == start_req.runtime_input.committed_history.digest,
+            )
+        )
+    prev_msgs = list(ModelMessagesTypeAdapter.validate_python(prev_hist_raw or []))
+    interrupted_history = ModelMessagesTypeAdapter.dump_json([*prev_msgs, ModelResponse(parts=pending_calls)])
+    interrupted_res = agents._finish(run2.run_id, interrupted_history, "agent_run_cancelled")
+    assert interrupted_res["state"] in {"failed", "interrupted"}, interrupted_res
+
+    summary_after_interrupt = hub.agents.summary(hub.actor, task_id)
+    sess_after_interrupt = next(s for s in summary_after_interrupt.sessions if s.session_id == session_id)
+    code, run3 = hub.agents.start(
+        hub.actor, task_id,
+        StartTaskAgentRequest(
+            **guard(summary_after_interrupt),
+            work_item_id=sess_after_interrupt.work_item_id,
+            session_id=sess_after_interrupt.session_id,
+            expected_session_version=sess_after_interrupt.version,
+        ),
+        idempotency_key="inner-loop-run-3-recover",
+    )
+    assert code == 202, run3.code
+    with UnitOfWork(hub.worker.normal) as uow:
+        task_row_r3 = uow.connection.execute(select(tasks_table).where(tasks_table.c.task_id == task_id)).mappings().one()
+        run3_row = uow.connection.execute(select(agent_runs).where(agent_runs.c.run_id == run3.run_id)).mappings().one()
+        run3_req = RuntimeStartRequest.model_validate(run3_row["start_json"])
+        recovered = load_interrupted_tool_results_in_uow(
+            uow, task_row_r3, run3_row, run3_req, pending_calls, set(),
+        )
+    assert isinstance(recovered, dict) and set(recovered) == {"recover-write-ok", "recover-write-unaccepted"}, recovered
+    ok_rec = recovered["recover-write-ok"]
+    assert isinstance(ok_rec, dict) and ok_rec["status"] == "applied", ok_rec
+    assert ok_rec["action"] == "workspace.create_file"
+    assert ok_rec["path"] == "site/src/recover_ok.js"
+    assert ok_rec["operation_id"] == rec_created["operation_id"]
+    assert ok_rec["workspace_revision"] == rec_created["workspace_revision"]
+    assert ok_rec["file_digest"] == rec_created["file_digest"]
+    unaccepted_rec = recovered["recover-write-unaccepted"]
+    assert isinstance(unaccepted_rec, ToolFailed) and "未受理即中断" in str(unaccepted_rec), unaccepted_rec
+
     return {
         "max_inflight_readonly": max_inflight,
+        "batch_write_revision_delta": ws_after_ro.binding.workspace_revision - initial_rev,
         "sync_edit_revision_delta": deleted["workspace_revision"] - base_rev,
         "idempotent_replay_op": replayed["operation_id"],
+        "recovered_write_op": ok_rec["operation_id"],
         "context_payload": context_payload,
         "initial_prompt": initial_prompt,
         "instructions": instructions,
@@ -527,7 +737,9 @@ def check_history_compaction_and_context_trimming(
         )]),
     ]
 
-    # 追加大量超大文件读取返回，撑爆 256 KiB 上限（超过 420 KiB）
+    # 追加大量超大文件读取返回，按当前硬上限动态撑爆 HISTORY_HARD_LIMIT_BYTES
+    pad_line = "value = 'padding-content-for-compaction-check'\n"
+    pad_repeats = max(400, ((HISTORY_HARD_LIMIT_BYTES // 20) + 1024) // len(pad_line) + 1)
     for idx in range(24):
         call_id = f"call-read-{idx}"
         history.append(ModelResponse(parts=[ToolCallPart(
@@ -540,7 +752,7 @@ def check_history_compaction_and_context_trimming(
             tool_call_id=call_id,
             content={
                 "path": f"backend/app/module_{idx}.py",
-                "content": f"# module {idx}\n" + ("value = 'padding-content-for-compaction-check'\n" * 400),
+                "content": f"# module {idx}\n" + (pad_line * pad_repeats),
             },
         )]))
 
@@ -565,16 +777,31 @@ def check_history_compaction_and_context_trimming(
     before_jsonb = _jsonb_text_bytes([*history, *new_messages])
     assert before_jsonb > HISTORY_HARD_LIMIT_BYTES, f"构造历史体积不足：{before_jsonb}"
 
+    # 默认硬上限下验证分层压缩能压回 HISTORY_HARD_LIMIT_BYTES 以内并保留最近摘录
     raw, effective_epoch, compacted = compact_history_if_needed(history, new_messages, epoch_id="ep-base")
     assert compacted is True and effective_epoch == "ep-base:e1", (compacted, effective_epoch)
     assert len(raw) <= HISTORY_HARD_LIMIT_BYTES, len(raw)
 
-    # 在真实 PostgreSQL 上验证 jsonb::text 字节长度 <= 262144
+    # 在真实 PostgreSQL 上验证 jsonb::text 字节长度 <= HISTORY_HARD_LIMIT_BYTES
     with hub.api.control.connect() as conn:
         pg_jsonb_bytes = int(conn.scalar(text("SELECT octet_length(CAST(:raw AS jsonb)::text)"), {"raw": raw.decode("utf-8")}))
     assert pg_jsonb_bytes <= HISTORY_HARD_LIMIT_BYTES, f"PostgreSQL jsonb::text 超限：{pg_jsonb_bytes}"
 
-    parsed_msgs = ModelMessagesTypeAdapter.validate_json(raw)
+    parsed_default = ModelMessagesTypeAdapter.validate_json(raw)
+    latest_default_returns = [
+        part for msg in parsed_default if isinstance(msg, ModelRequest)
+        for part in msg.parts if isinstance(part, ToolReturnPart) and part.tool_call_id == "call-read-latest"
+    ]
+    assert len(latest_default_returns) == 1
+    assert recent_marker in str((latest_default_returns[0].content or {}).get("content", "")), latest_default_returns[0].content
+
+    # 在更紧预算下触发第 2 层检查点摘要折叠，验证目标、文件改动、近期报错与关键发现均完整保留
+    folded_raw, folded_epoch, folded_compacted = compact_history_if_needed(
+        history, new_messages, epoch_id="ep-base", soft_limit=12288, hard_limit=24576,
+    )
+    assert folded_compacted is True and folded_epoch == "ep-base:e1", (folded_compacted, folded_epoch)
+    assert len(folded_raw) <= 24576, len(folded_raw)
+    parsed_msgs = ModelMessagesTypeAdapter.validate_json(folded_raw)
     first_prompt = parsed_msgs[0].parts[0]
     assert isinstance(first_prompt, UserPromptPart) and isinstance(first_prompt.content, str)
     summary = json.loads(first_prompt.content)

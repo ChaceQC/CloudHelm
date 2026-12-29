@@ -24,9 +24,16 @@ from packages.contracts.agent.sessions import (
     TaskAgentWorkItemSummary,
 )
 from packages.contracts.tasks.requests import TaskBudget
-from modules.agent_runtime.billing_totals import amount, budget_summary, fee_totals, read_task_budgets
+from modules.agent_runtime.billing_totals import (
+    amount,
+    budget_summary,
+    fee_totals,
+    read_session_token_totals,
+    read_task_budgets,
+)
 from modules.agent_runtime.model_config_store import load_binding_for_policy
 from modules.agent_runtime.operation_tables import agent_operation_waits
+from modules.agent_runtime.stream_store import build_session_metrics_from_row
 from modules.common.text_safety import safe_context_text
 from modules.agent_runtime.tables import agent_model_requests, agent_runs, agent_sessions
 from modules.agent_runtime.work_item_capabilities import project_work_items_capabilities_in_uow
@@ -53,6 +60,12 @@ def _read_sessions(
         session.last_context_tokens,
         session.last_context_window_tokens,
         session.last_output_tps,
+        session.last_input_tokens,
+        session.last_cached_input_tokens,
+        session.last_cache_write_tokens,
+        session.last_output_tokens,
+        session.last_ttft_ms,
+        session.last_generation_ms,
     ).where(
         session.task_id == task_id,
         session.deleted_at.is_(None),
@@ -62,6 +75,7 @@ def _read_sessions(
     truncated = len(rows) > _SESSION_LIMIT
     rows = rows[:_SESSION_LIMIT]
     by_session = {row["session_id"]: [] for row in rows}
+    usage_by_session = read_session_token_totals(connection, list(by_session))
     run = agent_runs.c
     context, policy = run.start_json["context"], run.start_json["policy"]
     recent = select(
@@ -123,6 +137,8 @@ def _read_sessions(
             )
         else:
             policy_summary = None
+        cumulative_usage = usage_by_session.get(session_row["session_id"])
+        last_metrics = build_session_metrics_from_row(session_row, cumulative_usage=cumulative_usage)
         sessions.append(TaskAgentSessionSummary(
             session_id=session_row["session_id"],
             parent_session_id=session_row["parent_session_id"],
@@ -134,6 +150,8 @@ def _read_sessions(
             last_context_tokens=session_row["last_context_tokens"],
             last_context_window_tokens=session_row["last_context_window_tokens"],
             last_output_tps=float(session_row["last_output_tps"]) if session_row["last_output_tps"] is not None else None,
+            last_metrics=last_metrics,
+            cumulative_usage=cumulative_usage,
             work_item_id=latest["work_item_id"] if latest is not None else None,
             policy=policy_summary,
             runs=tuple(TaskAgentRunSummary(

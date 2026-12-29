@@ -44,11 +44,11 @@
 
 部署分析（`deployment_analyses`，归 `projects`）按 `analysis_id` 独立管理权限、只读工具、预算与报告；故障调查（`incident_investigations`，归 `operations`）按 `incident_id` 绑定故障单与线上 `Release`，独立管理预算与排查结论。两者均脱离开发 `Task`，不创建开发任务或 `WorkItem`。
 
-`agent_sessions` 通过数据库互斥约束三选一绑定：**开发工作项（`task_id` 与 `work_item_id` 同时非空）**、**部署分析（`analysis_id`）**或**故障调查（`incident_id`）**，均遵守“同一会话同时最多一个活跃 `AgentRun`”。会话通过 `parent_session_id`（自引用外键）和 `session_kind`（`primary`、`subagent_write`、`subagent_readonly`、`specialist`）组成连续会话树，并记录 `title`、`last_activity_at` 以及实时上下文和速率指标（`last_context_tokens`、`last_context_window_tokens`、`last_output_tps`）。分析与调查会话仅调用只读工具，确需改代码时另行授权创建开发 `Task`。
+`agent_sessions` 通过数据库互斥约束三选一绑定：**开发工作项（`task_id` 与 `work_item_id` 同时非空）**、**部署分析（`analysis_id`）**或**故障调查（`incident_id`）**，均遵守“同一会话同时最多一个活跃 `AgentRun`”。会话通过 `parent_session_id`（自引用外键）和 `session_kind`（`primary`、`subagent_write`、`subagent_readonly`、`specialist`）组成连续会话树，并记录 `title`、`last_activity_at`、流游标与归档水位（`last_stream_seq`、`archived_stream_seq`、`stream_retained_from`），以及最近一次精确请求明细与实时速率指标（`last_context_tokens`、`last_context_window_tokens`、`last_output_tps`、`last_input_tokens`、`last_cached_input_tokens`、`last_cache_write_tokens`、`last_output_tokens`、`last_ttft_ms`、`last_generation_ms`），同时按会话跨 Run 聚合累计 Token 用量，将当前上下文窗口与本会话累计消耗拆开统计。分析与调查会话仅调用只读工具，确需改代码时另行授权创建开发 `Task`。
 
 | 对象 | 状态枚举与说明 |
 | --- | --- |
-| `Task` | `draft`、`active`、`paused`、`waiting_input`、`completed`、`failed`、`cancelled`；界面展示阶段由工作项和验证记录汇总 |
+| `Task` | `draft`、`active`、`paused`、`waiting_input`、`completed`、`failed`、`cancelled`；界面展示阶段由工作项、会话与验证记录汇总（主开发会话已回复完毕停在 `waiting_input` 且无活跃 Run 或后台自动推进任务时展示为 `awaiting_reply`「等待回复」） |
 | `WorkItem` | `pending`、`ready`、`running`、`blocked`、`submitted`、`accepted`、`failed`、`cancelled`；只校验自身声明的依赖 |
 | `DeploymentAnalysis` | 归属项目与源码版本（`analysis_id`），独立管理分析状态、只读工具结果、预算与取消 |
 | `IncidentInvestigation` | 归属事故与线上版本（`incident_id`），独立管理调查状态、诊断证据与预算 |
@@ -143,8 +143,8 @@
 
 | 会话类型与角色 | 职责与主要输入 | 工具能力上限 | 输出与交接条件 |
 | --- | --- | --- | --- |
-| 主会话开发（`primary`） | 承接任务目标、需求/验收版本、用户实时引导与代码基线，直接编码或编排子 Agent 并行开发 | 在持写权工作区读写、同步单文件编辑、沙箱自测、构建、提交候选、按策略只读联网，以及 6 个子 Agent 编排工具；禁改正式验收资产 | 直接输出 Markdown 回复停在 `waiting_input`，或冻结候选进入集成验收；遇需求歧义直接向用户提问 |
-| 写代码子 Agent（`subagent_write`） | 专注主会话分配的子目标与 `writable_globs`，在独立隔离工作区和分支中修改并自测 | 在分配隔离工作区和可写路径内读写、同步单文件编辑与沙箱自测；不可调用 `agent_spawn` 嵌套派生 | 完成后进入 `waiting_input` 并汇报改动文件、核心变更与自测结果，等待主会话 `agent_integrate` 合并或 `agent_send` 补改 |
+| 主会话开发（`primary`） | 承接任务目标、需求/验收版本、用户实时引导与代码基线，直接编码或编排子 Agent 并行开发 | 在持写权工作区读写、同步文件编辑（支持同轮多文件写及与只读工具混批）、沙箱自测、构建、提交候选、按策略只读联网，以及 6 个子 Agent 编排工具；禁改正式验收资产 | 直接输出 Markdown 回复停在 `waiting_input`，或冻结候选进入集成验收；遇需求歧义直接向用户提问 |
+| 写代码子 Agent（`subagent_write`） | 专注主会话分配的子目标与 `writable_globs`，在独立隔离工作区和分支中修改并自测 | 在分配隔离工作区和可写路径内读写、同步文件编辑（支持同轮多文件写及与只读工具混批）与沙箱自测；不可调用 `agent_spawn` 嵌套派生 | 完成后进入 `waiting_input` 并汇报改动文件、核心变更与自测结果，等待主会话 `agent_integrate` 合并或 `agent_send` 补改 |
 | 只读子 Agent（`subagent_readonly`） | 并行查阅代码、差异、目录结构与日志，完成大范围调研或独立代码审查 | 共享只读视角读文件、搜索、查差异与结构映射；无写文件权限，不创建写工作区，不可派生子 Agent | 完成后进入 `waiting_input`，输出带精确文件路径与行号的结论供主会话汇总 |
 | 验证专员（`specialist` / `verifier`） | 按锁定候选、`InputSet` 和正式验收资产独立验证 | 只读候选与验收资产，提交获准验证操作并查结果；禁改断言或跳过规则 | 输出绑定输入与环境的验证报告及通过/跳过/失败明细 |
 | 审查专员（`specialist` / `reviewer`） | 审锁定代码差异、需求/约定与构建验收记录 | 只读候选与证据，提交审查意见（建议性质，不替代人工 `Review.approved`） | 输出带位置与证据的评审意见及未覆盖范围 |
@@ -157,8 +157,8 @@
 
 开发任务以主会话为核心，采用现代 Coding Harness 节奏推进：
 
-1. 阅读需求目标、仓库 `AGENTS.md`、初始目录概览与相关代码，只读工具单轮最多并发 8 个调用；发现需求歧义直接用自然中文提问并停在 `waiting_input`。
-2. 小范围改动由主会话直接通过同步单文件编辑工具（`workspace_create_file`/`workspace_apply_patch`/`workspace_delete_file`）修改并原子落盘，服务端自动核对工作区状态与实时可写范围，失败带回脱敏现场线索。
+1. 阅读需求目标、仓库 `AGENTS.md`、初始目录概览与相关代码，发现需求歧义直接用自然中文提问并停在 `waiting_input`。
+2. 小范围改动由主会话直接调用同步文件编辑工具（`workspace_create_file`/`workspace_apply_patch`/`workspace_delete_file`）修改并原子落盘，服务端自动核对工作区状态与实时可写范围，失败带回脱敏现场线索。单轮最多批量调用 8 个工具，支持纯只读并发、同轮多文件批量写以及「只读 + 写文件」混合批次（通过顺序屏障隔离并发只读并按序落盘写操作），也支持同批多个 `agent_spawn` 按序派生；沙箱执行、候选提交、构建与等待等工具仍须单独调用。
 3. 多模块并行开发、大范围调研或独立代码审查时，主会话按需调用 `agent_spawn` 派生子 Agent 并行推进，完成后用 `agent_integrate` 将写代码子 Agent 的改动合并回主工作区。
 4. 在隔离开发容器（断网、非 root、无密钥、受 cgroup 限制）运行自测或常用调试命令；纯源码改动自动增量同步进就绪开发容器，依赖或拓扑变动按提示刷新环境。构建、环境准备和候选冻结走异步 `Operation` 并配合 `await_operation`；结果不明先按原 `operation_id` 查询。
 5. 自然回复汇报改动、验证结果与下一步并停在 `waiting_input` 等待继续对话；明确交付时调用 `workspace_submit_candidate` 冻结只读候选与 `InputSet`，进入独立验证、审查和合并队列。
@@ -220,7 +220,7 @@
 
 稳定缓存前缀按“角色系统提示词 → 仓库 `AGENTS.md` → 初始仓库概览”组织，不放动态时间戳和版本号，维持高 Prompt Cache 命中率。用户的首轮需求、续聊消息、`steer` 引导和 `queue` 排队消息均直接以原生纯文本 `UserPromptPart` 追加进历史，不再套 JSON 信封；仅在人工接管改过代码、返工或子 Agent 返回时在末尾追加简短变更提示。
 
-同一会话允许随时切换模型、推理强度或服务档位，切换模型或撤权导致隐藏工具/移除敏感内容时切换新 `ConversationEpoch`；已提交历史与流式半截输出分离。当模型历史接近 `context_window_tokens` 的 80% 或 PostgreSQL `jsonb::text` 256 KiB 上限时，原地执行确定性语义保留压缩并开新 Epoch（保留目标、已改文件、近期报错与生效约束引用），`agent_session_turns` 中的展示记录不受影响。缺少 `usage` 记 `unknown`，不记 0，不为保缓存发空请求。
+同一会话允许随时切换模型、推理强度或服务档位，切换模型或撤权导致隐藏工具/移除敏感内容时切换新 `ConversationEpoch`；已提交历史与流式半截输出分离。模型历史落库前先剥离历史 `ModelRequest` 重复携带的 `instructions` 和早期轮次思考签名；当历史接近 `context_window_tokens` 的 80% 或 PostgreSQL `jsonb::text` 4 MiB 上限时，按迟滞余量原地执行确定性语义保留压缩并开新 Epoch（优先裁剪早期超长工具输出以保护 Prompt Cache 前缀，仅仍超限时折叠旧工具调用块并保留目标、已改文件、近期报错与生效约束引用），`agent_session_turns` 中的展示记录不受影响。缺少 `usage` 记 `unknown`，不记 0，不为保缓存发空请求。
 
 ## 8. Agent Runtime 集成与工具协议
 
@@ -230,8 +230,8 @@
 
 各角色工具协议定义在 `packages/contracts/agent/turns.py` 与 `packages/contracts/agent/tool_protocol.py`：
 
-- **主会话开发角色（`named-r7`）**：覆盖只读浏览、同步单文件编辑、开发环境管理、沙箱自测调试、Compose 预检、依赖查看、候选与构建、按策略开放的 `web_search`/`web_fetch`，以及 6 个动态子 Agent 编排工具（`agent_spawn`、`agent_send`、`agent_status`、`agent_wait`、`agent_integrate`、`agent_cancel`）。自测结果标为 `developer_self_check_only`，正式验收另行执行。
-- **写代码子 Agent（`named-subagent-write-r1`）**：在独立隔离工作区和指定 `writable_globs` 内调用只读浏览、同步单文件编辑与沙箱自测工具，不包含子 Agent 派生或合并工具。
+- **主会话开发角色（`named-r7`）**：覆盖只读浏览、同步文件编辑、开发环境管理、沙箱自测调试、Compose 预检、依赖查看、候选与构建、按策略开放的 `web_search`/`web_fetch`，以及 6 个动态子 Agent 编排工具（`agent_spawn`、`agent_send`、`agent_status`、`agent_wait`、`agent_integrate`、`agent_cancel`）。自测结果标为 `developer_self_check_only`，正式验收另行执行。
+- **写代码子 Agent（`named-subagent-write-r1`）**：在独立隔离工作区和指定 `writable_globs` 内调用只读浏览、同步文件编辑与沙箱自测工具，不包含子 Agent 派生或合并工具。
 - **只读子 Agent（`named-subagent-readonly-r1`）**：共享只读视角调用代码浏览、搜索、差异与结构映射工具，无文件写入权限。
 - **部署分析角色（`deployment-tools-r2`）**：独立 `analysis_id` 会话下只读过滤后的源码材料、预检 Compose 草稿、查询目标摘要与操作结果（开启联网且具 `web.read` 时可用只读联网工具）。
 - **运维调查角色（`operations-tools-r2`）**：独立 `incident_id` 会话下只读故障上下文、线上生效版本、限额日志、指标与历史部署记录。

@@ -5134,11 +5134,45 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "integer",
-              "maximum": 9007199254740991,
-              "minimum": 0,
-              "default": 0,
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 9007199254740991,
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "After"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 9007199254740991,
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "name": "tail",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Tail"
             }
           },
           {
@@ -45022,6 +45056,62 @@
         ],
         "title": "AdvanceMergeRequest"
       },
+      "AgentSessionCumulativeUsage": {
+        "properties": {
+          "request_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Request Count",
+            "default": 0
+          },
+          "known_usage_request_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Known Usage Request Count",
+            "default": 0
+          },
+          "unknown_usage_request_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Unknown Usage Request Count",
+            "default": 0
+          },
+          "input_tokens": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Input Tokens",
+            "default": 0
+          },
+          "cached_input_tokens": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Cached Input Tokens",
+            "default": 0
+          },
+          "cache_write_tokens": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Cache Write Tokens",
+            "default": 0
+          },
+          "output_tokens": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Output Tokens",
+            "default": 0
+          },
+          "total_tokens": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total Tokens",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "AgentSessionCumulativeUsage",
+        "description": "会话跨 Run 累计模型请求与 Token 用量统计（缺失用量的请求单独计数，不自行估算）。"
+      },
       "AgentSessionInputView": {
         "properties": {
           "input_id": {
@@ -45229,6 +45319,157 @@
         "title": "AgentSessionMessageResult",
         "description": "向会话发送、修改或撤回消息的命令结果。"
       },
+      "AgentSessionMetrics": {
+        "properties": {
+          "live": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live"
+          },
+          "context_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Tokens"
+          },
+          "context_window_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Window Tokens"
+          },
+          "context_usage_ratio": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Usage Ratio"
+          },
+          "input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Tokens"
+          },
+          "cached_input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached Input Tokens"
+          },
+          "cache_write_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Write Tokens"
+          },
+          "output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tokens"
+          },
+          "ttft_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 86400000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ttft Ms"
+          },
+          "generation_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 86400000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation Ms"
+          },
+          "output_tps": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tps"
+          },
+          "session_usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentSessionCumulativeUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "AgentSessionMetrics",
+        "description": "会话最新的上下文占用、精确请求用量、流式生成速度及跨 Run 累计用量指标。"
+      },
       "AgentSessionTimelinePage": {
         "properties": {
           "session_id": {
@@ -45277,6 +45518,35 @@
             "type": "boolean",
             "title": "Has More",
             "default": false
+          },
+          "prev_cursor": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prev Cursor"
+          },
+          "has_older": {
+            "type": "boolean",
+            "title": "Has Older",
+            "default": false
+          },
+          "latest_turn_seq": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Latest Turn Seq",
+            "default": 0
+          },
+          "stream_cursor": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Stream Cursor",
+            "default": 0
           }
         },
         "additionalProperties": false,
@@ -45286,7 +45556,7 @@
           "task_id"
         ],
         "title": "AgentSessionTimelinePage",
-        "description": "会话对话时间线的分页查询结果，附带当前待消费输入列表。"
+        "description": "会话对话时间线的分页查询结果，附带当前待消费输入列表、最新游标与流衔接水位。"
       },
       "AgentSessionTurnItem": {
         "properties": {
@@ -60591,6 +60861,7 @@
               "starting",
               "planning",
               "developing",
+              "awaiting_reply",
               "composing",
               "verifying",
               "merging",
@@ -80431,6 +80702,26 @@
             ],
             "title": "Last Output Tps"
           },
+          "last_metrics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentSessionMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cumulative_usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentSessionCumulativeUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "runs": {
             "items": {
               "$ref": "#/components/schemas/TaskAgentRunSummary"
@@ -81731,6 +82022,7 @@
                   "starting",
                   "planning",
                   "developing",
+                  "awaiting_reply",
                   "composing",
                   "verifying",
                   "merging",
@@ -81965,6 +82257,7 @@
               "starting",
               "planning",
               "developing",
+              "awaiting_reply",
               "composing",
               "verifying",
               "merging",
@@ -85521,5 +85814,5 @@
       }
     }
   },
-  "x-cloudhelm-schema-revision": "hub-api-r41"
+  "x-cloudhelm-schema-revision": "hub-api-r42"
 }

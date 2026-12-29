@@ -5,7 +5,7 @@ use crate::security::{
     is_safe_filter_token, is_safe_search_query, is_safe_segment, is_safe_service_key,
 };
 
-pub const API_SCHEMA: &str = "hub-api-r41";
+pub const API_SCHEMA: &str = "hub-api-r42";
 
 #[derive(Clone, Copy)]
 enum SegmentRule {
@@ -1436,8 +1436,8 @@ const ROUTES: &[RouteRule] = &[
     RouteRule {
         method: "GET",
         segments: &[SegmentRule::Literal(""), SegmentRule::Literal("api"), SegmentRule::Literal("tasks"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("agent-sessions"), SegmentRule::SafeSegment { excluded: &[] }, SegmentRule::Literal("timeline")],
-        query: &[QueryParamRule { name: "after", required: false, multi: false, kind: QueryKind::IntRange { min: 0, max: 9007199254740991 } }, QueryParamRule { name: "limit", required: false, multi: false, kind: QueryKind::IntRange { min: 1, max: 256 } }],
-        max_query_len: 384,
+        query: &[QueryParamRule { name: "after", required: false, multi: false, kind: QueryKind::IntRange { min: 0, max: 9007199254740991 } }, QueryParamRule { name: "before", required: false, multi: false, kind: QueryKind::IntRange { min: 1, max: 9007199254740991 } }, QueryParamRule { name: "tail", required: false, multi: false, kind: QueryKind::Bool }, QueryParamRule { name: "limit", required: false, multi: false, kind: QueryKind::IntRange { min: 1, max: 256 } }],
+        max_query_len: 640,
         requires_idempotency: false,
         allows_empty_body: true,
     },

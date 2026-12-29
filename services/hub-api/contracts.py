@@ -6,7 +6,7 @@ from pydantic import Field
 
 from packages.contracts.common.primitives import Contract, Identifier
 
-API_SCHEMA_REVISION = "hub-api-r41"
+API_SCHEMA_REVISION = "hub-api-r42"
 
 
 class ApiErrorResponse(Contract):

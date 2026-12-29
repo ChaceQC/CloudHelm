@@ -125,6 +125,7 @@ function getTaskDotStyle(task: TaskSummaryItem): { tone: "neutral" | "info" | "w
   if (task.state === "paused") return { tone: "neutral", pulse: false };
   if (task.state === "draft") return { tone: "neutral", pulse: false };
   if (task.state === "waiting_input" || task.attention) return { tone: "warn", pulse: false };
+  if (task.stage === "awaiting_reply") return { tone: "neutral", pulse: false };
   return { tone: "info", pulse: true };
 }
 
@@ -134,7 +135,7 @@ function formatMetadataError(code: string): string {
   return explainCode(code).title;
 }
 
-function getTaskSecondaryLabel(task: TaskSummaryItem): { text: string; tone: "normal" | "warn" | "danger" | "info" } {
+function getTaskSecondaryLabel(task: TaskSummaryItem): { text: string; tone: "normal" | "muted" | "warn" | "danger" | "info" } {
   if (task.attention) {
     const label = TASK_ATTENTION_LABELS[task.attention.kind] ?? task.attention.summary;
     const tone = task.attention.kind === "failed" || task.attention.kind === "merge_conflict" ? "danger" : "warn";
@@ -146,6 +147,7 @@ function getTaskSecondaryLabel(task: TaskSummaryItem): { text: string; tone: "no
   if (task.state === "paused") return { text: "已暂停", tone: "normal" };
   if (task.state === "draft") return { text: "草稿", tone: "normal" };
   if (task.state === "waiting_input") return { text: "等待回复", tone: "warn" };
+  if (task.stage === "awaiting_reply") return { text: "等待回复", tone: "muted" };
   const stageLabel = task.stage ? (TASK_STAGE_LABELS[task.stage] ?? task.stage) : "进行中";
   return { text: stageLabel, tone: "info" };
 }

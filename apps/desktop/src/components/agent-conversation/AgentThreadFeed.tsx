@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AgentToolIoView, TaskAgentSessionSummary } from "../../types";
 import type { Hub } from "../../useHub";
 import { IconAlert, IconArrowDown, IconInfo, IconRefresh } from "../Icons";
@@ -20,7 +20,9 @@ export interface AgentThreadFeedProps {
   state: SessionThreadState;
   hub?: Hub;
   loading?: boolean;
+  loadingOlder?: boolean;
   timelineError?: string;
+  olderError?: string;
   streamConnection?: SessionStreamConnection;
   streamErrorCode?: string | null;
   sessions?: readonly TaskAgentSessionSummary[];
@@ -34,16 +36,32 @@ export interface AgentThreadFeedProps {
   canStopSubagent?: boolean;
   onOpenOperation?: (operationId: string) => void;
   onReloadTimeline?: () => void;
+  onLoadOlder?: () => void;
   onReconnect?: () => void;
 }
 
+interface ScrollMemoryEntry {
+  pinnedToBottom: boolean;
+  distanceFromBottom: number;
+}
+
+interface PrependAnchorSnapshot {
+  feedKey: string;
+  offsetTop: number;
+  scrollHeight: number;
+  scrollTop: number;
+}
+
 const STICKY_THRESHOLD_PX = 64;
+const LOAD_OLDER_THRESHOLD_PX = 160;
 
 export function AgentThreadFeed({
   state,
   hub,
   loading = false,
+  loadingOlder = false,
   timelineError = "",
+  olderError = "",
   streamConnection = "idle",
   streamErrorCode = null,
   sessions = [],
@@ -57,38 +75,73 @@ export function AgentThreadFeed({
   canStopSubagent = true,
   onOpenOperation,
   onReloadTimeline,
+  onLoadOlder,
   onReconnect,
 }: AgentThreadFeedProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const scrollMemoryRef = useRef<Map<string, number>>(new Map());
+  const scrollMemoryRef = useRef<Map<string, ScrollMemoryEntry>>(new Map());
   const prevSessionIdRef = useRef(state.sessionId);
-  const prevItemsSigRef = useRef("");
+  const prevTailSigRef = useRef("");
+  const prevPrependSeqRef = useRef(state.prependSeq);
+  const prevScrollTopRef = useRef(0);
   const pinnedRef = useRef(true);
+  const initialScrollSettledRef = useRef(false);
+  const anchorSnapshotRef = useRef<PrependAnchorSnapshot | null>(null);
 
   const [pinnedToBottom, setPinnedToBottom] = useState(true);
   const [hasUnread, setHasUnread] = useState(false);
   const [thinkingOverrides, setThinkingOverrides] = useState<Record<string, boolean>>({});
+  const [groupExpandedOverrides, setGroupExpandedOverrides] = useState<Record<string, boolean>>({});
+  const [toolExpandedOverrides, setToolExpandedOverrides] = useState<Record<string, boolean>>({});
 
   const sessionMap = useMemo(
     () => new Map(sessions.map(item => [item.session_id, item])),
     [sessions],
   );
 
-  // 切换会话时记住原轨道滚动位置，切回时恢复
-  useEffect(() => {
+  const capturePrependAnchor = useCallback(() => {
     const el = scrollRef.current;
-    const prevId = prevSessionIdRef.current;
-    if (prevId && prevId !== state.sessionId && el) {
-      scrollMemoryRef.current.set(prevId, el.scrollTop);
-    }
-    prevSessionIdRef.current = state.sessionId;
-    setThinkingOverrides({});
-    setHasUnread(false);
-
     if (!el) return;
-    const saved = state.sessionId ? scrollMemoryRef.current.get(state.sessionId) : undefined;
-    if (saved !== undefined) {
-      el.scrollTop = saved;
+    const nodes = Array.from(el.querySelectorAll<HTMLElement>("[data-feed-key]"));
+    if (nodes.length === 0) {
+      anchorSnapshotRef.current = null;
+      return;
+    }
+    const containerRect = el.getBoundingClientRect();
+    // 避开第 0 项可能与前置旧消息合并的边界，优先选第 1 个及之后首个在视口内的稳定节点
+    let chosen: HTMLElement | undefined;
+    const startIdx = nodes.length > 1 ? 1 : 0;
+    for (let i = startIdx; i < nodes.length; i += 1) {
+      const rect = nodes[i].getBoundingClientRect();
+      if (rect.bottom > containerRect.top) {
+        chosen = nodes[i];
+        break;
+      }
+    }
+    if (!chosen) chosen = nodes[startIdx] ?? nodes[0];
+    const feedKey = chosen.dataset.feedKey;
+    if (!feedKey) {
+      anchorSnapshotRef.current = null;
+      return;
+    }
+    anchorSnapshotRef.current = {
+      feedKey,
+      offsetTop: chosen.getBoundingClientRect().top - containerRect.top,
+      scrollHeight: el.scrollHeight,
+      scrollTop: el.scrollTop,
+    };
+  }, []);
+
+  const triggerLoadOlder = useCallback(() => {
+    if (!onLoadOlder || loadingOlder || !state.hasOlder) return;
+    capturePrependAnchor();
+    onLoadOlder();
+  }, [onLoadOlder, loadingOlder, state.hasOlder, capturePrependAnchor]);
+
+  const restoreOrPinScroll = useCallback((el: HTMLDivElement, sessionId: string) => {
+    const saved = sessionId ? scrollMemoryRef.current.get(sessionId) : undefined;
+    if (saved && !saved.pinnedToBottom) {
+      el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - saved.distanceFromBottom);
       const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= STICKY_THRESHOLD_PX;
       pinnedRef.current = atBottom;
       setPinnedToBottom(atBottom);
@@ -97,45 +150,143 @@ export function AgentThreadFeed({
       pinnedRef.current = true;
       setPinnedToBottom(true);
     }
-  }, [state.sessionId]);
+    prevScrollTopRef.current = el.scrollTop;
+  }, []);
 
+  // 切换会话时记住原轨道距底偏移与吸底状态，并复位新会话的锚点与折叠状态
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const prevId = prevSessionIdRef.current;
+    if (prevId && prevId !== state.sessionId && el) {
+      const distanceFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
+      scrollMemoryRef.current.set(prevId, {
+        pinnedToBottom: pinnedRef.current,
+        distanceFromBottom,
+      });
+    }
+    prevSessionIdRef.current = state.sessionId;
+    prevPrependSeqRef.current = state.prependSeq;
+    prevTailSigRef.current = "";
+    anchorSnapshotRef.current = null;
+    initialScrollSettledRef.current = false;
+    setThinkingOverrides({});
+    setGroupExpandedOverrides({});
+    setToolExpandedOverrides({});
+    setHasUnread(false);
+
+    if (el && state.items.length > 0) {
+      restoreOrPinScroll(el, state.sessionId);
+      initialScrollSettledRef.current = true;
+    }
+  }, [state.sessionId, restoreOrPinScroll]);
+
+  // 顶部前置插入旧消息后，同步补偿 scrollTop 实现 0 像素跳动
+  useLayoutEffect(() => {
+    if (state.prependSeq === prevPrependSeqRef.current) return;
+    prevPrependSeqRef.current = state.prependSeq;
+    const el = scrollRef.current;
+    const snap = anchorSnapshotRef.current;
+    anchorSnapshotRef.current = null;
+    if (!el || !snap) return;
+
+    const nodes = Array.from(el.querySelectorAll<HTMLElement>("[data-feed-key]"));
+    const anchorNode = nodes.find(node => node.dataset.feedKey === snap.feedKey);
+    const containerRect = el.getBoundingClientRect();
+    const nodeRect = anchorNode?.getBoundingClientRect();
+
+    if (anchorNode && nodeRect && (containerRect.height > 0 || nodeRect.height > 0 || nodeRect.top !== 0)) {
+      const currentOffset = nodeRect.top - containerRect.top;
+      const delta = currentOffset - snap.offsetTop;
+      if (delta !== 0) el.scrollTop += delta;
+    } else {
+      const heightDelta = el.scrollHeight - snap.scrollHeight;
+      if (heightDelta > 0) el.scrollTop = snap.scrollTop + heightDelta;
+    }
+
+    prevScrollTopRef.current = el.scrollTop;
+    const distanceFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
+    const atBottom = distanceFromBottom <= STICKY_THRESHOLD_PX;
+    pinnedRef.current = atBottom;
+    setPinnedToBottom(prev => (prev === atBottom ? prev : atBottom));
+    if (state.sessionId) {
+      scrollMemoryRef.current.set(state.sessionId, { pinnedToBottom: atBottom, distanceFromBottom });
+    }
+  }, [state.prependSeq, state.sessionId]);
+
+  // 仅追踪末尾条目与状态提示：顶部插入旧消息不改变 tailSig，绝不误吸底或误亮红点
   const lastItem = state.items[state.items.length - 1];
   const lastTextLen = lastItem && (lastItem.kind === "assistant_text" || lastItem.kind === "thinking")
     ? lastItem.text.length
     : 0;
-  const contentSig = `${state.sessionId}:${state.items.length}:${lastTextLen}:${state.statusHint ?? ""}`;
+  const lastToolStatus = lastItem?.kind === "tool_call" ? lastItem.toolStatus : "";
+  const tailSig = `${state.sessionId}:${lastItem?.key ?? ""}:${lastItem?.kind ?? ""}:${lastTextLen}:${lastToolStatus}:${state.statusHint ?? ""}`;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const changed = prevItemsSigRef.current !== contentSig;
-    prevItemsSigRef.current = contentSig;
+
+    // 首次进入会话且首屏消息首次到达：同步滚底后再放行向上自动加载
+    if (!initialScrollSettledRef.current && state.items.length > 0) {
+      restoreOrPinScroll(el, state.sessionId);
+      prevTailSigRef.current = tailSig;
+      initialScrollSettledRef.current = true;
+      return;
+    }
+
+    const hadPrev = prevTailSigRef.current !== "";
+    const changed = prevTailSigRef.current !== tailSig;
+    prevTailSigRef.current = tailSig;
     if (!changed) return;
 
     if (pinnedRef.current) {
       el.scrollTop = el.scrollHeight;
-    } else if (state.items.length > 0) {
+      prevScrollTopRef.current = el.scrollTop;
+    } else if (hadPrev && state.items.length > 0) {
       setHasUnread(true);
     }
-  }, [contentSig, state.items.length]);
+  }, [tailSig, state.items.length, state.sessionId, restoreOrPinScroll]);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    if (state.sessionId) scrollMemoryRef.current.set(state.sessionId, el.scrollTop);
-    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= STICKY_THRESHOLD_PX;
+    const distanceFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight);
+    const atBottom = distanceFromBottom <= STICKY_THRESHOLD_PX;
+    const prevTop = prevScrollTopRef.current;
+    prevScrollTopRef.current = el.scrollTop;
+
+    if (state.sessionId) {
+      scrollMemoryRef.current.set(state.sessionId, { pinnedToBottom: atBottom, distanceFromBottom });
+    }
     pinnedRef.current = atBottom;
     setPinnedToBottom(prev => (prev === atBottom ? prev : atBottom));
     if (atBottom) setHasUnread(false);
-  }, [state.sessionId]);
+
+    if (
+      initialScrollSettledRef.current
+      && state.hasOlder
+      && !loadingOlder
+      && !olderError
+      && onLoadOlder
+      && el.scrollTop <= LOAD_OLDER_THRESHOLD_PX
+      && (!atBottom || prevTop > el.scrollTop)
+    ) {
+      triggerLoadOlder();
+    }
+  }, [state.sessionId, state.hasOlder, loadingOlder, olderError, onLoadOlder, triggerLoadOlder]);
 
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      prevScrollTopRef.current = el.scrollTop;
+    }
     pinnedRef.current = true;
     setPinnedToBottom(true);
     setHasUnread(false);
-  }, []);
+    if (state.sessionId) {
+      scrollMemoryRef.current.set(state.sessionId, { pinnedToBottom: true, distanceFromBottom: 0 });
+    }
+  }, [state.sessionId]);
 
   const groupedEntries = useMemo(() => groupFeedItems(state.items), [state.items]);
 
@@ -178,6 +329,14 @@ export function AgentThreadFeed({
     setThinkingOverrides(prev => ({ ...prev, [key]: next }));
   }, []);
 
+  const toggleGroupExpanded = useCallback((groupKey: string, next: boolean) => {
+    setGroupExpandedOverrides(prev => ({ ...prev, [groupKey]: next }));
+  }, []);
+
+  const toggleToolExpanded = useCallback((key: string, next: boolean) => {
+    setToolExpandedOverrides(prev => ({ ...prev, [key]: next }));
+  }, []);
+
   const renderItem = (item: ConversationFeedItem) => {
     switch (item.kind) {
       case "user_message":
@@ -200,6 +359,8 @@ export function AgentThreadFeed({
             key={item.key}
             item={item}
             hub={hub}
+            expandedOverride={toolExpandedOverrides[item.key]}
+            onToggleExpanded={toggleToolExpanded}
             loadToolIo={loadToolIo}
             cachedIo={getCachedToolIo?.(item.toolCallId)}
             onSelectSubagent={onOpenSession}
@@ -221,7 +382,7 @@ export function AgentThreadFeed({
         );
       case "system_notice":
         return (
-          <div key={item.key} className="ch-system-notice">
+          <div key={item.key} data-feed-key={item.key} className="ch-system-notice">
             <IconInfo size={14} />
             <span>{item.text || item.code || "系统通知"}</span>
             {item.detail && <span className="ch-muted">· {item.detail}</span>}
@@ -229,7 +390,7 @@ export function AgentThreadFeed({
         );
       case "status_card":
         return (
-          <section key={item.key} className="ch-status-card">
+          <section key={item.key} data-feed-key={item.key} className="ch-status-card">
             <div className="ch-status-card-head">
               <span>{item.title}</span>
               {item.state && <span className="ch-code-tag">{item.state}</span>}
@@ -246,6 +407,7 @@ export function AgentThreadFeed({
   const showReconnectBanner = streamConnection === "reconnecting" || streamConnection === "error";
   const showRevokedBanner = streamConnection === "revoked";
   const showBanners = showReconnectBanner || showRevokedBanner || state.streamTruncated || Boolean(state.retryNotice);
+  const showHistoryBar = Boolean(onLoadOlder && (state.hasOlder || loadingOlder || olderError));
 
   return (
     <ToolCallThreadContext.Provider value={toolCallThreadContext}>
@@ -360,6 +522,35 @@ export function AgentThreadFeed({
           </div>
         ) : (
           <>
+            {showHistoryBar && (
+              <div className="ch-feed-history-bar" role="status" aria-live="polite">
+                {loadingOlder ? (
+                  <span className="ch-feed-history-hint">正在加载更早消息…</span>
+                ) : olderError ? (
+                  <div className="ch-feed-history-error">
+                    <IconAlert size={14} />
+                    <span>加载更早消息失败（{olderError}）</span>
+                    <button
+                      type="button"
+                      className="ch-btn ch-btn-xs"
+                      onClick={triggerLoadOlder}
+                    >
+                      <IconRefresh size={14} />
+                      <span>重试</span>
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="ch-feed-history-btn"
+                    onClick={triggerLoadOlder}
+                  >
+                    <span>加载更早消息</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             {groupedEntries.map(entry => (
               entry.kind === "activity_group" ? (
                 <ToolActivityGroup
@@ -367,6 +558,10 @@ export function AgentThreadFeed({
                   groupKey={entry.key}
                   items={entry.items}
                   hasFollowingContent={entry.hasFollowingContent}
+                  manualExpanded={groupExpandedOverrides[entry.key]}
+                  onToggleExpanded={toggleGroupExpanded}
+                  toolExpandedOverrides={toolExpandedOverrides}
+                  onToggleToolExpanded={toggleToolExpanded}
                   thinkingOverrides={thinkingOverrides}
                   onToggleThinking={toggleThinking}
                   loadToolIo={loadToolIo}

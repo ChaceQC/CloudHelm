@@ -269,11 +269,28 @@ class TaskAgentApplication:
 
         return read_run_stream_batch(self.engine, actor, task_id, run_id, after=after)
 
-    def session_timeline(self, actor, task_id, session_id, *, after: int = 0, limit: int = 100):
+    def session_timeline(
+        self,
+        actor,
+        task_id,
+        session_id,
+        *,
+        after: int | None = None,
+        before: int | None = None,
+        tail: bool = False,
+        limit: int = 100,
+    ):
         from modules.agent_runtime.session_timeline import read_session_timeline
 
         return read_session_timeline(
-            self.engine, actor, task_id, session_id, after=after, limit=limit,
+            self.engine,
+            actor,
+            task_id,
+            session_id,
+            after=after,
+            before=before,
+            tail=tail,
+            limit=limit,
         )
 
     def session_tool_io(self, actor, task_id, session_id, tool_call_id):

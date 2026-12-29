@@ -1,6 +1,7 @@
 import type {
   ActionsOverview,
   ActionsResult,
+  AgentSessionCumulativeUsage,
   AgentSessionInputView,
   AgentSessionTurnItem,
   AgentToolIoView,
@@ -174,15 +175,18 @@ export type AgentSessionInputState = AgentSessionInputView["state"];
 export type ToolDisplayKind = AgentToolIoView["display_kind"];
 
 export interface AgentSessionMetrics {
+  live?: boolean | null;
   context_tokens?: number | null;
   context_window_tokens?: number | null;
   context_usage_ratio?: number | null;
   input_tokens?: number | null;
   cached_input_tokens?: number | null;
+  cache_write_tokens?: number | null;
   output_tokens?: number | null;
   ttft_ms?: number | null;
   generation_ms?: number | null;
   output_tps?: number | null;
+  session_usage?: AgentSessionCumulativeUsage | null;
 }
 
 export type AgentSessionStreamFrameKind =
@@ -206,6 +210,7 @@ export interface AgentSessionStreamFrame {
   kind: AgentSessionStreamFrameKind;
   created_at: string;
   request_sequence?: number | null;
+  part_index?: number | null;
   request_record_id?: string | null;
   model_name?: string | null;
   api_protocol?: ApiProtocol | null;

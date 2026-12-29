@@ -10,6 +10,7 @@ import {
   formatActivitySummary,
   formatElapsedSeconds,
   formatOperationStateLabel,
+  groupFeedItems,
   SubagentCard,
   ToolActivityGroup,
   ToolCallCard,
@@ -109,6 +110,8 @@ function createChildSummary(overrides: Partial<TaskAgentSessionSummary> = {}): T
     last_context_tokens: 18000,
     last_context_window_tokens: 200000,
     last_output_tps: 38.4,
+    last_metrics: null,
+    cumulative_usage: null,
     runs: [],
     ...overrides,
   };
@@ -1185,5 +1188,132 @@ describe("异步操作格式化与实时进展条", () => {
     expect(screen.getByText("已等待 8s")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
     expect(onOpenOperation).toHaveBeenCalledWith(opId);
+  });
+
+  it("groupFeedItems 已闭合组锚定尾部 key、末尾进行中组锚定头部 key，顶部合并旧工具时保持组件稳定", () => {
+    const t1 = createToolItem({ key: "tool:tc-1", toolCallId: "tc-1" });
+    const t2 = createToolItem({ key: "tool:tc-2", toolCallId: "tc-2" });
+    const t3 = createToolItem({ key: "tool:tc-3", toolCallId: "tc-3" });
+    const reply = {
+      kind: "assistant_text" as const,
+      key: "step:run-1:1:assistant_text:0",
+      source: "timeline" as const,
+      runId: "run-1",
+      text: "处理完成",
+      streaming: false,
+      createdAt: "2026-12-29T02:01:00Z",
+    };
+
+    // 末尾进行中组（无后续内容）使用 group-open:<first>
+    const openGroups = groupFeedItems([t2, t3]);
+    expect(openGroups).toHaveLength(1);
+    expect(openGroups[0]).toMatchObject({
+      kind: "activity_group",
+      key: "group-open:tool:tc-2",
+      hasFollowingContent: false,
+    });
+
+    // 已闭合组使用 group-end:<last>；在前置插入旧工具 t1 后合并为一个组，key 仍保持 group-end:tool:tc-3
+    const closedBefore = groupFeedItems([t2, t3, reply]);
+    const closedAfterPrepend = groupFeedItems([t1, t2, t3, reply]);
+    expect(closedBefore[0]).toMatchObject({
+      kind: "activity_group",
+      key: "group-end:tool:tc-3",
+      hasFollowingContent: true,
+    });
+    expect(closedAfterPrepend[0]).toMatchObject({
+      kind: "activity_group",
+      key: "group-end:tool:tc-3",
+      hasFollowingContent: true,
+    });
+  });
+
+  it("AgentThreadFeed 支持加载更早消息按钮、前置插入后补偿 scrollTop 且不误亮未读红点", async () => {
+    const user = userEvent.setup();
+    const onLoadOlder = vi.fn();
+    const baseState = buildInitialThreadState(null, "sess-scroll");
+    baseState.hasOlder = true;
+    baseState.earliestTurnSeq = 51;
+    baseState.lastTurnSeq = 52;
+    baseState.items = [
+      {
+        kind: "user_message",
+        key: "turn:51",
+        source: "timeline",
+        turnSeq: 51,
+        runId: "run-1",
+        inputId: null,
+        text: "第 51 条消息",
+        senderKind: "human",
+        createdAt: "2026-12-29T01:00:00Z",
+      },
+      {
+        kind: "assistant_text",
+        key: "turn:52",
+        source: "timeline",
+        turnSeq: 52,
+        runId: "run-1",
+        text: "第 52 条回复",
+        streaming: false,
+        createdAt: "2026-12-29T01:00:05Z",
+      },
+    ];
+
+    const { container, rerender } = render(
+      <UxModeProvider>
+        <AgentThreadFeed state={baseState} onLoadOlder={onLoadOlder} />
+      </UxModeProvider>,
+    );
+
+    const scrollEl = container.querySelector(".ch-feed-scroll") as HTMLDivElement;
+    let fakeScrollHeight = 1000;
+    Object.defineProperty(scrollEl, "scrollHeight", { get: () => fakeScrollHeight, configurable: true });
+    Object.defineProperty(scrollEl, "clientHeight", { get: () => 400, configurable: true });
+    // 1. 离开底部但距顶 > 160px 时不自动加载，手动点击「加载更早消息」按钮触发加载
+    scrollEl.scrollTop = 260;
+    fireEvent.scroll(scrollEl);
+    expect(onLoadOlder).not.toHaveBeenCalled();
+
+    const loadOlderBtn = screen.getByRole("button", { name: "加载更早消息" });
+    await user.click(loadOlderBtn);
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+
+    // 2. 模拟前置插入旧消息：高度由 1000 增长到 1600，prependSeq 递增
+    fakeScrollHeight = 1600;
+    const nextState = {
+      ...baseState,
+      earliestTurnSeq: 50,
+      hasOlder: true,
+      prependSeq: 1,
+      items: [
+        {
+          kind: "user_message" as const,
+          key: "turn:50",
+          source: "timeline" as const,
+          turnSeq: 50,
+          runId: "run-0",
+          inputId: null,
+          text: "第 50 条更早消息",
+          senderKind: "human" as const,
+          createdAt: "2026-12-29T00:59:00Z",
+        },
+        ...baseState.items,
+      ],
+    };
+
+    rerender(
+      <UxModeProvider>
+        <AgentThreadFeed state={nextState} onLoadOlder={onLoadOlder} />
+      </UxModeProvider>,
+    );
+
+    // 应按高度差同步补偿 scrollTop（260 + 600 = 860），且不误点亮未读红点
+    expect(scrollEl.scrollTop).toBe(860);
+    expect(container.querySelector(".ch-scroll-bottom-btn .ch-conv-dot")).toBeNull();
+
+    // 3. 继续向上滚动到距顶 <= 160px 时自动触发加载更早历史
+    scrollEl.scrollTop = 100;
+    fireEvent.scroll(scrollEl);
+    expect(onLoadOlder).toHaveBeenCalledTimes(2);
   });
 });

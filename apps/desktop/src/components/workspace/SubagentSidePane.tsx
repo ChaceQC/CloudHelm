@@ -168,6 +168,7 @@ export function SubagentSidePane({
     sessionId: activeSession?.session_id ?? "",
     sessionSummary: activeSession,
     streamMode,
+    taskTerminal,
     onSubagentHint,
     onRefreshSummary,
     enabled: visible && Boolean(task.task_id && activeSession?.session_id),
@@ -377,7 +378,9 @@ export function SubagentSidePane({
           state={thread.state}
           hub={hub}
           loading={thread.loading}
+          loadingOlder={thread.loadingOlder}
           timelineError={thread.timelineError}
+          olderError={thread.olderError}
           streamConnection={thread.streamConnection}
           streamErrorCode={thread.streamErrorCode}
           sessions={sessions}
@@ -390,6 +393,7 @@ export function SubagentSidePane({
           canStopSubagent={hub.can("task.command")}
           onOpenOperation={onOpenOperation}
           onReloadTimeline={() => { void thread.reloadTimeline(); }}
+          onLoadOlder={() => { void thread.loadOlderTimeline(); }}
           onReconnect={thread.reconnectNow}
         />
 

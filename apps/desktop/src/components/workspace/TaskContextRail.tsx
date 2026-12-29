@@ -15,7 +15,14 @@ import type {
   VerificationSummaryItem,
 } from "../../types";
 import type { Hub } from "../../useHub";
-import { formatContextAndTps, shortBranchName } from "../agent-conversation";
+import {
+  extractSummaryMetrics,
+  formatCacheHitRateFromTokens,
+  formatContextWindow,
+  formatTokenCount,
+  mergeMetrics,
+  shortBranchName,
+} from "../agent-conversation";
 import type { DeliveryProgressView } from "../DeliveryProgress";
 import {
   IconActivity,
@@ -108,7 +115,7 @@ function computeFourSteps(
     dev = "danger";
   } else if (task.state === "paused" || task.state === "waiting_input" || task.attention?.kind === "human_handoff") {
     dev = "warn";
-  } else if (task.state === "draft") {
+  } else if (task.state === "draft" || stage === "awaiting_reply") {
     dev = "pending";
   }
 
@@ -211,6 +218,11 @@ export function TaskContextRail({
     : task.state === "failed"
       ? "执行失败"
       : (TASK_STAGE_LABELS[stage] ?? stage);
+  const statusBadgeValue = task.state === "cancelled" || task.state === "failed" || task.state === "completed" || task.state === "paused"
+    ? task.state
+    : stage === "awaiting_reply" && !task.attention
+      ? "awaiting_reply"
+      : task.state;
 
   const handoffItem = (agent?.work_items ?? []).find(
     item => item.handoff_state && item.handoff_state !== "agent_owned",
@@ -251,24 +263,37 @@ export function TaskContextRail({
   const latestHumanTest = humanTests[0] ?? null;
   const needsHumanTest = task.attention?.kind === "human_test" || Boolean(activeHumanTest);
 
-  // 上下文与速度（实时流优先，回退会话摘要）
-  const effectiveMetrics: AgentSessionMetrics = {
-    context_tokens: liveMetrics?.context_tokens ?? activeSession?.last_context_tokens ?? null,
-    context_window_tokens: liveMetrics?.context_window_tokens ?? activeSession?.last_context_window_tokens ?? null,
-    context_usage_ratio: liveMetrics?.context_usage_ratio ?? null,
-    output_tps: liveMetrics?.output_tps ?? activeSession?.last_output_tps ?? null,
-  };
-  const formattedCtx = formatContextAndTps(effectiveMetrics);
+  // 上下文与用量（汇总持久化 last_metrics/cumulative_usage 与实时流）
+  const effectiveMetrics = mergeMetrics(
+    extractSummaryMetrics(activeSession) ?? {},
+    liveMetrics,
+  );
+  const formattedCtx = formatContextWindow(effectiveMetrics);
   const ctxPct = formattedCtx.ratioPercent ?? 0;
   const ctxBarClass = formattedCtx.tone === "danger" ? "danger" : formattedCtx.tone === "warn" ? "warn" : "";
-  const ctxReading = effectiveMetrics.context_tokens != null && effectiveMetrics.context_window_tokens != null
-    ? `${formattedCtx.compact.split(" · ")[0]}`
-    : formattedCtx.ratioPercent != null
-      ? `${formattedCtx.ratioPercent}%`
-      : "暂无读数";
+  const ctxReading = formattedCtx.text
+    || (formattedCtx.ratioPercent != null ? `${formattedCtx.ratioPercent}%` : "暂无读数");
   const tpsText = typeof effectiveMetrics.output_tps === "number" && effectiveMetrics.output_tps > 0
     ? `${effectiveMetrics.output_tps.toFixed(1)} tok/s`
     : "—";
+  const usage = effectiveMetrics.session_usage ?? activeSession?.cumulative_usage ?? null;
+  const hasUsage = Boolean(usage && usage.request_count > 0);
+  const hasKnownUsage = Boolean(usage && usage.known_usage_request_count > 0);
+  const cumulativeTotalText = hasUsage && usage
+    ? (hasKnownUsage ? formatTokenCount(usage.total_tokens) : "待核对")
+    : "—";
+  const cumulativeBreakdown = hasUsage && usage
+    ? [
+        hasKnownUsage ? `入 ${formatTokenCount(usage.input_tokens)} · 出 ${formatTokenCount(usage.output_tokens)}` : null,
+        usage.unknown_usage_request_count > 0 ? `含 ${usage.unknown_usage_request_count} 次待核对` : null,
+      ].filter(Boolean).join(" · ")
+    : "";
+  const cumulativeCacheText = hasKnownUsage && usage
+    ? `${formatTokenCount(usage.cached_input_tokens)} · ${formatCacheHitRateFromTokens(usage.input_tokens, usage.cached_input_tokens)}`
+    : "—";
+  const cumulativeCacheWriteSub = hasKnownUsage && usage && usage.cache_write_tokens > 0
+    ? `写入 ${formatTokenCount(usage.cache_write_tokens)}`
+    : "";
 
   // 子 Agent 并发计数
   const subagentSessions = (agent?.sessions ?? []).filter(
@@ -410,7 +435,7 @@ export function TaskContextRail({
               <IconActivity size={14} />
               <span>状态与控制</span>
             </h2>
-            <StatusBadge value={task.state} domain="task" label={stageLabel} />
+            <StatusBadge value={statusBadgeValue} domain="task" label={stageLabel} />
           </div>
 
           <div className="ch-rail-task-title-row">
@@ -742,36 +767,56 @@ export function TaskContextRail({
           </div>
         </section>
 
-        {/* 5. 上下文与速度卡 */}
-        <section className="ch-rail-card" aria-label="上下文与速度">
+        {/* 5. 上下文与用量卡 */}
+        <section className="ch-rail-card" aria-label="上下文与用量">
           <div className="ch-rail-card-head">
             <h2 className="ch-rail-card-title">
               <IconZap size={14} />
-              <span>上下文与速度</span>
+              <span>上下文与用量</span>
             </h2>
             <span className="ch-mono" style={{ fontSize: 12, color: "var(--text-secondary)" }}>
               {ctxReading}
             </span>
           </div>
 
-          <div
-            className="ch-ctx-track"
-            role="progressbar"
-            aria-label="当前会话上下文占用比例"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={ctxPct}
-          >
+          <div className="ch-rail-ctx-group">
+            <span className="ch-rail-metric-label">当前上下文窗口</span>
             <div
-              className={`ch-ctx-fill ${ctxBarClass}`.trim()}
-              style={{ width: `${Math.min(100, Math.max(0, ctxPct))}%` }}
-            />
+              className="ch-ctx-track"
+              role="progressbar"
+              aria-label="当前会话上下文占用比例"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={ctxPct}
+            >
+              <div
+                className={`ch-ctx-fill ${ctxBarClass}`.trim()}
+                style={{ width: `${Math.min(100, Math.max(0, ctxPct))}%` }}
+              />
+            </div>
           </div>
 
           <div className="ch-rail-metric-grid">
             <div className="ch-rail-metric-box">
-              <span className="ch-rail-metric-label">单次生成速度</span>
+              <span className="ch-rail-metric-label">会话累计消耗</span>
+              <span className="ch-rail-metric-value">{cumulativeTotalText}</span>
+              {cumulativeBreakdown && (
+                <span className="ch-rail-metric-sub">{cumulativeBreakdown}</span>
+              )}
+            </div>
+            <div className="ch-rail-metric-box">
+              <span className="ch-rail-metric-label">累计缓存命中</span>
+              <span className="ch-rail-metric-value">{cumulativeCacheText}</span>
+              {cumulativeCacheWriteSub && (
+                <span className="ch-rail-metric-sub">{cumulativeCacheWriteSub}</span>
+              )}
+            </div>
+            <div className="ch-rail-metric-box">
+              <span className="ch-rail-metric-label">最新生成速度</span>
               <span className="ch-rail-metric-value">{tpsText}</span>
+              {effectiveMetrics.live === true && (
+                <span className="ch-rail-metric-sub">流式实时</span>
+              )}
             </div>
             <div className="ch-rail-metric-box">
               <span className="ch-rail-metric-label">并发子 Agent</span>

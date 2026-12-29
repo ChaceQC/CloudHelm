@@ -44,7 +44,7 @@ Desktop 全部 5 个界面均按 Apple Human Interface Guidelines 减噪重构�
   - `apps/desktop/src/lib/desktopChrome.ts` 屏蔽空白区浏览器右键菜单（保留输入框菜单、已选中文本复制与自定义右键菜单）、`F5`/`F7`/`Ctrl+R`/`Ctrl+P`/`Ctrl+S`/`Ctrl+U`、缩放快捷键与 `Ctrl+滚轮`、`Alt+←/→` 历史前进后退、正式包 `F12`/`Ctrl+Shift+I`/`Ctrl+Shift+J` 以及拖拽文件/链接跳转。
   - `apps/desktop/src/styles/base.css` 默认关闭整页选择与图片/链接幽灵拖拽，同时保留对话正文、用户气泡、代码块、工具输出、Diff、日志与输入框区域的可划选复制。
 - **左侧任务与导航边栏（`TaskThreadSidebar`）**：
-  - 顶部提供「新建任务」按钮与任务搜索框（250ms 防抖，支持键盘方向键切换）；列表区置顶优先排序（已置顶任务排在最前，按置顶时间降序；未置顶任务按创建时间降序），展示进行中/待输入任务（置顶标识、状态点、相对耗时、代码改动统计 `+N -M`、子 Agent 数量与运行态徽标）以及默认折叠的「已收尾（数量）」分组（展开按需加载已完成/已取消任务）。
+  - 顶部提供「新建任务」按钮与任务搜索框（250ms 防抖，支持键盘方向键切换）；列表区置顶优先排序（已置顶任务排在最前，按置顶时间降序；未置顶任务按创建时间降序），展示进行中与待回复任务（置顶标识、状态点——主开发会话已回复完毕停在 `waiting_input` 且无活跃 Run 或后台自动推进任务时显示「等待回复」`awaiting_reply`，不再误标为「自动开发中」、相对耗时、代码改动统计 `+N -M`、子 Agent 数量与运行态徽标）以及默认折叠的「已收尾（数量）」分组（展开按需加载已完成/已取消任务）。
   - 在任务行右键或点击更多按钮，可快捷「置顶任务 / 取消置顶」、「修改标题」（行内编辑，回车保存、`Escape` 取消，调用 `PATCH /api/tasks/{task_id}`）、启动/暂停/继续、取消或删除任务。
   - 底部收拢为 **4 项模块入口**（**工作台** / **发布与环境** / **故障** / **设置**，带实时待办角标）与当前账号快捷入口。折叠后保留图标栏与悬浮提示。
 - **全局抽屉、右上角通知与底部状态栏**：全局抽屉统一承载交付进度、操作核对、业务事件流、代码差异、版本详情、部署计划与权限明细。操作提示条停靠在顶栏下方右上角悬浮展示（避免遮挡底部发送与停止按钮）；所有业务报错优先直接展示后端返回的中文原因与排障建议。底部状态栏左侧显示实时同步状态与上次同步时间，右侧显示命令记录中心（`ReceiptCenter`）与当前客户端版本号。
@@ -71,15 +71,15 @@ Desktop 全部 5 个界面均按 Apple Human Interface Guidelines 减噪重构�
 
 - **新建任务空态（`NewTaskEmptyStage`）**：点击「新建任务」或当前项目无活跃任务时，中间区居中展示「要在 `<项目名>` 中构建什么？」与大输入框（移除了手动标题栏，并去除输入框内层多余的蓝色聚焦框，统一由外层输入卡片呈现聚焦状态）。提交时先由首条消息清洗 Markdown 后生成占位标题，主会话首次启动时由 AI 并行生成简短任务标题并自动更新（若用户已手动改名则不覆盖）；输入一句话按 `Ctrl+Enter` 即可一步建任务并自动启动主会话。输入框下方提供仓库/版本（含跟踪最新提交）、默认模型、预算以及折叠高级选项（目标分支、人工测试策略、可写路径规则与原始 JSON 声明）。
 - **独立多标签子 Agent 侧边栏（`SubagentSidePane`）与顶部轨道条（`SessionTrackBar`）**：主会话派生写代码或只读子 Agent（或存在专员会话）后，可从顶部轨道条、对话内子 Agent 卡片或功能栏「会话关系」卡打开独立的 `SubagentSidePane`，以多标签并行查看各子会话的实时流与完整时间线，并直接在侧边栏中续发消息或停止。打开子 Agent 侧边栏时自动隐藏右侧功能栏，切回右侧功能栏时自动隐藏子 Agent 侧边栏并保留已打开标签（支持一键恢复），关闭或隐藏后回到宽敞双栏；也支持关闭单个标签及使用 `Ctrl+Alt+←/→` 快速切轨。
-- **连续对话流与折叠式工具汇总组（`AgentThreadFeed` / `ToolActivityGroup`）**：将时间线与实时流合并为单条连续对话，用户消息采用右对齐气泡展示，连续的工具调用与思考步骤自动折叠为单行可点击切换的汇总组（`ToolActivityGroup`，按编辑、读取、命令、搜索与子 Agent 汇总动作数与状态）。切换会话自动记忆并恢复滚动位置；正式验收、人工测试、工作区接管/交还、合并队列冲突/待接受与只读完成报告以操作卡片内嵌在对话流底部就近处理。
+- **连续对话流、尾部优先加载与折叠式工具汇总组（`AgentThreadFeed` / `ToolActivityGroup`）**：将时间线与实时流合并为单条连续对话，打开旧对话时默认尾部优先加载最新 50 条（`tail=true`），向上滚动接近顶部时优先命中本机加密对话缓存或按 `before` 分页动态加载更早消息，保持可视位置 0 跳动锚定并与折叠工具组无缝拼接；实时流借助每段思考/正文的 `(request_sequence, part_index)` 步骤键与 `/timeline` 返回的 `stream_cursor` 衔接，重连不产生重复消息。用户消息采用右对齐气泡展示，连续的工具调用与思考步骤自动折叠为单行可点击切换的汇总组（`ToolActivityGroup`，按编辑、读取、命令、搜索与子 Agent 汇总动作数与状态）。切换会话自动记忆并恢复滚动位置；正式验收、人工测试、工作区接管/交还、合并队列冲突/待接受与只读完成报告以操作卡片内嵌在对话流底部就近处理。
 - **GFM Markdown 与双主题代码高亮（`MarkdownView.tsx`）**：基于 `react-markdown`、`remark-gfm` 与 `prism-react-renderer` 渲染全部对话文本、思考块与子 Agent 摘要，支持表格、任务列表、流式未闭合代码块自动补齐、浅/深双主题 Prism 语法高亮、长代码块折叠、一键复制与安全 `http`/`https` 外链打开。
 - **6 类工具完整脱敏 IO 卡片与子 Agent 进度卡（`ToolCallCard` / `SubagentCard`）**：单条工具默认折叠显示动作名、关键参数与耗时；点击后沿左侧细引导线原地展开（不跳宽），按 6 种 `display_kind` 渲染红绿行内 Diff（`diff`）、终端命令与完整 `stdout`/`stderr`（`terminal`）、带行号高亮代码（`code`）、搜索命中（`search`）、子 Agent 进度（`subagent`）或 JSON（`json`），带完整 IO 标记时按需拉取 `GET /api/tasks/{task_id}/agent-sessions/{session_id}/tools/{tool_call_id}` 并本地缓存。`SubagentCard` 展示隔离写（含分支名）或只读模式、实时状态、Markdown 摘要、已合并文件与冲突提示，支持一键在侧边栏打开子会话、续发消息或确认停止。
 - **常驻底部输入栏（`AgentComposer`）**：
   - 空闲时直接发消息续聊（草稿按会话暂存在 `sessionStorage`），点击左下模型标签可在同一会话内随时切换模型配置、模型名、推理强度与服务档位。
   - 运行中支持在 **排队（`queue`）** 与 **引导（`steer`）** 之间切换（`steer` 模式可勾选「立即打断输出」触发流式打断），并提供一键停止按钮。
   - 输入框上方列出待发消息队列条，支持行内编辑、一键「转引导」（`PATCH`）与撤回排队消息（`DELETE`）。
-  - 工具栏常驻当前上下文长度、占比百分比与生成速率（TPS），悬停或聚焦展开输入/缓存命中率/输出 Token、首字耗时（TTFT）与生成耗时明细。
-- **右侧功能栏（`TaskContextRail`）与「会话关系」**：按卡片集中展示任务状态与启停控制、代码改动统计与「查看全部 Diff」/「人工接管」入口（详见[工作区接管与交还](handoffs.md)）、源/目标分支与合并队列入口、四步进度（开发 → 验收 → 合入 → 发布）及验收/人测/返工/交付快捷入口、上下文占用进度条/单次生成 TPS/并发子 Agent 数、双色预算进度条（计算费用与待核对预留分开展示，同时列出外部账单），以及「会话关系」分组卡片（`SessionRelationsCard`，分别展示运行中的子 Agent 与默认折叠的「之前的子 Agent」，结束当前轮次的子 Agent 标注绿色「已完成」，点击即可在子 Agent 侧边栏打开或聚焦）。切至「专家运维」时底部展开 `ExpertRunInspector`，可排查底层 Run、逐次模型 HTTP 请求与账单、关联 Operation ID、专员审查与返工面板以及 Runner 物理资源预留。
+  - 工具栏常驻当前上下文长度、占比百分比与生成速率（TPS），悬停或聚焦展开明细，将「当前上下文窗口」（最近一次请求的输入、缓存命中、缓存写入、输出 Token、TTFT 与生成耗时）与「本会话累计消耗」（跨 Run 累计请求数与 Token 用量，缺 usage 的请求单独标注）拆开展示。
+- **右侧功能栏（`TaskContextRail`）与「会话关系」**：按卡片集中展示任务状态与启停控制、代码改动统计与「查看全部 Diff」/「人工接管」入口（详见[工作区接管与交还](handoffs.md)）、源/目标分支与合并队列入口、四步进度（开发 → 验收 → 合入 → 发布）及验收/人测/返工/交付快捷入口、当前上下文窗口占用与本会话累计 Token 用量、单次生成 TPS/并发子 Agent 数、双色预算进度条（计算费用与待核对预留分开展示，同时列出外部账单），以及「会话关系」分组卡片（`SessionRelationsCard`，分别展示运行中的子 Agent 与默认折叠的「之前的子 Agent」，结束当前轮次的子 Agent 标注绿色「已完成」，点击即可在子 Agent 侧边栏打开或聚焦）。切至「专家运维」时底部展开 `ExpertRunInspector`，可排查底层 Run、逐次模型 HTTP 请求与账单、关联 Operation ID、专员审查与返工面板以及 Runner 物理资源预留。
 
 ### 2. 工作台（`inbox`）
 
@@ -138,7 +138,7 @@ Desktop 全部 5 个界面均按 Apple Human Interface Guidelines 减噪重构�
 | `GET /api/projects/{project_id}/{tasks,releases,deployment-plans,incidents,operations,deliveries}` | 游标分页列表（`limit` + `after`；其中任务列表按置顶优先、置顶/创建时间降序分页），仅按本页 ID 批量加载摘要；点开单条记录再按需查详情，单条详情出错不影响其余列表展示 |
 | `GET /api/projects/{project_id}/inbox` | `inbox-r1`；单个 `REPEATABLE READ` 只读事务汇总活跃流水线、待批部署、按未结束交付记录的多版本缺配置待办、故障建议、停滞任务与待人工测试项 |
 | `GET /api/projects/{project_id}/events?stream_id=...&after=...&permission_revision=...` | `sync-r1` SSE；走 `normal` 连接池，由 PostgreSQL `LISTEN/NOTIFY` 实时唤醒并配合退避兜底，每次拉取最多 32 条仅含 ID 与版本的轻量元数据事件，空闲不占数据库连接 |
-| `GET /api/tasks/{task_id}/agent-sessions/{session_id}/stream?after=...` | 会话级实时流（`agent-session-stream-r1`）；由 Tauri 命令 `hub_subscribe_agent_session` / `hub_unsubscribe_agent_session` 管理，经 `hub-agent-stream` 事件推送至主窗口，Rust 侧单帧缓冲 `512 KiB`、`after` 游标上限 `9_007_199_254_740_991`；服务端单窗最长 25 秒，结束后自动带游标续连；前端对高频文本/思考/指标帧使用 `requestAnimationFrame` 合帧渲染 |
+| `GET /api/tasks/{task_id}/agent-sessions/{session_id}/stream?after=...` | 会话级实时流（`agent-session-stream-r1`，取消 4096 硬上限并采用单调会话游标 `session_seq`）；由 Tauri 命令 `hub_subscribe_agent_session` / `hub_unsubscribe_agent_session` 管理，经 `hub-agent-stream` 事件推送至主窗口，Rust 侧单帧缓冲 `512 KiB`、`after` 游标上限 `9_007_199_254_740_991`；服务端单窗最长 25 秒，结束后自动带游标续连，游标因旧分片滚动清理过期时推送 `reset`（`stream_cursor_expired`）；前端对高频文本/思考/指标帧使用 `requestAnimationFrame` 合帧渲染 |
 | `GET /api/projects/{project_id}/environments/{binding_id}/services/{service}/logs?follow=true` | 容器实时日志 SSE；单连接最长 300 秒，按服务持续推送脱敏日志行与心跳 |
 
 - 客户端收到 `sync-r1` 事件批次或写命令响应后，直接根据后端下发的 `affected_domains` 与 `affected_binding_ids` 精准刷新受影响查询域，并结合 `queryCache` 短窗去重避免重复拉取；整批处理完成后推进本地游标。
@@ -152,12 +152,18 @@ Desktop 全部 5 个界面均按 Apple Human Interface Guidelines 减噪重构�
 - 网络中断、写日志失败或响应不明时，命令保留在顶部未确认列表，点击「按原请求核对 / 重试」会沿用原路由、原请求体和原幂等键查询结果。
 - 协议校验同步返回的 `403`/`404`/`409`/`422` 规范拒绝（含中文说明与排障提示，不含幂等冲突）展示后自动结清；`401`/`408`/`429`/`5xx`、幂等冲突和网络异常保守留在待核对列表，请勿手工删除本地命令日志库。
 
+## 按账号隔离的本地加密对话缓存
+
+- Rust 原生层（`apps/desktop/src-tauri/src/conv_cache.rs` 与 `conv_crypto.rs`）基于 **Windows CNG AES-256-GCM + DPAPI（当前用户作用域保护设备 KEK）+ HKDF-SHA256 按会话派生密钥 + SQLite**（开启 `secure_delete`，单账号默认上限 256 MiB 并按 LRU 淘汰）为每个「Hub 地址 + 用户账号」单独保存压缩加密的对话记录、连续区间索引与工具完整 IO。
+- 通过 `hub_conv_cache_read_tail`、`hub_conv_cache_read_before`、`hub_conv_cache_put_turns`、`hub_conv_cache_read_tool_io`、`hub_conv_cache_put_tool_io` 及按项目/任务/会话清理命令向前端提供，支撑旧对话尾部优先加载与上滑本地命中。
+- 普通登出或退出应用时清零内存中的解密密钥并保留磁盘密文，方便同账号再次登录后快速恢复；当用户选择忘记凭据、收到服务端 `401` 会话失效、项目权限被回收或删除任务/会话时，原生层立即彻底销毁对应账号或对象的本地加密缓存，绝不跨账号复用。
+
 ## Windows 构建、测试与验证命令
 
 在 Windows 仓库根目录运行契约校验、前端自动化测试、前端构建、Rust 单测与正式安装包构建：
 
 ```powershell
-# 校验全量 TS 类型（518 个模型）与 Rust 路由白名单（219 条路由）与 packages/contracts/openapi/hub.json 一致
+# 校验全量 TS 类型（520 个模型 + 3 别名）与 Rust 路由白名单（219 条路由）与 packages/contracts/openapi/hub.json 一致
 node apps/desktop/scripts/generate-hub-contract.mjs --check
 
 # 前端单元测试与组件集成测试（Vitest + Testing Library）
@@ -186,5 +192,7 @@ uv run --locked --offline --no-sync python -B -m tests.integration.identity.pass
 uv run --locked --offline --no-sync python -B -m tests.integration.collaboration.session_steer_and_queue
 uv run --locked --offline --no-sync python -B -m tests.integration.collaboration.dynamic_subagents
 uv run --locked --offline --no-sync python -B -m tests.integration.collaboration.tool_io_and_session_stream
+uv run --locked --offline --no-sync python -B -m tests.integration.collaboration.stream_context_and_tokens
+uv run --locked --offline --no-sync python -B -m tests.integration.queries.task_awaiting_reply
 uv run --locked --offline --no-sync python -B -m tests.integration.collaboration.autopilot_development
 ```

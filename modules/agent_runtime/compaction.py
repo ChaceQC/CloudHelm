@@ -23,10 +23,12 @@ from pydantic_ai.messages import (
 
 from modules.common.text_safety import safe_context_text
 
-HISTORY_SOFT_LIMIT_BYTES = 196 * 1024
-HISTORY_HARD_LIMIT_BYTES = 262_144
+HISTORY_SOFT_LIMIT_BYTES = 3 * 1024 * 1024
+HISTORY_HARD_LIMIT_BYTES = 4 * 1024 * 1024
 HISTORY_JSONB_SAFE_MARGIN_BYTES = 6_144
 CONTEXT_WINDOW_COMPACT_RATIO = 0.80
+CONTEXT_WINDOW_TARGET_RATIO = 0.55
+HISTORY_SOFT_HYSTERESIS_RATIO = 0.65
 COMPACTION_MARKER = "cloudhelm_history_compaction_v1"
 
 _EPOCH_SUFFIX = re.compile(r":e([0-9]+)$")
@@ -72,6 +74,12 @@ _PRESERVED_RETURN_KEYS = (
     "report_id",
     "proposal_id",
     "writable_globs",
+    "start_line",
+    "end_line",
+    "total_lines",
+    "truncated",
+    "query",
+    "match_count",
 )
 
 _EDIT_TOOL_ACTIONS: dict[str, str] = {
@@ -86,14 +94,32 @@ _EDIT_TOOL_ACTIONS: dict[str, str] = {
 _READ_TOOL_NAMES = frozenset({
     "workspace_read_file",
     "workspace.read_file",
+    "workspace_search",
+    "workspace.search",
+    "workspace_list_directory",
+    "workspace.list_directory",
+    "workspace_repo_map",
+    "workspace.repo_map",
     "code_read_file",
     "code.read_file",
+    "code_search",
+    "code.search",
+    "code_list_directory",
+    "code.list_directory",
+    "code_repo_map",
+    "code.repo_map",
     "candidate_read_file",
     "candidate.read_file",
+    "candidate_list_directory",
+    "candidate.list_directory",
     "workspace_diff",
     "workspace.diff",
     "candidate_diff",
     "candidate.diff",
+    "web_search",
+    "web.search",
+    "web_fetch",
+    "web.fetch",
 })
 
 _CHECK_TOOL_NAMES = frozenset({
@@ -144,14 +170,57 @@ def next_epoch_id(epoch_id: str) -> str:
     return f"{base}:e{generation}"
 
 
+def strip_redundant_instructions(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
+    """第 0a 层无损瘦身：清空历史 ModelRequest 中重复携带的 instructions（每次请求由 Agent 统一注入）。"""
+    cleaned: list[ModelMessage] = []
+    for msg in messages:
+        if isinstance(msg, ModelRequest) and msg.instructions is not None:
+            cleaned.append(dataclasses.replace(msg, instructions=None))
+        else:
+            cleaned.append(msg)
+    return cleaned
+
+
+def _strip_old_thinking_metadata(
+    messages: Sequence[ModelMessage],
+    *,
+    keep_recent_responses: int = 2,
+) -> tuple[list[ModelMessage], bool]:
+    """第 0b 层瘦身：清理已结束早期轮次的 ThinkingPart.signature 与 provider_details，保留最近 1~2 步。"""
+    response_indices = [idx for idx, msg in enumerate(messages) if isinstance(msg, ModelResponse)]
+    if len(response_indices) <= keep_recent_responses:
+        return list(messages), False
+    protected = set(response_indices[-keep_recent_responses:]) if keep_recent_responses > 0 else set()
+    changed = False
+    out: list[ModelMessage] = []
+    for idx, msg in enumerate(messages):
+        if isinstance(msg, ModelResponse) and idx not in protected:
+            msg_changed = False
+            new_parts = []
+            for part in msg.parts:
+                if isinstance(part, ThinkingPart) and (part.signature is not None or part.provider_details is not None):
+                    new_parts.append(dataclasses.replace(part, signature=None, provider_details=None))
+                    msg_changed = True
+                else:
+                    new_parts.append(part)
+            if msg_changed:
+                changed = True
+                out.append(dataclasses.replace(msg, parts=new_parts))
+                continue
+        out.append(msg)
+    return out, changed
+
+
 def canonical_history_bytes(messages: Sequence[ModelMessage]) -> bytes:
-    raw = ModelMessagesTypeAdapter.dump_json(list(messages))
+    slimmed = strip_redundant_instructions(messages)
+    raw = ModelMessagesTypeAdapter.dump_json(slimmed)
     return json.dumps(json.loads(raw), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
 def _jsonb_text_bytes(messages: Sequence[ModelMessage]) -> int:
     """按 PostgreSQL jsonb::text 风格（', ' 与 ': ' 分隔）估算实际落库字节数。"""
-    raw = ModelMessagesTypeAdapter.dump_json(list(messages))
+    slimmed = strip_redundant_instructions(messages)
+    raw = ModelMessagesTypeAdapter.dump_json(slimmed)
     return len(
         json.dumps(json.loads(raw), ensure_ascii=False, sort_keys=True, separators=(", ", ": ")).encode("utf-8")
     )
@@ -705,7 +774,101 @@ def _trim_tool_return_content(content: object, max_content_bytes: int) -> object
         if truncated:
             summary["matches_truncated"] = True
 
+    entries_val = content.get("entries")
+    if isinstance(entries_val, list) and entries_val:
+        trimmed_entries, truncated = _trim_matches(entries_val, excerpt_budget)
+        summary["entries"] = trimmed_entries
+        summary["entries_count"] = len(entries_val)
+        if truncated:
+            summary["entries_truncated"] = True
+
     return summary
+
+
+def _trim_early_tool_outputs_preserving_prefix(
+    messages: Sequence[ModelMessage],
+    *,
+    pending_call_ids: set[str],
+    max_content_bytes: int,
+    max_args_bytes: int = 1024,
+    recent_message_count: int = 4,
+    only_tool_names: frozenset[str] | None = None,
+    trim_tool_calls_and_thinking: bool = False,
+) -> tuple[list[ModelMessage], bool]:
+    """第 1 层压缩：优先裁剪早期超大工具返回正文，严格保留 messages[0] 与最近消息不被破坏。"""
+    total = len(messages)
+    cutoff = max(1, total - recent_message_count)
+    if cutoff <= 1:
+        return list(messages), False
+
+    changed_any = False
+    out: list[ModelMessage] = []
+    for idx, msg in enumerate(messages):
+        if idx == 0 or idx >= cutoff:
+            out.append(msg)
+            continue
+
+        if isinstance(msg, ModelRequest):
+            changed = False
+            new_parts = []
+            for part in msg.parts:
+                if isinstance(part, ToolReturnPart) and (
+                    only_tool_names is None or part.tool_name in only_tool_names
+                ):
+                    serialized = json.dumps(part.content, ensure_ascii=False, default=str).encode("utf-8")
+                    if len(serialized) > max_content_bytes:
+                        summary = _trim_tool_return_content(part.content, max_content_bytes)
+                        if isinstance(summary, dict):
+                            summary.setdefault("tool_name", part.tool_name)
+                        new_parts.append(ToolReturnPart(
+                            tool_name=part.tool_name,
+                            content=summary,
+                            tool_call_id=part.tool_call_id,
+                            timestamp=part.timestamp,
+                        ))
+                        changed = True
+                        continue
+                new_parts.append(part)
+            if changed:
+                changed_any = True
+                out.append(ModelRequest(parts=new_parts, instructions=None))
+            else:
+                out.append(msg)
+            continue
+
+        if trim_tool_calls_and_thinking and isinstance(msg, ModelResponse):
+            changed = False
+            new_parts = []
+            has_non_thinking = any(not isinstance(p, ThinkingPart) for p in msg.parts)
+            for part in msg.parts:
+                if isinstance(part, ToolCallPart) and part.tool_call_id not in pending_call_ids:
+                    compacted_part = _compact_tool_call_args(part, max_args_bytes)
+                    if compacted_part is not part:
+                        changed = True
+                    new_parts.append(compacted_part)
+                elif isinstance(part, ThinkingPart):
+                    too_large = (
+                        bool(part.signature)
+                        or bool(part.provider_details)
+                        or len((part.content or "").encode("utf-8")) > max(256, max_content_bytes // 2)
+                    )
+                    if too_large:
+                        changed = True
+                        if not has_non_thinking:
+                            new_parts.append(ThinkingPart(content=safe_context_text(part.content or "")[:256]))
+                        continue
+                    new_parts.append(part)
+                else:
+                    new_parts.append(part)
+            if changed:
+                changed_any = True
+                out.append(dataclasses.replace(msg, parts=new_parts))
+            else:
+                out.append(msg)
+            continue
+
+        out.append(msg)
+    return out, changed_any
 
 
 def _trim_verbose_messages(
@@ -831,6 +994,30 @@ _TRIM_PROFILES: tuple[tuple[int, int, int, int], ...] = (
 )
 
 
+_EARLY_READ_TRIM_CAPS: tuple[int, ...] = (4096, 1536, 512, 128, 0)
+_EARLY_ALL_TRIM_PROFILES: tuple[tuple[int, int], ...] = (
+    (4096, 1024),
+    (1536, 768),
+    (512, 512),
+    (128, 256),
+    (0, 128),
+)
+
+
+def _compute_hysteresis_target(
+    effective_soft: int,
+    effective_hard: int,
+    *,
+    target_bytes: int | None,
+) -> int:
+    if target_bytes is not None:
+        floor = min(4096, effective_soft)
+        return max(floor, min(effective_soft, effective_hard, target_bytes))
+    hysteresis = int(effective_soft * HISTORY_SOFT_HYSTERESIS_RATIO)
+    floor = min(4096, effective_soft)
+    return max(floor, min(effective_soft, effective_hard, hysteresis))
+
+
 def compact_history_if_needed(
     history: Sequence[ModelMessage],
     new_messages: Sequence[ModelMessage],
@@ -838,24 +1025,73 @@ def compact_history_if_needed(
     epoch_id: str,
     soft_limit: int = HISTORY_SOFT_LIMIT_BYTES,
     hard_limit: int = HISTORY_HARD_LIMIT_BYTES,
+    target_bytes: int | None = None,
 ) -> tuple[bytes, str, bool]:
     """Return canonical history bytes, effective epoch_id, and whether compaction ran.
 
-    Never splits a ToolReturnPart from its preceding ToolCallPart across the history boundary,
-    preserves pending/unreturned tool calls verbatim, preserves semantic context in the
-    checkpoint summary, and enforces both compact-JSON and PostgreSQL jsonb::text byte bounds.
+    Layer 0: Strip redundant ModelRequest.instructions (always) and old ThinkingPart signatures.
+    Layer 1: Trim verbose early tool returns first while preserving messages[0] prefix for Prompt Cache.
+    Layer 2: Fold early atomic blocks into a checkpoint summary with hysteresis headroom only when needed.
     """
-    combined = [*history, *new_messages]
+    combined = strip_redundant_instructions([*history, *new_messages])
     raw, raw_jsonb = _measure_history(combined)
     effective_hard = _effective_hard_limit(hard_limit)
     effective_soft = min(soft_limit, effective_hard)
-    if len(raw) <= effective_soft and raw_jsonb <= effective_hard:
+    needs_compact = (
+        len(raw) > effective_soft
+        or raw_jsonb > effective_hard
+        or (target_bytes is not None and len(raw) > target_bytes)
+    )
+    if not needs_compact:
         return raw, epoch_id, False
 
+    goal_bytes = _compute_hysteresis_target(effective_soft, effective_hard, target_bytes=target_bytes)
     new_epoch = next_epoch_id(epoch_id)
     pending_ids = _pending_tool_call_ids(combined)
-    blocks = _group_atomic_steps(combined, len(history))
+    best_raw, best_jsonb = raw, raw_jsonb
 
+    # 第 0b 层：先清理已结束早期轮次的 ThinkingPart 签名与供应商细节（保留最近 2 步）。
+    working, stripped_thinking = _strip_old_thinking_metadata(combined, keep_recent_responses=2)
+    if stripped_thinking:
+        w_raw, w_jsonb = _measure_history(working)
+        best_raw, best_jsonb = _pick_better(best_raw, best_jsonb, w_raw, w_jsonb, effective_hard)
+        if len(w_raw) <= goal_bytes and w_jsonb <= effective_hard:
+            return w_raw, new_epoch, True
+
+    # 第 1 层（优先保护 Prompt Cache）：先裁剪早期超大工具返回正文，不动 messages[0] 原始前缀。
+    for cap in _EARLY_READ_TRIM_CAPS:
+        trimmed_read, changed = _trim_early_tool_outputs_preserving_prefix(
+            working,
+            pending_call_ids=pending_ids,
+            max_content_bytes=cap,
+            only_tool_names=_READ_TOOL_NAMES,
+            trim_tool_calls_and_thinking=False,
+        )
+        if not changed:
+            continue
+        c_raw, c_jsonb = _measure_history(trimmed_read)
+        best_raw, best_jsonb = _pick_better(best_raw, best_jsonb, c_raw, c_jsonb, effective_hard)
+        if len(c_raw) <= goal_bytes and c_jsonb <= effective_hard:
+            return c_raw, new_epoch, True
+
+    for content_cap, args_cap in _EARLY_ALL_TRIM_PROFILES:
+        trimmed_all, changed = _trim_early_tool_outputs_preserving_prefix(
+            working,
+            pending_call_ids=pending_ids,
+            max_content_bytes=content_cap,
+            max_args_bytes=args_cap,
+            only_tool_names=None,
+            trim_tool_calls_and_thinking=True,
+        )
+        if not changed:
+            continue
+        c_raw, c_jsonb = _measure_history(trimmed_all)
+        best_raw, best_jsonb = _pick_better(best_raw, best_jsonb, c_raw, c_jsonb, effective_hard)
+        if len(c_raw) <= goal_bytes and c_jsonb <= effective_hard:
+            return c_raw, new_epoch, True
+
+    # 第 2 层（兜底）：第 0+1 层后仍超目标时，基于原始语义块折叠早期消息并压出迟滞余量。
+    blocks = _group_atomic_steps(working, len(history))
     new_start_block = len(blocks)
     consumed = 0
     for idx, (blk, _) in enumerate(blocks):
@@ -863,10 +1099,9 @@ def compact_history_if_needed(
             new_start_block = idx
             break
         consumed += len(blk)
+    if not new_messages and len(blocks) > 1 and new_start_block >= len(blocks):
+        new_start_block = len(blocks) - 1
 
-    best_raw, best_jsonb = raw, raw_jsonb
-
-    # 第一层：优先整块折叠最早的历史消息，尽量不裁剪当前轮正文。
     for drop_blocks in range(1, new_start_block + 1):
         dropped = [msg for blk, _ in blocks[:drop_blocks] for msg in blk]
         kept_blocks = blocks[drop_blocks:]
@@ -878,10 +1113,9 @@ def compact_history_if_needed(
         )
         candidate_raw, candidate_jsonb = _measure_history(candidate)
         best_raw, best_jsonb = _pick_better(best_raw, best_jsonb, candidate_raw, candidate_jsonb, effective_hard)
-        if len(candidate_raw) <= effective_soft and candidate_jsonb <= effective_hard:
+        if len(candidate_raw) <= goal_bytes and candidate_jsonb <= effective_hard:
             return candidate_raw, new_epoch, True
 
-    # 第二层：折叠全部早期历史块后，按由宽到紧的配额渐进裁剪正文，优先保留最近消息的正文摘录。
     base_dropped = [msg for blk, _ in blocks[:new_start_block] for msg in blk]
     tail_blocks = blocks[new_start_block:]
     tail_messages = [msg for blk, _ in tail_blocks for msg in blk]
@@ -901,10 +1135,9 @@ def compact_history_if_needed(
         )
         candidate_raw, candidate_jsonb = _measure_history(candidate)
         best_raw, best_jsonb = _pick_better(best_raw, best_jsonb, candidate_raw, candidate_jsonb, effective_hard)
-        if len(candidate_raw) <= effective_soft and candidate_jsonb <= effective_hard:
+        if len(candidate_raw) <= goal_bytes and candidate_jsonb <= effective_hard:
             return candidate_raw, new_epoch, True
 
-    # 第三层：单轮步骤过多仍超限时，从本轮最早已完成块开始逐块折叠，永不删掉最后一块或待决调用块。
     for extra_drop in range(1, len(tail_blocks)):
         if _block_has_pending(tail_blocks[extra_drop - 1][0], pending_ids):
             break
@@ -927,7 +1160,7 @@ def compact_history_if_needed(
             )
             candidate_raw, candidate_jsonb = _measure_history(candidate)
             best_raw, best_jsonb = _pick_better(best_raw, best_jsonb, candidate_raw, candidate_jsonb, effective_hard)
-            if len(candidate_raw) <= effective_soft and candidate_jsonb <= effective_hard:
+            if len(candidate_raw) <= goal_bytes and candidate_jsonb <= effective_hard:
                 return candidate_raw, new_epoch, True
 
     return best_raw, new_epoch, True
@@ -942,27 +1175,31 @@ def compact_messages_if_needed(
     soft_limit: int = HISTORY_SOFT_LIMIT_BYTES,
     hard_limit: int = HISTORY_HARD_LIMIT_BYTES,
 ) -> tuple[list[ModelMessage], str, bool]:
-    """按上下文窗口占用比例或字节上限压缩消息列表，保留待决工具调用不被拆散。"""
+    """按上下文窗口占用比例（带迟滞余量）或字节上限压缩消息列表，保留待决工具调用不被拆散。"""
     if not messages:
         return [], epoch_id, False
 
-    target_soft = soft_limit
+    slimmed = strip_redundant_instructions(messages)
+    target_bytes: int | None = None
     if (
         last_context_tokens is not None
         and context_window_tokens
         and context_window_tokens > 0
         and last_context_tokens >= int(context_window_tokens * CONTEXT_WINDOW_COMPACT_RATIO)
     ):
-        current_raw, _ = _measure_history(messages)
-        target_soft = max(4096, min(soft_limit, len(current_raw) // 2))
+        current_raw, _ = _measure_history(slimmed)
+        current_ratio = last_context_tokens / context_window_tokens
+        scale = min(0.70, max(0.35, CONTEXT_WINDOW_TARGET_RATIO / current_ratio))
+        target_bytes = max(4096, min(soft_limit, int(len(current_raw) * scale)))
 
     raw, new_epoch, compacted = compact_history_if_needed(
-        messages,
+        slimmed,
         (),
         epoch_id=epoch_id,
-        soft_limit=target_soft,
+        soft_limit=soft_limit,
         hard_limit=hard_limit,
+        target_bytes=target_bytes,
     )
     if not compacted:
-        return list(messages), epoch_id, False
+        return slimmed, epoch_id, False
     return list(ModelMessagesTypeAdapter.validate_json(raw)), new_epoch, True

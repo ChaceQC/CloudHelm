@@ -26,20 +26,26 @@ import {
   buildInitialThreadState,
   deriveTitleFromGoal,
   describeToolAction,
+  extractSummaryMetrics,
   formatContextAndTps,
   formatDurationMs,
   formatTokenCount,
   getSessionKindLabel,
   getSessionStateMeta,
   isSessionActiveState,
+  makeStepKey,
+  mergeCumulativeUsage,
   mergeMetrics,
   NewTaskEmptyStage,
   parseRetrySummary,
+  prependTimelineItems,
   SessionTrackBar,
   SubagentCard,
+  syncSessionSummary,
   ToolCallCard,
   useAgentSessionThread,
 } from "./index";
+import { HubError } from "../../api";
 
 const invokeMock = vi.fn();
 const eventBus = createTauriEventBus();
@@ -180,6 +186,8 @@ function makeSessionSummary(overrides: Partial<TaskAgentSessionSummary> = {}): T
     last_context_tokens: 42600,
     last_context_window_tokens: 128000,
     last_output_tps: 68.4,
+    last_metrics: null,
+    cumulative_usage: null,
     runs: [],
     ...overrides,
   };
@@ -323,6 +331,10 @@ describe("sessionStreamReducer", () => {
       pending_inputs: [],
       next_cursor: null,
       has_more: false,
+      prev_cursor: null,
+      has_older: false,
+      latest_turn_seq: 3,
+      stream_cursor: 7,
       items: [
         {
           session_id: "sess-primary",
@@ -364,11 +376,99 @@ describe("sessionStreamReducer", () => {
     expect(state.items.filter(i => i.kind === "thinking")).toHaveLength(1);
     expect(state.items.filter(i => i.kind === "assistant_text")).toHaveLength(1);
 
-    // metrics 保护精确 context_tokens
-    const exact = mergeMetrics({}, { context_tokens: 50000, context_window_tokens: 128000, input_tokens: 48000, output_tokens: 2000 });
-    const afterStreamTick = mergeMetrics(exact, { context_tokens: 49000, output_tps: 72.5, ttft_ms: 350 });
-    expect(afterStreamTick.context_tokens).toBe(50000);
-    expect(afterStreamTick.output_tps).toBe(72.5);
+    // live === true 流式实时速率不覆写上次已完成精确上下文，但持久化指标始终可更新
+    const exact = mergeMetrics({}, {
+      live: false,
+      context_tokens: 50000,
+      context_window_tokens: 128000,
+      input_tokens: 48000,
+      cached_input_tokens: 20000,
+      cache_write_tokens: 3200,
+      output_tokens: 2000,
+    });
+    const afterLiveTick = mergeMetrics(exact, {
+      live: true,
+      context_tokens: 49000,
+      input_tokens: 1,
+      output_tps: 72.5,
+      ttft_ms: 350,
+      generation_ms: 900,
+    });
+    expect(afterLiveTick.live).toBe(true);
+    expect(afterLiveTick.context_tokens).toBe(50000);
+    expect(afterLiveTick.input_tokens).toBe(48000);
+    expect(afterLiveTick.output_tps).toBe(72.5);
+    expect(afterLiveTick.ttft_ms).toBe(350);
+
+    // 非 live 的持久化摘要（即使缺少 input_tokens）也能更新 context_tokens
+    const afterPersistedSummary = mergeMetrics(afterLiveTick, {
+      live: false,
+      context_tokens: 64000,
+      context_window_tokens: 128000,
+    });
+    expect(afterPersistedSummary.live).toBe(false);
+    expect(afterPersistedSummary.context_tokens).toBe(64000);
+    expect(afterPersistedSummary.context_usage_ratio).toBeCloseTo(0.5);
+
+    // session_usage 按 request_count / known_usage_request_count 单调递增合并
+    const u1 = {
+      request_count: 2,
+      known_usage_request_count: 2,
+      unknown_usage_request_count: 0,
+      input_tokens: 80000,
+      cached_input_tokens: 40000,
+      cache_write_tokens: 4000,
+      output_tokens: 3000,
+      total_tokens: 83000,
+    };
+    const staleUsage = { ...u1, request_count: 1, known_usage_request_count: 1, total_tokens: 30000 };
+    const u2 = { ...u1, request_count: 3, known_usage_request_count: 3, total_tokens: 120000 };
+    expect(mergeCumulativeUsage(u1, staleUsage)).toBe(u1);
+    expect(mergeCumulativeUsage(u1, u2)).toBe(u2);
+
+    // buildInitialThreadState / syncSessionSummary 直接水合 last_metrics 与 cumulative_usage
+    const hydrated = buildInitialThreadState(makeSessionSummary({
+      last_metrics: {
+        live: false,
+        context_tokens: 45600,
+        context_window_tokens: 500000,
+        context_usage_ratio: 0.0912,
+        input_tokens: 44000,
+        cached_input_tokens: 30000,
+        cache_write_tokens: 2000,
+        output_tokens: 1600,
+        ttft_ms: 410,
+        generation_ms: 1900,
+        output_tps: 84.2,
+        session_usage: u1,
+      },
+      cumulative_usage: u2,
+    }));
+    expect(hydrated.metrics.input_tokens).toBe(44000);
+    expect(hydrated.metrics.cache_write_tokens).toBe(2000);
+    expect(hydrated.metrics.session_usage).toEqual(u2);
+    expect(extractSummaryMetrics(makeSessionSummary({ cumulative_usage: u1 }))?.session_usage).toEqual(u1);
+
+    const synced = syncSessionSummary(hydrated, makeSessionSummary({
+      state: "waiting_input",
+      last_metrics: {
+        live: false,
+        context_tokens: 70000,
+        context_window_tokens: 500000,
+        context_usage_ratio: 0.14,
+        input_tokens: 68000,
+        cached_input_tokens: 50000,
+        cache_write_tokens: null,
+        output_tokens: 2000,
+        ttft_ms: 300,
+        generation_ms: 1500,
+        output_tps: 92.0,
+        session_usage: u2,
+      },
+      cumulative_usage: u2,
+    }));
+    expect(synced.metrics.context_tokens).toBe(70000);
+    expect(synced.metrics.cache_write_tokens).toBeNull();
 
     // retry / truncated / 三字段皆空 status
     state = applyStreamFrame(state, makeFrame({ seq: 8, kind: "request_started", summary: "model_request_retry:http_503:1/3:1500" }));
@@ -393,10 +493,166 @@ describe("sessionStreamReducer", () => {
     expect(state.cursor).toBe(12);
     expect(state.sessionState).toBe("waiting_input");
   });
+
+  it("稳定步骤键杜绝迟到 delta 与 timeline 重复消息，且终态工具调用不回退、prependTimelineItems 跨页去重回填", () => {
+    expect(makeStepKey("run-1", 2, "assistant_text", 1)).toBe("step:run-1:2:assistant_text:1");
+    expect(makeStepKey("run-1", null, "thinking")).toBeNull();
+
+    let state = buildInitialThreadState(makeSessionSummary());
+    // 1. 流式草稿带 request_sequence + part_index 使用稳定步骤键
+    state = applyStreamFrame(state, makeFrame({
+      seq: 1,
+      run_id: "run-1",
+      kind: "text_delta",
+      request_sequence: 1,
+      part_index: 0,
+      text: "第一段",
+    }));
+    expect(state.items[0].key).toBe("step:run-1:1:assistant_text:0");
+
+    // 2. 时间线归档原地晋升为 source=timeline，零重复
+    state = applyTimelineItems(state, {
+      session_id: "sess-primary",
+      task_id: "task-1",
+      pending_inputs: [],
+      next_cursor: null,
+      has_more: false,
+      prev_cursor: 10,
+      has_older: true,
+      latest_turn_seq: 12,
+      stream_cursor: 20,
+      items: [
+        {
+          session_id: "sess-primary",
+          turn_seq: 10,
+          run_id: "run-1",
+          kind: "assistant_text",
+          input_id: null,
+          tool_call_id: null,
+          child_session_id: null,
+          payload: { text: "第一段完整回复", request_sequence: 1, part_index: 0 },
+          created_at: "2026-12-29T01:00:01Z",
+        },
+        {
+          session_id: "sess-primary",
+          turn_seq: 11,
+          run_id: "run-1",
+          kind: "tool_call",
+          input_id: null,
+          tool_call_id: "tc-done-1",
+          child_session_id: null,
+          payload: { tool_name: "sandbox_exec", display_kind: "terminal", tool_status: "returned", ok: true, output_summary: "ok" },
+          created_at: "2026-12-29T01:00:02Z",
+        },
+        {
+          session_id: "sess-primary",
+          turn_seq: 12,
+          run_id: "run-1",
+          kind: "subagent_event",
+          input_id: null,
+          tool_call_id: null,
+          child_session_id: "child-1",
+          payload: { event: "completed", state: "completed", summary: "最新完成摘要" },
+          created_at: "2026-12-29T01:00:03Z",
+        },
+      ],
+    }, { replaceWindow: true });
+
+    expect(state.items).toHaveLength(3);
+    expect(state.cursor).toBe(20);
+    expect(state.earliestTurnSeq).toBe(10);
+    expect(state.hasOlder).toBe(true);
+
+    // 3. 迟到同步骤 delta 被丢弃，只推进 cursor/lastAppliedSeq
+    const afterLateDelta = applyStreamFrame(state, makeFrame({
+      seq: 21,
+      run_id: "run-1",
+      kind: "text_delta",
+      request_sequence: 1,
+      part_index: 0,
+      text: "迟到碎片",
+    }));
+    expect(afterLateDelta.items).toHaveLength(3);
+    expect(afterLateDelta.cursor).toBe(21);
+    expect((afterLateDelta.items[0] as { text: string }).text).toBe("第一段完整回复");
+
+    // 4. 已归档终态 tool_call 收到迟到 executing 帧绝不回退也不重复插入
+    const afterLateTool = applyStreamFrame(afterLateDelta, makeFrame({
+      seq: 22,
+      run_id: "run-1",
+      kind: "tool_call",
+      tool_call_id: "tc-done-1",
+      tool_status: "executing",
+    }));
+    expect(afterLateTool.items.filter(i => i.kind === "tool_call")).toHaveLength(1);
+    expect((afterLateTool.items[1] as { toolStatus: string }).toolStatus).toBe("returned");
+
+    // 5. prependTimelineItems 前置插入旧页：subagent_event 去重且回填 branch/title/accessMode/toolCallId，不覆盖尾部状态
+    const prepended = prependTimelineItems(afterLateTool, [
+      {
+        session_id: "sess-primary",
+        turn_seq: 8,
+        run_id: "run-0",
+        kind: "user_message",
+        input_id: null,
+        tool_call_id: null,
+        child_session_id: null,
+        payload: { text: "最早需求", sender_kind: "human" },
+        created_at: "2026-12-29T00:59:00Z",
+      },
+      {
+        session_id: "sess-primary",
+        turn_seq: 9,
+        run_id: "run-0",
+        kind: "subagent_event",
+        input_id: null,
+        tool_call_id: "tc-spawn-child-1",
+        child_session_id: "child-1",
+        payload: {
+          event: "spawned",
+          state: "running",
+          title: "排查缓存",
+          branch: "sub/cache",
+          access_mode: "write_isolated",
+          summary: "旧的启动摘要",
+        },
+        created_at: "2026-12-29T00:59:30Z",
+      },
+      {
+        session_id: "sess-primary",
+        turn_seq: 10,
+        run_id: "run-1",
+        kind: "assistant_text",
+        input_id: null,
+        tool_call_id: null,
+        child_session_id: null,
+        payload: { text: "重复的 boundary 记录" },
+        created_at: "2026-12-29T01:00:01Z",
+      },
+    ], { hasOlder: false, earliestTurnSeq: 8 });
+
+    expect(prepended.prependSeq).toBe(1);
+    expect(prepended.earliestTurnSeq).toBe(8);
+    expect(prepended.hasOlder).toBe(false);
+    expect(prepended.lastTurnSeq).toBe(12);
+    expect(prepended.cursor).toBe(22);
+    expect(prepended.items).toHaveLength(4);
+    expect(prepended.items[0]).toMatchObject({ kind: "user_message", text: "最早需求" });
+    const subCard = prepended.items.find(i => i.kind === "subagent_event");
+    expect(subCard).toMatchObject({
+      childSessionId: "child-1",
+      state: "completed",
+      summary: "最新完成摘要",
+      title: "排查缓存",
+      branch: "sub/cache",
+      accessMode: "write_isolated",
+      toolCallId: "tc-spawn-child-1",
+    });
+  });
 });
 
 describe("useAgentSessionThread", () => {
-  it("追齐分页时间线、订阅 Tauri 流并缓存工具完整 IO", async () => {
+  it("首屏拉取尾部最新页、写回加密缓存、携带准确 stream_cursor 订阅 Tauri 流并缓存工具完整 IO", async () => {
     const toolIo: AgentToolIoView = {
       session_id: "sess-primary",
       run_id: "run-1",
@@ -414,48 +670,82 @@ describe("useAgentSessionThread", () => {
     };
 
     const queryMock = vi.fn(async (route: string) => {
-      if (route.includes("after=0")) {
+      if (route.includes("tail=true&limit=50")) {
         return {
           session_id: "sess-primary",
           task_id: "task-1",
-          items: [{
-            session_id: "sess-primary",
-            turn_seq: 1,
-            run_id: "run-1",
-            kind: "user_message",
-            input_id: null,
-            tool_call_id: null,
-            child_session_id: null,
-            payload: { text: "实现功能", sender_kind: "human" },
-            created_at: "2026-12-29T01:00:00Z",
-          }],
-          pending_inputs: [],
-          next_cursor: 1,
-          has_more: true,
-        };
-      }
-      if (route.includes("after=1")) {
-        return {
-          session_id: "sess-primary",
-          task_id: "task-1",
-          items: [{
-            session_id: "sess-primary",
-            turn_seq: 2,
-            run_id: "run-1",
-            kind: "assistant_text",
-            input_id: null,
-            tool_call_id: null,
-            child_session_id: null,
-            payload: { text: "已完成" },
-            created_at: "2026-12-29T01:00:02Z",
-          }],
+          items: [
+            {
+              session_id: "sess-primary",
+              turn_seq: 51,
+              run_id: "run-1",
+              kind: "user_message",
+              input_id: null,
+              tool_call_id: null,
+              child_session_id: null,
+              payload: { text: "实现功能", sender_kind: "human" },
+              created_at: "2026-12-29T01:00:00Z",
+            },
+            {
+              session_id: "sess-primary",
+              turn_seq: 52,
+              run_id: "run-1",
+              kind: "assistant_text",
+              input_id: null,
+              tool_call_id: null,
+              child_session_id: null,
+              payload: { text: "已完成", request_sequence: 1, part_index: 0 },
+              created_at: "2026-12-29T01:00:02Z",
+            },
+          ],
           pending_inputs: [],
           next_cursor: null,
           has_more: false,
+          prev_cursor: 51,
+          has_older: true,
+          latest_turn_seq: 52,
+          stream_cursor: 88,
+        };
+      }
+      if (route.includes("before=51&limit=50")) {
+        return {
+          session_id: "sess-primary",
+          task_id: "task-1",
+          items: [
+            {
+              session_id: "sess-primary",
+              turn_seq: 50,
+              run_id: "run-0",
+              kind: "user_message",
+              input_id: null,
+              tool_call_id: null,
+              child_session_id: null,
+              payload: { text: "更早消息", sender_kind: "human" },
+              created_at: "2026-12-29T00:58:00Z",
+            },
+          ],
+          pending_inputs: [],
+          next_cursor: 50,
+          has_more: true,
+          prev_cursor: null,
+          has_older: false,
+          latest_turn_seq: 52,
+          stream_cursor: 88,
         };
       }
       if (route.includes("/tools/tc-io-1")) return toolIo;
-      return { session_id: "sess-primary", task_id: "task-1", items: [], pending_inputs: [], next_cursor: null, has_more: false };
+      return {
+        session_id: "sess-primary",
+        task_id: "task-1",
+        items: [],
+        pending_inputs: [],
+        next_cursor: null,
+        has_more: false,
+        prev_cursor: null,
+        has_older: false,
+        latest_turn_seq: 52,
+        stream_cursor: 88,
+      };
     });
 
     const hub = makeHub({ query: queryMock as unknown as Hub["query"] });
@@ -478,15 +768,35 @@ describe("useAgentSessionThread", () => {
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("hub_subscribe_agent_session", expect.objectContaining({
       taskId: "task-1",
       sessionId: "sess-primary",
+      after: 88,
     })));
+    expect(invokeMock).toHaveBeenCalledWith("hub_conv_cache_put_turns", expect.objectContaining({
+      projectId: "proj-1",
+      taskId: "task-1",
+      sessionId: "sess-primary",
+      rangeStart: 51,
+      rangeEnd: 52,
+      reachedStart: false,
+      streamCursor: 88,
+    }));
 
-    const subId = invokeMock.mock.calls[0][1].subscriptionId as string;
+    // 上滑加载更早页走 ?before=51&limit=50 并前置插入
+    await act(async () => {
+      await captured.loadOlderTimeline();
+    });
+    expect(captured.state.items).toHaveLength(3);
+    expect(captured.state.earliestTurnSeq).toBe(50);
+    expect(captured.state.hasOlder).toBe(false);
+    expect(captured.state.prependSeq).toBe(1);
+
+    const subCall = invokeMock.mock.calls.find(([cmd]) => cmd === "hub_subscribe_agent_session");
+    const subId = (subCall?.[1] as { subscriptionId: string }).subscriptionId;
     await act(async () => {
       eventBus.emit("hub-agent-stream", {
         subscription_id: subId,
         kind: "chunk",
         data: makeFrame({
-          seq: 5,
+          seq: 90,
           kind: "tool_result",
           tool_call_id: "tc-sub-1",
           tool_name: "agent_spawn",
@@ -502,9 +812,143 @@ describe("useAgentSessionThread", () => {
     expect(firstIo.tool_call_id).toBe("tc-io-1");
     expect(secondIo).toBe(firstIo);
     expect(queryMock.mock.calls.filter(([r]) => String(r).includes("/tools/tc-io-1"))).toHaveLength(1);
+    expect(invokeMock).toHaveBeenCalledWith("hub_conv_cache_put_tool_io", expect.objectContaining({
+      projectId: "proj-1",
+      taskId: "task-1",
+      sessionId: "sess-primary",
+      toolCallId: "tc-io-1",
+    }));
 
     unmount();
     expect(invokeMock).toHaveBeenCalledWith("hub_unsubscribe_agent_session", { subscriptionId: subId });
+  });
+
+  it("命中本地加密缓存零骨架屏秒开、上滑命中本地缓存零网络请求、终态任务跳过 SSE 且 403 时清缓存", async () => {
+    invokeMock.mockImplementation(async (cmd: unknown) => {
+      if (cmd === "hub_conv_cache_read_tail") {
+        return {
+          items: [
+            {
+              session_id: "sess-cached",
+              turn_seq: 11,
+              run_id: "run-1",
+              kind: "user_message",
+              input_id: null,
+              tool_call_id: null,
+              child_session_id: null,
+              payload: { text: "本地缓存首屏消息", sender_kind: "human" },
+              created_at: "2026-12-29T01:00:00Z",
+            },
+          ],
+          earliest_turn_seq: 11,
+          latest_turn_seq: 11,
+          has_older_cached: true,
+          reached_start: false,
+          last_stream_cursor: 33,
+        };
+      }
+      if (cmd === "hub_conv_cache_read_before") {
+        return {
+          hit_complete: true,
+          items: [
+            {
+              session_id: "sess-cached",
+              turn_seq: 10,
+              run_id: "run-0",
+              kind: "assistant_text",
+              input_id: null,
+              tool_call_id: null,
+              child_session_id: null,
+              payload: { text: "本地缓存旧消息" },
+              created_at: "2026-12-29T00:55:00Z",
+            },
+          ],
+          earliest_turn_seq: 10,
+          has_older_cached: false,
+          reached_start: true,
+        };
+      }
+      return undefined;
+    });
+
+    const queryMock = vi.fn(async (route: string) => {
+      if (route.includes("after=11&limit=50")) {
+        return {
+          session_id: "sess-cached",
+          task_id: "task-term",
+          items: [
+            {
+              session_id: "sess-cached",
+              turn_seq: 12,
+              run_id: "run-1",
+              kind: "assistant_text",
+              input_id: null,
+              tool_call_id: null,
+              child_session_id: null,
+              payload: { text: "增量追平的新消息" },
+              created_at: "2026-12-29T01:01:00Z",
+            },
+          ],
+          pending_inputs: [],
+          next_cursor: null,
+          has_more: false,
+          prev_cursor: 12,
+          has_older: true,
+          latest_turn_seq: 12,
+          stream_cursor: 45,
+        };
+      }
+      throw new Error(`未预期请求: ${route}`);
+    });
+
+    const hub = makeHub({ query: queryMock as unknown as Hub["query"] });
+    let captured!: ReturnType<typeof useAgentSessionThread>;
+    function TerminalHarness() {
+      captured = useAgentSessionThread({
+        hub,
+        taskId: "task-term",
+        sessionId: "sess-cached",
+        sessionSummary: makeSessionSummary({ session_id: "sess-cached", state: "completed" }),
+        taskTerminal: true,
+      });
+      return <div data-testid="cnt">{captured.state.items.length}</div>;
+    }
+
+    const { unmount } = render(<TerminalHarness />);
+    await waitFor(() => expect(screen.getByTestId("cnt")).toHaveTextContent("2"));
+    await waitFor(() => expect(captured.streamConnection).toBe("done"));
+    // 终态任务绝不发起 SSE 订阅
+    expect(invokeMock).not.toHaveBeenCalledWith("hub_subscribe_agent_session", expect.anything());
+    expect(captured.state.cursor).toBe(45);
+
+    // 上滑命中本地加密缓存：0 网络请求完成前置插入
+    const callsBeforeOlder = queryMock.mock.calls.length;
+    await act(async () => {
+      await captured.loadOlderTimeline();
+    });
+    expect(queryMock.mock.calls.length).toBe(callsBeforeOlder);
+    expect(captured.state.items).toHaveLength(3);
+    expect(captured.state.hasOlder).toBe(false);
+    unmount();
+
+    // 403 拒绝访问时立即清理会话缓存
+    const forbiddenHub = makeHub({
+      query: vi.fn(async () => {
+        throw new HubError("access_revoked", 403);
+      }) as unknown as Hub["query"],
+    });
+    function ForbiddenHarness() {
+      const t = useAgentSessionThread({
+        hub: forbiddenHub,
+        taskId: "task-term",
+        sessionId: "sess-cached",
+        sessionSummary: makeSessionSummary({ session_id: "sess-cached" }),
+      });
+      return <div data-testid="err">{t.timelineError}</div>;
+    }
+    render(<ForbiddenHarness />);
+    await waitFor(() => expect(screen.getByTestId("err")).toHaveTextContent("access_revoked"));
+    expect(invokeMock).toHaveBeenCalledWith("hub_conv_cache_purge_session", { sessionId: "sess-cached" });
   });
 });
 

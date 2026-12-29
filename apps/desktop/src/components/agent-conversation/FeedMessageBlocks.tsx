@@ -54,7 +54,7 @@ export function UserMessageBlock({ item }: { item: UserMessageFeedItem | SteerMe
   const showMetaHeader = isExternalSender || isSteer;
 
   return (
-    <div className={`ch-msg-user-row${isExternalSender ? " is-left" : ""}`}>
+    <div data-feed-key={item.key} className={`ch-msg-user-row${isExternalSender ? " is-left" : ""}`}>
       {showMetaHeader && (
         <div className="ch-msg-user-meta">
           {senderLabel && <span className="ch-msg-sender">{senderLabel}</span>}
@@ -104,7 +104,7 @@ export function ThinkingBlock({
     : `思考过程 · 约 ${charCount} 字（${isOpen ? "点击收起" : "点击展开"}）`;
 
   return (
-    <div className="ch-thinking-block">
+    <div data-feed-key={item.key} className="ch-thinking-block">
       <button
         type="button"
         className="ch-thinking-toggle"
@@ -125,7 +125,7 @@ export function ThinkingBlock({
 
 export function AssistantTextBlock({ item }: { item: AssistantTextFeedItem }) {
   return (
-    <article className="ch-assistant-block">
+    <article data-feed-key={item.key} className="ch-assistant-block">
       {!item.streaming && item.text && (
         <div className="ch-assistant-actions">
           <CopyTextButton text={item.text} label="复制 Markdown" ariaLabel="复制 Markdown 原文" />

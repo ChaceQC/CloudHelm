@@ -32,6 +32,7 @@ from .review import resolve_review_handoff_in_uow
 from .run_results import archive_history, finish_readonly
 from .sdk_protocol import CONTINUOUS_CHAT_ROLES
 from .session_inputs import cancel_pending_inputs_in_uow, enqueue_pending_input_continuation_in_uow
+from .stream_store import mark_archived_stream_seq_in_uow
 from .subagent_ops import notify_parent_subagent_waits_in_uow, release_cancelled_subagent_work_item_in_uow
 from .tables import agent_runs, agent_sessions
 from .verification import resolve_verification_handoff_in_uow
@@ -309,6 +310,7 @@ def finish_agent_run(
             version=next_version, state=session_state, history_key=reference.digest,
             epoch_id=next_epoch, last_activity_at=func.clock_timestamp(),
         ))
+        mark_archived_stream_seq_in_uow(uow.connection, session["session_id"])
         waits: tuple[EngineeringRef, ...] = ()
         if current and pending:
             waits, ok = _register_pending_waits_in_uow(

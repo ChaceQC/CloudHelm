@@ -294,6 +294,18 @@ def _normalize_output_tps(value: float | Decimal | None) -> Decimal | None:
     return min(quantized, _MAX_OUTPUT_TPS)
 
 
+_UNSET = object()
+_MAX_LATENCY_MS = 86_400_000
+
+
+def _bounded_optional_int(value: Any, *, maximum: int = _MAX_PG_INT32) -> int | None:
+    if value is None:
+        return None
+    if type(value) is int and 0 <= value <= maximum:
+        return value
+    return None
+
+
 def update_session_metrics_in_uow(
     connection: Connection,
     *,
@@ -301,8 +313,14 @@ def update_session_metrics_in_uow(
     context_tokens: int | None = None,
     context_window_tokens: int | None = None,
     output_tps: float | Decimal | None = None,
+    input_tokens: Any = _UNSET,
+    cached_input_tokens: Any = _UNSET,
+    cache_write_tokens: Any = _UNSET,
+    output_tokens: Any = _UNSET,
+    ttft_ms: Any = _UNSET,
+    generation_ms: Any = _UNSET,
 ) -> None:
-    """在事务内更新会话最新的上下文占用和输出速率指标，并刷新活跃时间。"""
+    """在事务内更新会话最新的上下文占用、精确请求用量与输出速率指标，并刷新活跃时间。"""
     require_transaction(connection)
     values: dict[str, Any] = {"last_activity_at": func.clock_timestamp()}
     if type(context_tokens) is int and 0 <= context_tokens <= _MAX_PG_INT32:
@@ -312,6 +330,16 @@ def update_session_metrics_in_uow(
     tps = _normalize_output_tps(output_tps)
     if tps is not None:
         values["last_output_tps"] = tps
+    for col_name, raw_val, cap in (
+        ("last_input_tokens", input_tokens, _MAX_PG_INT32),
+        ("last_cached_input_tokens", cached_input_tokens, _MAX_PG_INT32),
+        ("last_cache_write_tokens", cache_write_tokens, _MAX_PG_INT32),
+        ("last_output_tokens", output_tokens, _MAX_PG_INT32),
+        ("last_ttft_ms", ttft_ms, _MAX_LATENCY_MS),
+        ("last_generation_ms", generation_ms, _MAX_LATENCY_MS),
+    ):
+        if raw_val is not _UNSET:
+            values[col_name] = _bounded_optional_int(raw_val, maximum=cap)
     connection.execute(
         update(agent_sessions)
         .where(agent_sessions.c.session_id == session_id)

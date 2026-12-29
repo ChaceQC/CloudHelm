@@ -1489,15 +1489,27 @@ def run_business_tables_retention(hub, fixture) -> dict:
             ("run-ret-running", 1, now - timedelta(days=12)),
             ("run-ret-running", 2, now - timedelta(days=11)),
         )
+        run_to_session = {rid: sid for rid, sid, _ in run_specs}
+        session_seq_counter: dict[str, int] = {}
         for rid, seq, ts in chunk_rows:
+            sid = run_to_session[rid]
+            session_seq_counter[sid] = session_seq_counter.get(sid, 0) + 1
             db.execute(
                 insert(agent_run_stream_chunks).values(
                     run_id=rid,
                     seq=seq,
+                    session_id=sid,
+                    session_seq=session_seq_counter[sid],
                     kind="text_delta",
                     payload_json={"text": f"{rid}-{seq}"},
                     created_at=ts,
                 )
+            )
+        for sid, max_seq in session_seq_counter.items():
+            db.execute(
+                update(agent_sessions)
+                .where(agent_sessions.c.session_id == sid)
+                .values(last_stream_seq=max_seq)
             )
 
     # ---- 1.6 outbox、sync_dispatch_events 与 sync_streams.retained_from ----

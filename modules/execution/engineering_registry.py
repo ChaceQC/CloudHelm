@@ -116,7 +116,7 @@ class EngineeringRegistry:
         admission = (
             pin_reference(owner, reference, 0, build_journal=True)
             if build_pin
-            else owner.admit_ref(reference, requested_bytes=requested_bytes, wait_seconds=2, shared=use_shared)
+            else owner.admit_ref(reference, requested_bytes=requested_bytes, wait_seconds=10, shared=use_shared)
         )
         with admission as admitted:
             registration = admitted.snapshot.registration

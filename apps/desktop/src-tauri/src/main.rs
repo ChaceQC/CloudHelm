@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
+mod conv_cache;
+mod conv_crypto;
 mod deployed_app;
 mod journal;
 mod preview;
@@ -48,6 +50,14 @@ fn main() {
             bridge::hub_submit_secret,
             bridge::hub_pending,
             bridge::hub_ack,
+            bridge::hub_conv_cache_read_tail,
+            bridge::hub_conv_cache_read_before,
+            bridge::hub_conv_cache_put_turns,
+            bridge::hub_conv_cache_read_tool_io,
+            bridge::hub_conv_cache_put_tool_io,
+            bridge::hub_conv_cache_purge_project,
+            bridge::hub_conv_cache_purge_task,
+            bridge::hub_conv_cache_purge_session,
             bridge::open_external_url,
             bridge::set_window_theme,
             stream::hub_subscribe,
@@ -73,7 +83,13 @@ fn main() {
                 preview::close_all(app);
                 deployed_app::close_all(app);
             }
-            tauri::RunEvent::Exit => preview::shutdown(app),
+            tauri::RunEvent::Exit => {
+                use tauri::Manager;
+                if let Some(hub_state) = app.try_state::<bridge::HubState>() {
+                    bridge::close_conv_cache_on_exit(&hub_state);
+                }
+                preview::shutdown(app);
+            }
             _ => {}
         });
 }

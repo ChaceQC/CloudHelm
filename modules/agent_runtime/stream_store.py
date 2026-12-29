@@ -1,8 +1,9 @@
-"""Bounded, redacted ephemeral display stream storage and read-only SSE polling."""
+"""Unbounded, redacted ephemeral display stream storage and read-only SSE helpers."""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 import json
@@ -10,30 +11,31 @@ import math
 import time
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.engine import Connection
 
 from database.notifications import AGENT_STREAM_CHANNEL, notify_in_uow
-from database.uow import UnitOfWork
+from database.uow import UnitOfWork, require_transaction
 from modules.common.errors import TaskBoundaryError
-from modules.tasks.guards import read_task, task_resource
+from modules.common.text_safety import safe_context_text
 from modules.identity.actors import validate_actor
 from modules.identity.authorization import authorize_current
+from modules.tasks.guards import read_task, task_resource
 from packages.contracts.agent.sessions import (
+    AgentSessionCumulativeUsage,
     AgentSessionInputView,
     AgentSessionMetrics,
     AgentSessionStreamFrame,
     AgentSessionStreamStatus,
 )
-from modules.common.text_safety import safe_context_text
 from .tables import agent_run_stream_chunks, agent_runs, agent_session_inputs, agent_sessions
 
-MAX_STREAM_CHUNKS = 4096
 MAX_TEXT_CHUNK_CHARS = 2000
 # 低于 PostgreSQL agent_run_stream_chunks 16384 字节上限的安全载荷上限。
 MAX_PAYLOAD_BYTES = 12288
-COALESCE_CHARS = 800
-COALESCE_SECONDS = 0.20
+COALESCE_CHARS = 1600
+COALESCE_SECONDS = 0.25
 DELAYED_FLUSH_SECONDS = 0.25
 STREAM_READ_BATCH_LIMIT = 256
 _MAX_PENDING_INPUTS = 64
@@ -82,22 +84,24 @@ def _split_text_for_payload(
     *,
     max_payload_bytes: int = MAX_PAYLOAD_BYTES,
     max_chars: int = MAX_TEXT_CHUNK_CHARS,
+    extra_fields: dict[str, Any] | None = None,
 ) -> list[str]:
     """Slice text so every chunk fits both char and UTF-8 JSONB byte bounds."""
+    base = dict(extra_fields) if extra_fields else {}
     pieces: list[str] = []
     pos = 0
     total = len(text)
     while pos < total:
         end = min(total, pos + max_chars)
         piece = text[pos:end]
-        if _jsonb_text_bytes({"text": piece}) <= max_payload_bytes:
+        if _jsonb_text_bytes({**base, "text": piece}) <= max_payload_bytes:
             pieces.append(piece)
             pos = end
             continue
         lo, hi = 1, end - pos
         while lo < hi:
             mid = (lo + hi + 1) // 2
-            if _jsonb_text_bytes({"text": text[pos:pos + mid]}) <= max_payload_bytes:
+            if _jsonb_text_bytes({**base, "text": text[pos:pos + mid]}) <= max_payload_bytes:
                 lo = mid
             else:
                 hi = mid - 1
@@ -154,6 +158,25 @@ def _bounded_float(value: Any) -> float | None:
     return None
 
 
+def _nonneg_int(value: Any, *, minimum: int = 0, maximum: int | None = None) -> int | None:
+    if type(value) is not int or value < minimum:
+        return None
+    if maximum is not None and value > maximum:
+        return None
+    return value
+
+
+def _normalize_session_usage(raw: Any) -> dict[str, Any] | None:
+    if isinstance(raw, AgentSessionCumulativeUsage):
+        return raw.model_dump(mode="json")
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return AgentSessionCumulativeUsage.model_validate(raw).model_dump(mode="json")
+    except ValueError:
+        return None
+
+
 def _normalize_metrics_dict(raw: Any) -> dict[str, Any] | None:
     if isinstance(raw, AgentSessionMetrics):
         dumped = raw.model_dump(mode="json", exclude_none=True)
@@ -161,25 +184,31 @@ def _normalize_metrics_dict(raw: Any) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     fields: dict[str, Any] = {}
-    for key in ("context_tokens", "input_tokens", "cached_input_tokens", "output_tokens"):
-        val = raw.get(key)
-        if type(val) is int and val >= 0:
+    live = raw.get("live")
+    if isinstance(live, bool):
+        fields["live"] = live
+    for key in ("context_tokens", "input_tokens", "cached_input_tokens", "cache_write_tokens", "output_tokens"):
+        val = _nonneg_int(raw.get(key))
+        if val is not None:
             fields[key] = val
-    window = raw.get("context_window_tokens")
-    if type(window) is int and window >= 1:
+    window = _nonneg_int(raw.get("context_window_tokens"), minimum=1)
+    if window is not None:
         fields["context_window_tokens"] = window
     for key in ("ttft_ms", "generation_ms"):
-        val = raw.get(key)
-        if type(val) is int and 0 <= val <= 86_400_000:
+        val = _nonneg_int(raw.get(key), maximum=86_400_000)
+        if val is not None:
             fields[key] = val
     for key in ("context_usage_ratio", "output_tps"):
         val = _bounded_float(raw.get(key))
         if val is not None:
             fields[key] = val
+    session_usage = _normalize_session_usage(raw.get("session_usage"))
+    if session_usage is not None:
+        fields["session_usage"] = session_usage
     if not fields:
         return None
     try:
-        model = AgentSessionMetrics(**fields)
+        model = AgentSessionMetrics.model_validate(fields)
     except ValueError:
         return None
     return model.model_dump(mode="json", exclude_none=True) or None
@@ -236,15 +265,37 @@ def _parse_pending_inputs(raw: Any) -> tuple[AgentSessionInputView, ...] | None:
     return tuple(items)
 
 
-def _build_session_status_metrics(
-    context_tokens: Any,
-    context_window_tokens: Any,
-    output_tps: Any,
+def build_session_metrics_from_row(
+    row: Mapping[str, Any],
+    *,
+    cumulative_usage: AgentSessionCumulativeUsage | None = None,
 ) -> AgentSessionMetrics | None:
-    ctx_tokens = context_tokens if type(context_tokens) is int and context_tokens >= 0 else None
-    ctx_window = context_window_tokens if type(context_window_tokens) is int and context_window_tokens >= 1 else None
-    tps = _bounded_float(output_tps)
-    if ctx_tokens is None and ctx_window is None and tps is None:
+    """根据 agent_sessions 持久化的最近精确指标列与跨 Run 累计用量构造对外指标模型。"""
+    ctx_tokens = _nonneg_int(row.get("last_context_tokens"))
+    ctx_window = _nonneg_int(row.get("last_context_window_tokens"), minimum=1)
+    tps = _bounded_float(row.get("last_output_tps"))
+    input_tokens = _nonneg_int(row.get("last_input_tokens"))
+    cached_input_tokens = _nonneg_int(row.get("last_cached_input_tokens"))
+    cache_write_tokens = _nonneg_int(row.get("last_cache_write_tokens"))
+    output_tokens = _nonneg_int(row.get("last_output_tokens"))
+    ttft_ms = _nonneg_int(row.get("last_ttft_ms"), maximum=86_400_000)
+    generation_ms = _nonneg_int(row.get("last_generation_ms"), maximum=86_400_000)
+    has_last = any(
+        val is not None
+        for val in (
+            ctx_tokens,
+            ctx_window,
+            tps,
+            input_tokens,
+            cached_input_tokens,
+            cache_write_tokens,
+            output_tokens,
+            ttft_ms,
+            generation_ms,
+        )
+    )
+    has_usage = cumulative_usage is not None and cumulative_usage.request_count > 0
+    if not has_last and not has_usage:
         return None
     ratio = (
         round(ctx_tokens / ctx_window, 6)
@@ -255,12 +306,42 @@ def _build_session_status_metrics(
         context_tokens=ctx_tokens,
         context_window_tokens=ctx_window,
         context_usage_ratio=ratio,
+        input_tokens=input_tokens,
+        cached_input_tokens=cached_input_tokens,
+        cache_write_tokens=cache_write_tokens,
+        output_tokens=output_tokens,
+        ttft_ms=ttft_ms,
+        generation_ms=generation_ms,
         output_tps=tps,
+        session_usage=cumulative_usage,
     )
 
 
+def mark_archived_stream_seq_in_uow(connection: Connection, session_id: str) -> int:
+    """在调用方事务内将 archived_stream_seq 推进到当前 last_stream_seq。"""
+    require_transaction(connection)
+    archived = connection.scalar(
+        update(agent_sessions)
+        .where(agent_sessions.c.session_id == session_id)
+        .values(
+            archived_stream_seq=func.greatest(
+                agent_sessions.c.archived_stream_seq,
+                agent_sessions.c.last_stream_seq,
+            )
+        )
+        .returning(agent_sessions.c.archived_stream_seq)
+    )
+    return int(archived or 0)
+
+
+def _is_live_metrics(raw: Any) -> bool:
+    if isinstance(raw, AgentSessionMetrics):
+        return raw.live is True
+    return isinstance(raw, dict) and raw.get("live") is True
+
+
 class AgentRunStreamWriter:
-    """Coalesced, strictly bounded best-effort display chunk writer for one active Run."""
+    """Coalesced, unbounded best-effort display chunk writer for one active Run."""
 
     def __init__(self, engine, run_id: str, *, session_id: str | None = None) -> None:
         self._engine = engine
@@ -268,13 +349,20 @@ class AgentRunStreamWriter:
         self._session_id = _trim_id(session_id)
         self._seq = 0
         self._initialized = False
-        self._truncated = False
         self._pending_kind: str | None = None
+        self._pending_request_sequence: int | None = None
+        self._pending_part_index: int | None = None
         self._pending_parts: list[str] = []
         self._pending_len = 0
+        self._last_request_sequence: int | None = None
+        self._latest_live_metrics: dict[str, Any] | None = None
         self._last_flush = time.monotonic()
         self._timer_task: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
+
+    def latest_live_metrics(self) -> dict[str, Any] | None:
+        """返回进程内缓存的最新流式实时指标副本（不落库、不打断文本聚合）。"""
+        return dict(self._latest_live_metrics) if self._latest_live_metrics is not None else None
 
     async def emit_request_started(
         self,
@@ -287,6 +375,7 @@ class AgentRunStreamWriter:
         service_tier: str | None,
     ) -> None:
         async with self._lock:
+            self._last_request_sequence = request_sequence if request_sequence >= 1 else None
             await self._flush_locked()
             await self._append_locked("request_started", {
                 "request_sequence": request_sequence,
@@ -302,18 +391,37 @@ class AgentRunStreamWriter:
         if not isinstance(kind, str):
             return
         async with self._lock:
-            if self._truncated:
-                return
             if kind == "flush":
                 await self._flush_locked()
+                return
+            if kind == "metrics":
+                raw_metrics = event.get("metrics") if "metrics" in event else event
+                if _is_live_metrics(raw_metrics):
+                    normalized = _normalize_metrics_dict(raw_metrics)
+                    if normalized is not None:
+                        self._latest_live_metrics = normalized
+                    return
+                self._latest_live_metrics = None
+                await self._flush_locked()
+                await self._emit_structured_locked(kind, event)
                 return
             if kind in {"thinking_delta", "text_delta"}:
                 text = event.get("text")
                 if not isinstance(text, str) or not text:
                     return
-                if self._pending_kind is not None and self._pending_kind != kind:
+                req_seq = _nonneg_int(event.get("request_sequence"), minimum=1)
+                if req_seq is None:
+                    req_seq = self._last_request_sequence
+                part_idx = _nonneg_int(event.get("part_index"), minimum=0)
+                if self._pending_kind is not None and (
+                    self._pending_kind != kind
+                    or self._pending_request_sequence != req_seq
+                    or self._pending_part_index != part_idx
+                ):
                     await self._flush_locked()
                 self._pending_kind = kind
+                self._pending_request_sequence = req_seq
+                self._pending_part_index = part_idx
                 self._pending_parts.append(text)
                 self._pending_len += len(text)
                 now = time.monotonic()
@@ -404,14 +512,21 @@ class AgentRunStreamWriter:
         })
 
     async def _emit_tool_result_locked(self, event: dict[str, Any]) -> None:
+        tool_call_id = _trim_id(event.get("tool_call_id"))
         summary = event.get("summary")
+        if not tool_call_id:
+            await self._append_locked("status", {
+                "session_state": "waiting_external" if event.get("tool_status") == "deferred" else None,
+                "summary": sanitize_display_text(summary)[:512] if isinstance(summary, str) and summary else None,
+            })
+            return
         output_summary = event.get("output_summary")
         duration_ms = event.get("duration_ms")
         ok = event.get("ok")
         display_kind = event.get("display_kind")
         has_full_io = event.get("has_full_io")
         await self._append_locked("tool_result", {
-            "tool_call_id": _trim_id(event.get("tool_call_id")),
+            "tool_call_id": tool_call_id,
             "tool_name": _trim_id(event.get("tool_name")),
             "action": _trim_id(event.get("action")),
             "display_kind": display_kind if display_kind in _TOOL_DISPLAY_KINDS else None,
@@ -470,78 +585,105 @@ class AgentRunStreamWriter:
         self._cancel_timer_locked()
         if not self._pending_parts or self._pending_kind is None:
             self._pending_kind = None
+            self._pending_request_sequence = None
+            self._pending_part_index = None
             self._pending_parts = []
             self._pending_len = 0
             return
         kind = self._pending_kind
+        req_seq = self._pending_request_sequence
+        part_idx = self._pending_part_index
         joined = sanitize_display_text("".join(self._pending_parts))
         self._pending_kind = None
+        self._pending_request_sequence = None
+        self._pending_part_index = None
         self._pending_parts = []
         self._pending_len = 0
         self._last_flush = time.monotonic()
         if not joined:
             return
-        for piece in _split_text_for_payload(joined):
-            if self._truncated:
-                break
-            await self._append_locked(kind, {"text": piece})
+        extra: dict[str, Any] = {}
+        if req_seq is not None:
+            extra["request_sequence"] = req_seq
+        if part_idx is not None:
+            extra["part_index"] = part_idx
+        pieces = _split_text_for_payload(joined, extra_fields=extra)
+        batch = [(kind, {**extra, "text": piece}) for piece in pieces]
+        await self._append_batch_locked(batch)
 
-    def _sync_initial_seq(self, connection) -> tuple[int, bool]:
+    def _resolve_session_and_seq(self, connection: Connection) -> tuple[str | None, int]:
+        session_id = self._session_id
+        if session_id is None:
+            found = connection.scalar(
+                select(agent_runs.c.session_id).where(agent_runs.c.run_id == self._run_id)
+            )
+            session_id = _trim_id(found)
         if self._initialized:
-            return self._seq, self._truncated
+            return session_id, self._seq
         existing = connection.scalar(
             select(func.coalesce(func.max(agent_run_stream_chunks.c.seq), 0)).where(
                 agent_run_stream_chunks.c.run_id == self._run_id,
             )
         )
-        seq = int(existing or 0)
-        return seq, seq >= MAX_STREAM_CHUNKS
+        return session_id, int(existing or 0)
 
-    def _notify_channels(self, connection) -> None:
+    def _notify_channels(self, connection: Connection, session_id: str) -> None:
         notify_in_uow(connection, AGENT_STREAM_CHANNEL, self._run_id)
-        if self._session_id:
-            notify_in_uow(connection, AGENT_STREAM_CHANNEL, self._session_id)
+        notify_in_uow(connection, AGENT_STREAM_CHANNEL, session_id)
 
-    def _append_sync(self, kind: str, compact_payload: dict[str, Any]) -> tuple[int, bool, bool] | None:
+    def _append_batch_sync(
+        self, items: list[tuple[str, dict[str, Any]]],
+    ) -> tuple[int, str, bool] | None:
+        if not items:
+            return None
         with UnitOfWork(self._engine) as uow:
-            seq, truncated = self._sync_initial_seq(uow.connection)
-            if truncated:
-                return seq, True, True
-            if seq >= MAX_STREAM_CHUNKS - 1:
-                next_seq = MAX_STREAM_CHUNKS
-                uow.connection.execute(
-                    pg_insert(agent_run_stream_chunks).values(
-                        run_id=self._run_id,
-                        seq=next_seq,
-                        kind="truncated",
-                        payload_json={"summary": "agent_stream_truncated"},
-                    ).on_conflict_do_nothing()
-                )
-                self._notify_channels(uow.connection)
-                return next_seq, True, True
-            next_seq = seq + 1
-            uow.connection.execute(
-                pg_insert(agent_run_stream_chunks).values(
-                    run_id=self._run_id,
-                    seq=next_seq,
-                    kind=kind,
-                    payload_json=compact_payload,
-                ).on_conflict_do_nothing()
+            session_id, seq = self._resolve_session_and_seq(uow.connection)
+            if session_id is None:
+                return None
+            count = len(items)
+            end_session_seq = uow.connection.scalar(
+                update(agent_sessions)
+                .where(agent_sessions.c.session_id == session_id)
+                .values(last_stream_seq=agent_sessions.c.last_stream_seq + count)
+                .returning(agent_sessions.c.last_stream_seq)
             )
-            self._notify_channels(uow.connection)
-            return next_seq, False, True
+            if end_session_seq is None:
+                return None
+            start_session_seq = int(end_session_seq) - count + 1
+            rows = [
+                {
+                    "run_id": self._run_id,
+                    "seq": seq + offset + 1,
+                    "session_id": session_id,
+                    "session_seq": start_session_seq + offset,
+                    "kind": kind,
+                    "payload_json": compact_payload,
+                }
+                for offset, (kind, compact_payload) in enumerate(items)
+            ]
+            uow.connection.execute(
+                pg_insert(agent_run_stream_chunks).values(rows).on_conflict_do_nothing()
+            )
+            self._notify_channels(uow.connection, session_id)
+            return seq + count, session_id, True
 
-    async def _append_locked(self, kind: str, payload: dict[str, Any]) -> None:
-        if self._truncated:
+    async def _append_batch_locked(self, items: list[tuple[str, dict[str, Any]]]) -> None:
+        if not items:
             return
-        compact_payload = _fit_payload_bytes({k: v for k, v in payload.items() if v is not None})
+        prepared = [
+            (kind, _fit_payload_bytes({k: v for k, v in payload.items() if v is not None}))
+            for kind, payload in items
+        ]
         try:
-            outcome = await asyncio.to_thread(self._append_sync, kind, compact_payload)
+            outcome = await asyncio.to_thread(self._append_batch_sync, prepared)
             if outcome is not None:
-                self._seq, self._truncated, self._initialized = outcome
+                self._seq, self._session_id, self._initialized = outcome
         except Exception:
             # Display stream is strictly observational and must never disrupt the Run.
             return
+
+    async def _append_locked(self, kind: str, payload: dict[str, Any]) -> None:
+        await self._append_batch_locked([(kind, payload)])
 
 
 def _build_stream_frame(session_id: str, run_id: str, row: Any) -> AgentSessionStreamFrame:
@@ -566,7 +708,8 @@ def _build_stream_frame(session_id: str, run_id: str, row: Any) -> AgentSessionS
         seq=row["seq"],
         kind=kind,
         created_at=row["created_at"],
-        request_sequence=payload.get("request_sequence"),
+        request_sequence=_nonneg_int(payload.get("request_sequence"), minimum=1),
+        part_index=_nonneg_int(payload.get("part_index"), minimum=0),
         request_record_id=_trim_id(payload.get("request_record_id")),
         model_name=_trim_id(payload.get("model_name")),
         api_protocol=payload.get("api_protocol"),
@@ -597,12 +740,20 @@ def _build_stream_frame(session_id: str, run_id: str, row: Any) -> AgentSessionS
     )
 
 
-def _query_run_stream_rows(connection, task_id: str, run_id: str, after: int) -> tuple[Any, int, list[Any]]:
+def _query_run_stream_rows(connection: Connection, task_id: str, run_id: str, after: int) -> tuple[Any, int, list[Any]]:
     run = connection.execute(
         select(
             agent_runs.c.run_id, agent_runs.c.session_id, agent_runs.c.state, agent_runs.c.request_count,
-            agent_sessions.c.state.label("session_state"), agent_sessions.c.last_context_tokens,
-            agent_sessions.c.last_context_window_tokens, agent_sessions.c.last_output_tps,
+            agent_sessions.c.state.label("session_state"),
+            agent_sessions.c.last_context_tokens,
+            agent_sessions.c.last_context_window_tokens,
+            agent_sessions.c.last_output_tps,
+            agent_sessions.c.last_input_tokens,
+            agent_sessions.c.last_cached_input_tokens,
+            agent_sessions.c.last_cache_write_tokens,
+            agent_sessions.c.last_output_tokens,
+            agent_sessions.c.last_ttft_ms,
+            agent_sessions.c.last_generation_ms,
         )
         .join(agent_sessions)
         .where(
@@ -661,10 +812,6 @@ def read_run_stream_batch(
         request_count=run["request_count"],
         cursor=cursor,
         pending_input_count=pending_input_count,
-        metrics=_build_session_status_metrics(
-            run["last_context_tokens"],
-            run["last_context_window_tokens"],
-            run["last_output_tps"],
-        ),
+        metrics=build_session_metrics_from_row(run),
     )
     return AgentRunStreamBatch(status=status, chunks=chunks, project_id=project_id)

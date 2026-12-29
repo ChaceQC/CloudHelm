@@ -17,6 +17,7 @@ from packages.contracts.common.references import EngineeringRef
 from modules.common.errors import RunDisqualified
 from modules.agent_runtime.admission import check_readonly_budget, current_run
 from .operations import operation_payload_digest
+from .stream_store import mark_archived_stream_seq_in_uow
 from .tables import agent_histories, agent_model_requests, agent_runs, agent_sessions
 
 
@@ -99,6 +100,7 @@ def finish_readonly(uow, stored, request, history, failure, handoff, checked, ep
     db.execute(update(agent_sessions).where(agent_sessions.c.session_id == incoming.session_id).values(
         state="completed" if state == "succeeded" else "paused", version=session["version"] + 1,
         history_key=reference.digest, epoch_id=epoch_id or request.policy.epoch_id))
+    mark_archived_stream_seq_in_uow(db, incoming.session_id)
     notify_in_uow(db, AGENT_STREAM_CHANNEL, incoming.run_id)
     append_event(db, command_id=run["source_command_id"], project_id=request.context.project_id,
         aggregate_kind="agent_run", aggregate_id=incoming.run_id, aggregate_version=run["request_count"] + 2,

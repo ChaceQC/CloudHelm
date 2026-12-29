@@ -1,6 +1,6 @@
 // 由 apps/desktop/scripts/generate-hub-contract.mjs 根据 packages/contracts/openapi/hub.json 自动生成，请勿手工修改。
 
-export const HUB_API_SCHEMA_REVISION = "hub-api-r41" as const;
+export const HUB_API_SCHEMA_REVISION = "hub-api-r42" as const;
 
 export type AcceptVerificationRequest = {
   "expected_version": number;
@@ -101,6 +101,17 @@ export type AdvanceMergeRequest = {
   "build_operation_id"?: string | null;
 };
 
+export type AgentSessionCumulativeUsage = {
+  "request_count": number;
+  "known_usage_request_count": number;
+  "unknown_usage_request_count": number;
+  "input_tokens": number;
+  "cached_input_tokens": number;
+  "cache_write_tokens": number;
+  "output_tokens": number;
+  "total_tokens": number;
+};
+
 export type AgentSessionInputView = {
   "input_id": string;
   "session_id": string;
@@ -128,6 +139,21 @@ export type AgentSessionMessageResult = {
   "input": AgentSessionInputView | null;
 };
 
+export type AgentSessionMetrics = {
+  "live": boolean | null;
+  "context_tokens": number | null;
+  "context_window_tokens": number | null;
+  "context_usage_ratio": number | null;
+  "input_tokens": number | null;
+  "cached_input_tokens": number | null;
+  "cache_write_tokens": number | null;
+  "output_tokens": number | null;
+  "ttft_ms": number | null;
+  "generation_ms": number | null;
+  "output_tps": number | null;
+  "session_usage": AgentSessionCumulativeUsage | null;
+};
+
 export type AgentSessionTimelinePage = {
   "session_id": string;
   "task_id": string;
@@ -135,6 +161,10 @@ export type AgentSessionTimelinePage = {
   "pending_inputs": Array<AgentSessionInputView>;
   "next_cursor": number | null;
   "has_more": boolean;
+  "prev_cursor": number | null;
+  "has_older": boolean;
+  "latest_turn_seq": number;
+  "stream_cursor": number;
 };
 
 export type AgentSessionTurnItem = {
@@ -2289,7 +2319,7 @@ export type InboxPipelineItem = {
   "delivery_id": string | null;
   "title": string;
   "state": "draft" | "active" | "paused" | "waiting_input" | "completed" | "failed" | "cancelled";
-  "stage": "starting" | "planning" | "developing" | "composing" | "verifying" | "merging" | "completing" | "preparing_release" | "needs_attention" | "done";
+  "stage": "starting" | "planning" | "developing" | "awaiting_reply" | "composing" | "verifying" | "merging" | "completing" | "preparing_release" | "needs_attention" | "done";
   "step_index": number;
   "step_total": 5;
   "progress_summary": string;
@@ -4959,6 +4989,8 @@ export type TaskAgentSessionSummary = {
   "last_context_tokens": number | null;
   "last_context_window_tokens": number | null;
   "last_output_tps": number | null;
+  "last_metrics": AgentSessionMetrics | null;
+  "cumulative_usage": AgentSessionCumulativeUsage | null;
   "runs": Array<TaskAgentRunSummary>;
 };
 
@@ -5136,7 +5168,7 @@ export type TaskSummaryItem = {
   "source_id": string | null;
   "source_branch": string | null;
   "target_branch": string | null;
-  "stage": "starting" | "planning" | "developing" | "composing" | "verifying" | "merging" | "completing" | "preparing_release" | "needs_attention" | "done" | null;
+  "stage": "starting" | "planning" | "developing" | "awaiting_reply" | "composing" | "verifying" | "merging" | "completing" | "preparing_release" | "needs_attention" | "done" | null;
   "attention": TaskAttention | null;
   "cancellation": CancellationIntent | null;
   "work_item_count": number;
@@ -5166,7 +5198,7 @@ export type TaskView = {
   "completion_report_id": string | null;
   "input_status": "valid" | "needs_review" | "superseded";
   "ordinary_progress_closed": boolean;
-  "stage": "starting" | "planning" | "developing" | "composing" | "verifying" | "merging" | "completing" | "preparing_release" | "needs_attention" | "done";
+  "stage": "starting" | "planning" | "developing" | "awaiting_reply" | "composing" | "verifying" | "merging" | "completing" | "preparing_release" | "needs_attention" | "done";
   "attention": TaskAttention | null;
   "work_items": Array<WorkItemView>;
   "blockers": Array<TaskBlocker>;

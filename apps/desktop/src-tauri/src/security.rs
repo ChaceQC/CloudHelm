@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn generated_whitelist_matches_schema_revision_and_excludes_dedicated_channels() {
-        assert_eq!(API_SCHEMA, "hub-api-r41");
+        assert_eq!(API_SCHEMA, "hub-api-r42");
         assert_eq!(GENERATED_ROUTE_COUNT, 219);
 
         // 专用认证、SSE、预览鉴权、探活与已部署应用代理通道均被普通白名单严格拦截
@@ -855,6 +855,9 @@ mod tests {
             "/api/tasks/t1/agent-sessions/s1/timeline",
             "/api/tasks/t1/agent-sessions/s1/timeline?after=0&limit=100",
             "/api/tasks/t1/agent-sessions/s1/timeline?after=9007199254740991&limit=256",
+            "/api/tasks/task-1/agent-sessions/sess-1/timeline?tail=true&limit=50",
+            "/api/tasks/task-1/agent-sessions/sess-1/timeline?tail=false&limit=50",
+            "/api/tasks/task-1/agent-sessions/sess-1/timeline?before=50&limit=50",
             "/api/tasks/t1/agent-sessions/s1/tools/tc1",
         ] {
             assert!(route_allowed("GET", route), "应放行会话只读路由: GET {route}");
@@ -887,6 +890,12 @@ mod tests {
             ("GET", "/api/tasks/t1/agent-sessions/s1/timeline?"),
             ("GET", "/api/tasks/t1/agent-sessions/s1/timeline?after=-1"),
             ("GET", "/api/tasks/t1/agent-sessions/s1/timeline?after=9007199254740992"),
+            ("GET", "/api/tasks/task-1/agent-sessions/sess-1/timeline?before=0"),
+            ("GET", "/api/tasks/task-1/agent-sessions/sess-1/timeline?before=0&limit=50"),
+            ("GET", "/api/tasks/task-1/agent-sessions/sess-1/timeline?before=-1"),
+            ("GET", "/api/tasks/task-1/agent-sessions/sess-1/timeline?tail=maybe"),
+            ("GET", "/api/tasks/task-1/agent-sessions/sess-1/timeline?tail=1"),
+            ("GET", "/api/tasks/task-1/agent-sessions/sess-1/timeline?before=10&before=20"),
             ("GET", "/api/tasks/t1/agent-sessions/s1/timeline?foo=bar"),
             ("PATCH", "/api/tasks/t1/agent-sessions/s1/messages"),
             ("DELETE", "/api/tasks/t1/agent-sessions/s1/messages"),

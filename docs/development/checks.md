@@ -44,11 +44,13 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | 身份登录与配对 | `tests.integration.identity.password_and_pairing_login` | 账号密码设置与登录（5 次失败锁定）、改密、一次性配对码生成与防重放兑换、登出吊销、统一中文错误响应与单安装节点硬上限校验 |
 | 实时同步 | `tests.integration.sync.snapshot_and_stream` | 项目首屏概览（`overview-r1`）、增量游标分发（`sync-r1`）、`modules/sync/` 零反向依赖、权限重建与 SSE |
 | 查询一致性与索引 | `tests.integration.queries.consistency` | 交叉验证任务/概览/待办/交付/部署/Release 与单对象详情一致、收件箱截断提示、部署按状态 SQL 游标分页及核心表 `EXPLAIN ANALYZE` 走索引 |
+| 查询阶段判定 | `tests.integration.queries.task_awaiting_reply` | 任务 `awaiting_reply`（「等待回复」）阶段纯内存判定矩阵，以及真实数据库下任务单查、批量任务列表与收件箱的阶段一致性校验 |
 | 分页查询与无人值守 | `tests.integration.queries.pagination_and_autopilot_e2e` | 大规模分页与双版本配置待办、空闲/活跃日志 SSE 与 1 vs 8 工作区 SQL 实测、全链路 `delivery_id` 反查、7 类等待唤醒及 3 组无人值守端到端场景（含重启 Worker） |
 | 全栈联验套件 | `tests.integration.end_to_end_stack`（支持 `--with-unattended`、`--groups`、`--json-out`） | 空库与双空账本联合初始化、独立 API/Worker/Runner/Remote 多进程协作与单实例锁验证，以及十组端到端交付与运维场景（含迁移三态中断核对、本地 Webhook 告警复发链与真实多服务 Docker 换证不重启无关服务） |
 | 研发协作 | `tests.integration.collaboration.autopilot_development` | 单/多 Agent 自动推进、验收、返工、合入完成、发布预检与故障处置 |
 | 研发协作 | `tests.integration.collaboration.task_start` / `task_resume` / `task_cleanup` | 任务启动、暂停恢复、接管交还后自动续跑与软删除清理 |
-| 研发协作 | `tests.integration.collaboration.task_title_and_pin` | 任务占位标题提取、`PATCH /api/tasks/{task_id}` 改名与置顶（含已完成任务、声明不可变与乐观锁）、置顶优先多页游标分页及 `0005_task_title_and_pin` 升降级往返 |
+| 研发协作 | `tests.integration.collaboration.task_title_and_pin` | 任务占位标题提取、`PATCH /api/tasks/{task_id}` 改名与置顶（含已完成任务、声明不可变与乐观锁）、置顶优先多页游标分页及任务标题与置顶迁移脚本升降级往返 |
+| 研发协作 | `tests.integration.collaboration.stream_context_and_tokens` | `0006_stream_context_and_tokens` 升降级往返、取消实时流 4096 上限与会话游标滚动清理（含游标过期 `reset`）、尾部优先（`tail`）与向上翻页（`before`）时间线、4 MiB 连续上下文前缀保护压缩，以及会话最近精确请求指标持久化与跨 Run 累计用量统计 |
 | 研发协作 | `tests.integration.collaboration.task_source_branch` / `git_push` | 源分支切换、跟踪最新提交、托管仓库推送与自动推送核对 |
 | 研发协作 | `tests.integration.collaboration.session_steer_and_queue` | 连续会话、运行中引导（`steer`）与流式立即打断、排队消息（`queue`）编辑/撤回/转引导、同会话切模型与多会话并发 |
 | 研发协作 | `tests.integration.collaboration.dynamic_subagents` | 动态子 Agent 编排（`write_isolated` / `read_only`）、隔离工作区并行、三方合并与冲突处理、并行子 Agent 后主候选直接入队回归验证、单子 Agent 停止与任务取消级联 |
