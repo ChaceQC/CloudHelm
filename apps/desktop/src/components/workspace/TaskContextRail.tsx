@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { parseNumberSafe } from "../../lib/format";
 import type { AppNavigation } from "../../lib/navigation";
 import { formatTaskAttentionLabel, TASK_STAGE_LABELS } from "../../lib/status";
@@ -25,9 +25,12 @@ import {
 } from "../agent-conversation";
 import type { DeliveryProgressView } from "../DeliveryProgress";
 import {
+  createAiFixTaskForValidationFailure,
   describeWorkflowBadges,
+  getReleaseCheckOperationId,
   QuickFlowModal,
   resolveTaskSourceRevisionId,
+  retryReleaseValidation,
   useRegisterFlowRuntime,
   type QuickFlowKind,
 } from "../flow-launcher";
@@ -48,14 +51,16 @@ import {
   IconPause,
   IconPin,
   IconPlay,
+  IconRefresh,
   IconRocket,
   IconShield,
+  IconSparkles,
   IconStop,
   IconTrash,
   IconZap,
 } from "../Icons";
 import { useBackdropGuard, useFocusTrap, useOverlayLayer } from "../ModalShell";
-import { ActionButton, IdChip, StatusBadge } from "../Primitives";
+import { ActionButton, ErrorNotice, IdChip, StatusBadge } from "../Primitives";
 import { ResizablePane } from "../ResizablePane";
 import { ExpertRunInspector } from "./ExpertRunInspector";
 import { SessionRelationsCard } from "./SessionRelationsCard";
@@ -102,16 +107,6 @@ export interface TaskContextRailProps {
 
 type PipelineTone = "done" | "active" | "warn" | "danger" | "pending";
 type RailStepKey = "dev" | "candidate" | "verify" | "merge" | "release";
-
-function getReleaseCheckOperationId(
-  releaseCheck: DeliveryProgressView["release_check"] | null | undefined,
-): string | null {
-  if (!releaseCheck) return null;
-  const candidate = releaseCheck as { operation_id?: string | null; object_id?: string | null };
-  const fromOpId = typeof candidate.operation_id === "string" ? candidate.operation_id.trim() : "";
-  const fromObjId = typeof candidate.object_id === "string" ? candidate.object_id.trim() : "";
-  return fromOpId || fromObjId || null;
-}
 
 function computeDynamicSteps(
   task: Task,
@@ -279,11 +274,20 @@ export function TaskContextRail({
   const { isExpert } = useUxMode();
   useRegisterFlowRuntime(hub, nav);
   const [quickFlow, setQuickFlow] = useState<QuickFlowKind | null>(null);
+  const [recoveryBusy, setRecoveryBusy] = useState<"retry" | "ai_fix" | null>(null);
+  const [recoveryError, setRecoveryError] = useState("");
+  const [recoveryNotice, setRecoveryNotice] = useState("");
   const railRef = useRef<HTMLElement | null>(null);
+  const releaseCheckOpId = getReleaseCheckOperationId(delivery?.release_check);
   const overlayOpen = isOverlay && !collapsed;
   const layerId = useOverlayLayer(overlayOpen, onCloseOverlay);
   useFocusTrap(overlayOpen, railRef, layerId);
   const backdrop = useBackdropGuard(onCloseOverlay, overlayOpen);
+
+  useEffect(() => {
+    setRecoveryError("");
+    setRecoveryNotice("");
+  }, [task.task_id, releaseCheckOpId]);
 
   if (collapsed) return null;
 
@@ -428,30 +432,108 @@ export function TaskContextRail({
   const canCancel = !isTerminal && !task.cancellation && hub.can("task.cancel");
   const canDelete = hub.can("task.command");
 
+  const handleRetryReleaseValidation = async (opId: string) => {
+    if (recoveryBusy) return;
+    setRecoveryBusy("retry");
+    setRecoveryError("");
+    setRecoveryNotice("");
+    try {
+      const res = await retryReleaseValidation({
+        hub,
+        projectId: task.project_id,
+        releaseCheckOpId: opId,
+        delivery,
+      });
+      if (res.ok) {
+        setRecoveryNotice("已重新发起发布验证");
+        onRefreshAgent();
+        void hub.refresh(undefined, undefined, { silent: true });
+      } else if (res.error) {
+        setRecoveryError(res.error);
+      }
+    } finally {
+      setRecoveryBusy(null);
+    }
+  };
+
+  const handleAiFixReleaseValidation = async (opId: string) => {
+    if (recoveryBusy) return;
+    setRecoveryBusy("ai_fix");
+    setRecoveryError("");
+    setRecoveryNotice("");
+    try {
+      const res = await createAiFixTaskForValidationFailure({
+        hub,
+        projectId: task.project_id,
+        taskTitle: displayTitle,
+        taskId: task.task_id,
+        releaseCheckOpId: opId,
+        delivery,
+      });
+      if (res.ok && res.taskId) {
+        nav.openTask(res.taskId);
+      } else if (res.error) {
+        setRecoveryError(res.error);
+      }
+    } finally {
+      setRecoveryBusy(null);
+    }
+  };
+
   const renderAttentionAction = () => {
     const att = task.attention;
     if (!att) return null;
     if (task.state === "completed") {
-      const releaseCheckOpId = getReleaseCheckOperationId(delivery?.release_check);
       if (releaseCheckOpId) {
+        const retryDisabledReason = hub.whyCannot("project.manage");
+        const aiFixDisabledReason = hub.whyCannot("task.command");
         return (
-          <div className="ch-btn-group">
-            <button
-              type="button"
-              className="ch-btn ch-btn-xs ch-btn-primary"
-              onClick={() => nav.openOperation({ kind: "release_check", operationId: releaseCheckOpId, autoQuery: true })}
-            >
-              查看验证失败原因
-            </button>
-            {task.delivery_id && (
+          <div className="ch-stack-xs">
+            <div className="ch-btn-group">
+              <ActionButton
+                type="button"
+                variant="primary"
+                className="ch-btn-xs"
+                disabled={Boolean(recoveryBusy) || !hub.can("project.manage")}
+                disabledReason={retryDisabledReason}
+                onClick={() => { void handleRetryReleaseValidation(releaseCheckOpId); }}
+              >
+                <IconRefresh size={12} />
+                <span>{recoveryBusy === "retry" ? "正在重试…" : "重试发布验证"}</span>
+              </ActionButton>
+              <ActionButton
+                type="button"
+                className="ch-btn-xs"
+                disabled={Boolean(recoveryBusy) || !hub.can("task.command")}
+                disabledReason={aiFixDisabledReason}
+                onClick={() => { void handleAiFixReleaseValidation(releaseCheckOpId); }}
+              >
+                <IconSparkles size={12} />
+                <span>{recoveryBusy === "ai_fix" ? "正在创建修复任务…" : "交给 AI 修复"}</span>
+              </ActionButton>
               <button
                 type="button"
                 className="ch-btn ch-btn-xs"
-                onClick={() => nav.openDelivery(task.delivery_id!)}
+                onClick={() => nav.openOperation({ kind: "release_check", operationId: releaseCheckOpId, autoQuery: true })}
               >
-                查看交付进度
+                查看验证失败原因
               </button>
+              {task.delivery_id && (
+                <button
+                  type="button"
+                  className="ch-btn ch-btn-xs"
+                  onClick={() => nav.openDelivery(task.delivery_id!)}
+                >
+                  查看交付进度
+                </button>
+              )}
+            </div>
+            {recoveryNotice && (
+              <div role="status" style={{ fontSize: 12, color: "var(--success-fg)" }}>
+                {recoveryNotice}
+              </div>
             )}
+            {recoveryError && <ErrorNotice code={recoveryError} prefix="操作未完成" />}
           </div>
         );
       }

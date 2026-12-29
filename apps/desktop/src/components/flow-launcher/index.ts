@@ -1,6 +1,19 @@
 import "./flow-launcher.css";
 
 export { QuickFlowModal, type QuickFlowKind, type QuickFlowModalProps } from "./QuickFlowModal";
+export {
+  createAiFixTaskForValidationFailure,
+  getReleaseCheckOperationId,
+  parseReleaseValidationDiagnostic,
+  readNonEmptyString,
+  retryReleaseValidation,
+  type CreateAiFixTaskParams,
+  type CreateAiFixTaskResult,
+  type ReleaseValidationDiagnostic,
+  type ReleaseValidationServiceDiagnostic,
+  type RetryReleaseValidationParams,
+  type RetryReleaseValidationResult,
+} from "./releaseValidationRecovery";
 export { ReleaseOnlyPanel, type ReleaseOnlyPanelProps } from "./ReleaseOnlyPanel";
 export {
   getActiveHub,

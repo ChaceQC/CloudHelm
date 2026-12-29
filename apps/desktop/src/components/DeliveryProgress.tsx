@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { codeOf, objectPath, taskPath } from "../api";
 import { shortenId } from "../lib/format";
 import type { AppNavigation } from "../lib/navigation";
@@ -11,9 +11,14 @@ import type {
 } from "../types";
 import type { Hub } from "../useHub";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { useRegisterFlowRuntime } from "./flow-launcher/runtimeBridge";
-import { describeWorkflowBadges } from "./flow-launcher/workflowMeta";
-import { IconArrowUpRight, IconChevronDown, IconPlay, IconRefresh } from "./Icons";
+import {
+  createAiFixTaskForValidationFailure,
+  describeWorkflowBadges,
+  getReleaseCheckOperationId,
+  retryReleaseValidation,
+  useRegisterFlowRuntime,
+} from "./flow-launcher";
+import { IconArrowUpRight, IconChevronDown, IconPlay, IconRefresh, IconSparkles } from "./Icons";
 import { ActionButton, Callout, ErrorNotice, IdChip, JsonDrawer, KeyValueGrid, StatusBadge } from "./Primitives";
 
 export type DeliveryProgressView = DeliveryProgressData;
@@ -75,14 +80,6 @@ function getStepStateLabel(step: DeliveryStep): string | undefined {
     if (step.state === "revoked") return "已撤销";
   }
   return STATE_LABELS[step.state];
-}
-
-function getReleaseCheckOpId(step: DeliveryStep | null | undefined): string | null {
-  if (!step) return null;
-  const candidate = step as DeliveryStep & { operation_id?: string | null };
-  const fromOpId = typeof candidate.operation_id === "string" ? candidate.operation_id.trim() : "";
-  const fromObjId = typeof candidate.object_id === "string" ? candidate.object_id.trim() : "";
-  return fromOpId || fromObjId || null;
 }
 
 const MONITORING_LABELS: Record<NonNullable<DeliveryDeployment["monitoring_status"]>, string> = {
@@ -360,7 +357,7 @@ function StepRow({
   onInspectOperation?: (opId: string) => void;
 }) {
   if (!step && !operationId) return null;
-  const opId = operationId || getReleaseCheckOpId(step) || null;
+  const opId = operationId || getReleaseCheckOperationId(step) || null;
   const isFailedStep = step?.state === "failed" || step?.state === "revoked";
   const explained = step?.reason_code ? explainCode(step.reason_code) : null;
   return (
@@ -411,8 +408,17 @@ export function DeliveryProgress({
   const [cancelTaskReason, setCancelTaskReason] = useState("");
   const [confirmCancelDeploy, setConfirmCancelDeploy] = useState<{ operationId: string; planId: string; envLabel: string } | null>(null);
   const [localError, setLocalError] = useState("");
+  const [recoveryBusy, setRecoveryBusy] = useState<"retry" | "ai_fix" | null>(null);
+  const [recoveryError, setRecoveryError] = useState("");
+  const [recoveryNotice, setRecoveryNotice] = useState("");
 
   const { last_completed: last, current, final_result: result, release_id: releaseId } = delivery;
+  const releaseCheckOpIdForEffect = getReleaseCheckOperationId(delivery.release_check);
+
+  useEffect(() => {
+    setRecoveryError("");
+    setRecoveryNotice("");
+  }, [delivery.delivery_id, releaseCheckOpIdForEffect]);
   const step = current ?? result;
   const config = delivery.configuration;
   const envNameMap = new Map(hub.environments.map(env => [env.binding_id, env.environment_id]));
@@ -552,10 +558,57 @@ export function DeliveryProgress({
   const hasStepsDetail = Boolean(delivery.build_operation_id || delivery.build_step || delivery.final_check || delivery.release_check);
   const releaseCheck = delivery.release_check;
   const releaseCheckFailed = releaseCheck?.state === "failed" || releaseCheck?.state === "revoked";
-  const releaseCheckOpId = getReleaseCheckOpId(releaseCheck);
+  const releaseCheckOpId = releaseCheckOpIdForEffect;
   const releaseCheckExplained = releaseCheckFailed
     ? explainCode(releaseCheck?.reason_code || (releaseCheck?.state === "revoked" ? "release_validation_revoked" : "release_validation_failed"))
     : null;
+
+  const handleRetryReleaseValidation = async () => {
+    if (recoveryBusy) return;
+    setRecoveryBusy("retry");
+    setRecoveryError("");
+    setRecoveryNotice("");
+    try {
+      const res = await retryReleaseValidation({
+        hub,
+        projectId: delivery.project_id,
+        releaseCheckOpId,
+        delivery,
+      });
+      if (res.ok) {
+        setRecoveryNotice("已重新发起发布验证");
+        refreshAfterAction();
+      } else if (res.error) {
+        setRecoveryError(res.error);
+      }
+    } finally {
+      setRecoveryBusy(null);
+    }
+  };
+
+  const handleAiFixReleaseValidation = async () => {
+    if (recoveryBusy) return;
+    setRecoveryBusy("ai_fix");
+    setRecoveryError("");
+    setRecoveryNotice("");
+    try {
+      const res = await createAiFixTaskForValidationFailure({
+        hub,
+        projectId: delivery.project_id,
+        taskId: delivery.task_id,
+        releaseCheckOpId,
+        delivery,
+      });
+      if (res.ok && res.taskId) {
+        nav.openTask(res.taskId);
+        onCloseDrawer?.();
+      } else if (res.error) {
+        setRecoveryError(res.error);
+      }
+    } finally {
+      setRecoveryBusy(null);
+    }
+  };
 
   return (
     <section className={mode === "drawer" ? "ch-form-stack" : "ch-card"} aria-label="交付进度">
@@ -625,17 +678,50 @@ export function DeliveryProgress({
         <Callout
           tone={releaseCheck?.state === "revoked" ? "warn" : "danger"}
           title={`发布验证：${releaseCheckExplained.title}`}
-          action={releaseCheckOpId ? (
-            <button
-              type="button"
-              className="ch-btn ch-btn-sm ch-btn-primary"
-              onClick={() => nav.openOperation({ kind: "release_check", operationId: releaseCheckOpId, autoQuery: true })}
-            >
-              查看失败原因
-            </button>
-          ) : undefined}
         >
-          {releaseCheckExplained.description ?? releaseCheckExplained.hint ?? "发布验证未通过，请查看失败原因并修复后重试。"}
+          <div className="ch-stack-xs">
+            <div>
+              {releaseCheckExplained.description ?? releaseCheckExplained.hint ?? "发布验证未通过，请查看失败原因并修复后重试。"}
+            </div>
+            <div className="ch-btn-group">
+              <ActionButton
+                type="button"
+                size="sm"
+                variant="primary"
+                disabled={Boolean(recoveryBusy) || !hub.can("project.manage")}
+                disabledReason={hub.whyCannot("project.manage")}
+                onClick={() => { void handleRetryReleaseValidation(); }}
+              >
+                <IconRefresh size={12} />
+                <span>{recoveryBusy === "retry" ? "正在重试…" : "重试发布验证"}</span>
+              </ActionButton>
+              <ActionButton
+                type="button"
+                size="sm"
+                disabled={Boolean(recoveryBusy) || !hub.can("task.command")}
+                disabledReason={hub.whyCannot("task.command")}
+                onClick={() => { void handleAiFixReleaseValidation(); }}
+              >
+                <IconSparkles size={12} />
+                <span>{recoveryBusy === "ai_fix" ? "正在创建修复任务…" : "交给 AI 修复"}</span>
+              </ActionButton>
+              {releaseCheckOpId && (
+                <button
+                  type="button"
+                  className="ch-btn ch-btn-sm"
+                  onClick={() => nav.openOperation({ kind: "release_check", operationId: releaseCheckOpId, autoQuery: true })}
+                >
+                  查看失败原因
+                </button>
+              )}
+            </div>
+            {recoveryNotice && (
+              <div role="status" style={{ fontSize: 12, color: "var(--success-fg)" }}>
+                {recoveryNotice}
+              </div>
+            )}
+            {recoveryError && <ErrorNotice code={recoveryError} prefix="操作未完成" />}
+          </div>
         </Callout>
       )}
 

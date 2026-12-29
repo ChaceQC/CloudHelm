@@ -8,33 +8,23 @@ import type {
   Deployment, ProjectOperationDetailView, ProjectOperationListView, ProjectOperationSummary,
 } from "../types";
 import type { Hub } from "../useHub";
-import { IconAlert, IconCheck, IconCopy, IconRefresh, IconSearch, IconTerminal } from "./Icons";
+import {
+  createAiFixTaskForValidationFailure,
+  parseReleaseValidationDiagnostic,
+  readNonEmptyString,
+  retryReleaseValidation,
+  type ReleaseValidationDiagnostic,
+  type ReleaseValidationServiceDiagnostic,
+} from "./flow-launcher";
+import { IconAlert, IconCheck, IconCopy, IconRefresh, IconSearch, IconSparkles, IconTerminal } from "./Icons";
 import { KIND_LABELS, OperationSummary } from "./OperationSummary";
 import { PlanObservation } from "./PlanObservation";
 import { PlanStepperSection } from "./PlanReviewSections";
 import {
-  Callout, EmptyState, ErrorNotice, JsonDrawer, StatusBadge, TimeText,
+  ActionButton, Callout, EmptyState, ErrorNotice, JsonDrawer, StatusBadge, TimeText,
 } from "./Primitives";
 
-export interface ReleaseValidationServiceDiagnostic {
-  service: string;
-  state?: string | null;
-  exit_code?: number | null;
-  oom_killed?: boolean;
-  health_status?: string | null;
-  error?: string | null;
-  logs_tail?: string | null;
-}
-
-export interface ReleaseValidationDiagnostic {
-  schema_revision?: string;
-  failed_step?: string | null;
-  step_label?: string | null;
-  reason_code?: string | null;
-  underlying_reason_code?: string | null;
-  summary?: string | null;
-  services?: ReleaseValidationServiceDiagnostic[];
-}
+export type { ReleaseValidationDiagnostic, ReleaseValidationServiceDiagnostic };
 
 const CONTAINER_STATE_LABELS: Record<string, string> = {
   running: "运行中",
@@ -53,52 +43,6 @@ const HEALTH_STATUS_META: Record<string, { label: string; tone: "success" | "war
   starting: { label: "启动探测中", tone: "warn" },
   none: { label: "无探针", tone: "neutral" },
 };
-
-function readNonEmptyString(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed ? trimmed : null;
-}
-
-function parseReleaseValidationDiagnostic(raw: unknown): ReleaseValidationDiagnostic | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const obj = raw as Record<string, unknown>;
-  const rawServices = Array.isArray(obj.services) ? obj.services : [];
-  const services: ReleaseValidationServiceDiagnostic[] = [];
-  for (const item of rawServices) {
-    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-    const svc = item as Record<string, unknown>;
-    const service = readNonEmptyString(svc.service);
-    if (!service) continue;
-    services.push({
-      service,
-      state: readNonEmptyString(svc.state),
-      exit_code: typeof svc.exit_code === "number" && Number.isFinite(svc.exit_code) ? svc.exit_code : null,
-      oom_killed: svc.oom_killed === true,
-      health_status: readNonEmptyString(svc.health_status),
-      error: readNonEmptyString(svc.error),
-      logs_tail: typeof svc.logs_tail === "string" && svc.logs_tail.trim() ? svc.logs_tail : null,
-    });
-  }
-  const parsed: ReleaseValidationDiagnostic = {
-    schema_revision: readNonEmptyString(obj.schema_revision) ?? undefined,
-    failed_step: readNonEmptyString(obj.failed_step),
-    step_label: readNonEmptyString(obj.step_label),
-    reason_code: readNonEmptyString(obj.reason_code),
-    underlying_reason_code: readNonEmptyString(obj.underlying_reason_code),
-    summary: readNonEmptyString(obj.summary),
-    services,
-  };
-  const hasAnySignal = Boolean(
-    parsed.failed_step
-    || parsed.step_label
-    || parsed.reason_code
-    || parsed.underlying_reason_code
-    || parsed.summary
-    || services.length > 0,
-  );
-  return hasAnySignal ? parsed : null;
-}
 
 function ServiceDiagnosticCard({ item }: { item: ReleaseValidationServiceDiagnostic }) {
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
@@ -179,9 +123,26 @@ function ServiceDiagnosticCard({ item }: { item: ReleaseValidationServiceDiagnos
 
 export function ReleaseValidationDiagnosticSection({
   detailView,
+  hub,
+  nav,
+  onRetried,
+  onCloseDrawer,
 }: {
   detailView: ProjectOperationDetailView;
+  hub?: Hub;
+  nav?: AppNavigation;
+  onRetried?: (newOperationId?: string) => void;
+  onCloseDrawer?: () => void;
 }) {
+  const [recoveryBusy, setRecoveryBusy] = useState<"retry" | "ai_fix" | null>(null);
+  const [recoveryError, setRecoveryError] = useState("");
+  const [recoveryNotice, setRecoveryNotice] = useState("");
+
+  useEffect(() => {
+    setRecoveryError("");
+    setRecoveryNotice("");
+  }, [detailView.summary.operation_id]);
+
   const kind = detailView.summary.kind as string;
   if (kind !== "release_check" && kind !== "release_validation") return null;
 
@@ -207,6 +168,59 @@ export function ReleaseValidationDiagnosticSection({
   const stepName = diagnostic?.step_label
     ?? (diagnostic?.failed_step ? (STEP_KIND_LABELS[diagnostic.failed_step] ?? diagnostic.failed_step) : null);
   const services = diagnostic?.services ?? [];
+  const projectId = readNonEmptyString(detail.project_id) ?? hub?.project?.project_id ?? "";
+
+  const handleRetryValidation = async () => {
+    if (!hub || recoveryBusy) return;
+    setRecoveryBusy("retry");
+    setRecoveryError("");
+    setRecoveryNotice("");
+    try {
+      const res = await retryReleaseValidation({
+        hub,
+        projectId,
+        releaseCheckOpId: detailView.summary.operation_id,
+        detailView,
+      });
+      if (res.ok) {
+        if (res.operationId) {
+          onRetried?.(res.operationId);
+        } else {
+          setRecoveryNotice("已重新发起发布验证");
+          onRetried?.();
+        }
+      } else if (res.error) {
+        setRecoveryError(res.error);
+      }
+    } finally {
+      setRecoveryBusy(null);
+    }
+  };
+
+  const handleAiFix = async () => {
+    if (!hub || recoveryBusy) return;
+    setRecoveryBusy("ai_fix");
+    setRecoveryError("");
+    setRecoveryNotice("");
+    try {
+      const res = await createAiFixTaskForValidationFailure({
+        hub,
+        projectId,
+        taskTitle: detailView.summary.owner_name,
+        taskId: detailView.summary.task_id ?? readNonEmptyString(detail.task_id),
+        releaseCheckOpId: detailView.summary.operation_id,
+        detailView,
+      });
+      if (res.ok && res.taskId) {
+        nav?.openTask(res.taskId);
+        onCloseDrawer?.();
+      } else if (res.error) {
+        setRecoveryError(res.error);
+      }
+    } finally {
+      setRecoveryBusy(null);
+    }
+  };
 
   return (
     <section
@@ -263,6 +277,40 @@ export function ReleaseValidationDiagnosticSection({
       {!diagnostic && (
         <div className="ch-rv-legacy-note">
           该记录产生于日志留证升级前，重新发起一次发布验证即可捕获完整容器日志。
+        </div>
+      )}
+
+      {(isFailed || isRevoked) && hub && (
+        <div className="ch-stack-xs" style={{ paddingTop: 4 }}>
+          <div className="ch-btn-group">
+            <ActionButton
+              type="button"
+              size="sm"
+              variant="primary"
+              disabled={Boolean(recoveryBusy) || !hub.can("project.manage")}
+              disabledReason={hub.whyCannot("project.manage")}
+              onClick={() => { void handleRetryValidation(); }}
+            >
+              <IconRefresh size={12} />
+              <span>{recoveryBusy === "retry" ? "正在重试…" : "重试发布验证"}</span>
+            </ActionButton>
+            <ActionButton
+              type="button"
+              size="sm"
+              disabled={Boolean(recoveryBusy) || !hub.can("task.command")}
+              disabledReason={hub.whyCannot("task.command")}
+              onClick={() => { void handleAiFix(); }}
+            >
+              <IconSparkles size={12} />
+              <span>{recoveryBusy === "ai_fix" ? "正在创建修复任务…" : "带着日志交给 AI 修复"}</span>
+            </ActionButton>
+          </div>
+          {recoveryNotice && (
+            <div role="status" style={{ fontSize: 12, color: "var(--success-fg)" }}>
+              {recoveryNotice}
+            </div>
+          )}
+          {recoveryError && <ErrorNotice code={recoveryError} prefix="操作未完成" />}
         </div>
       )}
     </section>
@@ -407,7 +455,19 @@ export function OperationDrawerBody({
             </Callout>
           )}
 
-          <ReleaseValidationDiagnosticSection detailView={directResult} />
+          <ReleaseValidationDiagnosticSection
+            detailView={directResult}
+            hub={hub}
+            nav={nav}
+            onRetried={newOpId => {
+              listQuery.refresh();
+              if (newOpId) {
+                setOperationId(newOpId);
+                lookupById(newOpId);
+              }
+            }}
+            onCloseDrawer={onClose}
+          />
 
           <OperationSummary
             item={directResult.summary}

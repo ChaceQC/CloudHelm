@@ -41,7 +41,23 @@ import { CompletionReportView } from "../CompletionReportView";
 import { ConfirmDialog } from "../ConfirmDialog";
 import type { DeliveryProgressView } from "../DeliveryProgress";
 import { WorkspaceFilesPane } from "../files";
-import { IconCheckCircle, IconEye, IconFileCheck, IconFolder, IconPlay, IconShield, IconTasks } from "../Icons";
+import {
+  createAiFixTaskForValidationFailure,
+  getReleaseCheckOperationId,
+  retryReleaseValidation,
+} from "../flow-launcher";
+import {
+  IconCheckCircle,
+  IconEye,
+  IconFileCheck,
+  IconFolder,
+  IconPlay,
+  IconPlus,
+  IconRefresh,
+  IconShield,
+  IconSparkles,
+  IconTasks,
+} from "../Icons";
 import { ModalShell } from "../ModalShell";
 import { ActionButton, Callout, EmptyState, ErrorNotice, KeyValueGrid } from "../Primitives";
 import { WorkItemAcceptModal } from "../WorkItemAcceptModal";
@@ -134,6 +150,9 @@ export function ConversationalWorkspace({
   const [stoppingSubagentIds, setStoppingSubagentIds] = useState<Set<string>>(() => new Set());
   const [confirmPushOpen, setConfirmPushOpen] = useState(false);
   const [pushNotice, setPushNotice] = useState("");
+  const [releaseRecoveryBusy, setReleaseRecoveryBusy] = useState<"retry" | "ai_fix" | null>(null);
+  const [releaseRecoveryError, setReleaseRecoveryError] = useState("");
+  const [releaseRecoveryNotice, setReleaseRecoveryNotice] = useState("");
   const [stageView, setStageView] = useState<"chat" | "files">("chat");
 
   const handledDiffNonce = useRef(0);
@@ -181,6 +200,9 @@ export function ConversationalWorkspace({
     setStoppingSubagentId(null);
     setConfirmPushOpen(false);
     setPushNotice("");
+    setReleaseRecoveryBusy(null);
+    setReleaseRecoveryError("");
+    setReleaseRecoveryNotice("");
     setStageView("chat");
     taskAction.clearError();
     cancelAction.clearError();
@@ -769,6 +791,61 @@ export function ConversationalWorkspace({
     : null;
 
   const changedFilesCount = summaryItem?.changed_files_count ?? 0;
+  const releaseCheckOpId = getReleaseCheckOperationId(delivery?.release_check);
+  const showReleaseRecoveryFooter = task.state === "completed"
+    && !isClosedTask(task)
+    && task.stage !== "preparing_release"
+    && !task.cancellation
+    && !hasHumanOwnedLock;
+
+  const handleFooterRetryValidation = async () => {
+    if (releaseRecoveryBusy) return;
+    setReleaseRecoveryBusy("retry");
+    setReleaseRecoveryError("");
+    setReleaseRecoveryNotice("");
+    try {
+      const res = await retryReleaseValidation({
+        hub,
+        projectId: task.project_id,
+        releaseCheckOpId,
+        delivery,
+      });
+      if (res.ok) {
+        setReleaseRecoveryNotice("已重新发起发布验证");
+        handleRefreshSummary();
+        deliveryQuery.reload();
+        void hub.refresh(undefined, undefined, { silent: true });
+      } else if (res.error) {
+        setReleaseRecoveryError(res.error);
+      }
+    } finally {
+      setReleaseRecoveryBusy(null);
+    }
+  };
+
+  const handleFooterAiFix = async () => {
+    if (releaseRecoveryBusy) return;
+    setReleaseRecoveryBusy("ai_fix");
+    setReleaseRecoveryError("");
+    setReleaseRecoveryNotice("");
+    try {
+      const res = await createAiFixTaskForValidationFailure({
+        hub,
+        projectId: task.project_id,
+        taskTitle: task.title || task.declaration.title,
+        taskId: task.task_id,
+        releaseCheckOpId,
+        delivery,
+      });
+      if (res.ok && res.taskId) {
+        nav.openTask(res.taskId);
+      } else if (res.error) {
+        setReleaseRecoveryError(res.error);
+      }
+    } finally {
+      setReleaseRecoveryBusy(null);
+    }
+  };
 
   return (
     <div ref={layoutRef} className="ch-workspace-layout">
@@ -934,36 +1011,79 @@ export function ConversationalWorkspace({
                 )}
               />
 
-              <AgentComposer
-                hub={hub}
-                taskId={task.task_id}
-                sessionId={primarySessionId}
-                sessionState={thread.state.sessionState}
-                versionTriple={versionTriple}
-                pendingInputs={thread.state.pendingInputs}
-                metrics={thread.state.metrics}
-                modelCatalog={modelsQuery.data ?? null}
-                sessionPolicy={primarySession?.policy ?? null}
-                currentRequest={thread.state.currentRequest}
-                taskTerminal={taskTerminal}
-                readOnly={hasHumanOwnedLock || Boolean(task.cancellation)}
-                readOnlyReason={task.cancellation
-                  ? "任务正在取消，正在等待后台停止原有操作并释放资源。"
-                  : hasHumanOwnedLock
-                    ? "当前工作区处于人工接管状态，请先完成编辑并交还工作区后再向 Agent 发送消息。"
-                    : task.state === "completed" && !isClosedTask(task)
-                      ? (task.stage === "preparing_release"
+              {showReleaseRecoveryFooter ? (
+                <div className="ch-composer-wrap">
+                  <div className="ch-composer-inner">
+                    {releaseRecoveryError && (
+                      <ErrorNotice code={releaseRecoveryError} prefix="操作未完成" />
+                    )}
+                    {releaseRecoveryNotice && (
+                      <Callout tone="success">{releaseRecoveryNotice}</Callout>
+                    )}
+                    <div className="ch-composer-readonly" role="status" style={{ flexWrap: "wrap" }}>
+                      <span>
+                        代码已合入，但发布流程尚未完成；可直接重试发布验证、交给 AI 修复，或新建后续任务。
+                      </span>
+                      <div className="ch-btn-group">
+                        <ActionButton
+                          type="button"
+                          size="sm"
+                          variant="primary"
+                          disabled={Boolean(releaseRecoveryBusy) || !hub.can("project.manage")}
+                          disabledReason={hub.whyCannot("project.manage")}
+                          onClick={() => { void handleFooterRetryValidation(); }}
+                        >
+                          <IconRefresh size={14} />
+                          <span>{releaseRecoveryBusy === "retry" ? "正在重试…" : "重试发布验证"}</span>
+                        </ActionButton>
+                        <ActionButton
+                          type="button"
+                          size="sm"
+                          disabled={Boolean(releaseRecoveryBusy) || !hub.can("task.command")}
+                          disabledReason={hub.whyCannot("task.command")}
+                          onClick={() => { void handleFooterAiFix(); }}
+                        >
+                          <IconSparkles size={14} />
+                          <span>{releaseRecoveryBusy === "ai_fix" ? "正在创建修复任务…" : "一键交给 AI 修复"}</span>
+                        </ActionButton>
+                        <button type="button" className="ch-btn ch-btn-sm" onClick={onStartNewTask}>
+                          <IconPlus size={14} />
+                          <span>新建后续任务</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <AgentComposer
+                  hub={hub}
+                  taskId={task.task_id}
+                  sessionId={primarySessionId}
+                  sessionState={thread.state.sessionState}
+                  versionTriple={versionTriple}
+                  pendingInputs={thread.state.pendingInputs}
+                  metrics={thread.state.metrics}
+                  modelCatalog={modelsQuery.data ?? null}
+                  sessionPolicy={primarySession?.policy ?? null}
+                  currentRequest={thread.state.currentRequest}
+                  taskTerminal={taskTerminal}
+                  readOnly={hasHumanOwnedLock || Boolean(task.cancellation)}
+                  readOnlyReason={task.cancellation
+                    ? "任务正在取消，正在等待后台停止原有操作并释放资源。"
+                    : hasHumanOwnedLock
+                      ? "当前工作区处于人工接管状态，请先完成编辑并交还工作区后再向 Agent 发送消息。"
+                      : task.state === "completed" && !isClosedTask(task)
                         ? "代码已合入，正在执行发布前运行验证与打包（开发对话已锁定）。"
-                        : "代码已合入，但发布流程尚未完成；请查看右侧验证失败原因并修复后新建后续任务。")
-                      : undefined}
-                focusSignal={composerFocusSignal}
-                workspaceId={primaryWorkspaceId ?? null}
-                workspaceMaterialized={primaryWorkspaceMaterialized}
-                workspaceRevision={null}
-                onWorkspaceFilesChanged={handleRefreshSummary}
-                onAfterWrite={handleRefreshSummary}
-                onNewTask={onStartNewTask}
-              />
+                        : undefined}
+                  focusSignal={composerFocusSignal}
+                  workspaceId={primaryWorkspaceId ?? null}
+                  workspaceMaterialized={primaryWorkspaceMaterialized}
+                  workspaceRevision={null}
+                  onWorkspaceFilesChanged={handleRefreshSummary}
+                  onAfterWrite={handleRefreshSummary}
+                  onNewTask={onStartNewTask}
+                />
+              )}
             </>
           )}
             </>
