@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from modules.queries.project_operation_support import format_release_validation_reason
 from packages.contracts.integration.composition import CompositionView
 from packages.contracts.integration.merge_queue import MergeQueueEntry
 from packages.contracts.integration.product_checks import ProductCheck
@@ -123,6 +124,7 @@ class TaskStageInputs:
     latest_merge_at: datetime | None = None
     latest_final_check: ProductCheck | None = None
     latest_release_validation: ReleaseValidationRecord | None = None
+    latest_release_validation_summary: str | None = None
     latest_check_at: datetime | None = None
     has_active_human_test: bool = False
     has_unknown_dev_op: bool = False
@@ -334,9 +336,20 @@ def _evaluate_completed_progress(inputs: TaskStageInputs) -> tuple[TaskStage, Ta
                 "请核对原验证操作结果，确认无残留后再决定是否重跑发布验证。",
             )
         if rv.state == "failed":
+            raw_reason = (
+                _trim_text(inputs.latest_release_validation_summary, limit=360)
+                or format_release_validation_reason(rv.reason_code)
+            )
+            reason_text = raw_reason.rstrip("。.") or raw_reason
+            summary_text = (
+                _trim_text(f"发布前运行验证未通过（{reason_text}），未能自动生成 Release。", limit=512)
+                or "发布前运行验证未通过，未能自动生成 Release。"
+            )
             return "needs_attention", _attention(
-                "blocked", rv.reason_code or "release_validation_failed",
-                "发布前运行验证未通过，未能自动生成 Release。", "查看发布验证失败原因并修复后重新发起验证。",
+                "blocked",
+                rv.reason_code or "release_validation_failed",
+                summary_text,
+                "点击「查看验证失败原因」查看具体步骤与容器日志，修复后重新发起发布验证。",
             )
         if rv.state == "revoked":
             return "needs_attention", _attention(

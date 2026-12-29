@@ -63,6 +63,7 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | 执行与资源 | `tests.integration.execution.host_capacity` / `resource_access` | 共享宿主机物理容量核算、跨项目占用隔离与资源查询权限 |
 | 执行与资源 | `tests.integration.execution.operation_isolation` / `runner_binding` / `runner_ledger` | 操作隔离、独立 Runner 绑定、资源预留账本与停止核对 |
 | 源码构建与发布 | `tests.integration.releases.source_build_and_release` | 独立仓库与 `SourceRevision`、零任务构建与复用、多副本制品切换、发布验证与测试配置隔离、独立 Release 与证据撤销、三路失败分流及按序部署续跑 |
+| 发布验证诊断留证 | `tests.integration.releases.validation_diagnostics` | 发布验证失败删容器前的脱敏状态与日志留证、事件落盘与摘要兼容、操作详情诊断透传、任务单批查摘要一致及错误词典覆盖 |
 | 交付与部署 | `tests.integration.delivery.worker_orchestration` | 持久队列持久化卷与 healthcheck 校验、非 HTTP Worker 心跳/exec 就绪探针、在途消息排空、先停旧后启新零重叠交接及排空超时拦停 |
 | 交付与部署 | `tests.integration.delivery.environment_deployment_lifecycle` | 逐服务线上版本与三态密钥、统一回滚计划与迁移兼容拦截、按步骤最小化下发密钥与机密文件 `0400`/`0440` 属主校验、独立维护权限与在线许可、分批探针与异步采证、预授权撤权停止与首轮监测唤醒 |
 | 交付与部署 | `tests.integration.delivery.deployment_requirements` / `deployment_materials` / `deployment_analysis` | 静态部署要求检查、分析材料脱敏、只读 AI 部署分析与建议采纳 |

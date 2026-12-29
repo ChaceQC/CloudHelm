@@ -1,6 +1,6 @@
 """Validated inputs for bounded developer workspace edits (create, single/multi-hunk patch, delete)."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 
@@ -48,6 +48,15 @@ class WorkspaceCreateFile(WorkspaceEditRequest):
         default=False,
         description="When true, replace an existing regular file's full content cleanly; keep false (default) to avoid accidental overwrite.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def accept_content_alias(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "content_utf8" not in data and "content" in data:
+            copied = dict(data)
+            copied["content_utf8"] = copied.pop("content")
+            return copied
+        return data
 
     @field_validator("content_utf8")
     @classmethod

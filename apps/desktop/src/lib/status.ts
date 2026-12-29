@@ -263,7 +263,109 @@ export const ACTION_META: Record<string, { label: string; group: string }> = {
 
 export interface CodeExplanation {
   title: string;
+  description?: string;
   hint?: string;
+}
+
+/** 发布验证、自动打包与远端运行常见错误码的中文说明与排查建议。 */
+export const CODE_EXPLANATIONS: Record<string, CodeExplanation> = {
+  release_validation_step_unconfirmed: {
+    title: "发布验证步骤未确认",
+    description: "临时验证容器在启动服务或健康检查阶段未通过确认，未能生成 Release",
+    hint: "查看下方失败步骤与容器日志（常见原因：容器监听端口、健康探针路径或权限异常），修复代码后重新发起验证。",
+  },
+  release_validation_service_unconfirmed: {
+    title: "验证容器服务状态异常",
+    description: "验证容器未能保持运行或版本/配置核对不一致",
+    hint: "检查容器退出码与启动日志，确认入口命令和配置无误后重试。",
+  },
+  release_validation_health_incomplete: {
+    title: "健康检查采样未达标",
+    description: "验证容器健康探针未在规定窗口内连续通过",
+    hint: "检查健康检查路径、端口和启动耗时后重试。",
+  },
+  release_validation_migration_unconfirmed: {
+    title: "验证阶段数据库迁移未确认",
+    description: "临时验证环境的数据库迁移未能确认达到目标版本",
+    hint: "检查迁移脚本执行日志与数据库连接配置，修复后重新发起验证。",
+  },
+  release_validation_cleanup_unconfirmed: {
+    title: "验证环境清理结果待核对",
+    description: "发布验证已结束，但临时容器或网络资源是否清理干净尚未确认",
+    hint: "先核对本次验证操作状态，确认无残留容器后再决定是否重新发起验证。",
+  },
+  release_validation_state_changed: {
+    title: "发布验证状态已变化",
+    description: "操作期间关联的构建、配置或验证记录已被更新，当前验证结果不再适用",
+    hint: "刷新最新交付状态，基于最新构建记录重新发起发布验证。",
+  },
+  release_validation_reconciliation_required: {
+    title: "发布验证结果待核对",
+    description: "验证节点中断或响应超时，目前无法确认临时验证容器的最终执行结果",
+    hint: "先刷新核对节点上报结果，确认原操作已停止后再决定是否重试。",
+  },
+  release_validation_failed: {
+    title: "发布验证未通过",
+    description: "发布前临时容器运行验证失败，未能生成 Release",
+    hint: "结合下方失败步骤和容器日志排查启动、依赖或健康检查问题，修复后重试。",
+  },
+  release_validation_revoked: {
+    title: "发布验证已撤销",
+    description: "原发布验证结果已失效或被撤销，不能继续用于生成 Release",
+    hint: "确认最新构建与验收记录有效后，重新发起一次发布验证。",
+  },
+  release_autopilot_failed: {
+    title: "自动打包 Release 失败",
+    description: "任务已完成，但自动触发发布验证或打包 Release 步骤失败",
+    hint: "查看对应的发布验证与构建记录，排查原因后重试创建 Release。",
+  },
+  release_action_required: {
+    title: "打包 Release 需要人工处理",
+    description: "任务已完成，但当前缺少自动打包条件或发起权限，需手动确认后继续",
+    hint: "检查项目发布策略、账号权限及验证结果，在交付详情或版本库中继续处理。",
+  },
+  remote_health_failed: {
+    title: "容器健康检查失败",
+    description: "服务进程已启动，但健康探针返回失败或超时未就绪",
+    hint: "核对服务监听地址（如 0.0.0.0）、端口、健康检查路径及启动耗时，并查看容器日志。",
+  },
+  remote_service_failed: {
+    title: "容器服务启动失败",
+    description: "目标容器在启动过程中退出或无法保持运行状态",
+    hint: "查看下方容器退出码、OOM 标记与末尾日志，排查启动命令、环境变量或依赖异常。",
+  },
+};
+
+function toFallbackEntry(entry: CodeExplanation | undefined): FallbackNoticeEntry | undefined {
+  if (!entry) return undefined;
+  const parts = [entry.description, entry.hint]
+    .map(part => part?.trim())
+    .filter((part): part is string => Boolean(part));
+  const mergedHint = parts.length > 1
+    ? `${parts[0].replace(/[。！？]+$/, "")}。${parts[1]}`
+    : parts[0];
+  return mergedHint ? { title: entry.title, hint: mergedHint } : { title: entry.title };
+}
+
+/** 结合任务状态与错误码返回更准确的中文提醒标签，避免已收尾任务的发布失败被误标为「流程已暂停」。 */
+export function formatTaskAttentionLabel(
+  attention: { kind: string; code?: string | null },
+  taskState?: string | null,
+): string {
+  const code = (attention.code ?? "").trim();
+  const isReleaseCode =
+    code.startsWith("release_validation_")
+    || code === "release_autopilot_failed"
+    || code === "release_action_required";
+
+  if (isReleaseCode || (taskState === "completed" && attention.kind === "blocked")) {
+    if (code === "release_validation_revoked") return "发布验证已撤销";
+    if (code === "release_validation_cleanup_unconfirmed") return "验证清理待核对";
+    if (code === "release_autopilot_failed" || code === "release_action_required") return "自动打包失败";
+    return "发布验证未通过";
+  }
+
+  return TASK_ATTENTION_LABELS[attention.kind] ?? "需处理";
 }
 
 /** 仅保留纯桌面端与 Tauri 原生桥接层的本地错误码；后端业务错误说明统一由后端接口返回。 */
@@ -307,10 +409,37 @@ const LOCAL_CLIENT_ERRORS: Record<string, FallbackNoticeEntry> = {
 };
 
 export function explainError(error: unknown): ResolvedErrorNotice {
-  return resolveErrorNotice(error, code => LOCAL_CLIENT_ERRORS[code]);
+  return resolveErrorNotice(error, code => toFallbackEntry(CODE_EXPLANATIONS[code]) ?? LOCAL_CLIENT_ERRORS[code]);
 }
 
 export function explainCode(raw: string): CodeExplanation {
+  const trimmed = raw.trim();
+  const direct = CODE_EXPLANATIONS[trimmed] ?? CODE_EXPLANATIONS[trimmed.split(" · ")[0].trim()];
+  if (direct) {
+    return {
+      title: direct.title,
+      ...(direct.description ? { description: direct.description } : {}),
+      ...(direct.hint ? { hint: direct.hint } : {}),
+    };
+  }
   const notice = explainError(raw);
   return notice.hint ? { title: notice.title, hint: notice.hint } : { title: notice.title };
+}
+
+/**
+ * 判断任务是否真正走完全流程可以归入「已收尾」：
+ * - 已取消直接算已收尾；
+ * - 代码开发完成（completed）但后续发布验证仍在运行（preparing_release）或失败待处理（attention / needs_attention）时，
+ *   全流程尚未结束，必须继续留在「进行中」，不能藏进「已收尾」。
+ */
+export function isClosedTask(item: {
+  state: string;
+  stage?: string | null;
+  attention?: unknown;
+}): boolean {
+  if (item.state === "cancelled") return true;
+  if (item.state !== "completed") return false;
+  if (item.attention) return false;
+  if (item.stage && item.stage !== "done") return false;
+  return true;
 }

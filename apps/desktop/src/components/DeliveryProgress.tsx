@@ -59,10 +59,29 @@ const STATE_LABELS: Record<string, string> = {
   waiting_external: "等待结果",
   waiting_user: "等待处理",
   pending_first_sample: "等待首轮样本",
-  passed: "观察通过",
-  failed: "观察未通过",
   gap: "监测缺口",
 };
+
+function getStepStateLabel(step: DeliveryStep): string | undefined {
+  if (step.kind === "monitoring") {
+    if (step.state === "passed") return "观察通过";
+    if (step.state === "failed") return "观察未通过";
+    if (step.state === "gap") return "监测缺口";
+  }
+  if (step.kind === "release_check") {
+    if (step.state === "failed") return "验证未通过";
+    if (step.state === "revoked") return "已撤销";
+  }
+  return STATE_LABELS[step.state];
+}
+
+function getReleaseCheckOpId(step: DeliveryStep | null | undefined): string | null {
+  if (!step) return null;
+  const candidate = step as DeliveryStep & { operation_id?: string | null };
+  const fromOpId = typeof candidate.operation_id === "string" ? candidate.operation_id.trim() : "";
+  const fromObjId = typeof candidate.object_id === "string" ? candidate.object_id.trim() : "";
+  return fromOpId || fromObjId || null;
+}
 
 const MONITORING_LABELS: Record<NonNullable<DeliveryDeployment["monitoring_status"]>, string> = {
   disabled: "未启用监测",
@@ -130,9 +149,13 @@ function buildDeliveryStages(delivery: DeliveryProgressData): StageNodeView[] {
   // 4. 准备上线
   let deployTone: StageTone = "pending";
   let deployDesc = delivery.binding_ids.length > 0 ? "待生成发布版本" : "未配置部署目标";
+  const releaseCheckFailed = delivery.release_check?.state === "failed";
+  const releaseCheckRevoked = delivery.release_check?.state === "revoked";
   const allSucceeded = deps.length > 0 && deps.every(d => d.state === "succeeded");
-  const anyDeployFailed = delivery.release_valid === false || deps.some(d => d.state === "failed_known" || d.state === "partially_applied" || d.state === "rejected");
-  const anyNeedsUser = deps.some(d => d.state === "config_needed" || d.state === "approval_pending" || d.state === "needs_reconciliation");
+  const anyDeployFailed = delivery.release_valid === false
+    || releaseCheckFailed
+    || deps.some(d => d.state === "failed_known" || d.state === "partially_applied" || d.state === "rejected");
+  const anyNeedsUser = releaseCheckRevoked || deps.some(d => d.state === "config_needed" || d.state === "approval_pending" || d.state === "needs_reconciliation");
   const anyRunning = deps.some(d => d.state === "awaiting_remote_agent" || d.state === "execution_registered" || d.state === "cancel_requested" || d.state === "closeout_pending");
 
   if (allSucceeded) {
@@ -140,15 +163,29 @@ function buildDeliveryStages(delivery: DeliveryProgressData): StageNodeView[] {
     deployDesc = `已成功部署 ${deps.length} 个环境`;
   } else if (anyDeployFailed) {
     deployTone = "danger";
-    deployDesc = delivery.release_valid === false ? "发布版本已失效" : "部署执行未通过";
+    deployDesc = delivery.release_valid === false
+      ? "发布版本已失效"
+      : releaseCheckFailed
+        ? "发布验证未通过"
+        : "部署执行未通过";
   } else if (anyNeedsUser) {
     deployTone = "warn";
     const needCfg = deps.some(d => d.state === "config_needed");
     const needReconcile = deps.some(d => d.state === "needs_reconciliation");
-    deployDesc = needCfg ? "需补充环境运行配置" : needReconcile ? "部署结果待核对" : "等待批准部署上线";
+    deployDesc = releaseCheckRevoked
+      ? "发布验证已撤销，需重新验证"
+      : needCfg
+        ? "需补充环境运行配置"
+        : needReconcile
+          ? "部署结果待核对"
+          : "等待批准部署上线";
   } else if (anyRunning || delivery.release_check || delivery.release_id) {
     deployTone = "active";
-    deployDesc = anyRunning ? "正在部署到目标环境" : "已打包版本，准备上线";
+    deployDesc = anyRunning
+      ? "正在部署到目标环境"
+      : delivery.release_id
+        ? "已打包版本，准备上线"
+        : "正在执行发布验证";
   }
 
   // 5. 运行监测
@@ -198,23 +235,34 @@ function StepRow({
   onInspectOperation?: (opId: string) => void;
 }) {
   if (!step && !operationId) return null;
-  const opId = operationId || step?.object_id || null;
+  const opId = operationId || getReleaseCheckOpId(step) || null;
+  const isFailedStep = step?.state === "failed" || step?.state === "revoked";
+  const explained = step?.reason_code ? explainCode(step.reason_code) : null;
   return (
     <div className="ch-card-subtle" style={{ gap: 6 }}>
       <div className="ch-section-head" style={{ flexWrap: "wrap" }}>
         <div className="ch-row ch-row-wrap">
           <strong style={{ fontSize: 13 }}>{title}</strong>
-          {step && <StatusBadge value={step.state} label={STATE_LABELS[step.state]} />}
+          {step && <StatusBadge value={step.state} label={getStepStateLabel(step)} />}
         </div>
         {opId && onInspectOperation && (
-          <button type="button" className="ch-btn ch-btn-sm" onClick={() => onInspectOperation(opId)}>
-            查看原操作
+          <button
+            type="button"
+            className={`ch-btn ch-btn-sm${isFailedStep ? " ch-btn-primary" : ""}`}
+            onClick={() => onInspectOperation(opId)}
+          >
+            {isFailedStep ? "查看失败原因" : "查看原操作"}
           </button>
         )}
       </div>
       {step && (step.reason_code || step.resume_by) && (
         <div className="ch-muted ch-row ch-row-wrap" style={{ fontSize: 12 }}>
           <StepDetails reason_code={step.reason_code} resume_by={step.resume_by} />
+        </div>
+      )}
+      {isFailedStep && explained?.description && (
+        <div className="ch-muted" style={{ fontSize: 12 }}>
+          {explained.description}
         </div>
       )}
     </div>
@@ -371,6 +419,12 @@ export function DeliveryProgress({
     ? controlAction.isRunning(`delivery:${delivery.delivery_id}:deploy:cancel:${confirmCancelDeploy.operationId}`)
     : false;
   const hasStepsDetail = Boolean(delivery.build_operation_id || delivery.build_step || delivery.final_check || delivery.release_check);
+  const releaseCheck = delivery.release_check;
+  const releaseCheckFailed = releaseCheck?.state === "failed" || releaseCheck?.state === "revoked";
+  const releaseCheckOpId = getReleaseCheckOpId(releaseCheck);
+  const releaseCheckExplained = releaseCheckFailed
+    ? explainCode(releaseCheck?.reason_code || (releaseCheck?.state === "revoked" ? "release_validation_revoked" : "release_validation_failed"))
+    : null;
 
   return (
     <section className={mode === "drawer" ? "ch-form-stack" : "ch-card"} aria-label="交付进度">
@@ -422,12 +476,30 @@ export function DeliveryProgress({
         <div className="ch-card-subtle" style={{ gap: 6 }}>
           <div className="ch-row ch-row-wrap">
             <strong>{current ? "当前阶段" : "最终结果"} · {STEP_NAMES[step.kind] ?? step.kind}</strong>
-            <StatusBadge value={step.state} label={STATE_LABELS[step.state]} />
+            <StatusBadge value={step.state} label={getStepStateLabel(step)} />
             <StepDetails reason_code={step.reason_code} resume_by={step.resume_by} />
             {result?.kind === "task" && result.state === "completed" && <span>如需发布，请手动发起。</span>}
             {result?.kind === "release" && <span>本次未选择部署环境。</span>}
           </div>
         </div>
+      )}
+
+      {releaseCheckFailed && releaseCheckExplained && (
+        <Callout
+          tone={releaseCheck?.state === "revoked" ? "warn" : "danger"}
+          title={`发布验证：${releaseCheckExplained.title}`}
+          action={releaseCheckOpId ? (
+            <button
+              type="button"
+              className="ch-btn ch-btn-sm ch-btn-primary"
+              onClick={() => nav.openOperation({ kind: "release_check", operationId: releaseCheckOpId, autoQuery: true })}
+            >
+              查看失败原因
+            </button>
+          ) : undefined}
+        >
+          {releaseCheckExplained.description ?? releaseCheckExplained.hint ?? "发布验证未通过，请查看失败原因并修复后重试。"}
+        </Callout>
       )}
 
       {delivery.release_valid === false && (

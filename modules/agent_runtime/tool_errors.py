@@ -29,6 +29,7 @@ _DEFAULT_MESSAGES: dict[str, str] = {
     "workspace_operation_pending": "当前工作区仍有未完成的写操作，请先等待其结束。",
     "workspace_write_ownership_conflict": "工作区当前由人工接管，Agent 暂不可写入。",
     "workspace_development_binding_stale": "开发环境仍停留在旧版本代码，需要重新同步或恢复环境。",
+    "workspace_development_environment_already_open": "当前工作区已有打开的开发环境；如需更换镜像或应用新的 dev_environment 配置，请先调用 workspace_control_environment(action='dispose') 销毁后再重新 prepare。",
     "agent_workspace_environment_not_ready": "开发环境当前未处于就绪状态，请先准备或恢复环境。",
     "workspace_development_operation_pending": "开发环境已有进行中的操作，请等待其完成后再执行检查。",
     "agent_workspace_environment_not_found": "未找到对应的开发环境，请先调用 workspace_prepare_environment。",

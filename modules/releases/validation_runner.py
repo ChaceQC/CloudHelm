@@ -29,10 +29,14 @@ from modules.compose.validation_recipe import (
     validation_secret_digest,
 )
 from modules.releases.validation_results import (
+    RELEASE_VALIDATION_DIAGNOSTIC_EVENT_TYPE,
+    ReleaseValidationDiagnostic,
     RuntimeValidationObservation,
     _archive_validation_evidence,
     _persist_validation_update,
     _read_validation_by_id,
+    append_validation_diagnostic,
+    build_validation_diagnostic,
     require_release_validation_progress,
     verify_validation_basis,
 )
@@ -59,6 +63,7 @@ _CLEANUP_UNCERTAIN_CODES = frozenset({
 @dataclass(slots=True)
 class _ValidationRunState:
     record: ReleaseValidationRecord
+    phase: str = "preflight"
 
 
 def validation_config_file_content(slot_name: str, target: str) -> str:
@@ -222,7 +227,12 @@ def _enqueue_after_validation_in_uow(uow, client, record: ReleaseValidationRecor
 
 
 def _transition_validation(
-    runtime, operation_id: str, *, event_type: str | None = None, **changes,
+    runtime,
+    operation_id: str,
+    *,
+    event_type: str | None = None,
+    diagnostic: ReleaseValidationDiagnostic | None = None,
+    **changes,
 ) -> ReleaseValidationRecord:
     with UnitOfWork(runtime.engine) as uow:
         current = _read_validation_by_id(uow.connection, operation_id, for_update=True)
@@ -233,6 +243,8 @@ def _transition_validation(
         now = uow.connection.scalar(select(func.clock_timestamp())).astimezone(UTC)
         updated = current.model_copy(update={**changes, "updated_at": now})
         _persist_validation_update(uow.connection, updated, event_type=event_type)
+        if diagnostic is not None:
+            append_validation_diagnostic(uow.connection, updated, diagnostic)
         return updated
 
 
@@ -296,6 +308,21 @@ def _recover_interrupted_validation(
             "updated_at": now, "finished_at": now,
         })
         _persist_validation_update(uow.connection, failed, event_type="release.validation_failed")
+        has_diag = uow.connection.scalar(
+            select(event_log.c.event_id).where(
+                event_log.c.project_id == failed.project_id,
+                event_log.c.aggregate_kind == "release_validation",
+                event_log.c.aggregate_id == failed.operation_id,
+                event_log.c.event_type == RELEASE_VALIDATION_DIAGNOSTIC_EVENT_TYPE,
+            ).limit(1)
+        )
+        if has_diag is None:
+            diagnostic = build_validation_diagnostic(
+                None,
+                reason_code=failed.reason_code or "validation_interrupted",
+                fallback_step="cleanup" if current.stage == "cleanup" else "runtime",
+            )
+            append_validation_diagnostic(uow.connection, failed, diagnostic)
         return failed
 
 
@@ -372,7 +399,12 @@ def _settle_validation_success(
 
 
 def _settle_validation_failure(
-    runtime, operation_id: str, current_record: ReleaseValidationRecord, error: Exception,
+    runtime,
+    operation_id: str,
+    current_record: ReleaseValidationRecord,
+    error: Exception,
+    *,
+    fallback_step: str = "preflight",
 ) -> ReleaseValidationRecord:
     code = _classify_error_code(error)
     if code == "validation_execution_error":
@@ -380,8 +412,15 @@ def _settle_validation_failure(
             "release_validation_unexpected_error operation_id=%s stage=%s error_type=%s",
             operation_id, current_record.stage, type(error).__name__,
         )
+    diagnostic = build_validation_diagnostic(
+        getattr(error, "details", None),
+        reason_code=code,
+        fallback_step="cleanup" if current_record.stage == "cleanup" else fallback_step,
+    )
     if code in _CLEANUP_UNCERTAIN_CODES or current_record.stage == "cleanup":
-        return _transition_validation(runtime, operation_id, state="running", stage="cleanup", reason_code=code)
+        return _transition_validation(
+            runtime, operation_id, state="running", stage="cleanup", reason_code=code, diagnostic=diagnostic,
+        )
     with UnitOfWork(runtime.engine) as uow:
         current = _read_validation_by_id(uow.connection, operation_id, for_update=True)
         if current is None or current.state in {"succeeded", "failed", "revoked"}:
@@ -392,6 +431,7 @@ def _settle_validation_failure(
             "updated_at": now, "finished_at": now,
         })
         _persist_validation_update(uow.connection, failed, event_type="release.validation_failed")
+        append_validation_diagnostic(uow.connection, failed, diagnostic)
         return failed
 
 
@@ -429,13 +469,15 @@ def execute_release_validation(runtime, operation_id: str) -> ReleaseValidationR
             verification_configuration=configuration, verification_config_digest=config_digest,
             event_type="release.validation_running",
         )
+        state.phase = "runtime"
         facts, receipt = _run_validation_executor(runtime, actor, state, operation_id, process, build, configuration)
+        state.phase = "finalize"
         return _settle_validation_success(
             runtime, actor, operation_id, state.record, build, artifacts,
             configuration, config_digest, release_runtime, facts, receipt,
         )
     except Exception as error:
-        return _settle_validation_failure(runtime, operation_id, state.record, error)
+        return _settle_validation_failure(runtime, operation_id, state.record, error, fallback_step=state.phase)
 
 
 def maintain_release_validation_cleanup(runtime) -> int:

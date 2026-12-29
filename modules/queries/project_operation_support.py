@@ -16,6 +16,7 @@ from modules.delivery.deployment_tables import environment_bindings
 from modules.execution.tables import resource_reservations
 from modules.projects.tables import projects
 from modules.queries.pagination import to_utc
+from modules.sync.tables import event_log
 
 OperationRecords = dict[str, RowMapping]
 
@@ -330,3 +331,155 @@ def format_development_operation_presentation(
         "error_code": clean_text(error_code, 128),
         "error_summary": error_summary,
     }
+
+
+RELEASE_VALIDATION_DIAGNOSTIC_SCHEMA = "release-validation-diagnostic-r1"
+RELEASE_VALIDATION_DIAGNOSTIC_EVENT_TYPE = "release.validation_diagnostic"
+
+_RELEASE_VALIDATION_REASON_HINTS: dict[str, str] = {
+    "release_validation_step_unconfirmed": "发布前验证步骤未通过",
+    "release_validation_service_unconfirmed": "服务容器未进入预期运行状态",
+    "release_validation_health_incomplete": "健康检查持续时长或采样次数未达要求",
+    "release_validation_migration_unconfirmed": "数据库迁移结果未能确认通过",
+    "release_validation_cleanup_unconfirmed": "验证容器或临时资源的清理结果尚未确认",
+    "release_validation_state_changed": "验证过程中运行状态出现预期外变动",
+    "release_validation_reconciliation_required": "上次验证残留资源尚未核清，暂不能重复启动",
+    "release_validation_failed": "发布前运行验证未通过",
+    "release_validation_revoked": "该发布验证记录已被撤销",
+    "release_validation_start_rejected": "本地资源宿主拒绝启动隔离验证资源组",
+    "release_validation_resource_mismatch": "验证资源配额与宿主预留额度不一致",
+    "release_validation_disk_exhausted": "验证临时磁盘剩余空间不足",
+    "release_validation_parameter_unresolvable": "部分运行参数无法自动生成有效的验证样本值",
+    "release_validation_input_mismatch": "节点验证结果与预期构建制品或配置不一致",
+    "release_validation_operation_mismatch": "验证下载归档与当前操作编号不匹配",
+    "release_check_not_current": "发布验证状态已变化或已失效",
+    "release_build_not_verified": "源构建尚未成功或缺少有效验证结果",
+    "release_evidence_not_applicable": "构建或验收证据已变更，不再适用于本次验证",
+    "release_build_input_not_current": "任务输入已变更，关联构建不再有效",
+    "release_task_deleted": "关联任务已被删除",
+    "release_source_revision_mismatch": "源码版本与构建记录不一致",
+    "release_source_kind_mismatch": "构建来源类型与发布验证请求不匹配",
+    "release_acceptance_assets_invalid": "项目验收配置无效，无法核对验收依据",
+    "source_acceptance_binding_mismatch": "源码验收记录与当前验证绑定不一致",
+    "remote_health_failed": "服务健康检查未通过",
+    "remote_service_failed": "服务容器启动或运行失败",
+    "remote_service_update_failed": "服务容器启动或更新失败",
+    "remote_migration_command_failed": "数据库迁移命令执行失败",
+    "database_migration_version_mismatch": "迁移后数据库版本与预期不一致",
+    "database_prepare_failed": "数据库准备阶段执行失败",
+    "database_credentials_unverified": "数据库凭据校验未通过",
+    "remote_database_readiness_unresolved": "等待数据库就绪超时",
+    "remote_docker_request_unresolved": "容器引擎执行请求失败",
+    "remote_docker_connection_unresolved": "无法连接容器引擎",
+    "remote_docker_command_unresolved": "容器命令执行失败或超时",
+    "remote_archive_deadline_exceeded": "加载镜像归档超时",
+    "remote_loaded_image_identity_mismatch": "加载后的镜像摘要与构建记录不一致",
+    "remote_secret_reference_unavailable": "缺少必需的测试密钥引用",
+    "remote_config_file_unavailable": "缺少必需的测试配置文件",
+    "remote_recipe_unsupported": "编排配置不受支持，无法生成验证步骤",
+    "validation_execution_error": "验证执行过程发生意外错误",
+    "validation_interrupted": "验证中途中断，未能获得完整结果",
+    "shared_host_capacity_exceeded": "宿主机剩余资源不足，无法分配验证资源组",
+    "resource_conflict": "宿主机资源冲突，未能分配验证资源组",
+    "runner_check_stop_unconfirmed": "节点验证停止结果尚未确认",
+    "runner_check_unconfirmed": "节点验证结果尚未确认",
+}
+
+
+def parse_release_validation_diagnostic(raw: Any) -> dict[str, Any] | None:
+    """解析并二次脱敏发布验证失败诊断事件载荷。"""
+    if not isinstance(raw, Mapping) or raw.get("schema_revision") != RELEASE_VALIDATION_DIAGNOSTIC_SCHEMA:
+        return None
+    failed_step = clean_text(raw.get("failed_step"), 64) or "preflight"
+    step_label = clean_text(raw.get("step_label"), 128) or failed_step
+    reason_code = clean_text(raw.get("reason_code"), 128) or "release_validation_failed"
+    underlying = clean_text(raw.get("underlying_reason_code"), 128)
+    summary = clean_text(raw.get("summary"), 512)
+    services: list[dict[str, Any]] = []
+    raw_services = raw.get("services")
+    if isinstance(raw_services, (list, tuple)):
+        for item in raw_services[:8]:
+            if not isinstance(item, Mapping):
+                continue
+            service = clean_text(item.get("service"), 128)
+            if not service:
+                continue
+            raw_exit = item.get("exit_code")
+            exit_code = int(raw_exit) if isinstance(raw_exit, int) and not isinstance(raw_exit, bool) else None
+            raw_logs = item.get("logs_tail")
+            logs_tail = ""
+            if isinstance(raw_logs, str) and raw_logs:
+                logs_tail = safe_context_text(raw_logs.replace("\x00", ""))[:3200]
+            services.append({
+                "service": service,
+                "state": clean_text(item.get("state"), 64) or "unknown",
+                "exit_code": exit_code,
+                "oom_killed": bool(item.get("oom_killed", False)),
+                "health_status": clean_text(item.get("health_status"), 64),
+                "error": clean_text(item.get("error"), 512),
+                "logs_tail": logs_tail,
+            })
+    return {
+        "schema_revision": RELEASE_VALIDATION_DIAGNOSTIC_SCHEMA,
+        "failed_step": failed_step,
+        "step_label": step_label,
+        "reason_code": reason_code,
+        "underlying_reason_code": underlying,
+        "summary": summary or format_release_validation_reason(underlying or reason_code),
+        "services": services,
+    }
+
+
+def format_release_validation_reason(
+    reason_code: str | None,
+    diagnostic: Mapping[str, Any] | None = None,
+) -> str:
+    """将发布验证失败原因或诊断结构格式化为自然直白的中文说明。"""
+    if isinstance(diagnostic, Mapping):
+        diag_summary = clean_text(diagnostic.get("summary"), 360)
+        if diag_summary:
+            return diag_summary
+        step_label = clean_text(diagnostic.get("step_label"), 128)
+        underlying = clean_text(diagnostic.get("underlying_reason_code"), 128)
+        code = underlying or clean_text(diagnostic.get("reason_code"), 128) or clean_text(reason_code, 128)
+        hint = _RELEASE_VALIDATION_REASON_HINTS.get(code or "")
+        if step_label and hint:
+            return f"在「{step_label}」步骤失败（{hint}）"
+        if step_label and code:
+            return f"在「{step_label}」步骤失败（{code}）"
+    code = clean_text(reason_code, 128)
+    if code:
+        hint = _RELEASE_VALIDATION_REASON_HINTS.get(code)
+        if hint:
+            return f"{hint}（{code}）"
+        return f"发布前运行验证失败（{code}）"
+    return "发布前运行验证未通过"
+
+
+def load_release_validation_diagnostics(
+    db,
+    project_id: str,
+    operation_ids: Iterable[str],
+) -> dict[str, dict[str, Any]]:
+    """批量加载发布验证操作最新一条脱敏诊断载荷，避免 N+1 查询。"""
+    ids = tuple(dict.fromkeys(op_id for op_id in operation_ids if isinstance(op_id, str) and op_id))
+    if not ids:
+        return {}
+    ev = event_log.c
+    rows = db.execute(
+        select(ev.aggregate_id, ev.payload)
+        .where(
+            ev.project_id == project_id,
+            ev.aggregate_kind == "release_validation",
+            ev.aggregate_id.in_(ids),
+            ev.event_type == RELEASE_VALIDATION_DIAGNOSTIC_EVENT_TYPE,
+        )
+        .distinct(ev.aggregate_id)
+        .order_by(ev.aggregate_id, ev.aggregate_version.desc(), ev.created_at.desc())
+    ).mappings().all()
+    result: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        parsed = parse_release_validation_diagnostic(row["payload"])
+        if parsed is not None:
+            result[row["aggregate_id"]] = parsed
+    return result

@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+import re
+from typing import Any, Literal
 
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
+import rfc8785
 from sqlalchemy import func, select, update
 
 from database.uow import require_transaction
-from modules.common.errors import BuildBoundaryError
+from modules.common.errors import BuildBoundaryError, TaskBoundaryError
+from modules.common.text_safety import safe_context_text
 from modules.builds.queries import build_view, read_build_intent
-from modules.common.errors import TaskBoundaryError
 from modules.tasks.guards import read_declaration
 from modules.tasks.guards import read_task
 from modules.tasks.records import (
@@ -39,7 +42,7 @@ from modules.compose.validation_recipe import delivery_digest, runtime_verificat
 from modules.repositories.revisions import find_source_revision_by_commit, read_source_revision
 from modules.sync.events import append_event
 from modules.sync.tables import event_log
-from packages.contracts.common.primitives import Digest, Identifier, Revision
+from packages.contracts.common.primitives import Contract, Digest, Identifier, Revision
 from packages.contracts.common.references import EngineeringRef, EvidenceRecord
 from packages.contracts.nodes.runner_checks import NodeRuntime
 from packages.contracts.releases.build_records import BuildView, build_digest
@@ -59,8 +62,210 @@ from packages.contracts.tasks.facts import (
 
 RELEASE_VALIDATION_SCHEMA = "release-validation-r1"
 RELEASE_VALIDATION_REVOKE_SCHEMA = "release-validation-revoke-r1"
+RELEASE_VALIDATION_DIAGNOSTIC_SCHEMA = "release-validation-diagnostic-r1"
+RELEASE_VALIDATION_DIAGNOSTIC_EVENT_TYPE = "release.validation_diagnostic"
 ARTIFACT_RUNTIME_SCHEMA = "artifact-runtime-r1"
 GENERIC_ACCEPTANCE_SCOPE = "generic_acceptance"
+
+_MAX_DIAGNOSTIC_SERVICES = 8
+_MAX_DIAGNOSTIC_LOG_BYTES = 3072
+_MAX_DIAGNOSTIC_EVENT_BYTES = 48_000
+_DIAGNOSTIC_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{0,95}$")
+
+_DIAGNOSTIC_STEP_LABELS: dict[str, str] = {
+    "preflight": "准备验证环境",
+    "validate": "校验验证配方",
+    "artifact_prepare": "加载镜像制品",
+    "runtime_input_check": "核对运行配置与镜像",
+    "database_prepare": "准备数据库与凭据",
+    "database_migrate": "执行数据库迁移",
+    "service_update": "启动服务容器",
+    "health_verify": "健康与运行验证",
+    "runtime": "执行发布验证",
+    "finalize": "归档验证证据",
+    "cleanup": "清理验证资源",
+}
+
+_DIAGNOSTIC_FALLBACK_REASONS: dict[str, str] = {
+    "release_validation_step_unconfirmed": "发布前验证步骤未通过",
+    "release_validation_service_unconfirmed": "服务容器未进入预期运行状态",
+    "release_validation_health_incomplete": "健康检查持续时长或采样次数未达要求",
+    "release_validation_migration_unconfirmed": "数据库迁移结果未能确认通过",
+    "release_validation_cleanup_unconfirmed": "验证容器或临时资源的清理结果尚未确认",
+    "release_validation_state_changed": "验证过程中运行状态出现预期外变动",
+    "release_validation_reconciliation_required": "上次验证残留资源尚未核清，暂不能重复启动",
+    "release_validation_start_rejected": "本地资源宿主拒绝启动隔离验证资源组",
+    "release_validation_resource_mismatch": "验证资源配额与宿主预留额度不一致",
+    "release_validation_disk_exhausted": "验证临时磁盘剩余空间不足",
+    "release_validation_parameter_unresolvable": "部分运行参数无法自动生成有效的验证样本值",
+    "release_validation_input_mismatch": "节点验证结果与预期构建制品或配置不一致",
+    "release_build_not_verified": "源构建尚未成功或缺少有效验证结果",
+    "release_evidence_not_applicable": "构建或验收证据已变更，不再适用于本次验证",
+    "release_build_input_not_current": "任务输入已变更，关联构建不再有效",
+    "release_task_deleted": "关联任务已被删除",
+    "shared_host_capacity_exceeded": "宿主机剩余资源不足，无法分配验证资源组",
+    "resource_conflict": "宿主机资源冲突，未能分配验证资源组",
+    "validation_interrupted": "验证中途中断，未能获得完整结果",
+    "validation_execution_error": "验证执行过程发生意外错误",
+    "remote_health_failed": "服务健康检查未通过",
+    "remote_service_failed": "服务容器启动或运行失败",
+    "remote_service_update_failed": "服务容器启动或更新失败",
+    "remote_migration_command_failed": "数据库迁移命令执行失败",
+}
+
+
+class ReleaseValidationServiceDiagnostic(Contract):
+    """发布验证失败时单个服务容器的脱敏状态与末尾日志。"""
+
+    service: str = Field(min_length=1, max_length=128)
+    state: str = Field(min_length=1, max_length=64)
+    exit_code: int | None = None
+    oom_killed: bool = False
+    health_status: str | None = Field(default=None, max_length=64)
+    error: str | None = Field(default=None, max_length=512)
+    logs_tail: str = Field(default="", max_length=3200)
+
+
+class ReleaseValidationDiagnostic(Contract):
+    """发布前运行验证失败时的脱敏诊断事件载荷。"""
+
+    schema_revision: Literal["release-validation-diagnostic-r1"] = RELEASE_VALIDATION_DIAGNOSTIC_SCHEMA
+    failed_step: str = Field(min_length=1, max_length=64)
+    step_label: str = Field(min_length=1, max_length=128)
+    reason_code: Identifier
+    underlying_reason_code: Identifier | None = None
+    summary: str = Field(min_length=1, max_length=512)
+    services: tuple[ReleaseValidationServiceDiagnostic, ...] = Field(default=(), max_length=_MAX_DIAGNOSTIC_SERVICES)
+
+
+def _trim_utf8_tail(text: str, max_bytes: int) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    prefix = "...(已截断前面日志)\n".encode("utf-8")
+    budget = max(0, max_bytes - len(prefix))
+    tail = encoded[-budget:] if budget else b""
+    start = 0
+    while start < len(tail) and (tail[start] & 0xC0) == 0x80:
+        start += 1
+    return (prefix + tail[start:]).decode("utf-8", errors="ignore")
+
+
+def _clean_diag_code(raw: Any) -> str | None:
+    if isinstance(raw, str):
+        cleaned = raw.strip()
+        if _DIAGNOSTIC_CODE_RE.fullmatch(cleaned):
+            return cleaned
+    return None
+
+
+def _clean_diag_text(raw: Any, max_chars: int) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    sanitized = safe_context_text(raw.replace("\x00", "")).strip()
+    if not sanitized:
+        return None
+    return sanitized[:max_chars]
+
+
+def _sanitize_service_diagnostic(item: Any, *, max_log_bytes: int) -> ReleaseValidationServiceDiagnostic | None:
+    if not isinstance(item, Mapping):
+        return None
+    service = _clean_diag_text(item.get("service"), 128)
+    if not service:
+        return None
+    state = _clean_diag_text(item.get("state"), 64) or "unknown"
+    raw_exit = item.get("exit_code")
+    exit_code = int(raw_exit) if isinstance(raw_exit, int) and not isinstance(raw_exit, bool) else None
+    oom_killed = bool(item.get("oom_killed", False))
+    health_status = _clean_diag_text(item.get("health_status"), 64)
+    error_text = _clean_diag_text(item.get("error"), 512)
+    raw_logs = item.get("logs_tail")
+    logs_tail = ""
+    if isinstance(raw_logs, str) and raw_logs.strip():
+        logs_tail = _trim_utf8_tail(safe_context_text(raw_logs.replace("\x00", "")), max_log_bytes)
+    return ReleaseValidationServiceDiagnostic(
+        service=service,
+        state=state,
+        exit_code=exit_code,
+        oom_killed=oom_killed,
+        health_status=health_status,
+        error=error_text,
+        logs_tail=logs_tail,
+    )
+
+
+def build_validation_diagnostic(
+    raw_details: Any,
+    *,
+    reason_code: str,
+    fallback_step: str = "preflight",
+) -> ReleaseValidationDiagnostic:
+    """将执行器诊断或前置失败原因规整为脱敏且体积受限的诊断事件载荷。"""
+    resolved_code = _clean_diag_code(reason_code) or "validation_execution_error"
+    source = raw_details if isinstance(raw_details, Mapping) else {}
+    failed_step = _clean_diag_code(source.get("failed_step")) or _clean_diag_code(fallback_step) or "preflight"
+    step_label = _clean_diag_text(source.get("step_label"), 128) or _DIAGNOSTIC_STEP_LABELS.get(failed_step, failed_step)
+    underlying = _clean_diag_code(source.get("underlying_reason_code"))
+    if underlying == resolved_code:
+        underlying = None
+    summary = _clean_diag_text(source.get("summary"), 512)
+    if not summary:
+        reason_hint = _DIAGNOSTIC_FALLBACK_REASONS.get(underlying or resolved_code) or _DIAGNOSTIC_FALLBACK_REASONS.get(resolved_code)
+        if reason_hint:
+            summary = f"在「{step_label}」步骤失败：{reason_hint}（{resolved_code}）。"
+        else:
+            summary = f"在「{step_label}」步骤失败（{resolved_code}）。"
+        summary = summary[:512]
+
+    raw_services = source.get("services")
+    service_items = list(raw_services)[:_MAX_DIAGNOSTIC_SERVICES] if isinstance(raw_services, (list, tuple)) else []
+    for log_budget in (_MAX_DIAGNOSTIC_LOG_BYTES, 1536, 768, 256, 0):
+        sanitized_services = tuple(
+            parsed
+            for item in service_items
+            if (parsed := _sanitize_service_diagnostic(item, max_log_bytes=log_budget)) is not None
+        )
+        candidate = ReleaseValidationDiagnostic(
+            failed_step=failed_step,
+            step_label=step_label,
+            reason_code=resolved_code,
+            underlying_reason_code=underlying,
+            summary=summary,
+            services=sanitized_services,
+        )
+        if len(rfc8785.dumps(candidate.model_dump(mode="json"))) <= _MAX_DIAGNOSTIC_EVENT_BYTES:
+            return candidate
+    return ReleaseValidationDiagnostic(
+        failed_step=failed_step,
+        step_label=step_label,
+        reason_code=resolved_code,
+        underlying_reason_code=underlying,
+        summary=summary[:256],
+        services=(),
+    )
+
+
+def append_validation_diagnostic(
+    connection,
+    record: ReleaseValidationRecord,
+    diagnostic: ReleaseValidationDiagnostic,
+    *,
+    event_command_id: str | None = None,
+) -> None:
+    """在当前事务内追加脱敏后的发布验证失败诊断事件。"""
+    require_transaction(connection)
+    append_event(
+        connection,
+        command_id=event_command_id or record.command_id,
+        project_id=record.project_id,
+        aggregate_kind="release_validation",
+        aggregate_id=record.operation_id,
+        aggregate_version=_next_event_version(connection, record.operation_id),
+        event_type=RELEASE_VALIDATION_DIAGNOSTIC_EVENT_TYPE,
+        schema_version=RELEASE_VALIDATION_DIAGNOSTIC_SCHEMA,
+        payload=diagnostic,
+    )
 
 
 class RuntimeValidationObservation(NodeRuntime):

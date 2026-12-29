@@ -2,6 +2,34 @@
 
 本文件记录实际开发、验证与交付状态（按 `Asia/Shanghai` 日期记录，运行时间戳采用带时区的 UTC）。设计版本见[详细设计索引](docs/design/README.md#2-版本规则)；当前任务拆解与入口见[项目计划](PROJECT_PLAN.md)，已验证能力范围见[支持矩阵](docs/acceptance/support-matrix.md)。
 
+## 2026-12-29 优化 AI 自测体验与提示词、补齐发布验证失败日志留证并修正未完成全流程的任务分组
+
+- **已完成**：
+  - **优化 Agent 测试便利性、系统提示词与沙箱/写文件工具**：
+    - [workspace_edits.py](packages/contracts/agent/workspace_edits.py)：`WorkspaceCreateFile` 兼容模型习惯传的 `content` 字段作为 `content_utf8` 别名（保持 `extra="forbid"` 与 OpenAPI 快照零变动）。
+    - [workspace_sandbox.py](packages/contracts/agent/workspace_sandbox.py)：`SandboxCommandError` 把中文 `hint` 带入异常消息，不再让 Pydantic 吞掉提示；`node --test` 放行 `tests/`、`./tests/`、`.` 及多目标路径；`sh`/`bash` 放行 `-l` 短标志（支持 `sh -lc` / `bash -lc`，内部禁令与越界扫描不变）。
+    - [context.py](modules/agent_runtime/context.py)、[tool_protocol.py](packages/contracts/agent/tool_protocol.py) 与 [tool_errors.py](modules/agent_runtime/tool_errors.py)：写清开发容器选镜像顺序（优先 `dev_environment.image` 或清单文件，否则回退 `alpine:3.20`）、断网禁止装包、换镜像须先 `dispose` 再重新 `prepare`、多步检查可用一条 `sh -c "cmd1 && cmd2"` 合并执行，并在空白仓骨架补充 `dev_environment` 提示与 `already_open` 中文指引。
+    - [workspace_development_inputs.py](services/dev-runner/workspace_development_inputs.py)：无清单文件但含 `.mjs`/`.cjs`/`.test.js` 等 Node 测试文件的仓库默认回退至 `node:22-alpine`，不再误落入无 Node 的 `alpine:3.20`。
+  - **发布前运行验证失败日志留证与诊断透传**：
+    - [release_validation.py](services/remote-agent/release_validation.py)：在 `finally: _cleanup()` 删除验证容器前，采集失败步骤、底层原因码以及各服务状态、退出码、OOM/健康状态和脱敏容器末尾日志（剥离 Docker 8 字节多路复用帧头、经 `safe_context_text` 脱敏、单服务限 3072 字节）。
+    - [validation_results.py](modules/releases/validation_results.py) 与 [validation_runner.py](modules/releases/validation_runner.py)：在写入 `release.validation_failed` 的同一短事务内追加 `release.validation_diagnostic` 事件，不修改 `ReleaseValidationRecord` 结构与既有 `digest` 校验。
+    - [project_operation_support.py](modules/queries/project_operation_support.py)、[project_operation_details.py](modules/queries/project_operation_details.py)、[project_operation_collectors.py](modules/queries/project_operation_collectors.py)、[task_progress_eval.py](modules/queries/task_progress_eval.py)、[task_stage.py](modules/queries/task_stage.py)、[_task_stage_batch.py](modules/queries/_task_stage_batch.py) 与 [error_catalog.py](services/hub-api/error_catalog.py)：在操作详情透传 `detail["diagnostic"]`，任务单查/批查把具体失败原因拼入提醒摘要，补全全部 `release_validation_*` 中文错误词典。
+  - **修复未完成全流程的任务分组、状态文案与失败直达入口**：
+    - [status.ts](apps/desktop/src/lib/status.ts) 新增 `isClosedTask` 与 `formatTaskAttentionLabel` 并补齐 `CODE_EXPLANATIONS`；[App.tsx](apps/desktop/src/App.tsx) 与 [ConversationalWorkspace.tsx](apps/desktop/src/components/workspace/ConversationalWorkspace.tsx) 将代码已合入但发布验证仍在运行（`preparing_release`）或失败待处理的任务继续留在「进行中」，只有真正走完全流程（`stage === "done"` 且无发布异常）或已取消才归入「已收尾」。
+    - [TaskThreadSidebar.tsx](apps/desktop/src/components/workspace/TaskThreadSidebar.tsx)、[TaskContextRail.tsx](apps/desktop/src/components/workspace/TaskContextRail.tsx) 与 [InboxActionCard.tsx](apps/desktop/src/components/InboxActionCard.tsx)：发布验证失败清晰展示「发布验证未通过」而非「流程已暂停」；提醒框主按钮改为直达 `release_check` 操作详情的「查看验证失败原因」（配次按钮「查看交付进度」）。
+    - [OperationDrawerBody.tsx](apps/desktop/src/components/OperationDrawerBody.tsx)、[OperationPanel.tsx](apps/desktop/src/OperationPanel.tsx) 与 [DeliveryProgress.tsx](apps/desktop/src/components/DeliveryProgress.tsx)：在操作详情顶部醒目展示发布验证失败步骤、底层原因、各容器退出码与可复制末尾日志（兼容历史无诊断旧记录）。
+- **进行中**：无。
+- **阻塞与风险**：无（无数据库迁移，OpenAPI 快照 `hub-api-r42` 零变动）。
+- **涉及文件**：
+  - 后端：`packages/contracts/agent/{workspace_edits,workspace_sandbox,tool_protocol}.py`、`modules/agent_runtime/{context,tool_errors}.py`、`services/dev-runner/workspace_development_inputs.py`、`services/remote-agent/release_validation.py`、`modules/releases/{validation_results,validation_runner}.py`、`modules/queries/{project_operation_collectors,project_operation_details,project_operation_support,task_progress_eval,task_stage,_task_stage_batch}.py`、`services/hub-api/error_catalog.py`、`tests/contracts/agent_edits_and_compose_hints.py`、`tests/integration/releases/validation_diagnostics.py`。
+  - 桌面端：`apps/desktop/src/{App,OperationPanel}.tsx`、`apps/desktop/src/lib/status.ts`、`apps/desktop/src/styles/components.css`、`apps/desktop/src/components/{DeliveryProgress,InboxActionCard,OperationDrawerBody}.tsx`、`apps/desktop/src/components/workspace/{ConversationalWorkspace,TaskContextRail,TaskThreadSidebar}.tsx`、`apps/desktop/src/__tests__/releaseValidationDiagnostics.test.tsx`。
+  - 文档与进度：`docs/development/checks.md`、`PROJECT_PROGRESS.md`。
+- **验证**：
+  - WSL `Ubuntu-24.04`：`tests.contracts.{agent_edits_and_compose_hints,public_openapi,rules,architecture_boundaries,remote_bundle,docs_consistency}`、`tests.integration.collaboration.agent_inner_loop_and_proposals`、`tests.integration.releases.{validation_diagnostics,source_build_and_release}`、`tests.integration.queries.{consistency,task_awaiting_reply}` 与 `git diff --check` 全部通过。
+  - Windows 本机：`npm.cmd --prefix apps/desktop run test`（15 文件 / 126 用例全绿）、`npm.cmd --prefix apps/desktop run build`（通过）、`npm.cmd --prefix apps/desktop run desktop:package`（重新产出 `cloudhelm-desktop.exe` 与 `CloudHelm_0.35.0_x64-setup.exe`，`6.27 MiB`）。
+  - 线上环境（`10.8.0.88` / `10.8.0.4`）：已同步 `modules`、`packages`、`services` 至 `10.8.0.88:/opt/cloudhelm` 并依次重启 `resource-host` 与 L3 Hub 服务，`https://10.8.0.88:19444/health/live` 返回 `200`（`hub-api-r42`），数据库保持 `0006_stream_context_and_tokens` 且 `resource_reservations` 仅存 `main-volume|active`，远端节点 `10.8.0.4` 两个 `cloudhelm-remote-agent-*` 服务保持 `active` 并正常心跳。
+- **下一步**：无。
+
 ## 2026-12-29 精简输入框底栏指标展示与右侧上下文用量卡片排版
 
 - **已完成**：

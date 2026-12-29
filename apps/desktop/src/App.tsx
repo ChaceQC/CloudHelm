@@ -31,6 +31,7 @@ import type {
   TasksViewTab,
   VerificationJumpTarget,
 } from "./lib/navigation";
+import { isClosedTask } from "./lib/status";
 import { usePaginatedQuery } from "./lib/usePaginatedQuery";
 import { UxModeProvider } from "./lib/uxMode";
 import {
@@ -84,10 +85,6 @@ function nextThemePreference(current: ThemePreference): ThemePreference {
   if (current === "system") return "light";
   if (current === "light") return "dark";
   return "system";
-}
-
-function isClosedTaskState(state: TaskSummaryItem["state"]): boolean {
-  return state === "completed" || state === "cancelled";
 }
 
 function parseTimestampMs(iso: string | null | undefined): number {
@@ -337,19 +334,21 @@ function AppShell() {
     deletedIds: deletedTasks,
   });
 
-  // 已收尾任务：展开后按需加载 completed + cancelled
+  // 已完成代码合入的任务始终拉取首屏：其中仍在准备发布或发布验证失败的保留在「进行中」，全流程 done 的归入「已收尾」
+  const completedRefreshKey = hub.domainRevs.tasks + hub.domainRevs.releases + hub.domainRevs.deliveries;
   const completedTasksPage = usePaginatedQuery<TaskSummaryItem, TaskPage>({
     hub,
     path: tasksPath,
     params: completedParams,
     limit: 20,
-    enabled: canReadTasks && !isSearching && closedExpanded,
-    refreshKey: hub.domainRevs.tasks,
+    enabled: canReadTasks && !isSearching,
+    refreshKey: completedRefreshKey,
     getId: item => item.task_id,
     getVersion: item => item.version,
     deletedIds: deletedTasks,
   });
 
+  // 已取消任务在展开「已收尾」后按需加载
   const cancelledTasksPage = usePaginatedQuery<TaskSummaryItem, TaskPage>({
     hub,
     path: tasksPath,
@@ -369,45 +368,62 @@ function AppShell() {
     params: searchParams,
     limit: 40,
     enabled: canReadTasks && isSearching,
-    refreshKey: hub.domainRevs.tasks,
+    refreshKey: completedRefreshKey,
     getId: item => item.task_id,
     getVersion: item => item.version,
     deletedIds: deletedTasks,
   });
 
+  // 已合入但发布验证仍在运行或失败待处理的任务，全流程尚未结束，留在「进行中」
+  const unfinishedCompletedTasks = useMemo(
+    () => completedTasksPage.items.filter(item => !isClosedTask(item)),
+    [completedTasksPage.items],
+  );
+
   const mergedClosedTasks = useMemo(() => {
     const map = new Map<string, TaskSummaryItem>();
-    for (const item of completedTasksPage.items) map.set(item.task_id, item);
+    for (const item of completedTasksPage.items) {
+      if (isClosedTask(item)) map.set(item.task_id, item);
+    }
     for (const item of cancelledTasksPage.items) map.set(item.task_id, item);
     return [...map.values()].sort(compareClosedTasksPinnedFirst);
   }, [completedTasksPage.items, cancelledTasksPage.items]);
 
   const displayedActiveTasks = useMemo(() => {
-    const list = isSearching
-      ? searchTasksPage.items.filter(item => !isClosedTaskState(item.state))
-      : activeTasksPage.items;
-    return [...list].sort(comparePinnedPriority);
-  }, [isSearching, searchTasksPage.items, activeTasksPage.items]);
+    if (isSearching) {
+      return searchTasksPage.items
+        .filter(item => !isClosedTask(item))
+        .sort(comparePinnedPriority);
+    }
+    const map = new Map<string, TaskSummaryItem>();
+    for (const item of activeTasksPage.items) map.set(item.task_id, item);
+    for (const item of unfinishedCompletedTasks) {
+      if (!map.has(item.task_id)) map.set(item.task_id, item);
+    }
+    return [...map.values()].sort(compareClosedTasksPinnedFirst);
+  }, [isSearching, searchTasksPage.items, activeTasksPage.items, unfinishedCompletedTasks]);
 
   const displayedClosedTasks = useMemo(() => {
     if (!isSearching) return mergedClosedTasks;
     return searchTasksPage.items
-      .filter(item => isClosedTaskState(item.state))
+      .filter(item => isClosedTask(item))
       .sort(comparePinnedPriority);
   }, [isSearching, searchTasksPage.items, mergedClosedTasks]);
 
   const closedTotalCount = useMemo(() => {
     if (isSearching) return displayedClosedTasks.length;
+    const promoted = unfinishedCompletedTasks.length;
     if (closedExpanded && completedTasksPage.totalCount !== null && cancelledTasksPage.totalCount !== null) {
-      return completedTasksPage.totalCount + cancelledTasksPage.totalCount;
+      return Math.max(0, completedTasksPage.totalCount + cancelledTasksPage.totalCount - promoted);
     }
     if (overview?.counts.tasks_total != null && activeTasksPage.totalCount != null) {
-      return Math.max(0, overview.counts.tasks_total - activeTasksPage.totalCount);
+      return Math.max(0, overview.counts.tasks_total - activeTasksPage.totalCount - promoted);
     }
     return mergedClosedTasks.length;
   }, [
     isSearching,
     displayedClosedTasks.length,
+    unfinishedCompletedTasks.length,
     closedExpanded,
     completedTasksPage.totalCount,
     cancelledTasksPage.totalCount,

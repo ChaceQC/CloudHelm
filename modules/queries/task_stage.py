@@ -13,6 +13,7 @@ from database.json_access import json_text
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.workspaces.handoff_gates import has_active_handoff
 from modules.tasks.tables import task_wait_conditions
+from modules.queries.project_operation_support import load_release_validation_diagnostics
 from modules.queries.task_progress_eval import (
     BUDGET_REASON_CODES,
     CONTINUE_RUN_CODES,
@@ -262,6 +263,13 @@ def _load_completed_inputs(
     if has_release:
         return TaskStageInputs(task=task, work_items=work_items, blockers=blockers, composition=composition, has_release=True)
     _, release_check, _ = _latest_checks(connection, task["project_id"], task["task_id"])
+    release_validation_summary: str | None = None
+    if release_check is not None and release_check.state == "failed":
+        diag = load_release_validation_diagnostics(
+            connection, task["project_id"], (release_check.operation_id,),
+        ).get(release_check.operation_id)
+        if diag is not None:
+            release_validation_summary = diag.get("summary")
     pending, _ = _pending_background_jobs(connection, task)
     delivery_id = connection.scalar(
         select(project_deliveries.c.delivery_id).where(
@@ -278,7 +286,9 @@ def _load_completed_inputs(
     ) is not None
     return TaskStageInputs(
         task=task, work_items=work_items, blockers=blockers, composition=composition,
-        has_release=False, latest_release_validation=release_check, pending_autopilot_actions=pending,
+        has_release=False, latest_release_validation=release_check,
+        latest_release_validation_summary=release_validation_summary,
+        pending_autopilot_actions=pending,
         has_pending_delivery_release_job=has_pending_delivery,
         latest_release_job=_latest_release_job(connection, task, delivery_id),
     )

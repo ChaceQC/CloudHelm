@@ -13,7 +13,7 @@ import { createPortal } from "react-dom";
 import { taskPath } from "../../api";
 import { useHubTime } from "../../lib/hubTime";
 import type { AppPage } from "../../lib/navigation";
-import { explainCode, TASK_ATTENTION_LABELS, TASK_STAGE_LABELS } from "../../lib/status";
+import { explainCode, formatTaskAttentionLabel, TASK_STAGE_LABELS } from "../../lib/status";
 import { useCommandAction } from "../../lib/useCommandAction";
 import { useUxMode } from "../../lib/uxMode";
 import type { TaskSummaryItem } from "../../types";
@@ -119,7 +119,15 @@ function formatShortRelative(iso: string | null | undefined, nowMs: number): str
 }
 
 function getTaskDotStyle(task: TaskSummaryItem): { tone: "neutral" | "info" | "warn" | "danger" | "success"; pulse: boolean } {
-  if (task.state === "completed") return { tone: "success", pulse: false };
+  if (task.state === "completed") {
+    if (task.attention) {
+      const tone = task.attention.kind === "failed" || task.attention.kind === "merge_conflict"
+        ? "danger"
+        : "warn";
+      return { tone, pulse: false };
+    }
+    return { tone: "success", pulse: false };
+  }
   if (task.state === "cancelled") return { tone: "neutral", pulse: false };
   if (task.state === "failed") return { tone: "danger", pulse: false };
   if (task.state === "paused") return { tone: "neutral", pulse: false };
@@ -137,7 +145,7 @@ function formatMetadataError(code: string): string {
 
 function getTaskSecondaryLabel(task: TaskSummaryItem): { text: string; tone: "normal" | "muted" | "warn" | "danger" | "info" } {
   if (task.attention) {
-    const label = TASK_ATTENTION_LABELS[task.attention.kind] ?? task.attention.summary;
+    const label = formatTaskAttentionLabel(task.attention, task.state);
     const tone = task.attention.kind === "failed" || task.attention.kind === "merge_conflict" ? "danger" : "warn";
     return { text: label, tone };
   }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from sqlalchemy import or_, select
@@ -17,7 +18,9 @@ from modules.queries.project_operation_support import (
     clean_identifier,
     clean_text,
     format_development_operation_presentation,
+    format_release_validation_reason,
     latest_utc,
+    load_release_validation_diagnostics,
     operation_fields,
     to_utc,
 )
@@ -391,8 +394,27 @@ def collect_check_operations(db, ctx: CollectorContext, records: OperationRecord
 
 
 def release_validation_summary(
-    operation, record: ReleaseValidationRecord, owner_name=None,
+    operation,
+    record: ReleaseValidationRecord,
+    owner_name=None,
+    *,
+    diagnostic: Mapping[str, Any] | None = None,
 ) -> ProjectOperationSummary:
+    if record.state == "failed":
+        reason_text = format_release_validation_reason(record.reason_code, diagnostic)
+        summary_text = f"发布验证失败 · {record.source_revision_id}：{reason_text}"
+    elif record.state == "running" and record.stage == "cleanup":
+        reason_text = format_release_validation_reason(
+            record.reason_code or "release_validation_cleanup_unconfirmed", diagnostic,
+        )
+        summary_text = f"发布验证清理待核对 · {record.source_revision_id}：{reason_text}"
+    elif record.state == "revoked":
+        reason_text = format_release_validation_reason(
+            record.revoked_reason or "release_validation_revoked", diagnostic,
+        )
+        summary_text = f"发布验证已撤销 · {record.source_revision_id}：{reason_text}"
+    else:
+        summary_text = f"发布验证 · {record.source_revision_id}（{record.build_operation_id}）"
     return ProjectOperationSummary(
         **operation_fields(operation),
         owner_name=owner_name,
@@ -402,7 +424,7 @@ def release_validation_summary(
         action=record.stage,
         state=record.state,
         code=clean_text(record.revoked_reason or record.reason_code, 128),
-        summary=clean_text(f"发布验证 · {record.source_revision_id}（{record.build_operation_id}）", 512),
+        summary=clean_text(summary_text, 512),
         created_at=to_utc(record.created_at),
         updated_at=to_utc(record.finished_at or record.updated_at),
     )
@@ -421,7 +443,7 @@ def collect_release_validation_operations(
             or_(rv.operation_id.in_(keys), rv.command_id.in_(keys)),
         )
     ).mappings().all()
-    items: list[ProjectOperationSummary] = []
+    parsed: list[tuple[Any, ReleaseValidationRecord]] = []
     for row in rows:
         operation = records.get(row["operation_id"]) or records.get(row["command_id"])
         if operation is None:
@@ -435,6 +457,19 @@ def collect_release_validation_operations(
             "updated_at": row["updated_at"],
             "finished_at": row["finished_at"],
         })
-        record = ReleaseValidationRecord.model_validate(payload)
-        items.append(release_validation_summary(operation, record, ctx.project_name))
-    return items
+        parsed.append((operation, ReleaseValidationRecord.model_validate(payload)))
+    diag_op_ids = tuple(
+        rec.operation_id
+        for _, rec in parsed
+        if rec.state == "failed" or (rec.state == "running" and rec.stage == "cleanup")
+    )
+    diagnostics = load_release_validation_diagnostics(db, ctx.project_id, diag_op_ids) if diag_op_ids else {}
+    return [
+        release_validation_summary(
+            operation,
+            record,
+            ctx.project_name,
+            diagnostic=diagnostics.get(record.operation_id),
+        )
+        for operation, record in parsed
+    ]

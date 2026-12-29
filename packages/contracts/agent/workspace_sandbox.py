@@ -101,7 +101,9 @@ class SandboxCommandError(ValueError):
     def __init__(self, code: str, *, details: dict[str, Any] | None = None) -> None:
         self.code = code
         self.details = dict(details) if details else {}
-        super().__init__(code)
+        hint = self.details.get("hint")
+        message = f"{code}: {hint.strip()}" if isinstance(hint, str) and hint.strip() else code
+        super().__init__(message)
 
 
 class _SandboxEnvironmentGuard(Contract):
@@ -322,7 +324,9 @@ def _validate_env_pair(key: str, value: str) -> None:
         )
 
 
-def _check_workspace_script_path(path: str, *, working_dir: str, executable: str) -> None:
+def _check_workspace_script_path(
+    path: str, *, working_dir: str, executable: str, allow_dir: bool = False
+) -> None:
     _check_path_token(path, working_dir=working_dir, executable=executable)
     if path.startswith("/"):
         resolved = posixpath.normpath(path.replace("\\", "/"))
@@ -339,8 +343,15 @@ def _check_workspace_script_path(path: str, *, working_dir: str, executable: str
             )
         return
     if ".." not in path.replace("\\", "/").split("/"):
+        candidate = path
+        if allow_dir:
+            while candidate.startswith("./"):
+                candidate = candidate[2:]
+            candidate = candidate.rstrip("/")
+            if candidate in ("", "."):
+                return
         try:
-            workspace_path(path)
+            workspace_path(candidate)
         except ValueError:
             raise SandboxCommandError(
                 "sandbox_exec_argument_invalid",
@@ -348,7 +359,7 @@ def _check_workspace_script_path(path: str, *, working_dir: str, executable: str
                     "executable": executable,
                     "rejected_argument": path[:160],
                     "reason": "invalid_script_path",
-                    "hint": "请提供合法的工作区相对脚本路径。",
+                    "hint": "请提供合法的工作区相对路径。" if allow_dir else "请提供合法的工作区相对脚本路径。",
                 },
             ) from None
 
@@ -555,6 +566,7 @@ def _validate_node_argv(exe: str, args: tuple[str, ...], *, working_dir: str) ->
         idx = 0
         test_mode = False
         inline_mode = False
+        saw_separator = False
         while idx < len(args):
             token = args[idx]
             lowered = token.lower()
@@ -593,6 +605,10 @@ def _validate_node_argv(exe: str, args: tuple[str, ...], *, working_dir: str) ->
             if token.startswith(("--conditions=", "--env-file=", "--max-old-space-size=")):
                 idx += 1
                 continue
+            if token == "--" and test_mode:
+                saw_separator = True
+                idx += 1
+                break
             if token.startswith("-"):
                 raise SandboxCommandError(
                     "sandbox_exec_node_flag_not_allowed",
@@ -604,9 +620,26 @@ def _validate_node_argv(exe: str, args: tuple[str, ...], *, working_dir: str) ->
                     },
                 )
             break
-        if inline_mode or test_mode:
-            if idx < len(args) and test_mode:
-                _check_workspace_script_path(args[idx], working_dir=working_dir, executable=exe)
+        if inline_mode:
+            return
+        if test_mode:
+            for target in args[idx:]:
+                if not saw_separator and target == "--":
+                    saw_separator = True
+                    continue
+                if not saw_separator and target.startswith("-"):
+                    if target == "--test" or target.startswith("--test-"):
+                        continue
+                    raise SandboxCommandError(
+                        "sandbox_exec_node_flag_not_allowed",
+                        details={
+                            "executable": exe,
+                            "rejected_argument": target,
+                            "reason": "flag_not_allowed",
+                            "hint": f"不允许使用 node 标志 {target}；支持 --test、--test-* 及测试目标路径。",
+                        },
+                    )
+                _check_workspace_script_path(target, working_dir=working_dir, executable=exe, allow_dir=True)
             return
         if idx >= len(args):
             raise SandboxCommandError(
@@ -818,13 +851,18 @@ def _validate_shell_argv(exe: str, args: tuple[str, ...], *, working_dir: str) -
             if idx + 1 >= len(args) or args[idx + 1] not in {"pipefail", "errexit", "nounset"}:
                 raise SandboxCommandError(
                     "sandbox_exec_sh_flag_not_allowed",
-                    details={"executable": exe, "rejected_argument": token, "reason": "flag_not_allowed"},
+                    details={
+                        "executable": exe,
+                        "rejected_argument": token,
+                        "reason": "flag_not_allowed",
+                        "hint": f"{exe} -o 仅允许 pipefail、errexit 或 nounset。",
+                    },
                 )
             idx += 2
             continue
         if token.startswith("-") and not token.startswith("--") and len(token) > 1:
             chars = set(token[1:])
-            if chars <= {"e", "u", "x", "c"}:
+            if chars <= {"e", "u", "x", "c", "l"}:
                 idx += 1
                 if "c" in chars:
                     if idx >= len(args):
@@ -841,7 +879,7 @@ def _validate_shell_argv(exe: str, args: tuple[str, ...], *, working_dir: str) -
                     "executable": exe,
                     "rejected_argument": token,
                     "reason": "flag_not_allowed",
-                    "hint": f"{exe} 仅允许 -c/-e/-u/-x/-o pipefail 标志。",
+                    "hint": f"{exe} 仅允许 -c/-e/-u/-x/-l/-o pipefail 标志。",
                 },
             )
         break

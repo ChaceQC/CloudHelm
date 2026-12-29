@@ -113,6 +113,9 @@ def _read_optional_compose(files_fd: int, compose_path: str) -> dict | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+_NODE_FALLBACK_SUFFIXES = (".mjs", ".cjs", ".test.js", ".test.mjs", ".test.cjs", ".spec.js", ".spec.mjs")
+
+
 def detect_language_image(file_paths: tuple[str, ...]) -> tuple[str, str]:
     """按项目根目录或一级子目录的特征文件推断默认开发基础镜像。"""
     by_depth: list[tuple[int, str, str]] = []
@@ -125,6 +128,12 @@ def detect_language_image(file_paths: tuple[str, ...]) -> tuple[str, str]:
     for markers, ecosystem, image in LANGUAGE_DETECTION_RULES:
         if any(marker in names_by_depth for marker in markers):
             return ecosystem, image
+    if any(
+        "node_modules" not in PurePosixPath(rel).parts
+        and rel.lower().endswith(_NODE_FALLBACK_SUFFIXES)
+        for rel in file_paths
+    ):
+        return "node", "node:22-alpine"
     return DEFAULT_ECOSYSTEM, DEFAULT_DEV_IMAGE
 
 

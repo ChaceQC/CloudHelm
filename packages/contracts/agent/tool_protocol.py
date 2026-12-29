@@ -153,7 +153,7 @@ NAMED_FULL_DEVELOPER_TOOLS: tuple[NamedToolDeclaration, ...] = (
     ),
     NamedToolDeclaration(
         "workspace.create_file", "workspace_create_file", WorkspaceCreateFile, role="developer", read_only=False,
-        description="新建尚不存在的 UTF-8 文件并立即落盘（已有文件请直接用 workspace_apply_patch）；目录不存在时传 create_parents=true。",
+        description="创建 UTF-8 文件（参数 path 与 content_utf8，默认自动建父目录）；覆盖已有文件传 overwrite=true，局部修改用 workspace_apply_patch。",
         display_kind="diff", tool_group="edit",
     ),
     NamedToolDeclaration(
@@ -168,7 +168,7 @@ NAMED_FULL_DEVELOPER_TOOLS: tuple[NamedToolDeclaration, ...] = (
     ),
     NamedToolDeclaration(
         "workspace.prepare_environment", "workspace_prepare_environment", WorkspacePrepareEnvironment, role="developer", read_only=False,
-        description="只需传 workspace_id，为当前工作区准备隔离开发容器环境（异步操作，需配合 await_operation）。",
+        description="传 workspace_id 准备断网隔离开发容器（异步，需配合 await_operation）。优先使用 cloudhelm.project.json 的 dev_environment.image/dockerfile，其次按 package.json/pyproject.toml 等探测，均无时回退 alpine:3.20；换镜像须先 dispose 再重新 prepare。",
         display_kind="json", tool_group="sandbox",
     ),
     NamedToolDeclaration(
@@ -203,7 +203,7 @@ NAMED_FULL_DEVELOPER_TOOLS: tuple[NamedToolDeclaration, ...] = (
     ),
     NamedToolDeclaration(
         "sandbox.exec", "sandbox_exec", SandboxExec, role="developer", read_only=False,
-        description="在断网无密钥的隔离开发容器内执行测试或调试命令。",
+        description="在断网无密钥开发容器内执行测试或检查命令（禁止联网和 apk/apt/pip/npm install）；多步检查可直接用一条 sh -c 'cmd1 && cmd2' 合并执行。",
         display_kind="terminal", tool_group="sandbox",
     ),
     NamedToolDeclaration(

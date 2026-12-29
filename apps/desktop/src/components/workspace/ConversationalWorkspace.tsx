@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { taskPath } from "../../api";
 import { HumanTestPanel } from "../../HumanTestPanel";
 import { shortenId } from "../../lib/format";
+import { isClosedTask } from "../../lib/status";
 import type {
   AppNavigation,
   TaskDiffIntent,
@@ -881,7 +882,11 @@ export function ConversationalWorkspace({
                   ? "任务正在取消，正在等待后台停止原有操作并释放资源。"
                   : hasHumanOwnedLock
                     ? "当前工作区处于人工接管状态，请先完成编辑并交还工作区后再向 Agent 发送消息。"
-                    : undefined}
+                    : task.state === "completed" && !isClosedTask(task)
+                      ? (task.stage === "preparing_release"
+                        ? "代码已合入，正在执行发布前运行验证与打包（开发对话已锁定）。"
+                        : "代码已合入，但发布流程尚未完成；请查看右侧验证失败原因并修复后新建后续任务。")
+                      : undefined}
                 focusSignal={composerFocusSignal}
                 onAfterWrite={handleRefreshSummary}
                 onNewTask={onStartNewTask}

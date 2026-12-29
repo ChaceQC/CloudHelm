@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
 import secrets
 import time
+from collections.abc import Iterable
+from contextlib import closing
 from datetime import datetime
 from json import JSONDecodeError
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 from urllib.parse import quote
 
 from modules.artifacts.content_store import ArtifactStore
 from modules.common.errors import TaskBoundaryError
+from modules.common.text_safety import safe_context_text
 from modules.compose.compose import ComposeParseError, bind_environment_config
 from modules.releases.node_runtime import runtime_recipe
 from modules.execution.resource_envelopes import RUNTIME_BYTES
@@ -21,9 +26,58 @@ from modules.workflow.hooks import register_hook
 
 from . import archive_receipts, archives, containers
 from .backend import Backend
-from .docker_io import Docker
+from .docker_io import Docker, _Connection
 from .ledger import RemoteError
 from .migration import POSTCHECKS
+
+_DIAGNOSTIC_SCHEMA_REVISION = "release-validation-diagnostic-r1"
+_MAX_DIAGNOSTIC_SERVICES = 8
+_MAX_SERVICE_LOG_BYTES = 3072
+_MAX_SERVICE_ERROR_CHARS = 512
+_LOG_READ_LIMIT = 131_072
+_REDACTED = "[REDACTED]"
+
+_STEP_LABELS: dict[str, str] = {
+    "preflight": "准备验证环境",
+    "validate": "校验验证配方",
+    "artifact_prepare": "加载镜像制品",
+    "runtime_input_check": "核对运行配置与镜像",
+    "database_prepare": "准备数据库与凭据",
+    "database_migrate": "执行数据库迁移",
+    "service_update": "启动服务容器",
+    "health_verify": "健康与运行验证",
+    "cleanup": "清理验证资源",
+}
+
+_REASON_LABELS: dict[str, str] = {
+    "remote_health_failed": "服务健康检查未通过",
+    "remote_service_failed": "服务容器启动或运行失败",
+    "remote_service_update_failed": "服务容器启动或更新失败",
+    "remote_migration_command_failed": "数据库迁移命令执行失败",
+    "database_migration_version_mismatch": "迁移后数据库版本与预期不一致",
+    "database_prepare_failed": "数据库准备失败",
+    "database_credentials_unverified": "数据库凭据校验未通过",
+    "remote_database_readiness_unresolved": "等待数据库就绪超时",
+    "remote_database_secret_scope_invalid": "数据库连接配置或密钥范围无效",
+    "remote_secret_reference_unavailable": "缺少必需的测试密钥引用",
+    "remote_config_file_unavailable": "缺少必需的测试配置文件",
+    "remote_secret_file_permissions_invalid": "机密文件权限不符合安全要求",
+    "remote_secret_mount_ownership_unverified": "无法核实机密文件挂载属主",
+    "remote_loaded_image_identity_mismatch": "加载后的镜像摘要与构建记录不一致",
+    "remote_archive_deadline_exceeded": "加载镜像归档超时",
+    "remote_docker_request_unresolved": "容器引擎执行请求失败",
+    "remote_docker_connection_unresolved": "无法连接容器引擎",
+    "remote_docker_command_unresolved": "容器命令执行失败或超时",
+    "remote_recipe_unsupported": "编排配置不受支持",
+    "release_validation_step_unconfirmed": "验证步骤未通过",
+    "release_validation_service_unconfirmed": "服务容器未进入预期运行状态",
+    "release_validation_health_incomplete": "健康检查持续时长或采样次数未达要求",
+    "release_validation_migration_unconfirmed": "数据库迁移结果未能确认通过",
+    "release_validation_state_changed": "验证过程中运行状态出现预期外变动",
+    "release_validation_cleanup_unconfirmed": "验证资源清理结果尚未确认",
+    "release_validation_resource_mismatch": "验证资源配额与宿主预留额度不一致",
+    "release_validation_disk_exhausted": "验证临时磁盘剩余空间不足",
+}
 
 
 class _RunnerBudget:
@@ -254,6 +308,21 @@ class _LocalBackend(Backend):
     def has_managed_inputs(self, deployment, *, services=None) -> bool:
         return True
 
+    def validation_secret_values(self) -> tuple[str, ...]:
+        """返回本次验证合成的敏感口令文本，供日志采集做额外脱敏剔除。"""
+        values: set[str] = set()
+        for raw in (*self._env_by_slot.values(), *self._env_by_ref.values()):
+            if isinstance(raw, str) and len(raw) >= 6:
+                values.add(raw)
+        for blob in self._secret_files.values():
+            try:
+                decoded = blob.decode("utf-8").strip()
+            except UnicodeDecodeError:
+                continue
+            if len(decoded) >= 6:
+                values.add(decoded)
+        return tuple(sorted(values, key=len, reverse=True))
+
     def _environment(self, deployment, role: str) -> dict[str, str]:
         result = dict(deployment.plan.normalized_spec.services[role].environment)
         secret_refs = deployment.plan.configuration.configuration.secret_refs
@@ -357,18 +426,299 @@ class _LocalBackend(Backend):
         return super()._probe(deployment, deadline=deadline, restart_baseline=restart_baseline)
 
 
-def _migrate(backend, deployment, step):
+def _is_docker_multiplexed_stream(data: bytes) -> bool:
+    if not data:
+        return False
+    offset = 0
+    frames = 0
+    total = len(data)
+    while offset < total:
+        if offset + 8 > total:
+            return False
+        stream_id = data[offset]
+        if stream_id not in (0, 1, 2) or data[offset + 1 : offset + 4] != b"\x00\x00\x00":
+            return False
+        size = int.from_bytes(data[offset + 4 : offset + 8], "big")
+        offset += 8
+        if size == 0 and offset == total:
+            return frames > 0
+        if offset + size > total:
+            return total >= _LOG_READ_LIMIT and stream_id in (1, 2)
+        offset += size
+        frames += 1
+        if frames >= 8:
+            return True
+    return frames > 0
+
+
+def _decode_docker_log_bytes(raw: bytes, *, is_tty: bool | None = None) -> str:
+    if not raw:
+        return ""
+    if is_tty is True or not _is_docker_multiplexed_stream(raw):
+        return raw.decode("utf-8", errors="replace").replace("\x00", "")
+    out = bytearray()
+    offset = 0
+    total = len(raw)
+    while offset + 8 <= total:
+        stream_id = raw[offset]
+        if stream_id not in (0, 1, 2) or raw[offset + 1 : offset + 4] != b"\x00\x00\x00":
+            out.extend(raw[offset:])
+            break
+        size = int.from_bytes(raw[offset + 4 : offset + 8], "big")
+        offset += 8
+        if offset + size > total:
+            out.extend(raw[offset:])
+            break
+        out.extend(raw[offset : offset + size])
+        offset += size
+    return bytes(out).decode("utf-8", errors="replace").replace("\x00", "")
+
+
+def _redact_diagnostic_text(text: str, secret_values: Iterable[str] = ()) -> str:
+    cleaned = text.replace("\x00", "")
+    for secret in secret_values:
+        if isinstance(secret, str) and len(secret) >= 6 and secret in cleaned:
+            cleaned = cleaned.replace(secret, _REDACTED)
+    return safe_context_text(cleaned)
+
+
+def _truncate_utf8_tail(text: str, max_bytes: int = _MAX_SERVICE_LOG_BYTES) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    prefix = "...(已截断前面日志)\n".encode("utf-8")
+    budget = max(0, max_bytes - len(prefix))
+    tail = encoded[-budget:] if budget else b""
+    start = 0
+    while start < len(tail) and (tail[start] & 0xC0) == 0x80:
+        start += 1
+    return (prefix + tail[start:]).decode("utf-8", errors="ignore")
+
+
+def _read_container_logs_tail(
+    docker,
+    container_id: str,
+    *,
+    is_tty: bool | None = None,
+    secret_values: Iterable[str] = (),
+) -> str:
+    raw = b""
+    path = f"/containers/{quote(str(container_id), safe='')}/logs?stdout=1&stderr=1&tail=40"
+    try:
+        endpoint = getattr(docker, "endpoint", None)
+        if endpoint:
+            with closing(_Connection(endpoint)) as conn:
+                conn.timeout = 5
+                conn.request("GET", path)
+                resp = conn.getresponse()
+                if resp.status == 200:
+                    raw = resp.read(_LOG_READ_LIMIT)
+        elif callable(getattr(docker, "read_logs", None)):
+            fetched = docker.read_logs(container_id, tail=40)
+            raw = fetched.encode("utf-8") if isinstance(fetched, str) else bytes(fetched or b"")
+    except Exception:
+        return ""
+    if not raw:
+        return ""
+    decoded = _decode_docker_log_bytes(raw, is_tty=is_tty).strip()
+    if not decoded:
+        return ""
+    redacted = _redact_diagnostic_text(decoded, secret_values)
+    return _truncate_utf8_tail(redacted, _MAX_SERVICE_LOG_BYTES)
+
+
+def _resolve_container_service(item: dict[str, Any], namespace: str, roles: tuple[str, ...]) -> str:
+    labels = item.get("Labels") or {}
+    for key in ("cloudhelm.service", "cloudhelm.migration_service"):
+        val = labels.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()[:128]
+    item_names = set(item.get("Names") or ())
+    for role in roles:
+        if "/" + namespace + "-" + role in item_names:
+            return role[:128]
+    prefix = "/" + namespace + "-"
+    for name in sorted(item_names):
+        if isinstance(name, str) and name.startswith(prefix):
+            return name.removeprefix(prefix)[:128] or "unknown"
+    return str(item.get("Id") or "unknown")[:12]
+
+
+def _container_priority(entry: dict[str, Any]) -> tuple[int, str]:
+    unhealthy = (
+        entry["oom_killed"]
+        or entry["state"] not in {"running", "completed"}
+        or (entry["exit_code"] is not None and entry["exit_code"] != 0)
+        or entry["health_status"] == "unhealthy"
+        or bool(entry["error"])
+    )
+    return (0 if unhealthy else 1, entry["service"])
+
+
+def _build_diagnostic_summary(
+    *,
+    failed_step: str,
+    step_label: str,
+    reason_code: str,
+    underlying_reason_code: str | None,
+    extra_summary: str | None,
+    services: list[dict[str, Any]],
+) -> str:
+    cause_code = underlying_reason_code or reason_code
+    cause_text = _REASON_LABELS.get(cause_code) or _REASON_LABELS.get(reason_code) or cause_code
+    highlights: list[str] = []
+    for svc in services:
+        role = svc["service"]
+        if svc["oom_killed"]:
+            code_part = f"，退出码 {svc['exit_code']}" if svc["exit_code"] is not None else ""
+            highlights.append(f"容器 {role} 发生内存溢出（OOMKilled{code_part}）")
+        elif svc["state"] != "running":
+            code_part = f"（退出码 {svc['exit_code']}）" if svc["exit_code"] is not None else ""
+            highlights.append(f"容器 {role} 当前状态 {svc['state']}{code_part}")
+        elif svc["health_status"] and svc["health_status"] != "healthy":
+            highlights.append(f"容器 {role} 健康状态 {svc['health_status']}")
+        elif svc["error"]:
+            highlights.append(f"容器 {role} 报错：{svc['error'][:100]}")
+        if len(highlights) >= 2:
+            break
+    parts = [f"在「{step_label}」步骤失败（{cause_text}）"]
+    if highlights:
+        parts.append("，".join(highlights))
+    if extra_summary:
+        parts.append(extra_summary)
+    summary = "，".join(parts) + "。"
+    return summary[:480]
+
+
+def _collect_failure_diagnostic(
+    docker,
+    deployment,
+    *,
+    failed_step: str,
+    reason_code: str,
+    underlying_reason_code: str | None = None,
+    extra_summary: str | None = None,
+    secret_values: Iterable[str] = (),
+) -> dict[str, Any]:
+    """在清理验证容器前采集脱敏后的容器状态与末尾日志，绝不抛出异常阻断清理。"""
+    step_key = failed_step if isinstance(failed_step, str) and failed_step else "preflight"
+    step_label = _STEP_LABELS.get(step_key, step_key)
+    collected: list[dict[str, Any]] = []
+    try:
+        plan = deployment.plan
+        namespace = plan.binding.namespace
+        service_roles = tuple(plan.normalized_spec.services)
+        roles = (*service_roles, "migration", "migration-query", "migration-version")
+        names = {"/" + namespace + "-" + role for role in roles}
+        raw_containers = docker.api("GET", "/containers/json?all=1") or []
+        matched: list[dict[str, Any]] = []
+        for item in raw_containers:
+            if not isinstance(item, dict):
+                continue
+            item_names = set(item.get("Names") or ())
+            item_labels = item.get("Labels") or {}
+            if names.isdisjoint(item_names) and item_labels.get("cloudhelm.namespace") != namespace:
+                continue
+            matched.append(item)
+
+        for item in matched:
+            cid = item.get("Id")
+            if not cid:
+                continue
+            service_name = _resolve_container_service(item, namespace, roles)
+            inspected: dict[str, Any] = {}
+            try:
+                inspected = docker.inspect(cid) or {}
+            except Exception:
+                inspected = {}
+            state_obj = inspected.get("State") if isinstance(inspected, dict) else None
+            if not isinstance(state_obj, dict):
+                state_obj = {}
+            raw_state = state_obj.get("Status") or item.get("State") or "unknown"
+            state = str(raw_state).strip().lower() or "unknown"
+            raw_exit = state_obj.get("ExitCode")
+            exit_code = int(raw_exit) if isinstance(raw_exit, int) and not isinstance(raw_exit, bool) else None
+            oom_killed = bool(state_obj.get("OOMKilled", False))
+            health_obj = state_obj.get("Health")
+            raw_health = health_obj.get("Status") if isinstance(health_obj, dict) else None
+            health_status = str(raw_health).strip().lower() if isinstance(raw_health, str) and raw_health.strip() else None
+            raw_error = state_obj.get("Error")
+            error_text: str | None = None
+            if isinstance(raw_error, str) and raw_error.strip():
+                error_text = _redact_diagnostic_text(raw_error.strip(), secret_values)[:_MAX_SERVICE_ERROR_CHARS]
+            config_obj = inspected.get("Config") if isinstance(inspected, dict) else None
+            is_tty = bool(config_obj.get("Tty")) if isinstance(config_obj, dict) and "Tty" in config_obj else None
+            collected.append({
+                "service": service_name,
+                "state": state,
+                "exit_code": exit_code,
+                "oom_killed": oom_killed,
+                "health_status": health_status,
+                "error": error_text,
+                "_cid": cid,
+                "_is_tty": is_tty,
+            })
+
+        collected.sort(key=_container_priority)
+        collected = collected[:_MAX_DIAGNOSTIC_SERVICES]
+        for entry in collected:
+            cid = entry.pop("_cid")
+            is_tty = entry.pop("_is_tty")
+            entry["logs_tail"] = _read_container_logs_tail(
+                docker, cid, is_tty=is_tty, secret_values=secret_values,
+            )
+    except Exception:
+        collected = []
+
+    clean_extra = (
+        _redact_diagnostic_text(extra_summary.strip(), secret_values)[:200]
+        if isinstance(extra_summary, str) and extra_summary.strip()
+        else None
+    )
+    summary_text = _redact_diagnostic_text(
+        _build_diagnostic_summary(
+            failed_step=step_key,
+            step_label=step_label,
+            reason_code=reason_code,
+            underlying_reason_code=underlying_reason_code,
+            extra_summary=clean_extra,
+            services=collected,
+        ),
+        secret_values,
+    )
+    return {
+        "schema_revision": _DIAGNOSTIC_SCHEMA_REVISION,
+        "failed_step": step_key,
+        "step_label": step_label,
+        "reason_code": reason_code,
+        "underlying_reason_code": underlying_reason_code,
+        "summary": summary_text,
+        "services": collected,
+    }
+
+
+def _migrate(backend, deployment, step, *, context: dict[str, Any] | None = None):
     try:
         result = backend.execute(deployment, step, 1)
-    except (RemoteError, JSONDecodeError):
+    except RemoteError as err:
+        if context is not None and str(err):
+            context["underlying_reason_code"] = str(err)
+        result = {"status": "unknown"}
+    except JSONDecodeError:
         result = {"status": "unknown"}
     if result["status"] != "succeeded":
+        if context is not None and isinstance(result.get("reason_code"), str) and result["reason_code"]:
+            context["underlying_reason_code"] = result["reason_code"]
         # 只查询原操作，绝不再次执行迁移。
         backend.check_local_gate()
         try:
             result = backend.query(deployment, step)
             backend.last_state = backend.observe(deployment)
-        except (RemoteError, JSONDecodeError):
+        except RemoteError as err:
+            if context is not None and str(err):
+                context["underlying_reason_code"] = str(err)
+            raise TaskBoundaryError("release_validation_migration_unconfirmed") from None
+        except JSONDecodeError:
             raise TaskBoundaryError("release_validation_migration_unconfirmed") from None
     target = deployment.plan.step_inputs[step.kind].get("target_database_revision")
     if (
@@ -378,25 +728,36 @@ def _migrate(backend, deployment, step):
         or set(result.get("database_postchecks") or ()) != set(POSTCHECKS)
         or (target is not None and backend.last_state.database_revision != target)
     ):
+        if context is not None and isinstance(result.get("reason_code"), str) and result["reason_code"]:
+            context["underlying_reason_code"] = result["reason_code"]
         raise TaskBoundaryError("release_validation_migration_unconfirmed")
     return result
 
 
-def _steps(backend, deployment, progress):
+def _steps(backend, deployment, progress, *, context: dict[str, Any] | None = None):
+    ctx = context if context is not None else {}
+    ctx["step"] = "validate"
     backend.validate(deployment)
     plan, results = deployment.plan, {}
     init_roles = containers.init_services(plan)
     for step in plan.steps:
+        ctx["step"] = step.kind
+        ctx["underlying_reason_code"] = None
+        ctx["extra_summary"] = None
         progress(step.kind)
         backend.check_current(deployment)
         backend.ledger.intents[step.step_id] = step.input_digest
         result = (
-            _migrate(backend, deployment, step)
+            _migrate(backend, deployment, step, context=ctx)
             if step.kind == "database_migrate"
             else backend.execute(deployment, step, 1)
         )
         state = backend.last_state
         if result["status"] != "succeeded" or state.unregistered_resources:
+            if isinstance(result.get("reason_code"), str) and result["reason_code"]:
+                ctx["underlying_reason_code"] = result["reason_code"]
+            if state.unregistered_resources:
+                ctx["extra_summary"] = "检测到未登记的容器或网络资源"
             raise RemoteError("release_validation_step_unconfirmed")
         expected_db_rev = plan.step_inputs["health_verify"].get("database_revision")
         states_ok = all(
@@ -413,6 +774,9 @@ def _steps(backend, deployment, progress):
         ):
             raise RemoteError("release_validation_service_unconfirmed")
         results[step.kind] = result
+    ctx["step"] = "health_verify"
+    ctx["underlying_reason_code"] = None
+    ctx["extra_summary"] = None
     health = results["health_verify"]
     start, end = (datetime.fromisoformat(health[key]) for key in ("health_started_at", "health_finished_at"))
     if health["health_samples"] < 2 or (end - start).total_seconds() < plan.step_inputs["health_verify"]["window_seconds"]:
@@ -495,17 +859,37 @@ def run(resources, storage, group, operation_id, build, configuration, progress)
         area = _WorkArea(Path(work), operation_id)
         docker = _RunnerDocker(area.directory / "docker", group)
         backend = _LocalBackend(area, docker, budget, store, deployment)
+        step_ctx: dict[str, Any] = {
+            "step": "preflight",
+            "underlying_reason_code": None,
+            "extra_summary": None,
+        }
+        collected_diagnostic: dict[str, Any] | None = None
         try:
-            facts = _steps(backend, deployment, progress)
+            facts = _steps(backend, deployment, progress, context=step_ctx)
+            step_ctx["step"] = "cleanup"
             progress("cleanup")
             return facts
-        except RemoteError as error:
-            raise TaskBoundaryError(str(error)) from None
+        except (RemoteError, TaskBoundaryError) as error:
+            reason_code = error.code if isinstance(error, TaskBoundaryError) else str(error)
+            collected_diagnostic = _collect_failure_diagnostic(
+                docker,
+                deployment,
+                failed_step=step_ctx.get("step") or "preflight",
+                reason_code=reason_code,
+                underlying_reason_code=step_ctx.get("underlying_reason_code"),
+                extra_summary=step_ctx.get("extra_summary"),
+                secret_values=backend.validation_secret_values(),
+            )
+            raise TaskBoundaryError(reason_code, details=collected_diagnostic) from None
         finally:
             try:
                 _cleanup(docker, deployment)
             except RemoteError:
-                raise TaskBoundaryError("release_validation_cleanup_unconfirmed") from None
+                raise TaskBoundaryError(
+                    "release_validation_cleanup_unconfirmed",
+                    details=collected_diagnostic,
+                ) from None
 
 
 def _execute_local_release_validation(resources, storage, group, operation_id, build, configuration, progress):

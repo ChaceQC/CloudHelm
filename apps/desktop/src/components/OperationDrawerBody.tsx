@@ -2,18 +2,272 @@ import { useEffect, useMemo, useState } from "react";
 import { codeOf, sessionChanged } from "../api";
 import { shortenId } from "../lib/format";
 import type { AppNavigation, OperationJumpTarget } from "../lib/navigation";
+import { explainCode, STEP_KIND_LABELS } from "../lib/status";
 import { usePaginatedQuery } from "../lib/usePaginatedQuery";
 import type {
   Deployment, ProjectOperationDetailView, ProjectOperationListView, ProjectOperationSummary,
 } from "../types";
 import type { Hub } from "../useHub";
-import { IconRefresh, IconSearch } from "./Icons";
+import { IconAlert, IconCheck, IconCopy, IconRefresh, IconSearch, IconTerminal } from "./Icons";
 import { KIND_LABELS, OperationSummary } from "./OperationSummary";
 import { PlanObservation } from "./PlanObservation";
 import { PlanStepperSection } from "./PlanReviewSections";
 import {
   Callout, EmptyState, ErrorNotice, JsonDrawer, StatusBadge, TimeText,
 } from "./Primitives";
+
+export interface ReleaseValidationServiceDiagnostic {
+  service: string;
+  state?: string | null;
+  exit_code?: number | null;
+  oom_killed?: boolean;
+  health_status?: string | null;
+  error?: string | null;
+  logs_tail?: string | null;
+}
+
+export interface ReleaseValidationDiagnostic {
+  schema_revision?: string;
+  failed_step?: string | null;
+  step_label?: string | null;
+  reason_code?: string | null;
+  underlying_reason_code?: string | null;
+  summary?: string | null;
+  services?: ReleaseValidationServiceDiagnostic[];
+}
+
+const CONTAINER_STATE_LABELS: Record<string, string> = {
+  running: "运行中",
+  exited: "已退出",
+  restarting: "重启中",
+  created: "已创建",
+  paused: "已暂停",
+  dead: "异常终止",
+  removing: "清理中",
+  missing: "容器不存在",
+};
+
+const HEALTH_STATUS_META: Record<string, { label: string; tone: "success" | "warn" | "danger" | "neutral" }> = {
+  healthy: { label: "健康", tone: "success" },
+  unhealthy: { label: "不健康", tone: "danger" },
+  starting: { label: "启动探测中", tone: "warn" },
+  none: { label: "无探针", tone: "neutral" },
+};
+
+function readNonEmptyString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
+function parseReleaseValidationDiagnostic(raw: unknown): ReleaseValidationDiagnostic | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const rawServices = Array.isArray(obj.services) ? obj.services : [];
+  const services: ReleaseValidationServiceDiagnostic[] = [];
+  for (const item of rawServices) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const svc = item as Record<string, unknown>;
+    const service = readNonEmptyString(svc.service);
+    if (!service) continue;
+    services.push({
+      service,
+      state: readNonEmptyString(svc.state),
+      exit_code: typeof svc.exit_code === "number" && Number.isFinite(svc.exit_code) ? svc.exit_code : null,
+      oom_killed: svc.oom_killed === true,
+      health_status: readNonEmptyString(svc.health_status),
+      error: readNonEmptyString(svc.error),
+      logs_tail: typeof svc.logs_tail === "string" && svc.logs_tail.trim() ? svc.logs_tail : null,
+    });
+  }
+  const parsed: ReleaseValidationDiagnostic = {
+    schema_revision: readNonEmptyString(obj.schema_revision) ?? undefined,
+    failed_step: readNonEmptyString(obj.failed_step),
+    step_label: readNonEmptyString(obj.step_label),
+    reason_code: readNonEmptyString(obj.reason_code),
+    underlying_reason_code: readNonEmptyString(obj.underlying_reason_code),
+    summary: readNonEmptyString(obj.summary),
+    services,
+  };
+  const hasAnySignal = Boolean(
+    parsed.failed_step
+    || parsed.step_label
+    || parsed.reason_code
+    || parsed.underlying_reason_code
+    || parsed.summary
+    || services.length > 0,
+  );
+  return hasAnySignal ? parsed : null;
+}
+
+function ServiceDiagnosticCard({ item }: { item: ReleaseValidationServiceDiagnostic }) {
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+
+  useEffect(() => {
+    if (copyState === "idle") return;
+    const timer = setTimeout(() => setCopyState("idle"), copyState === "failed" ? 2000 : 1500);
+    return () => clearTimeout(timer);
+  }, [copyState]);
+
+  const copyLogs = () => {
+    if (!item.logs_tail) return;
+    if (!navigator.clipboard?.writeText) {
+      setCopyState("failed");
+      return;
+    }
+    void navigator.clipboard.writeText(item.logs_tail)
+      .then(() => setCopyState("copied"))
+      .catch(() => setCopyState("failed"));
+  };
+
+  const stateKey = item.state?.toLowerCase() ?? "";
+  const stateTone = stateKey === "running"
+    ? "success"
+    : stateKey === "exited" || stateKey === "dead"
+      ? "danger"
+      : stateKey === "restarting" || stateKey === "paused"
+        ? "warn"
+        : "neutral";
+  const healthMeta = item.health_status
+    ? (HEALTH_STATUS_META[item.health_status.toLowerCase()] ?? { label: item.health_status, tone: "neutral" as const })
+    : null;
+
+  return (
+    <div className="ch-rv-service-card">
+      <div className="ch-rv-service-head">
+        <span className="ch-rv-service-name">{item.service}</span>
+        <div className="ch-rv-service-pills">
+          {item.state && (
+            <span className={`ch-rv-pill ${stateTone}`} title={item.state}>
+              状态：{CONTAINER_STATE_LABELS[stateKey] ?? item.state}
+            </span>
+          )}
+          {typeof item.exit_code === "number" && (
+            <span className={`ch-rv-pill ${item.exit_code !== 0 ? "danger" : "neutral"}`}>
+              退出码 {item.exit_code}
+            </span>
+          )}
+          {item.oom_killed && (
+            <span className="ch-rv-pill danger">内存超限 (OOM)</span>
+          )}
+          {healthMeta && (
+            <span className={`ch-rv-pill ${healthMeta.tone}`} title={item.health_status ?? undefined}>
+              健康状态：{healthMeta.label}
+            </span>
+          )}
+        </div>
+      </div>
+      {item.error && <div className="ch-rv-service-error">{item.error}</div>}
+      {item.logs_tail && (
+        <div className="ch-rv-log-wrap">
+          <div className="ch-rv-log-bar">
+            <span className="ch-rv-log-label">
+              <IconTerminal size={12} />
+              <span>容器末尾日志</span>
+            </span>
+            <button type="button" className="ch-btn ch-btn-xs ch-btn-ghost" onClick={copyLogs}>
+              {copyState === "copied" ? <IconCheck size={12} /> : copyState === "failed" ? <IconAlert size={12} /> : <IconCopy size={12} />}
+              <span>{copyState === "copied" ? "已复制" : copyState === "failed" ? "复制失败" : "复制日志"}</span>
+            </button>
+          </div>
+          <pre className="ch-rv-log-pre">{item.logs_tail}</pre>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ReleaseValidationDiagnosticSection({
+  detailView,
+}: {
+  detailView: ProjectOperationDetailView;
+}) {
+  const kind = detailView.summary.kind as string;
+  if (kind !== "release_check" && kind !== "release_validation") return null;
+
+  const detail = detailView.detail ?? {};
+  const detailState = readNonEmptyString(detail.state) ?? detailView.summary.state;
+  const diagnostic = parseReleaseValidationDiagnostic(detail.diagnostic);
+  const isFailed = detailState === "failed" || detailView.summary.state === "failed";
+  const isRevoked = detailState === "revoked" || detailView.summary.state === "revoked";
+  if (!isFailed && !isRevoked && !diagnostic) return null;
+
+  const reasonCode =
+    diagnostic?.reason_code
+    ?? readNonEmptyString(detail.revoked_reason)
+    ?? readNonEmptyString(detail.reason_code)
+    ?? readNonEmptyString(detailView.summary.code);
+  const underlyingCode = diagnostic?.underlying_reason_code ?? null;
+  const primaryExplained = reasonCode ? explainCode(reasonCode) : null;
+  const underlyingExplained = underlyingCode ? explainCode(underlyingCode) : null;
+
+  const reasonTitle = primaryExplained?.title ?? (isRevoked && !isFailed ? "发布验证已撤销" : "发布验证未通过");
+  const summaryText = diagnostic?.summary ?? primaryExplained?.description ?? null;
+  const hintText = underlyingExplained?.hint ?? primaryExplained?.hint ?? null;
+  const stepName = diagnostic?.step_label
+    ?? (diagnostic?.failed_step ? (STEP_KIND_LABELS[diagnostic.failed_step] ?? diagnostic.failed_step) : null);
+  const services = diagnostic?.services ?? [];
+
+  return (
+    <section
+      className={`ch-rv-diag ${isRevoked && !isFailed ? "warn" : "danger"}`}
+      aria-label="发布验证失败原因"
+      role={isFailed ? "alert" : "status"}
+    >
+      <div className="ch-rv-diag-head">
+        <div className="ch-rv-diag-title">
+          <IconAlert size={15} />
+          <strong>发布验证失败原因</strong>
+          {isRevoked && !isFailed && <span className="ch-code-tag">已撤销</span>}
+        </div>
+        {reasonCode && <span className="ch-code-tag">{reasonCode}</span>}
+      </div>
+
+      <div className="ch-rv-diag-summary">
+        <div className="ch-rv-diag-reason">{reasonTitle}</div>
+        {summaryText && <p className="ch-rv-diag-desc">{summaryText}</p>}
+        {hintText && hintText !== summaryText && (
+          <p className="ch-rv-diag-hint">排查建议：{hintText}</p>
+        )}
+      </div>
+
+      {(stepName || underlyingCode) && (
+        <div className="ch-rv-diag-meta">
+          {stepName && (
+            <div className="ch-rv-meta-item">
+              <span className="ch-rv-meta-label">失败步骤</span>
+              <span className="ch-rv-meta-value">{stepName}</span>
+              {diagnostic?.failed_step && diagnostic.failed_step !== stepName && (
+                <span className="ch-code-tag">{diagnostic.failed_step}</span>
+              )}
+            </div>
+          )}
+          {underlyingCode && (
+            <div className="ch-rv-meta-item">
+              <span className="ch-rv-meta-label">底层原因</span>
+              <span className="ch-rv-meta-value">{underlyingExplained?.title ?? underlyingCode}</span>
+              <span className="ch-code-tag">{underlyingCode}</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {services.length > 0 && (
+        <div className="ch-rv-services">
+          {services.map(svc => (
+            <ServiceDiagnosticCard key={svc.service} item={svc} />
+          ))}
+        </div>
+      )}
+
+      {!diagnostic && (
+        <div className="ch-rv-legacy-note">
+          该记录产生于日志留证升级前，重新发起一次发布验证即可捕获完整容器日志。
+        </div>
+      )}
+    </section>
+  );
+}
 
 export function OperationDrawerBody({
   hub,
@@ -152,6 +406,8 @@ export function OperationDrawerBody({
               执行器还没有返回最终状态，请稍后刷新查看，暂勿重复提交。
             </Callout>
           )}
+
+          <ReleaseValidationDiagnosticSection detailView={directResult} />
 
           <OperationSummary
             item={directResult.summary}

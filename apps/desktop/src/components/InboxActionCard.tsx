@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { objectPath, taskPath } from "../api";
 import type { AppNavigation } from "../lib/navigation";
-import { statusInfo, TASK_ATTENTION_LABELS } from "../lib/status";
+import { formatTaskAttentionLabel, statusInfo } from "../lib/status";
 import { useCommandAction } from "../lib/useCommandAction";
 import { useScopedQuery } from "../lib/useScopedQuery";
 import { useUxMode } from "../lib/uxMode";
@@ -352,7 +352,8 @@ export function AttentionInboxCard({
     if (outcome.ok) void hub.refreshInbox();
   };
 
-  const isVerificationRelated = attention.kind === "blocked" || attention.kind === "failed" || attention.kind === "rework_limit";
+  const isVerificationRelated = item.state !== "completed"
+    && (attention.kind === "blocked" || attention.kind === "failed" || attention.kind === "rework_limit");
 
   const openAction = () => {
     if (attention.kind === "human_decision" || attention.kind === "human_handoff") nav.openTask(item.task_id, "agent");
@@ -382,7 +383,7 @@ export function AttentionInboxCard({
           <div className="ch-inbox-row-top">
             <span className={`ch-inbox-dot ${tone}`} aria-hidden="true" />
             <span className={`ch-inbox-kind-pill ${tone}`}>
-              {TASK_ATTENTION_LABELS[attention.kind] ?? "需处理"}
+              {formatTaskAttentionLabel(attention, item.state)}
             </span>
             <h3 className="ch-inbox-row-title">{item.title}</h3>
           </div>
@@ -396,6 +397,11 @@ export function AttentionInboxCard({
           {isVerificationRelated && (
             <button type="button" className="ch-btn ch-btn-sm ch-btn-ghost" onClick={() => nav.openTask(item.task_id, "verification")}>
               验收明细
+            </button>
+          )}
+          {item.state === "completed" && item.delivery_id && (
+            <button type="button" className="ch-btn ch-btn-sm ch-btn-ghost" onClick={() => nav.openDelivery(item.delivery_id!)}>
+              交付进度
             </button>
           )}
           <button

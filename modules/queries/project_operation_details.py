@@ -15,6 +15,7 @@ from modules.queries.project_operation_support import (
     fetch_task_titles,
     format_development_operation_presentation,
     latest_utc,
+    load_release_validation_diagnostics,
     operation_fields,
     to_utc,
 )
@@ -332,7 +333,13 @@ def detail_release_validation(db, operation) -> ProjectOperationDetailView | Non
         owner_name = fetch_task_titles(db, record.project_id, (record.task_id,)).get(record.task_id)
     else:
         owner_name = fetch_project_name(db, record.project_id)
+    diagnostic = load_release_validation_diagnostics(
+        db, record.project_id, (record.operation_id,),
+    ).get(record.operation_id)
+    detail_payload = record.model_dump(mode="json", exclude={"verification_configuration"})
+    if diagnostic is not None:
+        detail_payload["diagnostic"] = diagnostic
     return ProjectOperationDetailView(
-        summary=release_validation_summary(operation, record, owner_name),
-        detail=record.model_dump(mode="json", exclude={"verification_configuration"}),
+        summary=release_validation_summary(operation, record, owner_name, diagnostic=diagnostic),
+        detail=detail_payload,
     )

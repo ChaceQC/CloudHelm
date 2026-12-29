@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from decimal import Decimal
+import importlib
 import json
 from pathlib import Path
 import re
 import tempfile
+
+from pydantic import ValidationError
 
 from modules.agent_runtime.code_editing import prepare_workspace_edit
 from modules.agent_runtime.compose_tools import COMPOSE_SCHEMA_HINT, inspect_workspace_tool
@@ -34,7 +37,12 @@ from packages.contracts.agent.tool_protocol import (
     NAMED_TOOL_PROTOCOLS,
 )
 from packages.contracts.agent.workspace_edits import WorkspaceCreateFile
-from packages.contracts.agent.workspace_sandbox import ComposeValidate
+from packages.contracts.agent.workspace_sandbox import (
+    ComposeValidate,
+    SandboxCommandError,
+    SandboxExec,
+    validate_sandbox_argv,
+)
 from packages.contracts.common.references import EngineeringRef
 from packages.contracts.projects.descriptor import (
     DESCRIPTOR_FILENAME,
@@ -87,6 +95,30 @@ def check_workspace_create_and_overwrite() -> None:
     )
     assert req_default.create_parents is True
     assert req_default.overwrite is False
+
+    # content 别名兼容（不修改调用方入参字典，不改变 OpenAPI/JSON Schema，仍拒绝未知字段与重复传参）
+    alias_raw = {
+        "workspace_id": "ws-unit-1",
+        "path": "src/engine/alias.js",
+        "content": "export const alias = true;\n",
+    }
+    req_alias = WorkspaceCreateFile.model_validate(alias_raw)
+    assert req_alias.content_utf8 == "export const alias = true;\n"
+    assert "content" in alias_raw and "content_utf8" not in alias_raw
+    schema_props = WorkspaceCreateFile.model_json_schema()["properties"]
+    assert "content_utf8" in schema_props and "content" not in schema_props
+
+    for bad_input in (
+        {"workspace_id": "ws-unit-1", "path": "a.js", "content": "x", "unknown_field": 1},
+        {"workspace_id": "ws-unit-1", "path": "a.js", "content": "x", "content_utf8": "y"},
+        {"workspace_id": "ws-unit-1", "path": "a.js", "content": 123},
+    ):
+        try:
+            WorkspaceCreateFile.model_validate(bad_input)
+        except ValidationError:
+            pass
+        else:
+            raise AssertionError(f"invalid WorkspaceCreateFile payload should fail: {bad_input}")
 
     err_msg = rejected_response("workspace_file_already_exists")["message"]
     assert "workspace_apply_patch" in err_msg and "overwrite=true" in err_msg, err_msg
@@ -572,11 +604,92 @@ def _make_context_spec(role: str) -> ContextReadSpec:
     )
 
 
+def check_sandbox_exec_validation_and_hints() -> None:
+    env_guard = {"workspace_id": "ws-unit-1", "environment_id": "dev-env-" + "1" * 32}
+
+    # 1. SandboxCommandError 带 hint 时将中文提示拼入异常消息，无 hint 时仅保留错误码
+    err_with_hint = SandboxCommandError("sandbox_exec_test_code", details={"hint": "请检查参数格式。"})
+    assert err_with_hint.code == "sandbox_exec_test_code"
+    assert str(err_with_hint) == "sandbox_exec_test_code: 请检查参数格式。"
+    err_without_hint = SandboxCommandError("sandbox_exec_test_code", details={"reason": "other"})
+    assert str(err_without_hint) == "sandbox_exec_test_code"
+
+    # 2. node --test 允许目录、前导 ./、根目录 .、多路径及 -- 分隔符；sh/bash 允许 -lc 与组合短标志
+    allowed_argvs = (
+        ("node", "--test"),
+        ("node", "--test", "tests/"),
+        ("node", "--test", "./tests/"),
+        ("node", "--test", "."),
+        ("node", "--test", "./"),
+        ("node", "--test", "tests/", "tests/a.test.mjs"),
+        ("node", "--test", "--", "tests/", "tests/a.test.mjs"),
+        ("node", "--test", "tests/", "--", "./tests/b.test.mjs"),
+        ("node", "--test", "--test-reporter=spec", "tests/"),
+        ("node", "--test", "/workspace/tests/"),
+        ("sh", "-lc", "node --test tests/ && echo ok"),
+        ("bash", "-lc", "echo a && echo b"),
+        ("sh", "-elc", "echo ok"),
+        ("bash", "-l", "-c", "echo ok"),
+    )
+    for argv in allowed_argvs:
+        assert validate_sandbox_argv(argv) == argv, argv
+        parsed = SandboxExec(**env_guard, argv=argv)
+        assert parsed.argv == argv
+
+    # 3. 越界路径、敏感路径、禁令与非法标志仍严格拦截，且 ValidationError 字符串包含错误码与中文 hint
+    rejected_cases = (
+        (("node", "--test", "../outside"), "sandbox_exec_path_traversal_denied", "相对路径"),
+        (("node", "--test", "tests/", "../../etc/passwd"), "sandbox_exec_path_traversal_denied", "相对路径"),
+        (("node", "--test", "--", "/etc/passwd"), "sandbox_exec_path_traversal_denied", "工作区目录内"),
+        (("node", "--test", ".git/"), "sandbox_exec_argument_invalid", "合法的工作区相对路径"),
+        (("node", "--test", "tests/", "--inspect"), "sandbox_exec_node_flag_not_allowed", "不允许使用 node 标志"),
+        (("sh", "-lc", "curl https://example.com"), "sandbox_exec_executable_not_allowed", "禁止在开发沙箱中运行"),
+        (("bash", "-lc", "cat /etc/shadow"), "sandbox_exec_forbidden_path_or_syntax", "受保护路径"),
+        (("sh", "-lc", "cat ../outside"), "sandbox_exec_path_traversal_denied", "相对路径"),
+        (("bash", "-l"), "sandbox_exec_sh_script_required", "命令串或脚本路径"),
+        (("sh", "-ic", "echo hi"), "sandbox_exec_sh_flag_not_allowed", "-c/-e/-u/-x/-l/-o pipefail"),
+    )
+    for argv, expected_code, expected_hint_token in rejected_cases:
+        try:
+            SandboxExec(**env_guard, argv=argv)
+        except ValidationError as exc:
+            text = str(exc)
+            assert expected_code in text, f"{argv}: missing code {expected_code} in {text}"
+            assert expected_hint_token in text, f"{argv}: missing hint token {expected_hint_token} in {text}"
+        else:
+            raise AssertionError(f"forbidden sandbox argv should fail validation: {argv}")
+
+
+def check_dev_image_detection_and_tool_metadata() -> None:
+    # 1. 已打开开发环境冲突错误给出清晰中文指引
+    already_open_msg = rejected_response("workspace_development_environment_already_open")["message"]
+    assert "workspace_control_environment(action='dispose')" in already_open_msg and "prepare" in already_open_msg
+
+    # 2. 工具描述在主 Agent 与 subagent_write 中同步更新
+    for proto in (NAMED_FULL_TOOL_PROTOCOL_REVISION, NAMED_SUBAGENT_WRITE_TOOL_PROTOCOL_REVISION):
+        by_name = {tool.model_name: tool.description or "" for tool in NAMED_TOOL_PROTOCOLS[proto]}
+        assert "content_utf8" in by_name["workspace_create_file"] and "overwrite=true" in by_name["workspace_create_file"]
+        assert "dev_environment.image" in by_name["workspace_prepare_environment"]
+        assert "dispose" in by_name["workspace_prepare_environment"]
+        assert "apk/apt/pip/npm install" in by_name["sandbox_exec"] and "sh -c" in by_name["sandbox_exec"]
+
+    # 3. 无清单文件但含 Node 测试或 .mjs 文件时回退到 node:22-alpine，不破坏清单探测与默认 alpine:3.20
+    dev_inputs = importlib.import_module("services.dev-runner.workspace_development_inputs")
+    detect_language_image = dev_inputs.detect_language_image
+    assert detect_language_image(("tests/engine.test.mjs", "index.html")) == ("node", "node:22-alpine")
+    assert detect_language_image(("src/core.mjs",)) == ("node", "node:22-alpine")
+    assert detect_language_image(("tests/unit/logic.test.js",)) == ("node", "node:22-alpine")
+    assert detect_language_image(("package.json", "tests/engine.test.mjs")) == ("node", "node:22")
+    assert detect_language_image(("pyproject.toml", "tests/engine.test.mjs")) == ("python", "python:3.12")
+    assert detect_language_image(("README.md", "index.html", "app.js")) == ("generic", "alpine:3.20")
+
+
 def check_context_instructions_and_blank_repo_skeleton() -> None:
     # 1. 系统指令规则校验
     for instr in (PRIMARY_AGENT_INSTRUCTIONS, SUBAGENT_WRITE_INSTRUCTIONS):
         for token in (
             "workspace_create_file",
+            "content_utf8",
             "自动建父目录",
             "workspace_apply_patch",
             "overwrite=true",
@@ -586,6 +699,15 @@ def check_context_instructions_and_blank_repo_skeleton() -> None:
             "cloudhelm.compose-r3",
             "127.0.0.1:<host>:<container>",
             "x-cloudhelm",
+            "dev_environment.image",
+            "node:22-alpine",
+            "python:3.12-slim",
+            "alpine:3.20",
+            "dispose",
+            "pip install",
+            "npm install",
+            "workspace_run_test",
+            "sandbox_exec",
         ):
             assert token in instr, f"instruction missing {token}"
         assert "Do not" not in instr and "You are running" not in instr
@@ -599,6 +721,7 @@ def check_context_instructions_and_blank_repo_skeleton() -> None:
         )
         assert payload["project_descriptor"]["status"] == "missing"
         assert "项目配置最小骨架参考" in initial_prompt
+        assert "dev_environment" in initial_prompt and "node:22-alpine" in initial_prompt
         assert initial_prompt.startswith("# ")
         assert "task-unit" not in instructions
 
@@ -660,12 +783,16 @@ def check_context_instructions_and_blank_repo_skeleton() -> None:
 
 def main() -> None:
     check_workspace_create_and_overwrite()
+    check_sandbox_exec_validation_and_hints()
+    check_dev_image_detection_and_tool_metadata()
     check_descriptor_hint_and_compose_diagnostics()
     check_context_instructions_and_blank_repo_skeleton()
     print(json.dumps({
         "status": "passed",
         "checks": [
             "workspace_create_and_overwrite",
+            "sandbox_exec_validation_and_hints",
+            "dev_image_detection_and_tool_metadata",
             "descriptor_hint_and_compose_diagnostics",
             "context_instructions_and_blank_repo_skeleton",
         ],

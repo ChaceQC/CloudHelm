@@ -15,6 +15,7 @@ from database.json_access import json_text
 from modules.agent_runtime.tables import agent_runs, agent_sessions
 from modules.collaboration.facts import project_merged_stage_blockers
 from modules.tasks.tables import task_wait_conditions, work_items
+from modules.queries.project_operation_support import load_release_validation_diagnostics
 from modules.queries.task_stage import (
     MERGE_UNKNOWN_EVENTS,
     TaskStageInputs,
@@ -501,6 +502,14 @@ def batch_derive_task_states(
     final_check_by_task, rel_val_by_task, latest_check_at_by_task = _load_checks_batch(
         connection, project_id, active_ids, awaiting_ev_ids, missing_rel_ids,
     )
+    failed_rv_op_ids = tuple(
+        rv.operation_id for rv in rel_val_by_task.values() if rv.state == "failed"
+    )
+    rv_diag_by_op = (
+        load_release_validation_diagnostics(connection, project_id, failed_rv_op_ids)
+        if failed_rv_op_ids
+        else {}
+    )
 
     unknown_dev_tasks = set(
         connection.scalars(
@@ -589,6 +598,13 @@ def batch_derive_task_states(
         cancellation = _cancellation_intent(task)
         merge_entry = merge_by_task.get(tid)
 
+        rel_val = rel_val_by_task.get(tid)
+        rel_val_diag = (
+            rv_diag_by_op.get(rel_val.operation_id)
+            if rel_val is not None and rel_val.state == "failed"
+            else None
+        )
+
         stage, attention = evaluate_task_stage(
             TaskStageInputs(
                 task=task,
@@ -605,7 +621,8 @@ def batch_derive_task_states(
                 latest_merge_entry=merge_entry,
                 latest_merge_at=latest_merge_at_by_task.get(tid),
                 latest_final_check=final_check_by_task.get(tid),
-                latest_release_validation=rel_val_by_task.get(tid),
+                latest_release_validation=rel_val,
+                latest_release_validation_summary=rel_val_diag.get("summary") if rel_val_diag is not None else None,
                 latest_check_at=latest_check_at_by_task.get(tid),
                 has_active_human_test=tid in active_ht,
                 has_unknown_dev_op=tid in unknown_dev_tasks,

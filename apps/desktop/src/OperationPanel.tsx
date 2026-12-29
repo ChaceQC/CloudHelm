@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { codeOf, sessionChanged } from "./api";
 import { IconRefresh, IconSearch } from "./components/Icons";
+import { ReleaseValidationDiagnosticSection } from "./components/OperationDrawerBody";
 import { KIND_LABELS, OperationSummary } from "./components/OperationSummary";
 import { PlanObservation } from "./components/PlanObservation";
 import { PlanStepperSection } from "./components/PlanReviewSections";
@@ -152,6 +153,8 @@ export function OperationPanel({
                   执行器还未回报最终状态，请稍后重新核对，暂勿重复提交。
                 </Callout>
               )}
+
+              <ReleaseValidationDiagnosticSection detailView={result} />
 
               <OperationSummary
                 item={result.summary}

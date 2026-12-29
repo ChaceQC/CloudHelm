@@ -1,7 +1,7 @@
 import { useRef } from "react";
 import { parseNumberSafe } from "../../lib/format";
 import type { AppNavigation } from "../../lib/navigation";
-import { TASK_ATTENTION_LABELS, TASK_STAGE_LABELS } from "../../lib/status";
+import { formatTaskAttentionLabel, TASK_STAGE_LABELS } from "../../lib/status";
 import { useUxMode } from "../../lib/uxMode";
 import type {
   AgentSessionMetrics,
@@ -94,6 +94,16 @@ export interface TaskContextRailProps {
 }
 
 type PipelineTone = "done" | "active" | "warn" | "danger" | "pending";
+
+function getReleaseCheckOperationId(
+  releaseCheck: DeliveryProgressView["release_check"] | null | undefined,
+): string | null {
+  if (!releaseCheck) return null;
+  const candidate = releaseCheck as { operation_id?: string | null; object_id?: string | null };
+  const fromOpId = typeof candidate.operation_id === "string" ? candidate.operation_id.trim() : "";
+  const fromObjId = typeof candidate.object_id === "string" ? candidate.object_id.trim() : "";
+  return fromOpId || fromObjId || null;
+}
 
 function computeFourSteps(
   task: Task,
@@ -213,16 +223,24 @@ export function TaskContextRail({
   const isPinned = Boolean(task.pinned ?? summaryItem?.pinned);
   const isTerminal = task.state === "completed" || task.state === "cancelled";
   const stage = task.stage ?? (task.state === "completed" ? "done" : "developing");
+  const isCompletedWithAttention = task.state === "completed" && Boolean(task.attention);
+  const attentionLabel = task.attention ? formatTaskAttentionLabel(task.attention, task.state) : null;
   const stageLabel = task.state === "cancelled"
     ? "已取消"
     : task.state === "failed"
       ? "执行失败"
-      : (TASK_STAGE_LABELS[stage] ?? stage);
-  const statusBadgeValue = task.state === "cancelled" || task.state === "failed" || task.state === "completed" || task.state === "paused"
+      : isCompletedWithAttention
+        ? "已完成 · 待处理发布"
+        : (TASK_STAGE_LABELS[stage] ?? stage);
+  const statusBadgeValue = task.state === "cancelled" || task.state === "failed" || task.state === "paused"
     ? task.state
-    : stage === "awaiting_reply" && !task.attention
-      ? "awaiting_reply"
-      : task.state;
+    : isCompletedWithAttention
+      ? (task.attention!.kind === "failed" ? "failed" : "blocked")
+      : task.state === "completed"
+        ? "completed"
+        : stage === "awaiting_reply" && !task.attention
+          ? "awaiting_reply"
+          : task.state;
 
   const handoffItem = (agent?.work_items ?? []).find(
     item => item.handoff_state && item.handoff_state !== "agent_owned",
@@ -338,6 +356,51 @@ export function TaskContextRail({
   const renderAttentionAction = () => {
     const att = task.attention;
     if (!att) return null;
+    if (task.state === "completed") {
+      const releaseCheckOpId = getReleaseCheckOperationId(delivery?.release_check);
+      if (releaseCheckOpId) {
+        return (
+          <div className="ch-btn-group">
+            <button
+              type="button"
+              className="ch-btn ch-btn-xs ch-btn-primary"
+              onClick={() => nav.openOperation({ kind: "release_check", operationId: releaseCheckOpId, autoQuery: true })}
+            >
+              查看验证失败原因
+            </button>
+            {task.delivery_id && (
+              <button
+                type="button"
+                className="ch-btn ch-btn-xs"
+                onClick={() => nav.openDelivery(task.delivery_id!)}
+              >
+                查看交付进度
+              </button>
+            )}
+          </div>
+        );
+      }
+      if (task.delivery_id) {
+        return (
+          <button
+            type="button"
+            className="ch-btn ch-btn-xs ch-btn-primary"
+            onClick={() => nav.openDelivery(task.delivery_id!)}
+          >
+            查看交付进度
+          </button>
+        );
+      }
+      return (
+        <button
+          type="button"
+          className="ch-btn ch-btn-xs ch-btn-primary"
+          onClick={() => nav.openDeploy(undefined, "releases")}
+        >
+          前往版本库
+        </button>
+      );
+    }
     if (att.kind === "merge_conflict") {
       return (
         <button
@@ -388,17 +451,6 @@ export function TaskContextRail({
       return (
         <button type="button" className="ch-btn ch-btn-xs ch-btn-primary" onClick={() => onOpenVerification()}>
           查看验收与排查
-        </button>
-      );
-    }
-    if (task.state === "completed") {
-      return (
-        <button
-          type="button"
-          className="ch-btn ch-btn-xs ch-btn-primary"
-          onClick={() => nav.openDeploy(undefined, "releases")}
-        >
-          前往版本库处理
         </button>
       );
     }
@@ -535,7 +587,7 @@ export function TaskContextRail({
             >
               <div className="ch-rail-attention-title">
                 <IconAlert size={14} />
-                <span>{TASK_ATTENTION_LABELS[task.attention.kind] ?? "需要处理"}</span>
+                <span>{attentionLabel ?? "需要处理"}</span>
               </div>
               <span>{task.attention.summary}</span>
               {task.attention.next_action && (
