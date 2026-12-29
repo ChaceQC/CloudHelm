@@ -20,7 +20,7 @@
     - 前端新增 `flow-launcher` 四模式启动器（全流程 / 只改代码 / 只测试 / 只发布）、动态阶段进度条、候选保留态结单卡、版本库直接发布与补测/构建入口；新增左侧一级「文件」页（`ProjectFilesPage`）、任务内「对话 / 文件」切换工作台（`WorkspaceFilesPane`，支持代码高亮/Markdown/图片/敏感/二进制预览、≤1 MiB 在线编辑、增删改重命名、原生上传下载）以及仓库「上传本地代码」建仓入口。
     - 对话框 [AgentComposer.tsx](apps/desktop/src/components/agent-conversation/AgentComposer.tsx) 支持直接 `Ctrl+V` 粘贴截图/文件与拖拽上传（带图片缩略图芯片与精简回形针按钮，发送时自动附带工作区路径与下载链接）；[MarkdownView.tsx](apps/desktop/src/components/MarkdownView.tsx) 与 [context.py](modules/agent_runtime/context.py) 接入 `cloudhelm-file://` 与相对路径的美化行内超链接下载按钮（点击弹出原生另存为流式下载）。
 - **进行中**：无。
-- **阻塞与风险**：远端环境（`10.8.0.88`）尚未同步更新，按需在确认后执行。
+- **阻塞与风险**：无。
 - **涉及文件**：
   - 后端、迁移与契约：`database/{tables,permissions}.py`、`database/migrations/versions/0007_source_verifications.py`、`packages/contracts/{tasks,queries,releases,projects,workspaces}/*`、`packages/contracts/openapi/hub.json`、`modules/{tasks,projects,collaboration,integration,releases,orchestration,queries,repositories,workspaces,workflow,agent_runtime}/*`、`services/hub-api/{app,contracts,error_catalog,middleware,requests,routes_files,routes_releases}.py`、`services/hub-worker/{engineering_verification,runtime}.py`、`tests/contracts/{file_management_services,rules/task}.py`、`tests/integration/{collaboration/task_workflow_policy,releases/source_verifications}.py`。
   - 桌面端：`apps/desktop/src-tauri/tauri.conf.json`、`apps/desktop/src-tauri/src/{bridge,file_transfer,main,routes_generated,security}.rs`、`apps/desktop/scripts/generate-hub-contract.mjs`、`apps/desktop/src/{App,CreateTaskModal,DeployHubPanel,api,hub-contract.generated}.*`、`apps/desktop/src/lib/{navigation,routeLabels}.ts`、`apps/desktop/src/components/{CompletionReportView,DeliveryProgress,HumanWorkspaceEditor,Icons,MarkdownView,PipelineStrip,ReleasePreparation,WorkspaceControlDrawer,markdownFileLink.css}`、`apps/desktop/src/components/{agent-conversation,files,flow-launcher,source-import,workspace}/*`、`apps/desktop/src/__tests__/*`。
@@ -28,8 +28,8 @@
 - **验证**：
   - WSL `Ubuntu-24.04`：`tests.contracts.{public_openapi,database_migrations,architecture_boundaries,rules,workspace_git,file_management_services,agent_edits_and_compose_hints,docs_consistency}`、`tests.integration.database.{init_and_roles,incremental_migration}`、`tests.integration.collaboration.task_workflow_policy`、`tests.integration.releases.source_verifications`、`tests.integration.queries.{task_awaiting_reply,consistency}` 均已执行并核验。
   - Windows 本机：`generate-hub-contract.mjs --check`、`npm --prefix apps/desktop run test`、`npm --prefix apps/desktop run build`、`cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked --offline`（58/58）与 `npm.cmd --prefix apps/desktop run desktop:package`（产出 `cloudhelm-desktop.exe` 与 `CloudHelm_0.35.0_x64-setup.exe`，`6.37 MiB`）全部通过。
-  - 远端环境部署：未执行（按需在确认后增量升级 `10.8.0.88`）。
-- **下一步**：已提交推送 `dev`，待 CI 检查通过后按需同步部署远端 Hub。
+  - 线上环境（`10.8.0.88` / `10.8.0.4`）：升级前完成全量二进制数据库备份 `/var/lib/cloudhelm/instances/main/backups/pre-0007-20261229T122830Z.dump`（`14,171,807` 字节，`1,462` 行目录，SHA-256 `b64198f4b2096f1446a7a3454adf2a52b6fb92225984c023ed2001bf6b53be51`，`0600`），同步 `database`、`modules`、`packages`、`services` 至 `/opt/cloudhelm` 并平滑执行 `0006_stream_context_and_tokens` → `0007_source_verifications`（3 个项目、15 个任务完整保留），依次重启 `resource-host`（PID `3173019`）与 L3 Hub 栈（`hub-worker` PID `3173499`、`hub-api` PID `3173612`、`hub-nginx` PID `3173776`、`remote-http` PID `3173403`）；本机直连 `https://10.8.0.88:19444/health/live` 返回 `200`（`hub-api-r43`），`resource_reservations` 仅保留 `main-volume|active`，远端节点 `10.8.0.4` 双实例心跳（`2026-12-29T12:31:35Z` / `12:31:36Z`）持续正常、日志零报错。
+- **下一步**：直接打开新版 Windows 桌面端即可体验全部新功能。
 
 ## 2026-12-29 优化 AI 自测体验与提示词、补齐发布验证失败日志留证并修正未完成全流程的任务分组
 
