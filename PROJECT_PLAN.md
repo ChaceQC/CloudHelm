@@ -43,7 +43,9 @@
 
 ### 当前执行入口与回归命令
 
-- **当前状态**：全部工程治理、三端实机联调、跨机实测（`O-02`～`O-06`）、真实模型对照实验、双机半小时混合负载压测、Agent Harness 及对话式协作桌面端改造（步骤一～步骤七）、任务自动标题/改名/置顶以及实时流去上限、本地加密缓存、4 MiB 上下文与等待回复阶段升级均已完成；后续仅按需要补充外部可选条件验证（原生 4 核 8GiB 24 小时压测、Linux 桌面安装包与公网商业证书）。
+- 上一轮 Agent Harness 与对话式工作台改造已完成，已交付范围见上表。原生 4 核 8 GiB 主机 24 小时压测、Linux 桌面安装包和公网商业证书仍按需补充验证。
+- **本轮待评审的工作**见 [Agent Harness 完整重构方案](docs/implementation/agent-harness-refactor.md)。方案覆盖开发命令写回、部署草稿试跑、跨会话交接，以及无人登录时的定期 AI 巡检和故障复查。当前仅完成现状分析与方案编写。
+- 下一步先评审[总体设计与 D01～D06 涉及的变更](docs/implementation/agent-harness-refactor.md#116-需要同步评审的设计变更)，通过后按[实施清单](docs/implementation/agent-harness-refactor.md#11-实施清单)推进。交付时分别核对[独立用例](docs/implementation/agent-harness-refactor.md#131-独立验收用例)、[关闭客户端后的持续运维](docs/implementation/agent-harness-refactor.md#132-后台持续运维必须单独验收)和[真实模型对照](docs/implementation/agent-harness-refactor.md#133-如何判断-ai-的能力真的提升了)。
 - **测试基线**：WSL 端全套非文档契约检查 + `docs_consistency`、核心与历史集成回归及 `tests.integration.identity.password_and_pairing_login`、`tests.integration.database.{init_and_roles,incremental_migration}`、`tests.integration.collaboration.{task_title_and_pin,stream_context_and_tokens}`、`tests.integration.queries.task_awaiting_reply`；Windows 桌面端契约校验 `generate-hub-contract.mjs --check` 已对齐 `hub-api-r44`（536 个 TS 模型 + 3 别名、229 条 Rust 路由），其余前后端构建与打包核验状态以[项目进度](PROJECT_PROGRESS.md)为准。
 - **日常回归命令**：全部静态契约、架构/文档防漂移校验、领域集成测试与通用端到端测试入口见[日常检查与测试命令](docs/development/checks.md)，多进程全链路综合套件入口为 `uv run --locked --offline --no-sync python -B -m tests.integration.end_to_end_stack --with-unattended`。
 
