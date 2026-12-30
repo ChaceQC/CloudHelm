@@ -16,6 +16,7 @@ import { ConversationalWorkspace, TaskThreadSidebar } from "./components/workspa
 import { ConnectionPanel } from "./ConnectionPanel";
 import { CreateTaskModal } from "./CreateTaskModal";
 import { InboxPanel } from "./InboxPanel";
+import { isSavedSessionExpiredError } from "./lib/accountVisuals";
 import { HubClock } from "./lib/hubTime";
 import type {
   AppNavigation,
@@ -43,7 +44,7 @@ import {
   syncWindowTheme,
   type ThemePreference,
 } from "./lib/windowTheme";
-import type { TaskPage, TaskSummaryItem } from "./types";
+import type { SavedAccount, TaskPage, TaskSummaryItem } from "./types";
 import { useHub } from "./useHub";
 import "./styles/tokens.css";
 import "./styles/base.css";
@@ -178,6 +179,7 @@ function AppShell() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [receiptOpen, setReceiptOpen] = useState(false);
   const [toastOpen, setToastOpen] = useState(false);
+  const [reloginAccount, setReloginAccount] = useState<SavedAccount | null>(null);
   const [previewCleanup, setPreviewCleanup] = useState(() => new Map<string, PreviewCloseoutFact>());
   const lastFeedbackSeq = useRef(0);
   const jumpNonce = useRef(0);
@@ -637,6 +639,18 @@ function AppShell() {
     setSettingsTab("connection");
   }, []);
 
+  const handleQuickSwitchAccount = useCallback(async (account: SavedAccount) => {
+    if (!account.has_saved_session) {
+      setReloginAccount(account);
+      await hub.switchToLoginPicker();
+      return;
+    }
+    const res = await hub.loginSavedAccount(account.account_id);
+    if (!res.ok && res.error && isSavedSessionExpiredError(res.error)) {
+      setReloginAccount(account);
+    }
+  }, [hub]);
+
   const nav = useMemo<AppNavigation>(() => ({
     goPage: next => setPage(next),
     openFiles: target => {
@@ -822,6 +836,7 @@ function AppShell() {
               setPage(next);
             }}
             onOpenConnection={openConnection}
+            onQuickSwitchAccount={handleQuickSwitchAccount}
             onExpandAndSearch={expandSidebarAndFocusSearch}
             onCloseOverlay={() => setOverlaySidebarOpen(false)}
             onTaskUpdated={handleTaskUpdated}
@@ -855,7 +870,12 @@ function AppShell() {
           <div className="ch-body">
             <Suspense fallback={LOADING_FALLBACK}>
               {!isLoggedIn ? (
-                <ConnectionPanel hub={hub} onConnectedOpenTasks={() => setPage("tasks")} />
+                <ConnectionPanel
+                  hub={hub}
+                  initialReloginAccount={reloginAccount}
+                  onConsumeReloginAccount={() => setReloginAccount(null)}
+                  onConnectedOpenTasks={() => setPage("tasks")}
+                />
               ) : effectivePage === "settings" ? (
                 <SettingsCenter
                   hub={hub}

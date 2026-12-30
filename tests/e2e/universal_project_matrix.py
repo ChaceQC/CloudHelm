@@ -2084,7 +2084,7 @@ def _run_project_a(run_id: str) -> dict[str, object]:
 
             fixture, owner_session_id = stack.enter_context(isolated_hub())
             hub = stack.enter_context(services(fixture, owner_session_id))
-            owner_token = (fixture.runtime_dir / "owner-session").read_text(encoding="utf-8").strip()
+            owner_token = fixture.owner_access_token
 
             registry = _MatrixRegistry(fixture.runtime_dir)
             stack.callback(registry.unlock_for_cleanup)
@@ -3718,7 +3718,7 @@ def _run_project_b(run_id: str) -> dict[str, object]:
 
             fixture, owner_session_id = stack.enter_context(isolated_hub())
             hub = stack.enter_context(services(fixture, owner_session_id))
-            owner_token = (fixture.runtime_dir / "owner-session").read_text(encoding="utf-8").strip()
+            owner_token = fixture.owner_access_token
 
             registry = _MatrixRegistry(fixture.runtime_dir)
             stack.callback(registry.unlock_for_cleanup)
@@ -5706,7 +5706,7 @@ def _run_project_d(run_id: str) -> dict[str, object]:
 
             fixture, owner_session_id = stack.enter_context(isolated_hub())
             hub = stack.enter_context(services(fixture, owner_session_id))
-            owner_token = (fixture.runtime_dir / "owner-session").read_text(encoding="utf-8").strip()
+            owner_token = fixture.owner_access_token
 
             projects_app = ProjectApplication(hub.api.normal)
             projects_app.create_project(

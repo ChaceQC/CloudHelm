@@ -5,7 +5,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import SecretStr
 
 from database.uow import UnitOfWork
-from modules.identity.authentication import _token_digest, authenticate_current
+from modules.identity.authentication import access_token_digest, authenticate_current
 from modules.identity.actors import AuthenticatedActor
 from modules.common.errors import IdentityError
 from .errors import ApiRequestError
@@ -25,7 +25,7 @@ def _authenticate(request: Request, credentials, purpose: str) -> AuthenticatedA
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise IdentityError("authentication_required")
     bearer = SecretStr(credentials.credentials)
-    _token_digest(bearer)
+    access_token_digest(bearer)
     runtime = get_runtime(request)
     engine = runtime.pools.control if purpose == "control" else runtime.pools.normal
     with UnitOfWork(engine) as uow:

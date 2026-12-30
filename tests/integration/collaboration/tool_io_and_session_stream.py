@@ -52,7 +52,6 @@ from packages.contracts.execution.storage import DevelopmentStorageRef
 from packages.contracts.identity.sessions import (
     CreateUserRequest,
     GrantProjectRoleRequest,
-    IssueSessionRequest,
     RevokeProjectRoleRequest,
 )
 from packages.contracts.sandboxes.development import (
@@ -64,7 +63,7 @@ from packages.contracts.tasks.requests import CreateProjectTask
 from packages.contracts.workspaces.git import RegisteredGitSource, WorkspaceBinding
 from packages.contracts.workspaces.records import workspace_metadata_digest
 from tests.fixtures.agent_mock import QUEUES, _sse_text_response, _sse_tool_call, _wait_until
-from tests.fixtures.hub import _save_seed_command, guard, isolated_hub, services
+from tests.fixtures.hub import _save_seed_command, guard, isolated_hub, issue_test_session, services
 from tests.fixtures.samples.__main__ import export, git, start
 from tests.fixtures.workspace import engineering, status as workspace_status
 from tests.integration.delivery.deployment_requirements import _import
@@ -1445,7 +1444,7 @@ def _verify_group4_session_sse_and_stop(
 
 
 def _verify_group5_revoke_disconnects_sse(
-    fixture,
+    api_engine,
     admin_engine,
     base_url: str,
     http: httpx.Client,
@@ -1456,9 +1455,8 @@ def _verify_group5_revoke_disconnects_sse(
     """场景 5：撤销项目成员权限后，活跃会话级 SSE 立刻收到 access_revoked 并断开，重连返回 403。"""
     maintenance = IdentityMaintenance(admin_engine)
     maintenance.create_user(CreateUserRequest(user_id="step4-observer", display_name="会话只读观察员"))
-    obs_cred = fixture.runtime_dir / "step4-observer-session"
-    maintenance.issue_session(IssueSessionRequest(user_id="step4-observer", credential_file=str(obs_cred)))
-    observer_bearer = SecretStr(Path(obs_cred).read_text(encoding="utf-8").strip())
+    obs_session = issue_test_session(admin_engine, api_engine, "step4-observer")
+    observer_bearer = SecretStr(obs_session.access_token)
 
     proj_resp = http.get(f"/api/projects/{PROJECT}", headers=_auth_headers(owner_bearer))
     assert proj_resp.status_code == 200, proj_resp.text
@@ -1643,7 +1641,7 @@ def main() -> int:
     try:
         with isolated_hub() as (fixture, session_id), services(fixture, session_id) as hub:
             admin_engine = create_engine_from_settings(fixture.settings("migrator"), purpose="maintenance")
-            owner_bearer = SecretStr((fixture.runtime_dir / "owner-session").read_text(encoding="utf-8").strip())
+            owner_bearer = SecretStr(fixture.owner_access_token)
             try:
                 source_ref = _setup_project(hub)
                 router = _Step4ScenarioRouter()
@@ -1671,7 +1669,7 @@ def main() -> int:
                             base_url, http, hub, source_ref, router, owner_bearer,
                         )
                         g5 = _verify_group5_revoke_disconnects_sse(
-                            fixture, admin_engine, base_url, http, task2_id, session2_id, owner_bearer,
+                            hub.api.control, admin_engine, base_url, http, task2_id, session2_id, owner_bearer,
                         )
                         g6 = _verify_group6_retention(
                             http, hub, admin_engine, router,

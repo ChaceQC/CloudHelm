@@ -13,7 +13,10 @@ use std::{
     fs::{self, File},
     io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
@@ -149,6 +152,7 @@ enum PickSelection {
     Archive(PathBuf),
 }
 
+#[derive(Clone)]
 struct UploadFormFields {
     target_dir: Option<String>,
     extract_archive: Option<bool>,
@@ -928,7 +932,7 @@ pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn send_multipart_upload(
+async fn send_multipart_upload_once(
     app: &AppHandle,
     state: &HubState,
     session: &bridge::Session,
@@ -936,6 +940,7 @@ async fn send_multipart_upload(
     idem_key: &str,
     boundary: &str,
     transfer_id: &str,
+    access_token: &str,
     body: Vec<u8>,
     files_count: usize,
     total_bytes: u64,
@@ -957,7 +962,7 @@ async fn send_multipart_upload(
     let client = transfer_client(600)?;
     let response = match client
         .post(format!("{}{}", session.base, route))
-        .bearer_auth(&session.token)
+        .bearer_auth(access_token)
         .header("X-CloudHelm-Api-Schema", API_SCHEMA)
         .header("Idempotency-Key", idem_key)
         .header(
@@ -1004,25 +1009,29 @@ async fn send_multipart_upload(
             return Err(err);
         }
     };
-    if reply.status == 401 {
-        bridge::revoke_conv_cache_on_401(app, state, &session.generation, &session.account).await;
-    }
     bridge::selected_session(state, &session.generation)?;
+    Ok(reply)
+}
 
-    let ok = (200..300).contains(&reply.status);
+fn emit_upload_terminal_progress(
+    app: &AppHandle,
+    transfer_id: &str,
+    ok: bool,
+    total_bytes: u64,
+    files_count: usize,
+) {
     emit_progress(
         app,
         TransferProgressEvent {
             transfer_id: transfer_id.to_owned(),
             direction: "upload",
             phase: if ok { "completed" } else { "failed" },
-            sent_bytes: total_bytes,
+            sent_bytes: if ok { total_bytes } else { 0 },
             total_bytes: Some(total_bytes),
             current_file: None,
             files_count: Some(files_count),
         },
     );
-    Ok(reply)
 }
 
 #[tauri::command]
@@ -1097,6 +1106,7 @@ pub async fn hub_pick_and_upload_files(
     let app_for_pack = app.clone();
     let tid_for_pack = transfer_id.clone();
     let boundary_for_pack = boundary.clone();
+    let fields_for_pack = form_fields.clone();
     let pack_result = tauri::async_runtime::spawn_blocking(move || {
         let (entries, scanned_total) = collect_upload_entries(
             &selection,
@@ -1121,7 +1131,7 @@ pub async fn hub_pick_and_upload_files(
         let mut last_bytes = 0u64;
         let (body, actual_bytes) = build_multipart_payload(
             &boundary_for_pack,
-            &form_fields,
+            &fields_for_pack,
             &entries,
             single_limit,
             MAX_UPLOAD_TOTAL_BYTES,
@@ -1147,12 +1157,17 @@ pub async fn hub_pick_and_upload_files(
                 }
             },
         )?;
-        Ok::<(Vec<u8>, usize, u64), String>((body, files_count, actual_bytes))
+        Ok::<(Vec<UploadEntry>, Vec<u8>, usize, u64), String>((
+            entries,
+            body,
+            files_count,
+            actual_bytes,
+        ))
     })
     .await
     .map_err(|_| "upload_prepare_failed".to_owned())?;
 
-    let (body, files_count, total_bytes) = match pack_result {
+    let (entries, body, files_count, total_bytes) = match pack_result {
         Ok(v) => v,
         Err(err) => {
             emit_progress(
@@ -1171,7 +1186,16 @@ pub async fn hub_pick_and_upload_files(
         }
     };
 
-    let reply = send_multipart_upload(
+    let (access_token, token_version) = match session.ensure_fresh_access_token(&app, &state).await
+    {
+        Ok(pair) => pair,
+        Err(err) => {
+            emit_upload_terminal_progress(&app, &transfer_id, false, total_bytes, files_count);
+            return Err(err);
+        }
+    };
+
+    let mut reply = send_multipart_upload_once(
         &app,
         &state,
         &session,
@@ -1179,11 +1203,72 @@ pub async fn hub_pick_and_upload_files(
         &idem_key,
         &boundary,
         &transfer_id,
+        &access_token,
         body,
         files_count,
         total_bytes,
     )
     .await?;
+
+    if reply.status == 401 {
+        let refreshed_token = match session
+            .refresh_after_401(&app, &state, token_version)
+            .await
+        {
+            Ok(token) => token,
+            Err(err) => {
+                emit_upload_terminal_progress(&app, &transfer_id, false, total_bytes, files_count);
+                return Err(err);
+            }
+        };
+        let retry_boundary = generate_multipart_boundary();
+        let retry_boundary_for_pack = retry_boundary.clone();
+        let retry_body = match tauri::async_runtime::spawn_blocking(move || {
+            let (rebuilt, _) = build_multipart_payload(
+                &retry_boundary_for_pack,
+                &form_fields,
+                &entries,
+                single_limit,
+                MAX_UPLOAD_TOTAL_BYTES,
+                |_, _| {},
+            )?;
+            Ok::<Vec<u8>, String>(rebuilt)
+        })
+        .await
+        {
+            Ok(Ok(rebuilt)) => rebuilt,
+            Ok(Err(err)) => {
+                emit_upload_terminal_progress(&app, &transfer_id, false, total_bytes, files_count);
+                return Err(err);
+            }
+            Err(_) => {
+                emit_upload_terminal_progress(&app, &transfer_id, false, total_bytes, files_count);
+                return Err("upload_prepare_failed".into());
+            }
+        };
+        reply = send_multipart_upload_once(
+            &app,
+            &state,
+            &session,
+            &route,
+            &idem_key,
+            &retry_boundary,
+            &transfer_id,
+            &refreshed_token,
+            retry_body,
+            files_count,
+            total_bytes,
+        )
+        .await?;
+    }
+
+    emit_upload_terminal_progress(
+        &app,
+        &transfer_id,
+        (200..300).contains(&reply.status),
+        total_bytes,
+        files_count,
+    );
 
     Ok(UploadResult {
         cancelled: false,
@@ -1249,17 +1334,20 @@ pub async fn hub_upload_inline_files(
         },
     );
 
+    let files = Arc::new(files);
     let boundary = generate_multipart_boundary();
     let app_for_pack = app.clone();
     let tid_for_pack = transfer_id.clone();
     let boundary_for_pack = boundary.clone();
+    let files_for_pack = Arc::clone(&files);
+    let fields_for_pack = form_fields.clone();
     let pack_result = tauri::async_runtime::spawn_blocking(move || {
         let mut last_emit = Instant::now();
         let mut last_bytes = 0u64;
         build_inline_multipart_payload(
             &boundary_for_pack,
-            &form_fields,
-            &files,
+            &fields_for_pack,
+            &files_for_pack,
             MAX_INLINE_UPLOAD_FILES,
             MAX_INLINE_UPLOAD_SINGLE_FILE_BYTES,
             MAX_INLINE_UPLOAD_TOTAL_BYTES,
@@ -1308,7 +1396,16 @@ pub async fn hub_upload_inline_files(
         }
     };
 
-    let reply = send_multipart_upload(
+    let (access_token, token_version) = match session.ensure_fresh_access_token(&app, &state).await
+    {
+        Ok(pair) => pair,
+        Err(err) => {
+            emit_upload_terminal_progress(&app, &transfer_id, false, total_bytes, files_count);
+            return Err(err);
+        }
+    };
+
+    let mut reply = send_multipart_upload_once(
         &app,
         &state,
         &session,
@@ -1316,11 +1413,73 @@ pub async fn hub_upload_inline_files(
         &idem_key,
         &boundary,
         &transfer_id,
+        &access_token,
         body,
         files_count,
         total_bytes,
     )
     .await?;
+
+    if reply.status == 401 {
+        let refreshed_token = match session
+            .refresh_after_401(&app, &state, token_version)
+            .await
+        {
+            Ok(token) => token,
+            Err(err) => {
+                emit_upload_terminal_progress(&app, &transfer_id, false, total_bytes, files_count);
+                return Err(err);
+            }
+        };
+        let retry_boundary = generate_multipart_boundary();
+        let retry_boundary_for_pack = retry_boundary.clone();
+        let retry_body = match tauri::async_runtime::spawn_blocking(move || {
+            let (rebuilt, _, _) = build_inline_multipart_payload(
+                &retry_boundary_for_pack,
+                &form_fields,
+                &files,
+                MAX_INLINE_UPLOAD_FILES,
+                MAX_INLINE_UPLOAD_SINGLE_FILE_BYTES,
+                MAX_INLINE_UPLOAD_TOTAL_BYTES,
+                |_, _| {},
+            )?;
+            Ok::<Vec<u8>, String>(rebuilt)
+        })
+        .await
+        {
+            Ok(Ok(rebuilt)) => rebuilt,
+            Ok(Err(err)) => {
+                emit_upload_terminal_progress(&app, &transfer_id, false, total_bytes, files_count);
+                return Err(err);
+            }
+            Err(_) => {
+                emit_upload_terminal_progress(&app, &transfer_id, false, total_bytes, files_count);
+                return Err("upload_prepare_failed".into());
+            }
+        };
+        reply = send_multipart_upload_once(
+            &app,
+            &state,
+            &session,
+            &route,
+            &idem_key,
+            &retry_boundary,
+            &transfer_id,
+            &refreshed_token,
+            retry_body,
+            files_count,
+            total_bytes,
+        )
+        .await?;
+    }
+
+    emit_upload_terminal_progress(
+        &app,
+        &transfer_id,
+        (200..300).contains(&reply.status),
+        total_bytes,
+        files_count,
+    );
 
     Ok(InlineUploadResult {
         status: reply.status,
@@ -1379,66 +1538,85 @@ pub async fn hub_download_file(
         },
     );
 
+    let emit_download_failed = || {
+        emit_progress(
+            &app,
+            TransferProgressEvent {
+                transfer_id: transfer_id.clone(),
+                direction: "download",
+                phase: "failed",
+                sent_bytes: 0,
+                total_bytes: None,
+                current_file: None,
+                files_count: None,
+            },
+        );
+    };
+
+    let (access_token, token_version) = match session.ensure_fresh_access_token(&app, &state).await
+    {
+        Ok(pair) => pair,
+        Err(err) => {
+            emit_download_failed();
+            return Err(err);
+        }
+    };
+
     let client = transfer_client(600)?;
+    let url = format!("{}{}", session.base, route);
     let mut response = match client
-        .get(format!("{}{}", session.base, route))
-        .bearer_auth(&session.token)
+        .get(&url)
+        .bearer_auth(&access_token)
         .header("X-CloudHelm-Api-Schema", API_SCHEMA)
         .send()
         .await
     {
         Ok(resp) => resp,
         Err(_) => {
-            emit_progress(
-                &app,
-                TransferProgressEvent {
-                    transfer_id: transfer_id.clone(),
-                    direction: "download",
-                    phase: "failed",
-                    sent_bytes: 0,
-                    total_bytes: None,
-                    current_file: None,
-                    files_count: None,
-                },
-            );
+            emit_download_failed();
             return Err("hub_unreachable".into());
         }
     };
 
     if let Err(err) = check_hub_schema_header(&response) {
-        emit_progress(
-            &app,
-            TransferProgressEvent {
-                transfer_id: transfer_id.clone(),
-                direction: "download",
-                phase: "failed",
-                sent_bytes: 0,
-                total_bytes: None,
-                current_file: None,
-                files_count: None,
-            },
-        );
+        emit_download_failed();
         return Err(err);
     }
 
-    let status = response.status();
-    if status.as_u16() == 401 {
-        bridge::revoke_conv_cache_on_401(&app, &state, &session.generation, &session.account).await;
+    if response.status().as_u16() == 401 {
+        let refreshed_token = match session
+            .refresh_after_401(&app, &state, token_version)
+            .await
+        {
+            Ok(token) => token,
+            Err(err) => {
+                emit_download_failed();
+                return Err(err);
+            }
+        };
+        response = match client
+            .get(&url)
+            .bearer_auth(&refreshed_token)
+            .header("X-CloudHelm-Api-Schema", API_SCHEMA)
+            .send()
+            .await
+        {
+            Ok(resp) => resp,
+            Err(_) => {
+                emit_download_failed();
+                return Err("hub_unreachable".into());
+            }
+        };
+        if let Err(err) = check_hub_schema_header(&response) {
+            emit_download_failed();
+            return Err(err);
+        }
     }
+
+    let status = response.status();
     if !status.is_success() {
         let err_msg = format_error_response(response, "download_failed").await;
-        emit_progress(
-            &app,
-            TransferProgressEvent {
-                transfer_id: transfer_id.clone(),
-                direction: "download",
-                phase: "failed",
-                sent_bytes: 0,
-                total_bytes: None,
-                current_file: None,
-                files_count: None,
-            },
-        );
+        emit_download_failed();
         return Err(err_msg);
     }
 
@@ -1636,10 +1814,12 @@ pub async fn hub_fetch_binary_preview(
         return Err("route_not_allowed".into());
     }
     let session = bridge::resolve_session(&state, generation.as_deref())?;
+    let url = format!("{}{}", session.base, route);
+    let (access_token, token_version) = session.ensure_fresh_access_token(&app, &state).await?;
     let mut response = session
         .client
-        .get(format!("{}{}", session.base, route))
-        .bearer_auth(&session.token)
+        .get(&url)
+        .bearer_auth(&access_token)
         .header("X-CloudHelm-Api-Schema", API_SCHEMA)
         .timeout(Duration::from_secs(30))
         .send()
@@ -1647,10 +1827,22 @@ pub async fn hub_fetch_binary_preview(
         .map_err(|_| "hub_unreachable")?;
 
     check_hub_schema_header(&response)?;
-    let status = response.status();
-    if status.as_u16() == 401 {
-        bridge::revoke_conv_cache_on_401(&app, &state, &session.generation, &session.account).await;
+    if response.status().as_u16() == 401 {
+        let refreshed_token = session
+            .refresh_after_401(&app, &state, token_version)
+            .await?;
+        response = session
+            .client
+            .get(&url)
+            .bearer_auth(&refreshed_token)
+            .header("X-CloudHelm-Api-Schema", API_SCHEMA)
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|_| "hub_unreachable")?;
+        check_hub_schema_header(&response)?;
     }
+    let status = response.status();
     if !status.is_success() {
         return Err(format_error_response(response, "preview_fetch_failed").await);
     }

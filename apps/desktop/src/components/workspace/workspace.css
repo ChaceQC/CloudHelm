@@ -721,6 +721,117 @@
   gap: 2px;
 }
 
+/* 侧边栏底部账号快捷菜单 */
+.ch-user-avatar-colored { color: #ffffff; }
+.ch-user-pill.active { background: var(--bg-hover); color: var(--text-primary); }
+.ch-ws-account-chevron {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform var(--transition-fast);
+}
+.ch-ws-account-chevron.open { transform: rotate(180deg); }
+
+.ch-ws-account-menu {
+  position: fixed;
+  z-index: var(--z-popover);
+  width: 256px;
+  padding: 6px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--material-popover);
+  backdrop-filter: var(--material-blur);
+  -webkit-backdrop-filter: var(--material-blur);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ch-ws-account-menu-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 8px;
+}
+
+.ch-ws-account-menu-current {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+}
+
+.ch-ws-account-menu-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  min-width: 0;
+}
+.ch-ws-account-menu-name strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ch-ws-account-menu-url {
+  font-size: var(--text-2xs);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ch-ws-account-menu-section {
+  padding: 4px 8px 2px;
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  color: var(--text-faint);
+}
+
+.ch-ws-account-switch-item {
+  align-items: center;
+  padding: 6px 8px;
+}
+
+.ch-ws-account-switch-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 1px;
+}
+
+.ch-ws-account-switch-name {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ch-ws-account-switch-host {
+  font-size: var(--text-2xs);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ch-ws-account-expired-tag {
+  flex-shrink: 0;
+  font-size: var(--text-2xs);
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border: 1px solid var(--warn-border);
+}
+
 /* ── 中间主对话工作台与三栏容器（ConversationalWorkspace）───────────────── */
 
 .ch-workspace-layout {

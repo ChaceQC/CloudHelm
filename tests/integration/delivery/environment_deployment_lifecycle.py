@@ -131,7 +131,6 @@ from packages.contracts.identity.auth import Principal, ResourceScope
 from packages.contracts.identity.sessions import (
     CreateUserRequest,
     GrantProjectRoleRequest,
-    IssueSessionRequest,
 )
 from packages.contracts.maintenance.backups import (
     ApproveBackupRequest,
@@ -181,7 +180,7 @@ from packages.contracts.projects.settings import (
 )
 from packages.contracts.releases.compose import ComposeEnvironmentConfig, EnvironmentConfigFileRef
 from packages.contracts.releases.registry import CreateRegistryCredentialRequest, RegistryImageSource
-from tests.fixtures.hub import isolated_hub, seed_release_in_uow, services
+from tests.fixtures.hub import isolated_hub, issue_test_session, seed_release_in_uow, services
 from tests.fixtures.workspace import engineering
 
 API_SCHEMA = import_module("services.hub-api.contracts").API_SCHEMA_REVISION
@@ -2661,11 +2660,8 @@ def run_group4_maintenance_restarts_and_backups(hub, fixture) -> dict:
             ("p5-maint-app", "维护审批人"),
         ):
             im.create_user(CreateUserRequest(user_id=uid, display_name=name))
-            sess = im.issue_session(IssueSessionRequest(
-                user_id=uid,
-                credential_file=str(hub.directory / f"sess-{uid}"),
-            ))
-            user_actors[uid] = _authenticated_actor(uid, sess.session_id, 1)
+            sess = issue_test_session(maint_engine, hub.api.control, uid)
+            user_actors[uid] = _authenticated_actor(uid, sess.identity.session_id, 1)
 
         proj_app = ProjectApplication(hub.api.normal)
 

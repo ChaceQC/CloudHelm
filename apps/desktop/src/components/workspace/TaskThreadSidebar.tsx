@@ -16,9 +16,10 @@ import type { AppPage } from "../../lib/navigation";
 import { explainCode, formatTaskAttentionLabel, TASK_STAGE_LABELS } from "../../lib/status";
 import { useCommandAction } from "../../lib/useCommandAction";
 import { useUxMode } from "../../lib/uxMode";
-import type { TaskSummaryItem } from "../../types";
+import type { SavedAccount, TaskSummaryItem } from "../../types";
 import type { Hub } from "../../useHub";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { AccountQuickMenu } from "./AccountQuickMenu";
 import {
   IconBot,
   IconCheck,
@@ -81,6 +82,7 @@ export interface TaskThreadSidebarProps {
   onRefreshTasks: () => void;
   onSelectPage: (page: AppPage) => void;
   onOpenConnection: () => void;
+  onQuickSwitchAccount?: (account: SavedAccount) => void | Promise<void>;
   onExpandAndSearch: () => void;
   onCloseOverlay: () => void;
   onTaskUpdated?: (task: TaskSummaryItem) => void;
@@ -250,6 +252,7 @@ export function TaskThreadSidebar({
   onRefreshTasks,
   onSelectPage,
   onOpenConnection,
+  onQuickSwitchAccount,
   onExpandAndSearch,
   onCloseOverlay,
   onTaskUpdated,
@@ -578,7 +581,6 @@ export function TaskThreadSidebar({
     }
   };
 
-  const initial = (userName?.trim()?.[0] ?? "未").toUpperCase();
   const canCreate = connected && hasProject && hub.can("task.command");
   const createDisabledReason = !connected
     ? "请先连接 Hub"
@@ -950,18 +952,15 @@ export function TaskThreadSidebar({
         </nav>
 
         <div className="ch-ws-user-row">
-          <button
-            type="button"
-            className="ch-user-pill"
-            onClick={() => {
-              onOpenConnection();
-              if (isOverlay) onCloseOverlay();
-            }}
-            title={userName ? `当前账号：${userName}（连接与账号设置）` : "连接 Hub"}
-          >
-            <span className="ch-user-avatar">{initial}</span>
-            <span className="ch-user-name">{userName ?? "未连接"}</span>
-          </button>
+          <AccountQuickMenu
+            hub={hub}
+            userName={userName}
+            collapsed={false}
+            isOverlay={isOverlay}
+            onOpenConnection={onOpenConnection}
+            onQuickSwitchAccount={onQuickSwitchAccount}
+            onCloseOverlay={onCloseOverlay}
+          />
         </div>
       </div>
     </>
@@ -1043,14 +1042,15 @@ export function TaskThreadSidebar({
 
         <div className="ch-ws-collapsed-footer">
           <CollapsedIconTooltip label={userName ? `当前账号：${userName}（连接与账号）` : "连接 Hub"}>
-            <button
-              type="button"
-              className="ch-ws-icon-btn"
-              aria-label="连接与账号"
-              onClick={onOpenConnection}
-            >
-              <span className="ch-user-avatar">{initial}</span>
-            </button>
+            <AccountQuickMenu
+              hub={hub}
+              userName={userName}
+              collapsed
+              isOverlay={isOverlay}
+              onOpenConnection={onOpenConnection}
+              onQuickSwitchAccount={onQuickSwitchAccount}
+              onCloseOverlay={onCloseOverlay}
+            />
           </CollapsedIconTooltip>
         </div>
       </div>

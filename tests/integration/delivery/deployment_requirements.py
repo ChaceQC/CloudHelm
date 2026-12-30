@@ -21,10 +21,10 @@ from modules.projects.commands import ProjectApplication
 from modules.projects.tables import projects
 from modules.repositories.commands import RepositoryApplication as SourceImportApplication
 from modules.repositories.git_url_import import ExternalGitSourceImporter
-from packages.contracts.identity.sessions import CreateUserRequest, IssueSessionRequest
+from packages.contracts.identity.sessions import CreateUserRequest
 from packages.contracts.projects.settings import CreateProjectApiRequest
 from packages.contracts.projects.sources import FetchGitSourceRequest, ImportGitSourceRequest
-from tests.fixtures.hub import isolated_hub, services
+from tests.fixtures.hub import isolated_hub, issue_test_session, services
 from tests.fixtures.samples.static_site import prepare
 
 
@@ -146,9 +146,8 @@ if __name__ == "__main__":
         try:
             identity = IdentityMaintenance(engine)
             identity.create_user(CreateUserRequest(user_id="outsider", display_name="非项目成员"))
-            issued = identity.issue_session(IssueSessionRequest(user_id="outsider",
-                credential_file=str(fixture.runtime_dir / "outsider-session")))
+            issued = issue_test_session(engine, hub.api.control, "outsider")
         finally:
             engine.dispose()
-        _check_reports(hub, _authenticated_actor("outsider", issued.session_id, 1))
+        _check_reports(hub, _authenticated_actor("outsider", issued.identity.session_id, 1))
     print("已验证登记提交切换、描述缺失和无效、手动检查、执行限制、路径与权限。")

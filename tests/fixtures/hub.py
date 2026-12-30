@@ -1,6 +1,7 @@
 """在临时 PostgreSQL 和独立 Git 目录中创建隔离的 Hub 测试夹具。"""
 
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import hashlib
 from pathlib import Path
@@ -35,6 +36,7 @@ from modules.execution.operation_index import register_operation
 from modules.identity.actors import AuthoritativeResource, _authenticated_actor
 from modules.identity.authorization import authorize_current
 from modules.identity.bootstrap import IdentityMaintenance
+from modules.identity.password_auth import exchange_pairing_code
 from modules.projects.tables import projects
 from modules.releases.acceptance import record_source_acceptance, source_acceptance_ref
 from modules.releases.commands import create_release
@@ -53,7 +55,12 @@ from packages.contracts.common.references import EngineeringRef
 from packages.contracts.deployments.records import ReleaseManifest
 from packages.contracts.deployments.requests import CreateReleaseRequest
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
-from packages.contracts.identity.sessions import CreateUserRequest, IssueSessionRequest
+from packages.contracts.identity.sessions import (
+    CreateUserRequest,
+    LoginResult,
+    MaintenanceIssuePairingCodeRequest,
+    PairingExchangeRequest,
+)
 from packages.contracts.projects.settings import DeliveryPolicy
 from packages.contracts.projects.sources import (
     SourceRevisionRecord,
@@ -80,7 +87,7 @@ from packages.contracts.releases.validations import (
 )
 from packages.contracts.workspaces.git import RegisteredGitSource
 from packages.contracts.workspaces.records import workspace_metadata_digest
-from tests.fixtures.database import database_fixture
+from tests.fixtures.database import DatabaseFixture, database_fixture
 from tests.fixtures.target import register_target_pool
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -98,6 +105,43 @@ def client_for(engine):
                       use_listen_notify=False, retry_connection_errors=False)
 
 
+@dataclass(frozen=True, slots=True)
+class HubFixture(DatabaseFixture):
+    owner_session: LoginResult | None = field(default=None, repr=False)
+
+    @property
+    def owner_access_token(self) -> str:
+        if self.owner_session is None:
+            raise RuntimeError("owner_session_not_initialized")
+        return self.owner_session.access_token
+
+    @property
+    def owner_refresh_token(self) -> str:
+        if self.owner_session is None:
+            raise RuntimeError("owner_session_not_initialized")
+        return self.owner_session.refresh_token
+
+
+def issue_test_session(
+    migrator_engine,
+    api_engine,
+    user_id: str,
+    *,
+    lifetime_seconds: int = 2592000,
+) -> LoginResult:
+    """通过配对码流程在内存中为测试用户签发双令牌会话（不写入磁盘令牌文件）。"""
+    maintenance = IdentityMaintenance(migrator_engine)
+    pairing = maintenance.issue_pairing_code(
+        MaintenanceIssuePairingCodeRequest(
+            user_id=user_id,
+            lifetime_seconds=lifetime_seconds,
+            code_ttl_seconds=300,
+        )
+    )
+    assert pairing.pairing_code is not None
+    return exchange_pairing_code(api_engine, PairingExchangeRequest(pairing_code=pairing.pairing_code))
+
+
 @contextmanager
 def isolated_hub(*, port=None):
     if port is None:
@@ -105,17 +149,25 @@ def isolated_hub(*, port=None):
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
     with database_fixture(port=port) as fixture:
-        engine = create_engine_from_settings(fixture.settings("migrator"), purpose="maintenance")
+        migrator_engine = create_engine_from_settings(fixture.settings("migrator"), purpose="maintenance")
+        api_engine = create_engine_from_settings(fixture.settings("api"), purpose="control")
         with ExitStack() as cleanup:
-            cleanup.callback(engine.dispose)
-            maintenance = IdentityMaintenance(engine)
+            cleanup.callback(api_engine.dispose)
+            cleanup.callback(migrator_engine.dispose)
+            maintenance = IdentityMaintenance(migrator_engine)
             maintenance.create_user(CreateUserRequest(user_id="owner", display_name="便签负责人"))
-            session = maintenance.issue_session(IssueSessionRequest(
-                user_id="owner", credential_file=str(fixture.runtime_dir / "owner-session")))
+            owner_session = issue_test_session(migrator_engine, api_engine, "owner")
+        hub_fixture = HubFixture(
+            fixture.project_name,
+            fixture.port,
+            fixture.runtime_dir,
+            fixture.baseline,
+            owner_session=owner_session,
+        )
         (fixture.runtime_dir / "git").mkdir(mode=0o700)
         (fixture.runtime_dir / "workspaces").mkdir(mode=0o700)
         try:
-            yield fixture, session.session_id
+            yield hub_fixture, owner_session.identity.session_id
         finally:
             # 冻结的候选只读。只在所有进程结束后恢复临时目录权限，交给夹具清理。
             for folder in (fixture.runtime_dir / "workspaces" / "candidates").rglob("*/"):
@@ -139,10 +191,14 @@ def services(fixture, session_id):
         cleanup.callback(worker.dispose)
         client = client_for(api.normal)
         cleanup.callback(client.destroy)
+        owner_session = getattr(fixture, "owner_session", None)
         yield SimpleNamespace(
             api=api, worker=worker, client=client, directory=fixture.runtime_dir,
             register_target_hosts=register_target_hosts,
             actor=_authenticated_actor("owner", session_id, 1),
+            owner_session=owner_session,
+            owner_access_token=owner_session.access_token if owner_session is not None else None,
+            owner_refresh_token=owner_session.refresh_token if owner_session is not None else None,
             tasks=TaskApplication(api.normal, api.control, client),
             agents=TaskAgentApplication(api.normal, api.control, client),
         )

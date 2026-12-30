@@ -1,4 +1,4 @@
-"""用户身份查询、账号密码登录、一次性配对码登录、自助改密与登出路由。"""
+"""用户身份查询、账号密码登录、一次性配对码登录、令牌刷新/吊销、自助改密与登出路由。"""
 
 from typing import Annotated
 
@@ -13,6 +13,8 @@ from modules.identity.password_auth import (
     issue_user_pairing_code,
     login_with_password,
     logout_current_session,
+    refresh_session,
+    revoke_session_by_refresh_token,
 )
 from packages.contracts.identity.sessions import (
     ChangePasswordRequest,
@@ -24,6 +26,9 @@ from packages.contracts.identity.sessions import (
     PairingCodeResult,
     PairingExchangeRequest,
     PasswordLoginRequest,
+    RefreshSessionRequest,
+    RevokeRefreshTokenRequest,
+    RevokeRefreshTokenResult,
 )
 from .auth import control_actor, get_runtime
 from .requests import strict_body
@@ -51,6 +56,22 @@ def pairing_exchange(
     body: PairingExchangeRequest = Depends(strict_body(PairingExchangeRequest)),
 ):
     return exchange_pairing_code(get_runtime(request).pools.control, body)
+
+
+@router.post("/refresh", response_model=LoginResult, name="identity.refresh")
+def refresh_tokens(
+    request: Request,
+    body: RefreshSessionRequest = Depends(strict_body(RefreshSessionRequest)),
+):
+    return refresh_session(get_runtime(request).pools.control, body)
+
+
+@router.post("/revoke", response_model=RevokeRefreshTokenResult, name="identity.revoke")
+def revoke_refresh_token(
+    request: Request,
+    body: RevokeRefreshTokenRequest = Depends(strict_body(RevokeRefreshTokenRequest)),
+):
+    return revoke_session_by_refresh_token(get_runtime(request).pools.control, body)
 
 
 @router.post("/pairing-codes", response_model=PairingCodeResult, status_code=201, name="identity.pairing_issue")

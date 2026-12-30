@@ -11,17 +11,31 @@ import secrets
 from uuid import uuid4
 
 from pydantic import SecretStr
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import delete, func, insert, or_, select, text, update
 from sqlalchemy.engine import Engine
 
 from database.notifications import AGENT_STREAM_CHANNEL, SYNC_EVENTS_CHANNEL, notify_in_uow
 from database.uow import UnitOfWork, require_transaction
 from modules.common.errors import IdentityError
 from modules.identity.actors import AuthenticatedActor
-from modules.identity.authentication import TOKEN_PREFIX, _token_digest
+from modules.identity.authentication import (
+    ACCESS_TOKEN_PREFIX,
+    REFRESH_TOKEN_PREFIX,
+    access_token_digest,
+    access_token_ttl_seconds,
+    refresh_token_digest,
+    refresh_token_ttl_seconds,
+)
 from modules.identity.grants import MAX_REVISION
 from modules.identity.locking import lock_current_subject
-from modules.identity.tables import audit_records, device_sessions, login_pairing_codes, user_credentials, users
+from modules.identity.tables import (
+    audit_records,
+    device_sessions,
+    login_pairing_codes,
+    session_access_tokens,
+    user_credentials,
+    users,
+)
 from packages.contracts.identity.sessions import (
     ChangePasswordRequest,
     ChangePasswordResult,
@@ -32,6 +46,9 @@ from packages.contracts.identity.sessions import (
     PairingCodeResult,
     PairingExchangeRequest,
     PasswordLoginRequest,
+    RefreshSessionRequest,
+    RevokeRefreshTokenRequest,
+    RevokeRefreshTokenResult,
 )
 
 SCRYPT_N = 16384
@@ -43,6 +60,7 @@ MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 128
 MAX_FAILED_ATTEMPTS = 5
 LOCKOUT_DURATION = timedelta(minutes=5)
+ACCESS_TOKEN_GRACE_SECONDS = 30
 
 _USERNAME_RE = re.compile(r"^[a-z0-9._@-]{1,160}\Z")
 _PAIRING_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
@@ -170,29 +188,162 @@ def _issue_session_in_uow(
     *,
     user_id: str,
     display_name: str,
+    username: str | None,
     lifetime_seconds: int,
     now: datetime,
 ) -> LoginResult:
     require_transaction(connection)
     session_id = uuid4().hex
-    token = TOKEN_PREFIX + secrets.token_urlsafe(32)
-    digest = _token_digest(SecretStr(token))
-    expires_at = now + timedelta(seconds=lifetime_seconds)
+    effective_refresh_ttl = min(lifetime_seconds, refresh_token_ttl_seconds())
+    refresh_token = REFRESH_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    refresh_digest = refresh_token_digest(SecretStr(refresh_token))
+    refresh_expires_at = now + timedelta(seconds=effective_refresh_ttl)
+
+    access_token_id = uuid4().hex
+    access_token = ACCESS_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    access_digest = access_token_digest(SecretStr(access_token))
+    access_expires_at = min(refresh_expires_at, now + timedelta(seconds=access_token_ttl_seconds()))
+
     connection.execute(insert(device_sessions).values(
         session_id=session_id,
         user_id=user_id,
-        token_digest=digest,
+        refresh_token_digest=refresh_digest,
+        previous_refresh_token_digest=None,
         issued_at=now,
-        expires_at=expires_at,
+        expires_at=refresh_expires_at,
+        last_refreshed_at=None,
         revision=1,
     ))
+    connection.execute(insert(session_access_tokens).values(
+        access_token_id=access_token_id,
+        session_id=session_id,
+        token_digest=access_digest,
+        issued_at=now,
+        expires_at=access_expires_at,
+    ))
     return LoginResult(
-        token=token,
+        access_token=access_token,
+        access_expires_at=access_expires_at,
+        refresh_token=refresh_token,
+        refresh_expires_at=refresh_expires_at,
         identity=CurrentIdentity(
             user_id=user_id,
             display_name=display_name,
+            username=username,
             session_id=session_id,
-            expires_at=expires_at,
+            expires_at=refresh_expires_at,
+            access_expires_at=access_expires_at,
+        ),
+    )
+
+
+def _revoke_reused_session_in_uow(uow: UnitOfWork, session_row) -> None:
+    db = uow.connection
+    session_id = session_row["session_id"]
+    if session_row["revoked_at"] is None:
+        next_revision = min(int(session_row["revision"]) + 1, MAX_REVISION)
+        db.execute(
+            update(device_sessions)
+            .where(device_sessions.c.session_id == session_id)
+            .values(revoked_at=func.clock_timestamp(), revision=next_revision)
+        )
+        db.execute(
+            delete(session_access_tokens).where(
+                session_access_tokens.c.session_id == session_id
+            )
+        )
+        uow.invalidate_auth_cache(all_entries=True)
+        notify_in_uow(db, AGENT_STREAM_CHANNEL, "auth:*")
+        notify_in_uow(db, SYNC_EVENTS_CHANNEL, "*")
+        _record_auth_audit(
+            db,
+            user_id=session_row["user_id"],
+            session_id=session_id,
+            action="auth.revoke",
+            reason_code="refresh_token_reused",
+            target={"session_id": session_id, "reason": "refresh_token_reused"},
+        )
+    else:
+        db.execute(
+            delete(session_access_tokens).where(
+                session_access_tokens.c.session_id == session_id
+            )
+        )
+
+
+def _rotate_session_tokens_in_uow(
+    db,
+    *,
+    session_row,
+    user_row,
+    old_refresh_digest: bytes,
+    now: datetime,
+) -> LoginResult:
+    session_id = session_row["session_id"]
+    session_expires_at = session_row["expires_at"]
+    new_refresh_token = REFRESH_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    new_refresh_digest = refresh_token_digest(SecretStr(new_refresh_token))
+    new_access_token_id = uuid4().hex
+    new_access_token = ACCESS_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    new_access_digest = access_token_digest(SecretStr(new_access_token))
+    access_expires_at = min(session_expires_at, now + timedelta(seconds=access_token_ttl_seconds()))
+
+    db.execute(
+        update(device_sessions)
+        .where(device_sessions.c.session_id == session_id)
+        .values(
+            previous_refresh_token_digest=old_refresh_digest,
+            refresh_token_digest=new_refresh_digest,
+            last_refreshed_at=now,
+        )
+    )
+    db.execute(
+        delete(session_access_tokens).where(
+            session_access_tokens.c.session_id == session_id,
+            session_access_tokens.c.expires_at <= now,
+        )
+    )
+    grace_deadline = now + timedelta(seconds=ACCESS_TOKEN_GRACE_SECONDS)
+    db.execute(
+        update(session_access_tokens)
+        .where(
+            session_access_tokens.c.session_id == session_id,
+            session_access_tokens.c.expires_at > now,
+        )
+        .values(
+            expires_at=func.greatest(
+                session_access_tokens.c.issued_at + text("interval '1 millisecond'"),
+                func.least(session_access_tokens.c.expires_at, grace_deadline),
+            )
+        )
+    )
+    db.execute(insert(session_access_tokens).values(
+        access_token_id=new_access_token_id,
+        session_id=session_id,
+        token_digest=new_access_digest,
+        issued_at=now,
+        expires_at=access_expires_at,
+    ))
+    _record_auth_audit(
+        db,
+        user_id=user_row["user_id"],
+        session_id=session_id,
+        action="auth.refresh",
+        reason_code="session_refreshed",
+        target={"session_id": session_id, "access_token_id": new_access_token_id},
+    )
+    return LoginResult(
+        access_token=new_access_token,
+        access_expires_at=access_expires_at,
+        refresh_token=new_refresh_token,
+        refresh_expires_at=session_expires_at,
+        identity=CurrentIdentity(
+            user_id=user_row["user_id"],
+            display_name=user_row["display_name"],
+            username=user_row["username"],
+            session_id=session_id,
+            expires_at=session_expires_at,
+            access_expires_at=access_expires_at,
         ),
     )
 
@@ -289,6 +440,7 @@ def login_with_password(engine: Engine, request: PasswordLoginRequest) -> LoginR
                 db,
                 user_id=row["user_id"],
                 display_name=row["display_name"],
+                username=row["username"],
                 lifetime_seconds=request.lifetime_seconds,
                 now=now,
             )
@@ -324,8 +476,13 @@ def exchange_pairing_code(engine: Engine, request: PairingExchangeRequest) -> Lo
                 login_pairing_codes.c.consumed_at,
                 users.c.display_name,
                 users.c.status,
+                user_credentials.c.username,
             )
-            .join(users, users.c.user_id == login_pairing_codes.c.user_id)
+            .select_from(
+                login_pairing_codes
+                .join(users, users.c.user_id == login_pairing_codes.c.user_id)
+                .outerjoin(user_credentials, user_credentials.c.user_id == users.c.user_id)
+            )
             .where(login_pairing_codes.c.code_digest == digest)
             .with_for_update(of=login_pairing_codes)
         ).mappings().one_or_none()
@@ -344,6 +501,7 @@ def exchange_pairing_code(engine: Engine, request: PairingExchangeRequest) -> Lo
             db,
             user_id=row["user_id"],
             display_name=row["display_name"],
+            username=row["username"],
             lifetime_seconds=int(row["lifetime_seconds"]),
             now=now,
         )
@@ -433,6 +591,33 @@ def change_user_password(
                 updated_at=now,
             )
         )
+        other_sessions = db.execute(
+            select(device_sessions.c.session_id, device_sessions.c.revision)
+            .where(
+                device_sessions.c.user_id == actor.principal.subject_id,
+                device_sessions.c.session_id != actor.session_id,
+                device_sessions.c.revoked_at.is_(None),
+            )
+            .order_by(device_sessions.c.session_id)
+            .with_for_update()
+        ).mappings().all()
+        if other_sessions:
+            other_session_ids = [item["session_id"] for item in other_sessions]
+            for item in other_sessions:
+                next_rev = min(int(item["revision"]) + 1, MAX_REVISION)
+                db.execute(
+                    update(device_sessions)
+                    .where(device_sessions.c.session_id == item["session_id"])
+                    .values(revoked_at=now, revision=next_rev)
+                )
+            db.execute(
+                delete(session_access_tokens).where(
+                    session_access_tokens.c.session_id.in_(other_session_ids)
+                )
+            )
+            uow.invalidate_auth_cache(all_entries=True)
+            notify_in_uow(db, AGENT_STREAM_CHANNEL, "auth:*")
+            notify_in_uow(db, SYNC_EVENTS_CHANNEL, "*")
         _record_auth_audit(
             db,
             user_id=actor.principal.subject_id,
@@ -444,8 +629,135 @@ def change_user_password(
         return ChangePasswordResult(user_id=actor.principal.subject_id, password_updated_at=now)
 
 
+def refresh_session(engine: Engine, request: RefreshSessionRequest) -> LoginResult:
+    """使用长刷新令牌轮换双令牌；若检测到旧刷新令牌重放，吊销整条会话并提交。"""
+    digest = refresh_token_digest(request.refresh_token)
+    failure_code: str | None = None
+    result: LoginResult | None = None
+    with UnitOfWork(engine) as uow:
+        db = uow.connection
+        session_row = db.execute(
+            select(
+                device_sessions.c.session_id,
+                device_sessions.c.user_id,
+                device_sessions.c.issued_at,
+                device_sessions.c.expires_at,
+                device_sessions.c.revoked_at,
+                device_sessions.c.revision,
+            )
+            .where(device_sessions.c.refresh_token_digest == digest)
+            .with_for_update()
+        ).mappings().one_or_none()
+
+        if session_row is None:
+            reused_row = db.execute(
+                select(
+                    device_sessions.c.session_id,
+                    device_sessions.c.user_id,
+                    device_sessions.c.revoked_at,
+                    device_sessions.c.revision,
+                )
+                .where(device_sessions.c.previous_refresh_token_digest == digest)
+                .with_for_update()
+            ).mappings().one_or_none()
+            if reused_row is None:
+                raise IdentityError("refresh_token_invalid")
+            _revoke_reused_session_in_uow(uow, reused_row)
+            failure_code = "refresh_token_reused"
+        else:
+            if session_row["revoked_at"] is not None:
+                raise IdentityError("refresh_token_revoked")
+            now = db.scalar(select(func.clock_timestamp()))
+            if now >= session_row["expires_at"]:
+                raise IdentityError("refresh_token_expired")
+            if now < session_row["issued_at"]:
+                raise IdentityError("refresh_token_invalid")
+            user_row = db.execute(
+                select(
+                    users.c.user_id,
+                    users.c.display_name,
+                    users.c.status,
+                    user_credentials.c.username,
+                )
+                .select_from(
+                    users.outerjoin(user_credentials, user_credentials.c.user_id == users.c.user_id)
+                )
+                .where(users.c.user_id == session_row["user_id"])
+            ).mappings().one_or_none()
+            if user_row is None or user_row["status"] != "active":
+                raise IdentityError("identity_not_current")
+            result = _rotate_session_tokens_in_uow(
+                db,
+                session_row=session_row,
+                user_row=user_row,
+                old_refresh_digest=digest,
+                now=now,
+            )
+
+    if failure_code is not None:
+        raise IdentityError(failure_code)
+    assert result is not None
+    return result
+
+
+def revoke_session_by_refresh_token(
+    engine: Engine,
+    request: RevokeRefreshTokenRequest,
+) -> RevokeRefreshTokenResult:
+    """凭长刷新令牌吊销对应设备会话及短访问令牌（已吊销时幂等返回）。"""
+    digest = refresh_token_digest(request.refresh_token)
+    with UnitOfWork(engine) as uow:
+        db = uow.connection
+        row = db.execute(
+            select(
+                device_sessions.c.session_id,
+                device_sessions.c.user_id,
+                device_sessions.c.revision,
+                device_sessions.c.revoked_at,
+            )
+            .where(
+                or_(
+                    device_sessions.c.refresh_token_digest == digest,
+                    device_sessions.c.previous_refresh_token_digest == digest,
+                )
+            )
+            .with_for_update()
+        ).mappings().one_or_none()
+        if row is None:
+            raise IdentityError("refresh_token_invalid")
+        if row["revoked_at"] is not None:
+            return RevokeRefreshTokenResult(
+                session_id=row["session_id"],
+                revoked_at=row["revoked_at"],
+            )
+        next_revision = min(int(row["revision"]) + 1, MAX_REVISION)
+        now = db.scalar(select(func.clock_timestamp()))
+        db.execute(
+            update(device_sessions)
+            .where(device_sessions.c.session_id == row["session_id"])
+            .values(revoked_at=now, revision=next_revision)
+        )
+        db.execute(
+            delete(session_access_tokens).where(
+                session_access_tokens.c.session_id == row["session_id"]
+            )
+        )
+        uow.invalidate_auth_cache(all_entries=True)
+        notify_in_uow(db, AGENT_STREAM_CHANNEL, "auth:*")
+        notify_in_uow(db, SYNC_EVENTS_CHANNEL, "*")
+        _record_auth_audit(
+            db,
+            user_id=row["user_id"],
+            session_id=row["session_id"],
+            action="auth.revoke",
+            reason_code="session_revoked_by_refresh_token",
+            target={"session_id": row["session_id"]},
+        )
+        return RevokeRefreshTokenResult(session_id=row["session_id"], revoked_at=now)
+
+
 def logout_current_session(engine: Engine, actor: AuthenticatedActor) -> LogoutResult:
-    """吊销当前设备会话并广播认证失效通知。"""
+    """吊销当前设备会话并清理短访问令牌，同时广播认证失效通知。"""
     with UnitOfWork(engine) as uow:
         lock_current_subject(uow, actor)
         db = uow.connection
@@ -462,6 +774,11 @@ def logout_current_session(engine: Engine, actor: AuthenticatedActor) -> LogoutR
             update(device_sessions)
             .where(device_sessions.c.session_id == actor.session_id)
             .values(revoked_at=now, revision=next_revision)
+        )
+        db.execute(
+            delete(session_access_tokens).where(
+                session_access_tokens.c.session_id == actor.session_id
+            )
         )
         uow.invalidate_auth_cache(all_entries=True)
         notify_in_uow(db, AGENT_STREAM_CHANNEL, "auth:*")

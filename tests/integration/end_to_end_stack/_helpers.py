@@ -29,13 +29,14 @@ from modules.identity.actors import AuthoritativeResource
 from modules.identity.authorization import authorize_current
 from modules.identity.bootstrap import IdentityMaintenance
 from packages.contracts.common.references import EngineeringRef
-from packages.contracts.identity.sessions import CreateUserRequest, IssueSessionRequest
+from packages.contracts.identity.sessions import CreateUserRequest
 from packages.contracts.tasks.facts import MethodMetadata, RegisteredReference, SourceMetadata, TaskFactSource
 from packages.contracts.tasks.requests import CreateTaskRequest, TaskBudget, TaskDeclaration
 from tests.fixtures.agent_mock import FastDevRouter, _extract_round_state, _sse_tool_call
+from tests.fixtures.hub import issue_test_session
 
 API_SCHEMA = importlib.import_module("services.hub-api.contracts").API_SCHEMA_REVISION
-_SECRET_LEAK_RE = re.compile(r"(chra1_|chru1_|Bearer\s+[A-Za-z0-9._-]+|postgresql\+psycopg://)")
+_SECRET_LEAK_RE = re.compile(r"(chra1_|chru1_|cha1_|chr1_|Bearer\s+[A-Za-z0-9._-]+|postgresql\+psycopg://)")
 
 
 def utc_now_iso() -> str:
@@ -75,12 +76,18 @@ def auth_headers(bearer: SecretStr, *, idempotency_key: str | None = None) -> di
     return headers
 
 
-def create_user_session(admin_engine, runtime_dir: Path, *, user_id: str, display_name: str) -> tuple[str, SecretStr]:
+def create_user_session(
+    admin_engine,
+    _runtime_dir: Path | None = None,
+    *,
+    user_id: str,
+    display_name: str,
+    api_engine=None,
+) -> tuple[str, SecretStr]:
     maintenance = IdentityMaintenance(admin_engine)
     maintenance.create_user(CreateUserRequest(user_id=user_id, display_name=display_name))
-    cred_file = runtime_dir / f"{user_id}-session"
-    session = maintenance.issue_session(IssueSessionRequest(user_id=user_id, credential_file=str(cred_file)))
-    return session.session_id, SecretStr(cred_file.read_text(encoding="utf-8").strip())
+    session = issue_test_session(admin_engine, api_engine or admin_engine, user_id)
+    return session.identity.session_id, SecretStr(session.access_token)
 
 
 def wait_until(

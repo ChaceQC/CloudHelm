@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod accounts;
 mod bridge;
 mod conv_cache;
 mod conv_crypto;
@@ -41,9 +42,12 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             bridge::hub_transition,
-            bridge::hub_connect,
             bridge::hub_login_password,
             bridge::hub_login_pairing,
+            bridge::hub_saved_accounts_list,
+            bridge::hub_login_saved_account,
+            bridge::hub_remove_saved_account,
+            bridge::hub_set_account_auto_login,
             bridge::hub_change_password,
             bridge::hub_logout,
             bridge::hub_request,

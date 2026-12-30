@@ -326,10 +326,40 @@ pub async fn preview_open(window: WebviewWindow, app: AppHandle, state: State<'_
         return Err("preview_environment_invalid".into());
     }
     let session = bridge::selected_session(&state, &generation)?;
-    let reply = bridge::bounded_reply(session.client.get(format!(
-        "{}/api/preview-environments/{environment_id}?for_open=true", session.base))
-        .bearer_auth(&session.token).header("X-CloudHelm-Api-Schema", security::API_SCHEMA)
-        .timeout(Duration::from_secs(15)).send().await.map_err(|_| "hub_unreachable")?).await?;
+    let url = format!(
+        "{}/api/preview-environments/{environment_id}?for_open=true",
+        session.base
+    );
+    let (access_token, token_version) = session.ensure_fresh_access_token(&app, &state).await?;
+    let mut reply = bridge::bounded_reply(
+        session
+            .client
+            .get(&url)
+            .bearer_auth(&access_token)
+            .header("X-CloudHelm-Api-Schema", security::API_SCHEMA)
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|_| "hub_unreachable")?,
+    )
+    .await?;
+    if reply.status == 401 {
+        let refreshed_token = session
+            .refresh_after_401(&app, &state, token_version)
+            .await?;
+        reply = bridge::bounded_reply(
+            session
+                .client
+                .get(&url)
+                .bearer_auth(&refreshed_token)
+                .header("X-CloudHelm-Api-Schema", security::API_SCHEMA)
+                .timeout(Duration::from_secs(15))
+                .send()
+                .await
+                .map_err(|_| "hub_unreachable")?,
+        )
+        .await?;
+    }
     if reply.status != 200 { return Err("preview_route_unavailable".into()); }
     let target = target(serde_json::from_value(reply.body).map_err(|_| "response_schema_invalid")?,
         &environment_id)?;

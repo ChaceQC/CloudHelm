@@ -177,7 +177,7 @@ def test_node_connect_options() -> None:
     require(bool(re.fullmatch(r"runner-[0-9a-f]{12}", opts.runner_name)), f"默认 runner_name 异常：{opts.runner_name}")
     require(opts.state_root == f"/var/lib/cloudhelm-runner/{opts.runner_name}", "默认 state_root 异常")
     require(opts.runtime_uid is None and opts.runtime_gid is None and opts.storage_gib == 9, "默认参数异常")
-    require(opts.hub_url is None and opts.with_browser is False, "默认 hub_url/with_browser 异常")
+    require(opts.hub_url is None and opts.user_id is None and opts.with_browser is False, "默认 hub_url/user_id/with_browser 异常")
     require("microsoft-edge" not in node_connect.required_node_tools(False), "默认节点接入不应要求浏览器")
     require("microsoft-edge" in node_connect.required_node_tools(True), "开启浏览器时应检查 microsoft-edge")
 
@@ -185,11 +185,12 @@ def test_node_connect_options() -> None:
         project_id="proj-demo", target_id="node-01", identity_file="/tmp/id_ed25519",
         tools_dir="/var/lib/cloudhelm-tools", state_root="/var/lib/cloudhelm-runner/custom-a",
         runtime_uid=2001, runtime_gid=2002, storage_gib=16, runner_name="builder-prod-01",
-        hub_url="https://10.8.0.88:19443/", session_file="/tmp/session.token", with_browser=True,
+        hub_url="https://10.8.0.88:19443/", user_id="ops-admin", with_browser=True,
     )
     parsed = node_connect.resolve_connect_options(explicit)
     require(parsed.runtime_uid == 2001 and parsed.runtime_gid == 2002, "显式 UID/GID 解析错误")
     require(parsed.storage_gib == 16 and parsed.hub_url == "https://10.8.0.88:19443", "显式容量或 Hub 地址错误")
+    require(parsed.user_id == "ops-admin", "显式管理用户 ID 解析错误")
     remote_env = node_connect._remote_env(parsed, f"{parsed.tools_dir}/{parsed.runner_name}", 2001, 2002, parsed.hub_url)
     for token in (
         "CLOUDHELM_NODE_TOOLS_DIR=/var/lib/cloudhelm-tools",
@@ -225,6 +226,7 @@ def test_node_connect_runtime_ids_and_errors() -> None:
         dict(hub_url="https://10.8.0.88:19443 bad"), dict(hub_url="https://user:pass@10.8.0.88:19443"),
         dict(tools_dir="/mnt/c/tools"), dict(state_root="/"),
         dict(tools_dir="/" + "a" * 90, runner_name="runner-0123456789ab"),
+        dict(user_id="   "), dict(user_id="ops admin"), dict(user_id="ops\nadmin"),
     )
     for override in bad_cases:
         data = dict(project_id="proj-demo", target_id="node-01", identity_file=Path("/tmp/k"), tools_dir="/opt/runner")

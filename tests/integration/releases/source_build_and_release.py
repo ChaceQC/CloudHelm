@@ -137,7 +137,7 @@ from packages.contracts.execution.protocol import (
 )
 from packages.contracts.execution.resources import HostResourcePool, ResourceVector
 from packages.contracts.execution.storage import DevelopmentStorageRef
-from packages.contracts.identity.sessions import CreateUserRequest, IssueSessionRequest
+from packages.contracts.identity.sessions import CreateUserRequest
 from packages.contracts.nodes.remote_channel import (
     RemoteHello,
     RemoteObservationRequest,
@@ -190,7 +190,7 @@ from tests.contracts.artifact_content import archive as build_tar_archive
 from tests.contracts.artifact_content import digest as sha256_bytes
 from tests.contracts.artifact_content import encoded as json_encoded
 from tests.contracts.artifact_content import descriptor as oci_descriptor
-from tests.fixtures.hub import guard, isolated_hub, services
+from tests.fixtures.hub import guard, isolated_hub, issue_test_session, services
 from tests.fixtures.runner import configuration as runner_configuration
 from tests.fixtures.workspace import TemporaryRegistry, engineering, execute, workspace_guard
 from tests.integration.execution.resource_access import register_host
@@ -2972,11 +2972,8 @@ def main() -> int:
                     try:
                         identity = IdentityMaintenance(admin_engine)
                         identity.create_user(CreateUserRequest(user_id="outsider", display_name="非项目成员"))
-                        outsider_sess = identity.issue_session(IssueSessionRequest(
-                            user_id="outsider",
-                            credential_file=str(fixture.runtime_dir / "outsider-session"),
-                        ))
-                        outsider_actor = _authenticated_actor("outsider", outsider_sess.session_id, 1)
+                        outsider_sess = issue_test_session(admin_engine, hub.api.control, "outsider")
+                        outsider_actor = _authenticated_actor("outsider", outsider_sess.identity.session_id, 1)
                         with UnitOfWork(admin_engine) as uow:
                             process_runner, backing_runner = register_host(
                                 uow, runner_configuration().registrations[0], preview=True,

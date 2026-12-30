@@ -25,14 +25,36 @@ device_sessions = Table(
     "device_sessions", metadata,
     Column("session_id", String(160), primary_key=True),
     Column("user_id", String(160), ForeignKey("cloudhelm.users.user_id"), nullable=False),
+    Column("refresh_token_digest", LargeBinary(32), nullable=False, unique=True),
+    Column("previous_refresh_token_digest", LargeBinary(32), unique=True),
+    Column("issued_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("last_refreshed_at", DateTime(timezone=True)),
+    Column("revoked_at", DateTime(timezone=True)),
+    Column("revision", BigInteger, nullable=False, server_default="1"),
+    CheckConstraint("octet_length(refresh_token_digest) = 32", name="refresh_digest_length"),
+    CheckConstraint(
+        "previous_refresh_token_digest IS NULL OR octet_length(previous_refresh_token_digest) = 32",
+        name="previous_refresh_digest_length",
+    ),
+    CheckConstraint("expires_at > issued_at", name="session_valid_interval"),
+    CheckConstraint("revision BETWEEN 1 AND 9007199254740991", name="session_revision_positive"),
+)
+
+session_access_tokens = Table(
+    "session_access_tokens", metadata,
+    Column("access_token_id", String(160), primary_key=True),
+    Column("session_id", String(160), ForeignKey("cloudhelm.device_sessions.session_id"), nullable=False),
     Column("token_digest", LargeBinary(32), nullable=False, unique=True),
     Column("issued_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("expires_at", DateTime(timezone=True), nullable=False),
-    Column("revoked_at", DateTime(timezone=True)),
-    Column("revision", BigInteger, nullable=False, server_default="1"),
-    CheckConstraint("octet_length(token_digest) = 32", name="session_digest_length"),
-    CheckConstraint("expires_at > issued_at", name="session_valid_interval"),
-    CheckConstraint("revision BETWEEN 1 AND 9007199254740991", name="session_revision_positive"),
+    CheckConstraint("octet_length(token_digest) = 32", name="access_digest_length"),
+    CheckConstraint("expires_at > issued_at", name="access_valid_interval"),
+)
+Index(
+    "ix_session_access_tokens_session_expires",
+    session_access_tokens.c.session_id,
+    session_access_tokens.c.expires_at.desc(),
 )
 
 user_credentials = Table(

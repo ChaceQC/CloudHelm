@@ -16,18 +16,28 @@ from typing import Any
 
 import psycopg
 from psycopg import sql
+from pydantic import SecretStr
 from sqlalchemy.engine import make_url
 
 from database.connection import create_engine_from_settings
 from database.permissions import DBOS_RUNTIME_ROLE
 from database.readiness import ROLE_CONNECTION_LIMITS, ROLE_NAMES
 from database.settings import load_database_settings
+from database.uow import UnitOfWork
+from modules.identity.authentication import authenticate_current
 from modules.identity.bootstrap import IdentityMaintenance
 from modules.identity.grants import list_project_roles
+from modules.identity.password_auth import exchange_pairing_code, logout_current_session
 from modules.identity.policy import ROLE_ACTIONS
 from modules.projects.commands import ProjectApplication
 from modules.projects.queries import get_project
-from packages.contracts.identity.sessions import CreateUserRequest, GrantProjectRoleRequest, IssueSessionRequest
+from packages.contracts.identity.sessions import (
+    CreateUserRequest,
+    GrantProjectRoleRequest,
+    MaintenanceIssuePairingCodeRequest,
+    PairingExchangeRequest,
+    RevokeSessionRequest,
+)
 from packages.contracts.projects.settings import CreateProjectRequest
 from scripts.stack.resource_host_setup import (
     RootPrivilegeRequiredError,
@@ -813,53 +823,52 @@ def cmd_bootstrap_demo(cfg: StackConfig) -> dict[str, Any]:
         proj_res = maint.create_project(CreateProjectRequest(
             project_id=cfg.demo_project_id, owner_user_id=cfg.demo_user_id, name=cfg.demo_project_name,
         ))
-        cred_file = cfg.secrets_dir / f"session-{cfg.demo_user_id}.token"
-        if cred_file.exists():
-            cred_file.unlink()
-        sess_res = maint.issue_session(IssueSessionRequest(
-            user_id=cfg.demo_user_id, credential_file=str(cred_file), lifetime_seconds=cfg.demo_session_lifetime,
+
+        internal_pair = maint.issue_pairing_code(MaintenanceIssuePairingCodeRequest(
+            user_id=cfg.demo_user_id, lifetime_seconds=300, code_ttl_seconds=300,
         ))
-
-        from modules.identity.authentication import authenticate_current
-        from pydantic import SecretStr
-        from database.uow import UnitOfWork
-
-        token_secret = SecretStr(cred_file.read_text(encoding="utf-8").strip())
-        with UnitOfWork(api_engine) as uow:
-            actor = authenticate_current(uow, token_secret)
-            project_view = get_project(uow, actor, cfg.demo_project_id)
-            roles_page = list_project_roles(uow, actor, cfg.demo_project_id, limit=100)
-        already_dev = any(
-            item.user_id == cfg.demo_user_id and item.role == "developer"
-            and getattr(item, "revoked_at", None) is None
-            for item in roles_page.items
+        assert internal_pair.pairing_code is not None
+        temp_login = exchange_pairing_code(
+            api_engine, PairingExchangeRequest(pairing_code=internal_pair.pairing_code),
         )
-        if already_dev:
-            binding_status = 200
-        else:
-            projects_app = ProjectApplication(api_engine)
-            dev_actions = tuple(sorted(ROLE_ACTIONS["developer"]))
-            binding_res = projects_app.grant_role(
-                actor,
-                cfg.demo_project_id,
-                GrantProjectRoleRequest(
-                    expected_project_revision=project_view.revision,
-                    expected_permission_revision=project_view.permission_revision,
-                    user_id=cfg.demo_user_id,
-                    role="developer",
-                    actions=dev_actions,
-                ),
-                idempotency_key=f"bootstrap-demo-dev-{cfg.demo_project_id}-{cfg.demo_user_id}-r{project_view.revision}",
+        actor = None
+        try:
+            with UnitOfWork(api_engine) as uow:
+                actor = authenticate_current(uow, SecretStr(temp_login.access_token))
+                project_view = get_project(uow, actor, cfg.demo_project_id)
+                roles_page = list_project_roles(uow, actor, cfg.demo_project_id, limit=100)
+            already_dev = any(
+                item.user_id == cfg.demo_user_id and item.role == "developer"
+                and getattr(item, "revoked_at", None) is None
+                for item in roles_page.items
             )
-            binding_status = binding_res.status_code
+            if already_dev:
+                binding_status = 200
+            else:
+                projects_app = ProjectApplication(api_engine)
+                dev_actions = tuple(sorted(ROLE_ACTIONS["developer"]))
+                binding_res = projects_app.grant_role(
+                    actor,
+                    cfg.demo_project_id,
+                    GrantProjectRoleRequest(
+                        expected_project_revision=project_view.revision,
+                        expected_permission_revision=project_view.permission_revision,
+                        user_id=cfg.demo_user_id,
+                        role="developer",
+                        actions=dev_actions,
+                    ),
+                    idempotency_key=f"bootstrap-demo-dev-{cfg.demo_project_id}-{cfg.demo_user_id}-r{project_view.revision}",
+                )
+                binding_status = binding_res.status_code
+        finally:
+            if actor is not None:
+                logout_current_session(api_engine, actor)
+            else:
+                maint.revoke_session(RevokeSessionRequest(session_id=temp_login.identity.session_id))
 
-        exported_copy: str | None = None
-        if cfg.demo_session_export_dir:
-            export_root = Path(cfg.demo_session_export_dir)
-            export_root.mkdir(parents=True, exist_ok=True)
-            dst = export_root / f"cloudhelm-{cfg.instance_name}-{cfg.demo_user_id}.token"
-            shutil.copyfile(cred_file, dst)
-            exported_copy = str(dst)
+        login_pair = maint.issue_pairing_code(MaintenanceIssuePairingCodeRequest(
+            user_id=cfg.demo_user_id, lifetime_seconds=cfg.demo_session_lifetime,
+        ))
 
         out: dict[str, Any] = {
             "status": "ready",
@@ -871,10 +880,13 @@ def cmd_bootstrap_demo(cfg: StackConfig) -> dict[str, Any]:
             "project_outcome": proj_res.outcome,
             "developer_role_granted": True,
             "developer_binding_status": binding_status,
-            "session_id": sess_res.session_id,
-            "credential_file": str(cred_file),
-            "exported_credential_file": exported_copy,
-            "note": "会话凭据文件已写入私有路径，请直接在 Desktop「连接与会话」中导入，不要打印或提交该文件。",
+            "pairing_id": login_pair.pairing_id,
+            "pairing_code": login_pair.pairing_code,
+            "pairing_expires_at": login_pair.expires_at.isoformat() if login_pair.expires_at else None,
+            "note": (
+                "请在 Desktop 登录页切换至「配对码登录」并输入上面的 pairing_code 完成登录；"
+                f"如需改用账号密码登录，可运行 python -m modules.identity.cli set-password --user-id {cfg.demo_user_id} --username {cfg.demo_user_id} --password-stdin 设置密码。"
+            ),
         }
         if cfg.hub_https_enabled:
             out["hub_https_url"] = cfg.suggested_hub_https_url(detect_host_ipv4())
@@ -916,7 +928,7 @@ def build_parser() -> argparse.ArgumentParser:
     node.add_argument("--storage-gib", type=int, default=9, help=f"目标机开发盘容量（GiB，4..{MAX_STORAGE_GIB}，默认 9）")
     node.add_argument("--runner-name", default=None, help="目标机 Runner 实例名")
     node.add_argument("--hub-url", default=None, help="目标机连接 Hub 的 HTTPS 地址")
-    node.add_argument("--session-file", type=Path, default=None, help="项目管理会话文件（默认使用演示用户）")
+    node.add_argument("--user-id", default=None, help="执行节点绑定的管理用户 ID，默认使用演示用户")
     node.add_argument("--with-browser", action="store_true", default=False, help="要求检查并启用目标机浏览器验收工具")
 
     down_p = sub.add_parser("down", help="按逆序优雅停机（确保 Worker 排空退出）")
@@ -924,7 +936,7 @@ def build_parser() -> argparse.ArgumentParser:
     down_p.add_argument("--keep-resource-host", action="store_true", help="停机时保留本地 ResourceHost 继续运行")
 
     sub.add_parser("status", help="查看全部组件运行状态、HTTPS 反代与 ResourceHost 状态")
-    sub.add_parser("bootstrap-demo", help="幂等初始化演示用户、项目、developer 授权与会话凭据文件")
+    sub.add_parser("bootstrap-demo", help="幂等初始化演示用户、项目、developer 授权与一次性登录配对码")
     return parser
 
 

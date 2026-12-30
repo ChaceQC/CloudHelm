@@ -18,10 +18,10 @@ npm.cmd run desktop:dev
 
 Hub、PostgreSQL 与 Worker 运行在 Linux/WSL 环境。按[Hub 开发与维护](hub.md)初始化或升级数据库、启动服务并建立用户后，在 Desktop 中连接：
 
-1. **账号密码登录（推荐）**：填写 Hub 根地址（正式环境强制 HTTPS 与系统 TLS 校验），输入用户名与密码即可登录。密码与返回的会话令牌都在 Rust 原生层处理并写入 Windows 凭据管理器（服务名 `com.cloudhelm.desktop`，按 Hub 地址分别存储），不写入前端存储或本地明文文件。
-2. **一次性配对码登录**：管理员在服务器运行 `modules.identity.cli issue-pairing-code` 或由已登录用户在桌面端生成短配对码（格式 `CH-XXXX-XXXX`，10 分钟内有效，用后即废），在登录页切到「配对码登录」输入即可完成连接。
-3. **复用本机凭据或导入旧版令牌文件**：折叠在登录卡片底部的高级选项中，适合脚本调试或已有会话凭据文件的场景。
-4. 已登录用户可在「设置 → 连接与诊断」修改密码、生成一次性配对码给其他窗口使用，或点击退出登录（调用 `/api/auth/logout` 吊销服务端会话）。断开客户端不会中断 Hub 正在自动推进的任务。
+1. **账号密码登录与双令牌无感刷新（推荐）**：填写 Hub 根地址（正式环境强制 HTTPS 与系统 TLS 校验），输入用户名与密码即可登录。登录成功后由 Rust 原生层接收短访问令牌（`cha1_`）和长刷新令牌（`chr1_`）并加密写入 Windows 凭据管理器（服务名 `com.cloudhelm.desktop`），不写入前端存储或本地明文文件。短令牌临近过期或请求遇到 `401` 时，原生层自动用长刷新令牌调用 `/api/auth/refresh` 轮换新令牌并重试，整个过程对界面无感。
+2. **一次性配对码登录**：管理员运行 `bash scripts/cloudhelm.sh bootstrap-demo`、`modules.identity.cli issue-pairing-code`，或由已登录用户在桌面端生成短配对码（格式 `CH-XXXX-XXXX`，默认 10 分钟内有效、用后即废），在登录页切到「配对码登录」输入即可完成连接。
+3. **多账号保存、一键登录与侧边栏快速切换**：客户端支持类似 QQ 的多账号管理，可同时保存多个 Hub 地址与账号（按账号隔离凭据和本地加密对话缓存）。在登录页可直接点击已保存账号一键登录或移除保存记录；进入工作台后，点击左侧任务栏底部的当前账号菜单即可直接切换到其他已保存账号，或退出登录（调用 `/api/auth/logout` 或 `/api/auth/revoke` 吊销服务端会话）。已不再提供旧版会话令牌文件导入入口。
+4. 已登录用户可在「设置 → 连接与诊断」修改密码（改密后保留当前会话，同时服务端自动吊销该账号在其他设备上的旧会话）、生成一次性配对码给其他窗口使用，或点击退出登录。断开客户端不会中断 Hub 正在自动推进的任务。
 
 WSL 本机联调时，Hub API 开启 `--dev-loopback-port 19080` 后，客户端可填 `http://127.0.0.1:19080` 并勾选允许本机回环 HTTP 接口。
 
@@ -163,7 +163,7 @@ Desktop 全部 5 个界面均按 Apple Human Interface Guidelines 减噪重构�
 在 Windows 仓库根目录运行契约校验、前端自动化测试、前端构建、Rust 单测与正式安装包构建：
 
 ```powershell
-# 校验全量 TS 类型（520 个模型 + 3 别名）与 Rust 路由白名单（219 条路由）与 packages/contracts/openapi/hub.json 一致
+# 校验全量 TS 类型（536 个模型 + 3 别名）与 Rust 路由白名单（229 条路由）与 packages/contracts/openapi/hub.json 一致
 node apps/desktop/scripts/generate-hub-contract.mjs --check
 
 # 前端单元测试与组件集成测试（Vitest + Testing Library）

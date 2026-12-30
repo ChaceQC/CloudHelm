@@ -3,7 +3,7 @@
 from typing import Literal
 from uuid import uuid4
 
-from sqlalchemy import func, insert, update
+from sqlalchemy import delete, func, insert, update
 
 from database.uow import UnitOfWork, require_transaction
 from modules.identity.actors import (
@@ -11,7 +11,7 @@ from modules.identity.actors import (
     RecordedCommandActor, validate_actor,
 )
 from modules.common.errors import IdentityError
-from modules.identity.tables import audit_records, delegations, device_sessions
+from modules.identity.tables import audit_records, delegations, device_sessions, session_access_tokens
 from packages.contracts.identity.auth import Action, AuthorizationEnvelope
 
 
@@ -101,7 +101,7 @@ def record_maintenance_audit_in_uow(
 
 
 def revoke_all_active_sessions_and_delegations_in_uow(connection) -> dict[str, int]:
-    """隔离还原库时，在同一事务内吊销全部未撤销的设备会话与委托。"""
+    """隔离还原库时，在同一事务内吊销全部未撤销的设备会话与委托，并清理短访问令牌。"""
     require_transaction(connection)
     revoked: dict[str, int] = {}
     for table in (device_sessions, delegations):
@@ -110,4 +110,5 @@ def revoke_all_active_sessions_and_delegations_in_uow(connection) -> dict[str, i
             .where(table.c.revoked_at.is_(None))
             .values(revoked_at=func.now(), revision=table.c.revision + 1)
         ).rowcount
+    connection.execute(delete(session_access_tokens))
     return revoked

@@ -41,7 +41,7 @@ uv run --locked --offline --no-sync python -B -m <模块路径>
 | --- | --- | --- |
 | 数据库 | `tests.integration.database.init_and_roles` | 空库 Alembic 初始化、`api`/`worker` 角色权限隔离、并发互斥与事务回滚 |
 | 数据库增量迁移 | `tests.integration.database.incremental_migration` | 从 `0001_hub_baseline` 写入真实业务数据后执行 `upgrade_database` 升至最新 head，核对数据保留、表/列/索引对齐、权限刷新、幂等重入与断点续跑 |
-| 身份登录与配对 | `tests.integration.identity.password_and_pairing_login` | 账号密码设置与登录（5 次失败锁定）、改密、一次性配对码生成与防重放兑换、登出吊销、统一中文错误响应与单安装节点硬上限校验 |
+| 身份登录与双令牌会话 | `tests.integration.identity.password_and_pairing_login` | 账号密码设置与登录（5 次失败锁定）、双令牌刷新轮换与重放自动吊销、`revoke` 幂等吊销、改密联动吊销其他会话、拒绝旧版 `ch1_` 及误用 `chr1_` 令牌、短令牌 TTL 边界、一次性配对码生成与防重放兑换、登出吊销、统一中文错误响应与单安装节点硬上限校验 |
 | 实时同步 | `tests.integration.sync.snapshot_and_stream` | 项目首屏概览（`overview-r1`）、增量游标分发（`sync-r1`）、`modules/sync/` 零反向依赖、权限重建与 SSE |
 | 查询一致性与索引 | `tests.integration.queries.consistency` | 交叉验证任务/概览/待办/交付/部署/Release 与单对象详情一致、收件箱截断提示、部署按状态 SQL 游标分页及核心表 `EXPLAIN ANALYZE` 走索引 |
 | 查询阶段判定 | `tests.integration.queries.task_awaiting_reply` | 任务 `awaiting_reply`（「等待回复」）阶段纯内存判定矩阵，以及真实数据库下任务单查、批量任务列表与收件箱的阶段一致性校验 |

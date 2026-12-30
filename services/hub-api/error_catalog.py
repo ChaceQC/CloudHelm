@@ -4,8 +4,8 @@ from __future__ import annotations
 
 _ERROR_CATALOG: dict[str, tuple[str, str | None]] = {
     # 通用协议与系统错误
-    "authentication_required": ("需要登录后才能访问", "请先使用账号密码、一次性配对码或会话凭据登录。"),
-    "authentication_failed": ("会话凭据无效或已过期", "请重新登录，或联系管理员签发新的会话凭据。"),
+    "authentication_required": ("需要登录后才能访问", "请先使用账号密码或一次性配对码登录。"),
+    "authentication_failed": ("当前访问令牌无效或已过期", "请刷新登录状态或重新登录。"),
     "identity_not_current": ("当前账号状态已失效", "账号可能已被停用，请联系管理员核实。"),
     "permission_denied": ("当前账号缺少执行该操作的权限", "请确认你已具备对应的项目角色和权限。"),
     "role_action_denied": ("所选角色不支持分配该操作权限", "请核对角色类型与权限列表是否匹配。"),
@@ -23,6 +23,10 @@ _ERROR_CATALOG: dict[str, tuple[str, str | None]] = {
     "pairing_code_invalid": ("配对码无效", "请核对配对码是否输入正确（例如 CH-XXXX-XXXX），或重新生成新的配对码。"),
     "pairing_code_expired": ("配对码已过期", "一次性配对码默认 10 分钟有效，请重新生成后再登录。"),
     "pairing_code_consumed": ("该配对码已被使用", "每个配对码仅可使用一次，请重新生成新的配对码。"),
+    "refresh_token_invalid": ("刷新令牌无效", "请重新使用账号密码或一次性配对码登录。"),
+    "refresh_token_expired": ("登录会话已过期", "请重新使用账号密码或一次性配对码登录。"),
+    "refresh_token_revoked": ("登录会话已注销或被撤销", "请重新使用账号密码或一次性配对码登录。"),
+    "refresh_token_reused": ("检测到刷新令牌被重复使用，当前会话已自动撤销", "请立即重新登录，必要时修改账号密码。"),
     "api_schema_not_supported": ("客户端与 Hub 服务端接口版本不兼容", "请将客户端和 Hub 服务端升级到同一版本。"),
     "not_found": ("找不到请求的资源", "请核对路径和对象编号是否正确。"),
     "method_not_allowed": ("当前接口不支持该 HTTP 请求方式", None),

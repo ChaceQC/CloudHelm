@@ -7,7 +7,7 @@ from sqlalchemy import (
 from database.metadata import metadata
 
 BASELINE_REVISION = "0001_hub_baseline"
-BUSINESS_REVISION = "0007_source_verifications"
+BUSINESS_REVISION = "0008_dual_token_sessions"
 POSTGRESQL_MAJOR_VERSION = 16
 POSTGRESQL_MIN_VERSION_NUM = 160013
 POSTGRESQL_MAX_VERSION_NUM_EXCLUSIVE = 170000

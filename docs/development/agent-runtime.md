@@ -47,7 +47,7 @@
 
 ## 任务启动、连续会话与动态子 Agent
 
-本节核心源码分布在以下模块，HTTP 接口对齐 `hub-api-r43`（完整定义见 [hub.json](../../packages/contracts/openapi/hub.json)）：
+本节核心源码分布在以下模块，HTTP 接口对齐 `hub-api-r44`（完整定义见 [hub.json](../../packages/contracts/openapi/hub.json)）：
 
 | 模块路径 | 职责 |
 | --- | --- |

@@ -10,7 +10,7 @@ import socket
 import stat
 import sys
 
-from modules.identity.credential_files import _open_private_directory, validate_destination
+from modules.platform_paths import _open_private_directory, validate_destination
 
 _SAFE_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 

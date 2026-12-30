@@ -51,31 +51,6 @@ pub fn client() -> Result<reqwest::Client, String> {
         .map_err(|_| "hub_client_unavailable".into())
 }
 
-pub fn entry(base: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new("com.cloudhelm.desktop", base).map_err(|_| "credential_store_unavailable".into())
-}
-
-pub fn credential(base: &str) -> Result<String, String> {
-    entry(base)?.get_password().map_err(|_| "credential_not_available".into())
-}
-
-pub fn import_credential() -> Result<String, String> {
-    let file = rfd::FileDialog::new()
-        .set_title("导入受保护的 Hub 会话凭据")
-        .pick_file()
-        .ok_or("credential_import_cancelled")?;
-    let metadata = std::fs::metadata(&file).map_err(|_| "credential_file_unavailable")?;
-    if !metadata.is_file() || metadata.len() > 128 {
-        return Err("credential_file_invalid".into());
-    }
-    let content = std::fs::read_to_string(file).map_err(|_| "credential_file_invalid")?;
-    let token = content.trim();
-    if token.len() < 32 || token.len() > 100 || !token.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err("credential_file_invalid".into());
-    }
-    Ok(token.to_owned())
-}
-
 pub(crate) fn is_safe_segment(part: &str) -> bool {
     !part.is_empty()
         && part.chars().count() <= 160
@@ -463,7 +438,7 @@ mod tests {
 
     #[test]
     fn generated_whitelist_matches_schema_revision_and_excludes_dedicated_channels() {
-        assert_eq!(API_SCHEMA, "hub-api-r43");
+        assert_eq!(API_SCHEMA, "hub-api-r44");
         assert_eq!(GENERATED_ROUTE_COUNT, 229);
 
         // 专用认证、SSE、预览鉴权、探活与已部署应用代理通道均被普通白名单严格拦截
@@ -479,6 +454,8 @@ mod tests {
             ("POST", "/api/projects/p1/deployment-plans/pl1/application/api/x"),
             ("POST", "/api/auth/login"),
             ("POST", "/api/auth/pairing/exchange"),
+            ("POST", "/api/auth/refresh"),
+            ("POST", "/api/auth/revoke"),
             ("POST", "/api/auth/password"),
             ("POST", "/api/auth/logout"),
         ] {

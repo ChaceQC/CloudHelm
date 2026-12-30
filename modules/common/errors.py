@@ -28,6 +28,10 @@ _IDENTITY_STATUS_CODES: dict[str, int] = {
     "pairing_code_invalid": 401,
     "pairing_code_expired": 401,
     "pairing_code_consumed": 409,
+    "refresh_token_invalid": 401,
+    "refresh_token_expired": 401,
+    "refresh_token_revoked": 401,
+    "refresh_token_reused": 401,
 }
 
 

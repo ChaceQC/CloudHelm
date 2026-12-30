@@ -100,6 +100,8 @@ _ACTIONS = {
     "identity.login": "auth.login",
     "identity.pairing_exchange": "auth.pairing.exchange",
     "identity.pairing_issue": "auth.pairing.issue",
+    "identity.refresh": "auth.refresh",
+    "identity.revoke": "auth.revoke",
     "identity.password_change": "auth.password.change",
     "identity.logout": "auth.logout",
     "projects.create": "project.manage",

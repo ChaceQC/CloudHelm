@@ -41,7 +41,6 @@ from packages.contracts.identity.sessions import (
     CreateUserRequest,
     DisableUserRequest,
     GrantProjectRoleRequest,
-    IssueSessionRequest,
     RevokeProjectRoleRequest,
 )
 from packages.contracts.tasks.requests import (
@@ -56,7 +55,7 @@ from packages.contracts.workspaces.git import WorkspaceBinding
 from packages.contracts.workspaces.handoffs import WorkspaceHandoffRequest
 from packages.contracts.workspaces.requests import MaterializeWorkspaceRequest
 from tests.fixtures.task_project import PROJECT, task_project
-from tests.fixtures.hub import guard, isolated_hub, services
+from tests.fixtures.hub import guard, isolated_hub, issue_test_session, services
 from tests.fixtures.workspace import engineering, execute, status, workspace_guard
 
 
@@ -306,10 +305,8 @@ def _check_initial_permission(fixture, hub, original):
     try:
         maintenance = IdentityMaintenance(engine)
         maintenance.create_user(CreateUserRequest(user_id="starter", display_name="启动任务的开发者"))
-        session = maintenance.issue_session(IssueSessionRequest(
-            user_id="starter", credential_file=str(hub.directory / "starter-session"),
-        ))
-        actor = _authenticated_actor("starter", session.session_id, 1)
+        session = issue_test_session(engine, hub.api.control, "starter")
+        actor = _authenticated_actor("starter", session.identity.session_id, 1)
         for code in ("permission_denied", "identity_not_current"):
             with UnitOfWork(hub.api.normal) as uow:
                 project = get_project(uow, hub.actor, PROJECT)

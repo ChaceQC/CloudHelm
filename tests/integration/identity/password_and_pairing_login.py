@@ -1,4 +1,4 @@
-"""账号密码登录、一次性配对码登录、增量迁移 0002->0003、统一错误体与单安装节点硬上限集成验证。"""
+"""双令牌会话、账号密码登录、一次性配对码登录、刷新轮换与重放吊销、改密联动及单安装节点硬上限集成验证。"""
 
 from __future__ import annotations
 
@@ -33,7 +33,13 @@ from modules.delivery.remote_capacity import recommended_target_resources, targe
 from modules.delivery.target_facts import collect_target_registration, register_target
 from modules.execution.registry import register_pool_in_uow
 from modules.identity.bootstrap import IdentityMaintenance
-from modules.identity.tables import audit_records, login_pairing_codes, user_credentials
+from modules.identity.tables import (
+    audit_records,
+    device_sessions,
+    login_pairing_codes,
+    session_access_tokens,
+    user_credentials,
+)
 from modules.workflow.version import APPLICATION_NAME, DBOS_SCHEMA, DBOS_SDK_VERSION
 from packages.contracts.deployments.records import TargetRegistration
 from packages.contracts.execution.protocol import PoolRegistration
@@ -137,8 +143,13 @@ def _bootstrap_0002_and_upgrade_to_0003(fixture: DatabaseFixture) -> None:
             inspector = inspect(connection)
             assert inspector.has_table("user_credentials", schema=BUSINESS_SCHEMA)
             assert inspector.has_table("login_pairing_codes", schema=BUSINESS_SCHEMA)
+            assert inspector.has_table("session_access_tokens", schema=BUSINESS_SCHEMA)
             idx_names = {idx["name"] for idx in inspector.get_indexes("login_pairing_codes", schema=BUSINESS_SCHEMA)}
             assert "ix_login_pairing_codes_user_expires" in idx_names
+            sat_idx_names = {
+                idx["name"] for idx in inspector.get_indexes("session_access_tokens", schema=BUSINESS_SCHEMA)
+            }
+            assert "ix_session_access_tokens_session_expires" in sat_idx_names
     finally:
         engine.dispose()
 
@@ -310,7 +321,7 @@ def check(fixture: DatabaseFixture) -> dict[str, object]:
             assert locked_body["code"] == "account_temporarily_locked"
             assert "锁定" in (locked_body.get("message") or "") and locked_body.get("hint")
 
-            # 2.3 Bob 正常账号密码登录 -> 使用 token 查询 /api/auth/me -> 修改密码 -> 旧密码失效/新密码生效
+            # 2.3 Bob 正常账号密码登录 -> 核对双令牌与 CurrentIdentity -> 拒绝旧前缀和误用 refresh_token
             bob_login = http.post(
                 "/api/auth/login",
                 headers=base_hdr,
@@ -318,18 +329,106 @@ def check(fixture: DatabaseFixture) -> dict[str, object]:
             )
             assert bob_login.status_code == 200, bob_login.text
             bob_data = bob_login.json()
-            bob_token = bob_data["token"]
-            assert bob_token.startswith("ch1_")
+            bob_access = bob_data["access_token"]
+            bob_refresh = bob_data["refresh_token"]
+            assert bob_access.startswith("cha1_") and len(bob_access) == 48
+            assert bob_refresh.startswith("chr1_") and len(bob_refresh) == 48
+            assert bob_data["access_expires_at"] and bob_data["refresh_expires_at"]
             assert bob_data["identity"]["user_id"] == "bob"
-            bob_hdr = {**base_hdr, "Authorization": f"Bearer {bob_token}"}
+            assert bob_data["identity"]["username"] == "bob"
+            assert bob_data["identity"]["access_expires_at"] == bob_data["access_expires_at"]
+            assert bob_data["identity"]["expires_at"] == bob_data["refresh_expires_at"]
+            bob_session_id = bob_data["identity"]["session_id"]
+            bob_hdr = {**base_hdr, "Authorization": f"Bearer {bob_access}"}
 
             me_resp = http.get("/api/auth/me", headers=bob_hdr)
-            assert me_resp.status_code == 200 and me_resp.json()["session_id"] == bob_data["identity"]["session_id"]
+            assert me_resp.status_code == 200, me_resp.text
+            me_body = me_resp.json()
+            assert me_body["session_id"] == bob_session_id
+            assert me_body["username"] == "bob"
+            assert me_body["access_expires_at"] == bob_data["access_expires_at"]
+
+            # 拒绝旧版 ch1_ 前缀令牌、拒绝拿 chr1_ 当 Bearer 调业务接口、拒绝拿 cha1_ 调刷新接口
+            legacy_hdr = {**base_hdr, "Authorization": "Bearer ch1_" + ("a" * 43)}
+            legacy_resp = http.get("/api/auth/me", headers=legacy_hdr)
+            assert legacy_resp.status_code == 401 and legacy_resp.json()["code"] == "authentication_failed"
+
+            refresh_as_bearer = http.get("/api/auth/me", headers={**base_hdr, "Authorization": f"Bearer {bob_refresh}"})
+            assert refresh_as_bearer.status_code == 401 and refresh_as_bearer.json()["code"] == "authentication_failed"
+
+            access_as_refresh = http.post("/api/auth/refresh", headers=base_hdr, json={"refresh_token": bob_access})
+            assert access_as_refresh.status_code == 401 and access_as_refresh.json()["code"] == "refresh_token_invalid"
+
+            # 2.4 POST /api/auth/refresh 正常轮换（免 Bearer）且不递增 device_sessions.revision
+            with UnitOfWork(admin) as uow:
+                rev_before = uow.connection.scalar(
+                    select(device_sessions.c.revision).where(device_sessions.c.session_id == bob_session_id)
+                )
+            assert rev_before == 1
+
+            refreshed = http.post("/api/auth/refresh", headers=base_hdr, json={"refresh_token": bob_refresh})
+            assert refreshed.status_code == 200, refreshed.text
+            refreshed_data = refreshed.json()
+            bob_access_2 = refreshed_data["access_token"]
+            bob_refresh_2 = refreshed_data["refresh_token"]
+            assert bob_access_2.startswith("cha1_") and bob_access_2 != bob_access
+            assert bob_refresh_2.startswith("chr1_") and bob_refresh_2 != bob_refresh
+            assert refreshed_data["identity"]["session_id"] == bob_session_id
+            assert refreshed_data["identity"]["username"] == "bob"
+
+            bob_hdr_2 = {**base_hdr, "Authorization": f"Bearer {bob_access_2}"}
+            assert http.get("/api/auth/me", headers=bob_hdr_2).status_code == 200
+            with UnitOfWork(admin) as uow:
+                ds_after = uow.connection.execute(
+                    select(device_sessions.c.revision, device_sessions.c.last_refreshed_at)
+                    .where(device_sessions.c.session_id == bob_session_id)
+                ).mappings().one()
+            assert ds_after["revision"] == rev_before and ds_after["last_refreshed_at"] is not None
+
+            # 2.5 重放检测：复用已轮换的旧 refresh_token -> 401 refresh_token_reused 并自动吊销整条会话
+            reused = http.post("/api/auth/refresh", headers=base_hdr, json={"refresh_token": bob_refresh})
+            assert reused.status_code == 401, reused.text
+            reused_body = reused.json()
+            assert reused_body["code"] == "refresh_token_reused"
+            assert reused_body.get("message") and reused_body.get("hint")
+
+            # 整条会话被自动吊销：最新签出的 refresh_token 和 access_token 均立即失效
+            revoked_refresh = http.post("/api/auth/refresh", headers=base_hdr, json={"refresh_token": bob_refresh_2})
+            assert revoked_refresh.status_code == 401 and revoked_refresh.json()["code"] == "refresh_token_revoked"
+            revoked_access = http.get("/api/auth/me", headers=bob_hdr_2)
+            assert revoked_access.status_code == 401 and revoked_access.json()["code"] == "authentication_failed"
+            with UnitOfWork(admin) as uow:
+                ds_revoked = uow.connection.scalar(
+                    select(device_sessions.c.revoked_at).where(device_sessions.c.session_id == bob_session_id)
+                )
+                sat_left = uow.connection.scalars(
+                    select(session_access_tokens.c.access_token_id)
+                    .where(session_access_tokens.c.session_id == bob_session_id)
+                ).all()
+            assert ds_revoked is not None and sat_left == []
+
+            # 2.6 改密联动：同一用户登录会话 A 与会话 B，用会话 A 改密后 A 保持有效、B 的双令牌全部吊销
+            bob_sess_a = http.post(
+                "/api/auth/login",
+                headers=base_hdr,
+                json={"username": "bob", "password": "BobSecret#2026"},
+            )
+            bob_sess_b = http.post(
+                "/api/auth/login",
+                headers=base_hdr,
+                json={"username": "bob", "password": "BobSecret#2026"},
+            )
+            assert bob_sess_a.status_code == 200 and bob_sess_b.status_code == 200
+            a_data, b_data = bob_sess_a.json(), bob_sess_b.json()
+            a_hdr = {**base_hdr, "Authorization": f"Bearer {a_data['access_token']}"}
+            b_hdr = {**base_hdr, "Authorization": f"Bearer {b_data['access_token']}"}
+            assert http.get("/api/auth/me", headers=a_hdr).status_code == 200
+            assert http.get("/api/auth/me", headers=b_hdr).status_code == 200
 
             # 修改密码：短密码 422、错误旧密码 401、正确修改 200
             pw_short = http.post(
                 "/api/auth/password",
-                headers=bob_hdr,
+                headers=a_hdr,
                 json={"current_password": "BobSecret#2026", "new_password": "1234567"},
             )
             assert pw_short.status_code == 422 and pw_short.json()["code"] == "password_too_short"
@@ -337,17 +436,28 @@ def check(fixture: DatabaseFixture) -> dict[str, object]:
 
             pw_wrong = http.post(
                 "/api/auth/password",
-                headers=bob_hdr,
+                headers=a_hdr,
                 json={"current_password": "WrongOld#2026", "new_password": "BobNewPass#2026"},
             )
             assert pw_wrong.status_code == 401 and pw_wrong.json()["code"] == "invalid_credentials"
 
             pw_ok = http.post(
                 "/api/auth/password",
-                headers=bob_hdr,
+                headers=a_hdr,
                 json={"current_password": "BobSecret#2026", "new_password": "BobNewPass#2026"},
             )
             assert pw_ok.status_code == 200 and pw_ok.json()["user_id"] == "bob", pw_ok.text
+
+            # 会话 A 依然有效且可刷新，会话 B 的 access_token 和 refresh_token 均已被吊销
+            assert http.get("/api/auth/me", headers=a_hdr).status_code == 200
+            a_refreshed = http.post("/api/auth/refresh", headers=base_hdr, json={"refresh_token": a_data["refresh_token"]})
+            assert a_refreshed.status_code == 200, a_refreshed.text
+            a_hdr = {**base_hdr, "Authorization": f"Bearer {a_refreshed.json()['access_token']}"}
+
+            b_me_after = http.get("/api/auth/me", headers=b_hdr)
+            assert b_me_after.status_code == 401 and b_me_after.json()["code"] == "authentication_failed"
+            b_refresh_after = http.post("/api/auth/refresh", headers=base_hdr, json={"refresh_token": b_data["refresh_token"]})
+            assert b_refresh_after.status_code == 401 and b_refresh_after.json()["code"] == "refresh_token_revoked"
 
             # 旧密码被拒、新密码成功
             old_pw_try = http.post(
@@ -363,9 +473,85 @@ def check(fixture: DatabaseFixture) -> dict[str, object]:
                 json={"username": "bob", "password": "BobNewPass#2026"},
             )
             assert new_pw_try.status_code == 200 and new_pw_try.json()["identity"]["user_id"] == "bob"
+            revoke_target = new_pw_try.json()
 
-            # 2.4 已登录用户自助签发配对码 -> 大小写/去连字符归一化兑换 -> 重放被拒
-            issued = http.post("/api/auth/pairing-codes", headers=bob_hdr, json={"code_ttl_seconds": 600})
+            # 2.7 POST /api/auth/revoke（免 Bearer 吊销 + 幂等重复调用）
+            rev_1 = http.post(
+                "/api/auth/revoke",
+                headers=base_hdr,
+                json={"refresh_token": revoke_target["refresh_token"]},
+            )
+            assert rev_1.status_code == 200, rev_1.text
+            assert rev_1.json()["session_id"] == revoke_target["identity"]["session_id"]
+            rev_2 = http.post(
+                "/api/auth/revoke",
+                headers=base_hdr,
+                json={"refresh_token": revoke_target["refresh_token"]},
+            )
+            assert rev_2.status_code == 200 and rev_2.json() == rev_1.json()
+            assert http.get(
+                "/api/auth/me",
+                headers={**base_hdr, "Authorization": f"Bearer {revoke_target['access_token']}"},
+            ).status_code == 401
+            assert http.post(
+                "/api/auth/refresh",
+                headers=base_hdr,
+                json={"refresh_token": revoke_target["refresh_token"]},
+            ).json()["code"] == "refresh_token_revoked"
+
+            # 2.8 短 token TTL 边界：环境变量控制 TTL + 短 token 过期后业务接口 401 但 refresh_token 可换新短 token
+            prev_ttl = os.environ.get("CLOUDHELM_ACCESS_TOKEN_TTL_SECONDS")
+            os.environ["CLOUDHELM_ACCESS_TOKEN_TTL_SECONDS"] = "60"
+            try:
+                ttl_login = http.post(
+                    "/api/auth/login",
+                    headers=base_hdr,
+                    json={"username": "bob", "password": "BobNewPass#2026"},
+                )
+            finally:
+                if prev_ttl is None:
+                    os.environ.pop("CLOUDHELM_ACCESS_TOKEN_TTL_SECONDS", None)
+                else:
+                    os.environ["CLOUDHELM_ACCESS_TOKEN_TTL_SECONDS"] = prev_ttl
+            assert ttl_login.status_code == 200, ttl_login.text
+            ttl_data = ttl_login.json()
+            ttl_session_id = ttl_data["identity"]["session_id"]
+            ttl_access_exp = datetime.fromisoformat(ttl_data["access_expires_at"])
+            ttl_refresh_exp = datetime.fromisoformat(ttl_data["refresh_expires_at"])
+            assert ttl_access_exp < ttl_refresh_exp
+            assert (ttl_access_exp - datetime.now(UTC)).total_seconds() <= 65
+
+            # 人工将短令牌调至过期，验证业务接口返回 401，但 refresh_token 依然可以成功换出新短令牌
+            with UnitOfWork(admin) as uow:
+                uow.connection.execute(
+                    update(session_access_tokens)
+                    .where(session_access_tokens.c.session_id == ttl_session_id)
+                    .values(
+                        issued_at=datetime.now(UTC) - timedelta(minutes=10),
+                        expires_at=datetime.now(UTC) - timedelta(minutes=1),
+                    )
+                )
+            expired_me = http.get(
+                "/api/auth/me",
+                headers={**base_hdr, "Authorization": f"Bearer {ttl_data['access_token']}"},
+            )
+            assert expired_me.status_code == 401 and expired_me.json()["code"] == "authentication_failed"
+
+            recovered = http.post(
+                "/api/auth/refresh",
+                headers=base_hdr,
+                json={"refresh_token": ttl_data["refresh_token"]},
+            )
+            assert recovered.status_code == 200, recovered.text
+            recovered_access = recovered.json()["access_token"]
+            assert recovered_access.startswith("cha1_") and recovered_access != ttl_data["access_token"]
+            assert http.get(
+                "/api/auth/me",
+                headers={**base_hdr, "Authorization": f"Bearer {recovered_access}"},
+            ).status_code == 200
+
+            # 2.9 已登录用户自助签发配对码 -> 大小写/去连字符归一化兑换 -> 重放被拒
+            issued = http.post("/api/auth/pairing-codes", headers=a_hdr, json={"code_ttl_seconds": 600})
             assert issued.status_code == 201, issued.text
             pairing_code = issued.json()["pairing_code"]
             assert pairing_code.startswith("CH-") and len(pairing_code) == 12
@@ -377,7 +563,11 @@ def check(fixture: DatabaseFixture) -> dict[str, object]:
                 json={"pairing_code": messy_code},
             )
             assert exchanged.status_code == 200, exchanged.text
-            paired_token = exchanged.json()["token"]
+            exchanged_data = exchanged.json()
+            paired_token = exchanged_data["access_token"]
+            assert paired_token.startswith("cha1_")
+            assert exchanged_data["refresh_token"].startswith("chr1_")
+            assert exchanged_data["identity"]["username"] == "bob"
             paired_hdr = {**base_hdr, "Authorization": f"Bearer {paired_token}"}
             assert http.get("/api/auth/me", headers=paired_hdr).status_code == 200
 
@@ -399,7 +589,7 @@ def check(fixture: DatabaseFixture) -> dict[str, object]:
             assert invalid_pair.status_code == 401 and invalid_pair.json()["code"] == "pairing_code_invalid"
             assert invalid_pair.json().get("message") and invalid_pair.json().get("hint")
 
-            # 2.5 CLI issue-pairing-code + 过期配对码返回 401 pairing_code_expired
+            # 2.10 CLI issue-pairing-code + 过期配对码返回 401 pairing_code_expired
             rc_pair, cli_pair, _, stderr_pair = _run_identity_cli(
                 fixture,
                 ["issue-pairing-code", "--user-id", "alice", "--lifetime-seconds", "3600", "--code-ttl-seconds", "600"],
@@ -422,14 +612,20 @@ def check(fixture: DatabaseFixture) -> dict[str, object]:
             assert expired.status_code == 401 and expired.json()["code"] == "pairing_code_expired"
             assert expired.json().get("message") and expired.json().get("hint")
 
-            # 2.6 登出吊销当前会话，随后该 token 立即失效
+            # 2.11 登出吊销当前会话，随后该 access_token 与 refresh_token 均立即失效
             logged_out = http.post("/api/auth/logout", headers=paired_hdr, json={})
-            assert logged_out.status_code == 200 and logged_out.json()["session_id"] == exchanged.json()["identity"]["session_id"]
+            assert logged_out.status_code == 200 and logged_out.json()["session_id"] == exchanged_data["identity"]["session_id"]
             after_logout = http.get("/api/auth/me", headers=paired_hdr)
             assert after_logout.status_code == 401 and after_logout.json()["code"] == "authentication_failed"
             assert after_logout.json().get("message") and after_logout.json().get("hint")
+            after_logout_refresh = http.post(
+                "/api/auth/refresh",
+                headers=base_hdr,
+                json={"refresh_token": exchanged_data["refresh_token"]},
+            )
+            assert after_logout_refresh.status_code == 401 and after_logout_refresh.json()["code"] == "refresh_token_revoked"
 
-            # 2.7 核对高危内网地址错误码携带清晰中文 message 与 hint
+            # 2.12 核对高危内网地址错误码携带清晰中文 message 与 hint
             # 解锁 alice 后登录，用 alice 创建内网通知渠道验证 url_private_network_forbidden
             with UnitOfWork(admin) as uow:
                 uow.connection.execute(
@@ -443,7 +639,7 @@ def check(fixture: DatabaseFixture) -> dict[str, object]:
                 json={"username": "alice.admin", "password": "InitPass#2026"},
             )
             assert alice_login.status_code == 200, alice_login.text
-            alice_hdr = {**base_hdr, "Authorization": f"Bearer {alice_login.json()['token']}"}
+            alice_hdr = {**base_hdr, "Authorization": f"Bearer {alice_login.json()['access_token']}"}
             ssrf_resp = http.post(
                 "/api/projects/auth-proj/environments/binding-demo/notification-channels",
                 headers=alice_hdr,
@@ -469,15 +665,21 @@ def check(fixture: DatabaseFixture) -> dict[str, object]:
                 "auth.password.change",
                 "auth.pairing.issue",
                 "auth.pairing.exchange",
+                "auth.refresh",
+                "auth.revoke",
                 "auth.logout",
             }.issubset(actions), f"缺少预期认证审计动作：{actions}"
 
         return {
             "migration": BUSINESS_REVISION,
-            "upgrade_0002_to_0003": True,
+            "upgrade_0002_to_head": True,
             "cli_set_password_and_pairing": True,
             "password_lockout_after_5_failures": True,
-            "password_login_and_change": True,
+            "dual_token_refresh_and_reuse_revocation": True,
+            "refresh_token_revoke_idempotent": True,
+            "password_change_revokes_other_sessions": True,
+            "legacy_and_wrong_prefix_rejected": True,
+            "short_access_token_ttl_boundary": True,
             "pairing_code_exchange_and_replay_rejected": True,
             "logout_session_revoked": True,
             "error_catalog_message_and_hint": True,

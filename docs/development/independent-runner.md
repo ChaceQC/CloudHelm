@@ -176,7 +176,7 @@ bash scripts/cloudhelm.sh --profile L3 connect-runner \
 | `--storage-gib` | 可选 | 目标机构建盘容量（`4..16` GiB），默认 `9` |
 | `--runner-name` | 可选 | Runner 实例名（小写字母开头，含小写字母、数字和连字符，2～32 位），默认自动生成 `runner-<12位十六进制>` |
 | `--hub-url` | 可选 | 目标机直连 Hub Runner 通道的 HTTPS 地址（仅协议、主机和端口）；省略时复用桌面端已连通的 SSH 反向隧道 |
-| `--session-file` | 可选 | 具备 `project.manage` 权限的会话凭据文件，默认使用当前实例演示用户会话 |
+| `--user-id` | 可选 | 执行节点绑定的管理用户 ID（须具备 `project.manage` 权限），默认使用当前实例演示用户 |
 | `--with-browser` | 可选 | 开启后要求检查目标机 `microsoft-edge`；默认关闭，无头目标机无需传入 |
 
 Runner 日志为单行 JSON，通道拒绝时附带 `code` 与 `action`（`check_registration` / `correct_request` / `reconcile_original` / `reconnect` / `check_protocol`）。构建记录与通道状态分别保存在工作盘 `archive/build-operations/<command_id>/` 与 `archive/runner-channel/<command_id>/`（不存令牌）。独立 Runner 绑定与归档交接的定向检查命令见[日常检查与测试命令](checks.md)。

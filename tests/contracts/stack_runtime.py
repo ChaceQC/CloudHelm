@@ -87,6 +87,8 @@ def _check_load_stack_config(root: Path, checks: list[str]) -> None:
     assert cfg_l1.enable_preview_slot is False
     assert cfg_l1.engineering_registry_file is None
     assert cfg_l1.resource_host_config is None
+    assert cfg_l1.demo_session_lifetime == 2592000
+    assert not hasattr(cfg_l1, "demo_session_export_dir")
     checks.append("config-l1-defaults")
 
     # L2/L3 默认值、默认登记路径与 Hub SAN 回退复用 Remote SAN
@@ -699,7 +701,7 @@ def _check_cli_and_static_hygiene(checks: list[str]) -> None:
         "--storage-gib", "12",
         "--runner-name", "node-a",
         "--hub-url", "https://10.8.0.88:19443",
-        "--session-file", "/tmp/session.token",
+        "--user-id", "ops-admin",
         "--with-browser",
     ])
     assert connect_args.storage_gib == 12
@@ -708,6 +710,7 @@ def _check_cli_and_static_hygiene(checks: list[str]) -> None:
     assert connect_args.with_browser is True
     assert connect_args.runner_name == "node-a"
     assert connect_args.hub_url == "https://10.8.0.88:19443"
+    assert connect_args.user_id == "ops-admin"
 
     connect_defaults = parser.parse_args([
         "connect-runner",
@@ -719,6 +722,21 @@ def _check_cli_and_static_hygiene(checks: list[str]) -> None:
     assert connect_defaults.storage_gib == 9
     assert connect_defaults.with_browser is False
     assert connect_defaults.state_root is None
+    assert connect_defaults.user_id is None
+    with redirect_stderr(io.StringIO()):
+        _expect_error(
+            checks,
+            "cli-connect-runner-rejects-session-file",
+            SystemExit,
+            lambda: parser.parse_args([
+                "connect-runner",
+                "--project-id", "proj-1",
+                "--target-id", "target-1",
+                "--identity-file", "/tmp/id_ed25519",
+                "--tools-dir", "/opt/cloudhelm-runner",
+                "--session-file", "/tmp/session.token",
+            ]),
+        )
 
     proxy_args = parser.parse_args(["render-proxy", "--output", "/tmp/hub.conf"])
     assert proxy_args.output == Path("/tmp/hub.conf")
@@ -974,6 +992,101 @@ def _check_resource_host_restart_on_db_upgrade(root: Path, checks: list[str]) ->
     checks.append("resource-host-revision-stale-triggers-restart")
 
 
+def _check_bootstrap_demo_uses_pairing_code(root: Path, checks: list[str]) -> None:
+    from contextlib import nullcontext
+    from datetime import UTC, datetime, timedelta
+
+    state = root / "state-bootstrap"
+    state.mkdir(mode=0o700)
+    empty_env = root / "bootstrap.env"
+    empty_env.write_text("", encoding="utf-8")
+    with patch.dict(os.environ, _clean_env_dict({"CLOUDHELM_STATE_ROOT": str(state)}), clear=True):
+        cfg = load_stack_config(env_file=empty_env)
+
+    issued_requests: list[object] = []
+    logged_out_actors: list[object] = []
+    granted_calls: list[object] = []
+    fake_actor = SimpleNamespace(session_id="temp-sess-01")
+    now = datetime.now(UTC)
+    pair_expires = now + timedelta(minutes=10)
+
+    class _FakeMaintenance:
+        def __init__(self, _engine) -> None:
+            pass
+
+        def create_user(self, req):
+            return SimpleNamespace(outcome="created", user_id=req.user_id)
+
+        def create_project(self, req):
+            return SimpleNamespace(outcome="created", project_id=req.project_id)
+
+        def issue_pairing_code(self, req):
+            issued_requests.append(req)
+            if len(issued_requests) == 1:
+                return SimpleNamespace(
+                    pairing_id="pair-internal",
+                    pairing_code="CH-ABCD-EFGH",
+                    expires_at=pair_expires,
+                )
+            return SimpleNamespace(
+                pairing_id="pair-login-01",
+                pairing_code="CH-2345-6789",
+                expires_at=pair_expires,
+            )
+
+        def revoke_session(self, _req):
+            raise AssertionError("成功拿到 actor 后应调用 logout_current_session 而非 revoke_session")
+
+    class _FakeEngine:
+        def dispose(self) -> None:
+            pass
+
+    class _FakeProjectApp:
+        def __init__(self, _engine) -> None:
+            pass
+
+        def grant_role(self, actor, project_id, req, *, idempotency_key):
+            granted_calls.append((actor, project_id, req.role, idempotency_key))
+            return SimpleNamespace(status_code=200)
+
+    fake_login = SimpleNamespace(
+        access_token="cha1_" + ("a" * 43),
+        identity=SimpleNamespace(session_id="temp-sess-01"),
+    )
+    fake_uow = nullcontext(SimpleNamespace(connection=object()))
+
+    with (
+        patch.object(stack_cli, "materialize_secrets", return_value={"migrator_url": root / "m", "api_url": root / "a"}),
+        patch.object(stack_cli, "load_database_settings", return_value=SimpleNamespace()),
+        patch.object(stack_cli, "create_engine_from_settings", side_effect=[_FakeEngine(), _FakeEngine()]),
+        patch.object(stack_cli, "IdentityMaintenance", _FakeMaintenance),
+        patch.object(stack_cli, "exchange_pairing_code", return_value=fake_login),
+        patch.object(stack_cli, "UnitOfWork", return_value=fake_uow),
+        patch.object(stack_cli, "authenticate_current", return_value=fake_actor),
+        patch.object(stack_cli, "get_project", return_value=SimpleNamespace(revision=1, permission_revision=1)),
+        patch.object(stack_cli, "list_project_roles", return_value=SimpleNamespace(items=())),
+        patch.object(stack_cli, "ProjectApplication", _FakeProjectApp),
+        patch.object(stack_cli, "logout_current_session", side_effect=lambda _eng, act: logged_out_actors.append(act)),
+    ):
+        out = stack_cli.cmd_bootstrap_demo(cfg)
+
+    assert out["status"] == "ready"
+    assert out["pairing_id"] == "pair-login-01"
+    assert out["pairing_code"] == "CH-2345-6789"
+    assert out["pairing_expires_at"] == pair_expires.isoformat()
+    assert "credential_file" not in out
+    assert "exported_credential_file" not in out
+    assert "session_id" not in out
+    assert "set-password" in out["note"]
+    assert len(issued_requests) == 2
+    assert issued_requests[0].lifetime_seconds == 300
+    assert issued_requests[1].lifetime_seconds == cfg.demo_session_lifetime
+    assert logged_out_actors == [fake_actor]
+    assert len(granted_calls) == 1 and granted_calls[0][2] == "developer"
+    assert not list(cfg.secrets_dir.glob("session-*.token"))
+    checks.append("cli-bootstrap-demo-pairing-code-and-cleanup")
+
+
 def main() -> None:
     checks: list[str] = []
     with tempfile.TemporaryDirectory(prefix="cloudhelm-stack-runtime-") as temporary:
@@ -984,6 +1097,7 @@ def main() -> None:
         _check_resource_host_env_passthrough(root, checks)
         _check_cmd_up_rejects_root(root, checks)
         _check_resource_host_restart_on_db_upgrade(root, checks)
+        _check_bootstrap_demo_uses_pairing_code(root, checks)
     _check_resource_host_builder(checks)
     _check_candidate_stack_authority(checks)
     _check_cli_and_static_hygiene(checks)

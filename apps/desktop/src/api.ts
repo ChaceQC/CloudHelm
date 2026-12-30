@@ -8,6 +8,7 @@ import type {
   HubRequest,
   Json,
   Reply,
+  SavedAccount,
   SyncDomain,
 } from "./types";
 
@@ -176,6 +177,8 @@ export async function loginWithPassword(
   username: string,
   password: string,
   devLoopback: boolean,
+  rememberAccount = true,
+  autoLogin = false,
 ): Promise<Connected> {
   try {
     return await invoke<Connected>("hub_login_password", {
@@ -184,6 +187,8 @@ export async function loginWithPassword(
       username,
       password,
       devLoopback,
+      rememberAccount,
+      autoLogin,
     });
   } catch (error) {
     throw parseBridgeError(error, "authentication_failed");
@@ -195,6 +200,8 @@ export async function loginWithPairing(
   baseUrl: string,
   pairingCode: string,
   devLoopback: boolean,
+  rememberAccount = true,
+  autoLogin = false,
 ): Promise<Connected> {
   try {
     return await invoke<Connected>("hub_login_pairing", {
@@ -202,9 +209,63 @@ export async function loginWithPairing(
       baseUrl,
       pairingCode,
       devLoopback,
+      rememberAccount,
+      autoLogin,
     });
   } catch (error) {
     throw parseBridgeError(error, "authentication_failed");
+  }
+}
+
+export async function listSavedAccounts(): Promise<SavedAccount[]> {
+  try {
+    return await invoke<SavedAccount[]>("hub_saved_accounts_list");
+  } catch (error) {
+    throw parseBridgeError(error);
+  }
+}
+
+export async function loginSavedAccount(
+  generation: string,
+  accountId: string,
+): Promise<Connected> {
+  try {
+    return await invoke<Connected>("hub_login_saved_account", {
+      generation,
+      accountId,
+    });
+  } catch (error) {
+    throw parseBridgeError(error, "authentication_failed");
+  }
+}
+
+export async function removeSavedAccount(
+  accountId: string,
+  revokeRemote = true,
+  purgeCache = true,
+): Promise<void> {
+  try {
+    await invoke<void>("hub_remove_saved_account", {
+      accountId,
+      revokeRemote,
+      purgeCache,
+    });
+  } catch (error) {
+    throw parseBridgeError(error);
+  }
+}
+
+export async function setAccountAutoLogin(
+  accountId: string,
+  enabled: boolean,
+): Promise<SavedAccount[]> {
+  try {
+    return await invoke<SavedAccount[]>("hub_set_account_auto_login", {
+      accountId,
+      enabled,
+    });
+  } catch (error) {
+    throw parseBridgeError(error);
   }
 }
 
@@ -224,9 +285,9 @@ export async function changePassword(
   }
 }
 
-export async function logoutSession(forget = false): Promise<string> {
+export async function logoutSession(removeAccount = false): Promise<string> {
   try {
-    return await invoke<string>("hub_logout", { forget });
+    return await invoke<string>("hub_logout", { removeAccount });
   } catch (error) {
     throw parseBridgeError(error);
   }

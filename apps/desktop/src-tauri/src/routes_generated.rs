@@ -6,7 +6,7 @@ use crate::security::{
     is_safe_service_key,
 };
 
-pub const API_SCHEMA: &str = "hub-api-r43";
+pub const API_SCHEMA: &str = "hub-api-r44";
 
 #[derive(Clone, Copy)]
 enum SegmentRule {

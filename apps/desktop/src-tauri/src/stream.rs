@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 static NEXT_SERVICE_LOG_SUB: AtomicU64 = AtomicU64::new(1);
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -125,17 +125,8 @@ pub fn hub_subscribe(
         .append_pair("permission_revision", &permission_revision.to_string());
     let emit_sub_id = subscription_id.clone();
     let handle = tauri::async_runtime::spawn(async move {
-        let req = current
-            .client
-            .get(url)
-            .bearer_auth(current.token)
-            .header("X-CloudHelm-Api-Schema", API_SCHEMA)
-            .header("Accept", "text/event-stream");
-        match consume(&app, "hub-sync", &emit_sub_id, req, SYNC_PROFILE).await {
-            Ok(false) => emit(&app, "hub-sync", &emit_sub_id, "end", Value::Null),
-            Ok(true) => {}
-            Err(code) => emit(&app, "hub-sync", &emit_sub_id, code, Value::Null),
-        }
+        let client = current.client.clone();
+        run_sse_stream(&app, &current, &client, &url, "hub-sync", &emit_sub_id, SYNC_PROFILE).await;
     });
     // 仅保存后台任务句柄，避免将长连接或响应体留在前端状态中。
     bridge::replace_stream(&state, &generation, subscription_id, handle)
@@ -201,17 +192,17 @@ pub fn hub_subscribe_agent_session(
     let url = build_agent_session_stream_url(&current.base, &task_id, &session_id, after)?;
     let emit_sub_id = subscription_id.clone();
     let handle = tauri::async_runtime::spawn(async move {
-        let req = current
-            .client
-            .get(url)
-            .bearer_auth(current.token)
-            .header("X-CloudHelm-Api-Schema", API_SCHEMA)
-            .header("Accept", "text/event-stream");
-        match consume(&app, "hub-agent-stream", &emit_sub_id, req, AGENT_PROFILE).await {
-            Ok(false) => emit(&app, "hub-agent-stream", &emit_sub_id, "end", Value::Null),
-            Ok(true) => {}
-            Err(code) => emit(&app, "hub-agent-stream", &emit_sub_id, code, Value::Null),
-        }
+        let client = current.client.clone();
+        run_sse_stream(
+            &app,
+            &current,
+            &client,
+            &url,
+            "hub-agent-stream",
+            &emit_sub_id,
+            AGENT_PROFILE,
+        )
+        .await;
     });
     bridge::replace_agent_stream(&state, &generation, subscription_id, handle)
 }
@@ -267,16 +258,16 @@ pub fn hub_subscribe_service_logs(
         .map_err(|_| "hub_client_unavailable")?;
     let emit_sub_id = sub_id.clone();
     let handle = tauri::async_runtime::spawn(async move {
-        let req = stream_client
-            .get(url)
-            .bearer_auth(current.token)
-            .header("X-CloudHelm-Api-Schema", API_SCHEMA)
-            .header("Accept", "text/event-stream");
-        match consume(&app, "service-logs:event", &emit_sub_id, req, SERVICE_LOGS_PROFILE).await {
-            Ok(false) => emit(&app, "service-logs:event", &emit_sub_id, "closed", Value::Null),
-            Ok(true) => {}
-            Err(code) => emit(&app, "service-logs:event", &emit_sub_id, "error", json!({ "code": code })),
-        }
+        run_sse_stream(
+            &app,
+            &current,
+            &stream_client,
+            &url,
+            "service-logs:event",
+            &emit_sub_id,
+            SERVICE_LOGS_PROFILE,
+        )
+        .await;
     });
     bridge::replace_service_logs_stream(&state, &generation, sub_id.clone(), handle)?;
     Ok(sub_id)
@@ -411,26 +402,138 @@ fn drain_sse_frames(
     Ok((events, DrainOutcome::Continue))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ConsumeOutcome {
+    Ended,
+    Terminated,
+    Unauthorized,
+    Error(&'static str),
+}
+
+fn emit_stream_end(app: &AppHandle, event_name: &str, id: &str, profile: SseProfile<'_>) {
+    let kind = if profile.normalize_error_events {
+        "closed"
+    } else {
+        "end"
+    };
+    emit(app, event_name, id, kind, Value::Null);
+}
+
+fn emit_stream_error(
+    app: &AppHandle,
+    event_name: &str,
+    id: &str,
+    code: &str,
+    profile: SseProfile<'_>,
+) {
+    if profile.normalize_error_events {
+        emit(app, event_name, id, "error", json!({ "code": code }));
+    } else {
+        emit(app, event_name, id, code, Value::Null);
+    }
+}
+
+async fn run_sse_stream(
+    app: &AppHandle,
+    session: &bridge::Session,
+    client: &reqwest::Client,
+    url: &reqwest::Url,
+    event_name: &str,
+    sub_id: &str,
+    profile: SseProfile<'_>,
+) {
+    let state = app.state::<HubState>();
+    let (mut access_token, mut token_version) =
+        match session.ensure_fresh_access_token(app, &state).await {
+            Ok(pair) => pair,
+            Err(_) => {
+                if bridge::selected_session(&state, &session.generation).is_ok() {
+                    emit_stream_error(app, event_name, sub_id, "offline", profile);
+                }
+                return;
+            }
+        };
+
+    let mut retried_after_401 = false;
+    loop {
+        let req = client
+            .get(url.clone())
+            .bearer_auth(&access_token)
+            .header("X-CloudHelm-Api-Schema", API_SCHEMA)
+            .header("Accept", "text/event-stream");
+        match consume(app, event_name, sub_id, req, profile).await {
+            ConsumeOutcome::Ended => {
+                emit_stream_end(app, event_name, sub_id, profile);
+                break;
+            }
+            ConsumeOutcome::Terminated => {
+                break;
+            }
+            ConsumeOutcome::Unauthorized => {
+                if retried_after_401 {
+                    if bridge::selected_session(&state, &session.generation).is_ok() {
+                        emit_stream_error(app, event_name, sub_id, "offline", profile);
+                    }
+                    break;
+                }
+                retried_after_401 = true;
+                match session
+                    .refresh_after_401_with_version(app, &state, token_version)
+                    .await
+                {
+                    Ok((new_token, new_version)) => {
+                        access_token = new_token;
+                        token_version = new_version;
+                        continue;
+                    }
+                    Err(_) => {
+                        // 刷新失败若为 401/403，refresh_after_401 已清理会话并广播 hub-session-revoked；
+                        // 仅当会话仍存活（例如网络瞬断）时上报 offline。
+                        if bridge::selected_session(&state, &session.generation).is_ok() {
+                            emit_stream_error(app, event_name, sub_id, "offline", profile);
+                        }
+                        break;
+                    }
+                }
+            }
+            ConsumeOutcome::Error(code) => {
+                emit_stream_error(app, event_name, sub_id, code, profile);
+                break;
+            }
+        }
+    }
+}
+
+fn classify_sse_http_status(status: u16) -> Option<ConsumeOutcome> {
+    match status {
+        200 => None,
+        401 => Some(ConsumeOutcome::Unauthorized),
+        403 => Some(ConsumeOutcome::Error("access_revoked")),
+        404 => Some(ConsumeOutcome::Error("not_found")),
+        409 => Some(ConsumeOutcome::Error("reset")),
+        _ => Some(ConsumeOutcome::Error("offline")),
+    }
+}
+
 async fn consume(
     app: &AppHandle,
     event_name: &str,
     id: &str,
     request: reqwest::RequestBuilder,
     profile: SseProfile<'_>,
-) -> Result<bool, &'static str> {
+) -> ConsumeOutcome {
     let mut response = match profile.connect_timeout {
-        Some(limit) => tokio::time::timeout(limit, request.send())
-            .await
-            .map_err(|_| "offline")?
-            .map_err(|_| "offline")?,
-        None => request.send().await.map_err(|_| "offline")?,
+        Some(limit) => match tokio::time::timeout(limit, request.send()).await {
+            Ok(Ok(resp)) => resp,
+            _ => return ConsumeOutcome::Error("offline"),
+        },
+        None => match request.send().await {
+            Ok(resp) => resp,
+            Err(_) => return ConsumeOutcome::Error("offline"),
+        },
     };
-    match response.status().as_u16() {
-        401 | 403 => return Err("access_revoked"),
-        404 => return Err("not_found"),
-        409 => return Err("reset"),
-        200 => {}
-        _ => return Err("offline"),
+    if let Some(early) = classify_sse_http_status(response.status().as_u16()) {
+        return early;
     }
     if response
         .headers()
@@ -438,51 +541,79 @@ async fn consume(
         .and_then(|v| v.to_str().ok())
         != Some(API_SCHEMA)
     {
-        return Err("incompatible");
+        return ConsumeOutcome::Error("incompatible");
     }
     let mut buffer = Vec::new();
     loop {
         let next_chunk = match profile.chunk_timeout {
-            Some(limit) => tokio::time::timeout(limit, response.chunk())
-                .await
-                .map_err(|_| "offline")?
-                .map_err(|_| "offline")?,
-            None => response.chunk().await.map_err(|_| "offline")?,
+            Some(limit) => match tokio::time::timeout(limit, response.chunk()).await {
+                Ok(Ok(chunk)) => chunk,
+                _ => return ConsumeOutcome::Error("offline"),
+            },
+            None => match response.chunk().await {
+                Ok(chunk) => chunk,
+                Err(_) => return ConsumeOutcome::Error("offline"),
+            },
         };
         let Some(chunk) = next_chunk else {
             break;
         };
         buffer.extend_from_slice(&chunk);
         if buffer.len() > profile.max_buffer_bytes {
-            return Err("incompatible");
+            return ConsumeOutcome::Error("incompatible");
         }
-        let (events, outcome) = drain_sse_frames(&mut buffer, &profile)?;
+        let (events, outcome) = match drain_sse_frames(&mut buffer, &profile) {
+            Ok(parsed) => parsed,
+            Err(code) => return ConsumeOutcome::Error(code),
+        };
         for (kind, data) in events {
             emit(app, event_name, id, &kind, data);
         }
         match outcome {
             DrainOutcome::Continue => {}
-            DrainOutcome::Closed => return Ok(false),
-            DrainOutcome::Terminated => return Ok(true),
+            DrainOutcome::Closed => return ConsumeOutcome::Ended,
+            DrainOutcome::Terminated => return ConsumeOutcome::Terminated,
         }
     }
     if !buffer.is_empty() && !profile.normalize_error_events {
-        return Err("offline");
+        return ConsumeOutcome::Error("offline");
     }
-    Ok(false)
+    ConsumeOutcome::Ended
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        build_agent_session_stream_url, drain_sse_frames, hub_subscribe_agent_session,
-        hub_unsubscribe_agent_session, parse_sse_frame, validate_agent_session_subscription,
-        DrainOutcome, ParsedSseFrame, AGENT_PROFILE, MAX_SAFE_INTEGER, SERVICE_LOGS_PROFILE,
-        SYNC_PROFILE,
+        build_agent_session_stream_url, classify_sse_http_status, drain_sse_frames,
+        hub_subscribe_agent_session, hub_unsubscribe_agent_session, parse_sse_frame,
+        validate_agent_session_subscription, ConsumeOutcome, DrainOutcome, ParsedSseFrame,
+        AGENT_PROFILE, MAX_SAFE_INTEGER, SERVICE_LOGS_PROFILE, SYNC_PROFILE,
     };
     use crate::bridge::HubState;
     use serde_json::json;
     use tauri::{AppHandle, State, WebviewWindow};
+
+    #[test]
+    fn splits_sse_401_unauthorized_from_403_access_revoked() {
+        assert_eq!(classify_sse_http_status(200), None);
+        assert_eq!(classify_sse_http_status(401), Some(ConsumeOutcome::Unauthorized));
+        assert_eq!(
+            classify_sse_http_status(403),
+            Some(ConsumeOutcome::Error("access_revoked"))
+        );
+        assert_eq!(
+            classify_sse_http_status(404),
+            Some(ConsumeOutcome::Error("not_found"))
+        );
+        assert_eq!(
+            classify_sse_http_status(409),
+            Some(ConsumeOutcome::Error("reset"))
+        );
+        assert_eq!(
+            classify_sse_http_status(502),
+            Some(ConsumeOutcome::Error("offline"))
+        );
+    }
 
     #[test]
     fn agent_session_stream_validates_identifiers_cursor_and_url() {

@@ -1,36 +1,27 @@
 import { useState } from "react";
 import { BackupViewer } from "./components/BackupViewer";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { AccountLoginView } from "./components/connection/AccountLoginView";
+import { AuthErrorCallout } from "./components/connection/AuthCredentialsForm";
+import { SwitchAccountModal } from "./components/connection/SwitchAccountModal";
 import {
-  IconActivity, IconCheck, IconCopy, IconDatabase, IconLink, IconRefresh, IconSearch,
+  IconActivity,
+  IconCheck,
+  IconCopy,
+  IconDatabase,
+  IconLink,
+  IconRefresh,
+  IconSearch,
 } from "./components/Icons";
 import { ModalShell } from "./components/ModalShell";
 import { Callout, IdChip, KeyValueGrid, StatusBadge, TimeText } from "./components/Primitives";
 import type { AppNavigation } from "./lib/navigation";
-import { explainError } from "./lib/status";
 import { useUxMode } from "./lib/uxMode";
-import type { PairingCodeResult } from "./types";
+import type { PairingCodeResult, SavedAccount } from "./types";
 import type { Hub } from "./useHub";
 import "./styles/ops-settings.css";
 
 const RECENT_HUBS_KEY = "cloudhelm-recent-hubs";
-const DEV_LOOPBACK_KEY = "cloudhelm-dev-loopback";
-const IMPORT_CRED_KEY = "cloudhelm-import-credential";
-
-type AuthTab = "password" | "pairing";
-
-function loadBoolPref(key: string, fallback: boolean): boolean {
-  try {
-    const raw = localStorage.getItem(key);
-    if (raw === "1") return true;
-    if (raw === "0") return false;
-  } catch { /* ignore */ }
-  return fallback;
-}
-
-function saveBoolPref(key: string, value: boolean): void {
-  try { localStorage.setItem(key, value ? "1" : "0"); } catch { /* ignore */ }
-}
 
 function loadRecentHubs(): string[] {
   try {
@@ -38,7 +29,9 @@ function loadRecentHubs(): string[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter((item): item is string => typeof item === "string" && /^https?:\/\//i.test(item)).slice(0, 5);
+    return parsed
+      .filter((item): item is string => typeof item === "string" && /^https?:\/\//i.test(item))
+      .slice(0, 5);
   } catch {
     return [];
   }
@@ -46,24 +39,10 @@ function loadRecentHubs(): string[] {
 
 function saveRecentHub(url: string): string[] {
   const clean = url.trim().replace(/\/+$/, "");
+  if (!clean) return loadRecentHubs();
   const next = [clean, ...loadRecentHubs().filter(item => item !== clean)].slice(0, 5);
   try { localStorage.setItem(RECENT_HUBS_KEY, JSON.stringify(next)); } catch { /* ignore */ }
   return next;
-}
-
-function isLoopbackHttp(value: string): boolean {
-  const trimmed = value.trim().toLowerCase();
-  return trimmed.startsWith("http://127.0.0.1") || trimmed.startsWith("http://[::1]");
-}
-
-function AuthErrorCallout({ error, prefix }: { error: unknown; prefix?: string }) {
-  if (!error) return null;
-  const notice = explainError(error);
-  return (
-    <Callout tone="danger" title={prefix ? `${prefix}：${notice.title}` : notice.title}>
-      {notice.hint ?? "请核对输入信息后重试。"}
-    </Callout>
-  );
 }
 
 export function ConnectionPanel({
@@ -71,24 +50,19 @@ export function ConnectionPanel({
   nav,
   onConnectedOpenTasks,
   onOpenPermissions,
+  initialReloginAccount,
+  onConsumeReloginAccount,
 }: {
   hub: Hub;
   nav?: AppNavigation;
   onConnectedOpenTasks?: () => void;
   onOpenPermissions?: () => void;
+  initialReloginAccount?: SavedAccount | null;
+  onConsumeReloginAccount?: () => void;
 }) {
   const { isExpert } = useUxMode();
   const [recentHubs, setRecentHubs] = useState<string[]>(loadRecentHubs);
-  const [base, setBase] = useState(() => recentHubs[0] ?? "http://127.0.0.1:19080");
   const [connectedUrl, setConnectedUrl] = useState(() => recentHubs[0] ?? "");
-  const [dev, setDevState] = useState(() => loadBoolPref(DEV_LOOPBACK_KEY, false));
-  const [importCredential, setImportState] = useState(() => loadBoolPref(IMPORT_CRED_KEY, true));
-
-  const [authTab, setAuthTab] = useState<AuthTab>("password");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [pairingCode, setPairingCode] = useState("");
-  const [authError, setAuthError] = useState<unknown>(null);
 
   const [pairingIssued, setPairingIssued] = useState<PairingCodeResult | null>(null);
   const [issuingPairing, setIssuingPairing] = useState(false);
@@ -103,60 +77,13 @@ export function ConnectionPanel({
   const [pwdError, setPwdError] = useState<unknown>(null);
   const [pwdSuccess, setPwdSuccess] = useState("");
 
-  const [confirmForget, setConfirmForget] = useState(false);
+  const [confirmRemoveAccount, setConfirmRemoveAccount] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
-  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [switchModalOpen, setSwitchModalOpen] = useState(false);
   const [backupModalOpen, setBackupModalOpen] = useState(false);
 
-  const setDev = (next: boolean) => { setDevState(next); saveBoolPref(DEV_LOOPBACK_KEY, next); };
-  const setImport = (next: boolean) => { setImportState(next); saveBoolPref(IMPORT_CRED_KEY, next); };
-
-  const needsLoopbackOptIn = isLoopbackHttp(base) && !dev;
-  const connecting = hub.connection === "connecting";
-
-  const prepareConnectUrl = () => {
-    const allowLoopback = dev || needsLoopbackOptIn;
-    if (needsLoopbackOptIn) setDev(true);
-    const cleanUrl = base.trim().replace(/\/+$/, "");
-    setRecentHubs(saveRecentHub(cleanUrl));
-    setConnectedUrl(cleanUrl);
-    return { cleanUrl, allowLoopback };
-  };
-
-  const handlePasswordLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!username.trim() || !password) return;
-    setAuthError(null);
-    const { cleanUrl, allowLoopback } = prepareConnectUrl();
-    const res = await hub.loginPassword(cleanUrl, username.trim(), password, allowLoopback);
-    if (res.ok) {
-      setPassword("");
-      setEditModalOpen(false);
-    } else if (res.error) {
-      setAuthError(res.error);
-    }
-  };
-
-  const handlePairingLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pairingCode.trim()) return;
-    setAuthError(null);
-    const { cleanUrl, allowLoopback } = prepareConnectUrl();
-    const res = await hub.loginPairing(cleanUrl, pairingCode.trim(), allowLoopback);
-    if (res.ok) {
-      setPairingCode("");
-      setEditModalOpen(false);
-    } else if (res.error) {
-      setAuthError(res.error);
-    }
-  };
-
-  const handleLegacyConnect = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    const { cleanUrl, allowLoopback } = prepareConnectUrl();
-    await hub.connect(cleanUrl, importCredential, allowLoopback);
-    if (editModalOpen) setEditModalOpen(false);
+  const handleRecordRecentHub = (url: string) => {
+    setRecentHubs(saveRecentHub(url));
   };
 
   const handleIssuePairing = async () => {
@@ -204,176 +131,18 @@ export function ConnectionPanel({
     }
   };
 
-  const handleSignOut = async (forget: boolean) => {
+  const handleSignOut = async (removeAccount: boolean) => {
     if (disconnecting) return;
     setDisconnecting(true);
     try {
       setPairingIssued(null);
       setPwdSuccess("");
-      await hub.disconnect(forget);
+      await hub.disconnect(removeAccount);
     } finally {
       setDisconnecting(false);
-      setConfirmForget(false);
+      setConfirmRemoveAccount(false);
     }
   };
-
-  const hubUrlField = (
-    <div className="ch-field">
-      <span className="ch-field-label">Hub 地址</span>
-      <input
-        className="ch-input ch-input-mono"
-        type="url"
-        value={base}
-        onChange={e => setBase(e.target.value)}
-        required
-        spellCheck={false}
-        placeholder="https://hub.example.com 或 http://127.0.0.1:19080"
-      />
-      {recentHubs.length > 0 && (
-        <div className="ch-preset-row">
-          <span className="ch-field-hint">最近：</span>
-          {recentHubs.map(url => (
-            <button
-              key={url}
-              type="button"
-              className={`ch-preset-btn ch-mono ${base === url ? "active" : ""}`}
-              onClick={() => setBase(url)}
-            >
-              {url}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-
-  const authForms = (
-    <div className="ch-stack">
-      <div className="ch-auth-tabs" role="tablist" aria-label="登录方式">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={authTab === "password"}
-          className={`ch-auth-tab ${authTab === "password" ? "active" : ""}`}
-          onClick={() => { setAuthTab("password"); setAuthError(null); }}
-        >
-          账号密码登录
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={authTab === "pairing"}
-          className={`ch-auth-tab ${authTab === "pairing" ? "active" : ""}`}
-          onClick={() => { setAuthTab("pairing"); setAuthError(null); }}
-        >
-          配对码登录
-        </button>
-      </div>
-
-      {authTab === "password" ? (
-        <form className="ch-form-stack" onSubmit={e => void handlePasswordLogin(e)}>
-          {hubUrlField}
-          <label className="ch-field">
-            <span className="ch-field-label">用户名</span>
-            <input
-              className="ch-input"
-              type="text"
-              autoComplete="username"
-              value={username}
-              onChange={e => setUsername(e.target.value)}
-              required
-              placeholder="输入登录用户名"
-            />
-          </label>
-          <label className="ch-field">
-            <span className="ch-field-label">密码</span>
-            <input
-              className="ch-input"
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={e => setPassword(e.target.value)}
-              required
-              placeholder="输入登录密码"
-            />
-          </label>
-          {needsLoopbackOptIn && (
-            <Callout tone="info" title="检测到本机 HTTP 地址">
-              点击登录会自动允许本机 HTTP 连接；正式环境请使用 HTTPS 地址。
-            </Callout>
-          )}
-          <AuthErrorCallout error={authError ?? (hub.error || null)} />
-          <button
-            type="submit"
-            className="ch-btn ch-btn-primary"
-            style={{ width: "100%" }}
-            disabled={connecting || !username.trim() || !password}
-          >
-            <IconLink size={14} />
-            <span>{connecting ? "登录中…" : "登录并连接 Hub"}</span>
-          </button>
-        </form>
-      ) : (
-        <form className="ch-form-stack" onSubmit={e => void handlePairingLogin(e)}>
-          {hubUrlField}
-          <label className="ch-field">
-            <span className="ch-field-label">一次性配对码</span>
-            <input
-              className="ch-input ch-input-mono"
-              type="text"
-              value={pairingCode}
-              onChange={e => setPairingCode(e.target.value)}
-              required
-              spellCheck={false}
-              placeholder="例如 CH-XXXX-XXXX"
-            />
-            <span className="ch-field-hint">
-              可在已登录设备的「设置 → 连接与账号」中生成一次性配对码，兑换后立即失效。
-            </span>
-          </label>
-          {needsLoopbackOptIn && (
-            <Callout tone="info" title="检测到本机 HTTP 地址">
-              点击登录会自动允许本机 HTTP 连接；正式环境请使用 HTTPS 地址。
-            </Callout>
-          )}
-          <AuthErrorCallout error={authError ?? (hub.error || null)} />
-          <button
-            type="submit"
-            className="ch-btn ch-btn-primary"
-            style={{ width: "100%" }}
-            disabled={connecting || !pairingCode.trim()}
-          >
-            <IconLink size={14} />
-            <span>{connecting ? "验证配对码中…" : "使用配对码登录"}</span>
-          </button>
-        </form>
-      )}
-
-      <details className="ch-disclosure">
-        <summary><span>复用本机已保存凭据 / 导入旧版令牌文件</span></summary>
-        <form className="ch-disclosure-body ch-form-stack" onSubmit={e => void handleLegacyConnect(e)}>
-          <label className="ch-check">
-            <input type="checkbox" checked={importCredential} onChange={e => setImport(e.target.checked)} />
-            <div>
-              <div>从本地文件导入会话凭据</div>
-              <div className="ch-field-hint">读取令牌文件并存入 Windows 凭据管理器；已保存时可取消勾选直接复用。</div>
-            </div>
-          </label>
-          <label className="ch-check">
-            <input type="checkbox" checked={dev} onChange={e => setDev(e.target.checked)} />
-            <div>
-              <div>允许本机 HTTP 连接（127.0.0.1 / [::1]）</div>
-              <div className="ch-field-hint">仅用于本机调试。</div>
-            </div>
-          </label>
-          <button type="submit" className="ch-btn ch-btn-sm" disabled={connecting}>
-            <IconLink size={13} />
-            <span>{connecting ? "连接中…" : importCredential ? "选择令牌文件并连接" : "复用本机凭据直接连接"}</span>
-          </button>
-        </form>
-      </details>
-    </div>
-  );
 
   const backupModal = (
     <ModalShell open={backupModalOpen} size="lg" title="离线备份与演练工具" onClose={() => setBackupModalOpen(false)}>
@@ -383,35 +152,22 @@ export function ConnectionPanel({
 
   if (!hub.identity) {
     return (
-      <div className="ch-connect-center">
-        <section className="ch-auth-card" style={{ marginBlock: "auto" }}>
-          <div className="ch-row-between">
-            <div className="ch-connect-brand">
-              <span className="ch-brand-mark" style={{ width: 32, height: 32, fontSize: 15 }}>云</span>
-              <div>
-                <h1 className="ch-list-title" style={{ fontSize: 16 }}>登录 CloudHelm Hub</h1>
-                <span className="ch-muted">连接后即可管理研发需求、Agent 与部署上线</span>
-              </div>
-            </div>
-            <StatusBadge value={hub.connection} />
-          </div>
-
-          {authForms}
-
-          <div className="ch-row-between" style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 12 }}>
-            <span className="ch-muted" style={{ fontSize: 12 }}>离线核查服务端备份包？</span>
-            <button type="button" className="ch-btn ch-btn-sm" onClick={() => setBackupModalOpen(true)}>
-              <IconDatabase size={12} />
-              <span>离线备份工具</span>
-            </button>
-          </div>
-        </section>
+      <>
+        <AccountLoginView
+          hub={hub}
+          recentHubs={recentHubs}
+          onRecordRecentHub={handleRecordRecentHub}
+          onConnectedUrl={setConnectedUrl}
+          onOpenBackup={() => setBackupModalOpen(true)}
+          initialReloginAccount={initialReloginAccount}
+          onConsumeReloginAccount={onConsumeReloginAccount}
+        />
         {backupModal}
-      </div>
+      </>
     );
   }
 
-  const currentHubUrl = connectedUrl || recentHubs[0] || base;
+  const currentHubUrl = hub.currentHubUrl || connectedUrl || recentHubs[0] || "";
   const health = hub.stackHealth;
 
   return (
@@ -444,9 +200,9 @@ export function ConnectionPanel({
             <StatusBadge value={hub.connection} />
           </div>
           <div className="ch-btn-group">
-            <button type="button" className="ch-btn ch-btn-sm" onClick={() => { setAuthError(null); setEditModalOpen(true); }}>
+            <button type="button" className="ch-btn ch-btn-sm" onClick={() => setSwitchModalOpen(true)}>
               <IconLink size={12} />
-              <span>切换账号或 Hub</span>
+              <span>切换账号</span>
             </button>
             {onOpenPermissions && hub.overview && (
               <button type="button" className="ch-btn ch-btn-sm" onClick={onOpenPermissions}>
@@ -459,8 +215,16 @@ export function ConnectionPanel({
 
         <KeyValueGrid
           items={[
-            { label: "Hub 地址", value: <span className="ch-mono">{currentHubUrl}</span> },
-            { label: "当前账号", value: <strong>{hub.identity.display_name}</strong> },
+            { label: "Hub 地址", value: <span className="ch-mono">{currentHubUrl || "—"}</span> },
+            {
+              label: "当前账号",
+              value: (
+                <span className="ch-row" style={{ gap: 6 }}>
+                  <strong>{hub.identity.display_name}</strong>
+                  {hub.identity.username && <span className="ch-muted">@{hub.identity.username}</span>}
+                </span>
+              ),
+            },
             { label: "会话有效期", value: <TimeText value={hub.identity.expires_at} mode="countdown" /> },
             ...(hub.overview ? [
               { label: "当前项目", value: <strong>{hub.overview.project.name}</strong> },
@@ -522,10 +286,10 @@ export function ConnectionPanel({
           </div>
           <div className="ch-btn-group">
             <button type="button" className="ch-btn ch-btn-sm" disabled={disconnecting} onClick={() => void handleSignOut(false)}>
-              {disconnecting ? "退出中…" : "安全退出登录"}
+              {disconnecting ? "退出中…" : "退出登录"}
             </button>
-            <button type="button" className="ch-btn ch-btn-sm ch-btn-danger" disabled={disconnecting} onClick={() => setConfirmForget(true)}>
-              退出并清除本机凭据
+            <button type="button" className="ch-btn ch-btn-sm ch-btn-danger" disabled={disconnecting} onClick={() => setConfirmRemoveAccount(true)}>
+              退出并移除本机账号
             </button>
           </div>
         </div>
@@ -577,6 +341,7 @@ export function ConnectionPanel({
           <div className="ch-disclosure-body ch-form-stack">
             <KeyValueGrid
               items={[
+                { label: "用户名", value: <span className="ch-mono">{hub.identity.username ?? "—"}</span> },
                 { label: "用户 ID", value: <IdChip value={hub.identity.user_id} /> },
                 { label: "会话 ID", value: <IdChip value={hub.identity.session_id} /> },
                 ...(hub.overview ? [
@@ -632,9 +397,14 @@ export function ConnectionPanel({
         </div>
       </section>
 
-      <ModalShell open={editModalOpen} size="md" title="切换账号或 Hub 地址" busy={connecting} onClose={() => setEditModalOpen(false)}>
-        {authForms}
-      </ModalShell>
+      <SwitchAccountModal
+        open={switchModalOpen}
+        hub={hub}
+        recentHubs={recentHubs}
+        onRecordRecentHub={handleRecordRecentHub}
+        onConnectedUrl={setConnectedUrl}
+        onClose={() => setSwitchModalOpen(false)}
+      />
 
       <ModalShell
         open={pwdModalOpen}
@@ -673,13 +443,17 @@ export function ConnectionPanel({
       {backupModal}
 
       <ConfirmDialog
-        open={confirmForget}
-        title="退出登录并清除本机凭据？"
-        confirmLabel="确认退出并清除"
+        open={confirmRemoveAccount}
+        title="退出并移除本机账号？"
+        confirmLabel="确认退出并移除"
         danger
         busy={disconnecting}
-        description={<p style={{ margin: 0 }}>将吊销当前服务端会话并删除 Windows 凭据管理器中保存的登录凭据，下次需重新输入账号密码或配对码。</p>}
-        onCancel={() => { if (!disconnecting) setConfirmForget(false); }}
+        description={
+          <p style={{ margin: 0 }}>
+            将吊销当前服务端会话，并删除该账号在本机的保存记录与本地对话缓存；下次需重新输入账号密码或配对码登录。
+          </p>
+        }
+        onCancel={() => { if (!disconnecting) setConfirmRemoveAccount(false); }}
         onConfirm={() => { void handleSignOut(true); }}
       />
     </div>

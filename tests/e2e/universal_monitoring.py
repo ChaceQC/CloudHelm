@@ -2001,7 +2001,7 @@ def _run_monitoring_e2e(
 
         fixture, owner_session_id = stack.enter_context(isolated_hub())
         hub = stack.enter_context(services(fixture, owner_session_id))
-        owner_token = (fixture.runtime_dir / "owner-session").read_text(encoding="utf-8").strip()
+        owner_token = fixture.owner_access_token
 
         registry = _MonitorRegistry(fixture.runtime_dir)
         stack.callback(registry.unlock_for_cleanup)

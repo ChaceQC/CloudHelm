@@ -11,6 +11,9 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+import re
+import stat
+import sys
 
 try:
     import pwd
@@ -20,6 +23,69 @@ except ImportError:  # pragma: no cover - Windows static analysis/imports
 DEFAULT_RESOURCE_CONTROL_SOCKET = "/run/cloudhelm-resource-control.sock"
 _MIN_SERVICE_ID = 1000
 _MAX_SERVICE_ID = 65534
+_NATIVE_FILESYSTEMS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "tmpfs", "overlay"}
+
+
+class PrivatePathError(ValueError):
+    """固定错误分类，不暴露路径内容或底层系统诊断。"""
+
+
+def validate_destination(value: str) -> Path:
+    """校验 Linux 本地绝对文件路径，禁止空字节、换行、相对段及超深层级。"""
+    if sys.platform != "linux":
+        raise PrivatePathError("private_path_linux_required")
+    if (not isinstance(value, str) or not 1 <= len(value) <= 4096
+            or any(character in value for character in "\x00\r\n") or value.startswith("//")):
+        raise PrivatePathError("private_path_invalid")
+    path = Path(value)
+    if not path.is_absolute() or path.name in {"", ".", ".."} or ".." in path.parts or len(path.parts) > 64:
+        raise PrivatePathError("private_path_invalid")
+    return path
+
+
+def _unescape_mount(value: str) -> str:
+    return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match.group(1), 8)), value)
+
+
+def _require_native(directory_fd: int) -> None:
+    actual = os.readlink(f"/proc/self/fd/{directory_fd}")
+    if not actual.startswith("/") or actual.endswith(" (deleted)"):
+        raise PrivatePathError("private_directory_invalid")
+    matches = []
+    for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines():
+        left, right = line.split(" - ", 1)
+        mount = _unescape_mount(left.split()[4])
+        if mount == "/" or actual == mount or actual.startswith(mount.rstrip("/") + "/"):
+            matches.append((len(mount), right.split()[0]))
+    if not matches or max(matches)[1] not in _NATIVE_FILESYSTEMS:
+        raise PrivatePathError("private_native_filesystem_required")
+
+
+def _open_private_directory(path: Path) -> int:
+    """逐级无符号链接跟随地打开或创建 0700 私有目录，并校验所在原生文件系统。"""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    descriptor = os.open("/", flags)
+    try:
+        for component in path.parts[1:]:
+            try:
+                child = os.open(component, flags, dir_fd=descriptor)
+            except FileNotFoundError:
+                _require_native(descriptor)
+                try:
+                    os.mkdir(component, 0o700, dir_fd=descriptor)
+                except FileExistsError:
+                    pass
+                child = os.open(component, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+        info = os.fstat(descriptor)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise PrivatePathError("private_directory_permissions_invalid")
+        _require_native(descriptor)
+        return descriptor
+    except BaseException:
+        os.close(descriptor)
+        raise
 
 
 def observed_host_id() -> str:

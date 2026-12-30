@@ -82,7 +82,6 @@ class StackConfig:
     demo_project_id: str
     demo_project_name: str
     demo_session_lifetime: int
-    demo_session_export_dir: str | None
     runtime_uid: int
     runtime_gid: int
 
@@ -326,7 +325,6 @@ def load_stack_config(
             artifact_dir = resolved_artifacts
 
     api_uds = merged.get("CLOUDHELM_API_UDS", "").strip() or None
-    export_dir = merged.get("CLOUDHELM_DEMO_SESSION_EXPORT_DIR", "").strip() or None
     preview_proxy_cgroup = merged.get("CLOUDHELM_PREVIEW_PROXY_CGROUP", "").strip() or None
     searxng_enabled = _env_bool(merged, "CLOUDHELM_SEARXNG_ENABLED", False)
     searxng_bind_host = merged.get("CLOUDHELM_SEARXNG_BIND_HOST", "127.0.0.1").strip() or "127.0.0.1"
@@ -392,6 +390,8 @@ def load_stack_config(
                 "CLOUDHELM_DOCKER_REGISTRY_MIRRORS",
                 "CLOUDHELM_PREVIEW_DESCRIPTOR",
                 "CLOUDHELM_PREVIEW_TEST_INPUTS_FILE",
+                "CLOUDHELM_ACCESS_TOKEN_TTL_SECONDS",
+                "CLOUDHELM_REFRESH_TOKEN_TTL_SECONDS",
             )
             if name in merged and merged[name].strip()
         },
@@ -413,8 +413,7 @@ def load_stack_config(
         demo_user_name=merged.get("CLOUDHELM_DEMO_USER_NAME", "演示负责人").strip() or "演示负责人",
         demo_project_id=merged.get("CLOUDHELM_DEMO_PROJECT_ID", "demo-project").strip() or "demo-project",
         demo_project_name=merged.get("CLOUDHELM_DEMO_PROJECT_NAME", "CloudHelm 演示项目").strip() or "CloudHelm 演示项目",
-        demo_session_lifetime=_env_int(merged, "CLOUDHELM_DEMO_SESSION_LIFETIME", 28800, low=60, high=2592000),
-        demo_session_export_dir=export_dir,
+        demo_session_lifetime=_env_int(merged, "CLOUDHELM_DEMO_SESSION_LIFETIME", 2592000, low=60, high=2592000),
         runtime_uid=runtime_uid(),
         runtime_gid=runtime_gid(),
     )

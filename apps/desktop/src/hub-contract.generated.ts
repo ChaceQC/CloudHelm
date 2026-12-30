@@ -1,6 +1,6 @@
 // 由 apps/desktop/scripts/generate-hub-contract.mjs 根据 packages/contracts/openapi/hub.json 自动生成，请勿手工修改。
 
-export const HUB_API_SCHEMA_REVISION = "hub-api-r43" as const;
+export const HUB_API_SCHEMA_REVISION = "hub-api-r44" as const;
 
 export type AcceptVerificationRequest = {
   "expected_version": number;
@@ -1074,8 +1074,10 @@ export type CurrentIdentity = {
   "schema_revision": "identity-r1";
   "user_id": string;
   "display_name": string;
+  "username": string | null;
   "session_id": string;
   "expires_at": string;
+  "access_expires_at": string;
 };
 
 export type CustomModelPricing = {
@@ -2701,7 +2703,10 @@ export type Liveness = {
 };
 
 export type LoginResult = {
-  "token": string;
+  "access_token": string;
+  "access_expires_at": string;
+  "refresh_token": string;
+  "refresh_expires_at": string;
   "identity": CurrentIdentity;
 };
 
@@ -3781,6 +3786,10 @@ export type RecoveryPlan = {
   "expires_at": string;
 };
 
+export type RefreshSessionRequest = {
+  "refresh_token": string;
+};
+
 export type RegisteredGitSource = {
   "schema_revision": "workspace-git-r1";
   "project_id": string;
@@ -4374,6 +4383,15 @@ export type RevokeProjectRoleRequest = {
   "expected_project_revision": number;
   "expected_permission_revision": number;
   "binding_id": string;
+};
+
+export type RevokeRefreshTokenRequest = {
+  "refresh_token": string;
+};
+
+export type RevokeRefreshTokenResult = {
+  "session_id": string;
+  "revoked_at": string;
 };
 
 export type ReworkIssueView = {

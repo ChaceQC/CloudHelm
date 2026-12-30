@@ -1,3 +1,4 @@
+use crate::accounts::{self, SavedAccount, StoredAccount};
 use crate::conv_cache::{BeforeReadResult, ConvCacheHandle, PutTurnsParams, TailReadResult};
 use crate::conv_crypto::compute_scope_id_from_account;
 use crate::journal::JournalStore;
@@ -5,11 +6,25 @@ use crate::security::{self, API_SCHEMA, MAX_BYTES, MAX_FILE_EDIT_BYTES, MAX_FILE
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    future::Future,
     path::PathBuf,
+    pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+
+pub const PREEMPTIVE_REFRESH_LEAD_MS: i64 = 60_000;
+pub const SESSION_REFRESHED_EVENT: &str = "hub-session-refreshed";
+pub const SESSION_REVOKED_EVENT: &str = "hub-session-revoked";
+
+#[derive(Clone)]
+pub struct TokenPair {
+    pub access_token: String,
+    pub access_expires_at_epoch_ms: i64,
+    pub refresh_token: String,
+    pub version: u64,
+}
 
 #[derive(Clone)]
 pub struct Session {
@@ -17,7 +32,10 @@ pub struct Session {
     pub client: reqwest::Client,
     pub generation: String,
     pub account: String,
-    pub token: String,
+    pub account_id: String,
+    pub remember_account: bool,
+    pub tokens: Arc<tokio::sync::RwLock<TokenPair>>,
+    pub refresh_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Default)]
@@ -88,8 +106,11 @@ pub struct HubRequest {
 
 #[derive(Serialize)]
 pub struct Connected {
-    identity: Value,
-    generation: String,
+    pub identity: Value,
+    pub generation: String,
+    pub base_url: String,
+    pub account_id: String,
+    pub saved: bool,
 }
 
 pub fn selected_session(state: &HubState, generation: &str) -> Result<Session, String> {
@@ -402,6 +423,7 @@ fn destroy_conv_cache_for_account(app: &AppHandle, account: &str) {
     }
 }
 
+#[cfg(test)]
 fn take_conv_cache_for_generation(state: &HubState, generation: &str) -> Option<Arc<ConvCacheHandle>> {
     let session_guard = state.session.lock().ok()?;
     if session_guard.current.as_ref().map(|s| s.generation.as_str()) != Some(generation) {
@@ -411,18 +433,38 @@ fn take_conv_cache_for_generation(state: &HubState, generation: &str) -> Option<
     cache_guard.take()
 }
 
-pub(crate) async fn revoke_conv_cache_on_401(app: &AppHandle, state: &HubState, generation: &str, account: &str) {
-    let handle = take_conv_cache_for_generation(state, generation);
-    let root = conv_cache_root(app).ok();
-    let scope_id = compute_scope_id_from_account(account);
-    let _ = tauri::async_runtime::spawn_blocking(move || {
-        if let Some(cache) = handle {
-            let _ = cache.close_and_destroy();
-        } else if let Some(cache_root) = root {
-            let _ = ConvCacheHandle::destroy_scope_dir(&cache_root, &scope_id);
+fn detach_session_for_revocation(
+    state: &HubState,
+    generation: &str,
+) -> Option<(Option<Arc<ConvCacheHandle>>, Vec<tauri::async_runtime::JoinHandle<()>>)> {
+    let mut guard = state.session.lock().ok()?;
+    if guard.current.as_ref().map(|s| s.generation.as_str()) != Some(generation) {
+        return None;
+    }
+    guard.generation = guard.generation.saturating_add(1);
+    let _ = guard.current.take();
+    let mut streams = Vec::with_capacity(3);
+    if let Ok(mut stream) = state.stream.lock() {
+        if let Some((_, handle)) = stream.take() {
+            streams.push(handle);
         }
-    })
-    .await;
+    }
+    if let Ok(mut agent_stream) = state.agent_stream.lock() {
+        if let Some((_, handle)) = agent_stream.take() {
+            streams.push(handle);
+        }
+    }
+    if let Ok(mut service_logs_stream) = state.service_logs_stream.lock() {
+        if let Some((_, handle)) = service_logs_stream.take() {
+            streams.push(handle);
+        }
+    }
+    let detached_cache = state
+        .conv_cache
+        .lock()
+        .ok()
+        .and_then(|mut cache| cache.take());
+    Some((detached_cache, streams))
 }
 
 pub fn close_conv_cache_on_exit(state: &HubState) {
@@ -469,49 +511,430 @@ fn close_session_locally(
     Ok((next_generation, previous))
 }
 
-fn delete_keyring_credential(base: &str) -> Result<(), String> {
-    let entry = security::entry(base)?;
-    match entry.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(_) => Err("credential_delete_failed".into()),
-    }
+struct ParsedLoginResult {
+    access_token: String,
+    access_expires_at_epoch_ms: i64,
+    refresh_token: String,
+    identity: Value,
+    user_id: String,
+    username: Option<String>,
+    display_name: String,
 }
 
-async fn establish_authenticated_session(
-    app: &AppHandle,
-    state: &HubState,
-    generation: String,
-    base: String,
-    client: reqwest::Client,
-    token: String,
-    identity: Value,
-    persist_in_keyring: bool,
-) -> Result<Connected, String> {
-    let user = identity
+fn parse_opaque_token(body: &Value, field: &str) -> Result<String, String> {
+    body.get(field)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 256 && s.bytes().all(|b| b.is_ascii_graphic()))
+        .map(str::to_owned)
+        .ok_or_else(|| "response_schema_invalid".to_owned())
+}
+
+fn parse_login_result(body: &Value) -> Result<ParsedLoginResult, String> {
+    let access_token = parse_opaque_token(body, "access_token")?;
+    let refresh_token = parse_opaque_token(body, "refresh_token")?;
+    let access_expires_raw = body
+        .get("access_expires_at")
+        .and_then(Value::as_str)
+        .ok_or("response_schema_invalid")?;
+    let access_expires_at_epoch_ms = accounts::parse_rfc3339_epoch_ms(access_expires_raw)
+        .map_err(|_| "response_schema_invalid".to_owned())?;
+    let refresh_expires_raw = body
+        .get("refresh_expires_at")
+        .and_then(Value::as_str)
+        .ok_or("response_schema_invalid")?;
+    accounts::parse_rfc3339_epoch_ms(refresh_expires_raw)
+        .map_err(|_| "response_schema_invalid".to_owned())?;
+
+    let identity = body
+        .get("identity")
+        .cloned()
+        .ok_or("response_schema_invalid")?;
+    let user_id = identity
         .get("user_id")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .ok_or("response_schema_invalid")?;
+        .ok_or("response_schema_invalid")?
+        .to_owned();
     identity
         .get("session_id")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .ok_or("response_schema_invalid")?;
-    let account = format!("{base}|{user}");
+    let display_name = identity
+        .get("display_name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or("response_schema_invalid")?
+        .to_owned();
+    let username = match identity.get("username") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        _ => return Err("response_schema_invalid".into()),
+    };
 
-    {
-        let guard = state.session.lock().map_err(|_| "session_unavailable")?;
-        if guard.generation.to_string() != generation || guard.current.is_some() {
-            return Err("session_changed".into());
+    Ok(ParsedLoginResult {
+        access_token,
+        access_expires_at_epoch_ms,
+        refresh_token,
+        identity,
+        user_id,
+        username,
+        display_name,
+    })
+}
+
+fn extract_error_code(reply: &Reply, fallback: &str) -> String {
+    reply
+        .body
+        .get("code")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback)
+        .to_owned()
+}
+
+fn is_permanent_refresh_rejection(reply: &Reply) -> bool {
+    if reply.status == 401 {
+        return true;
+    }
+    if reply.status == 403 {
+        if let Some(code) = reply.body.get("code").and_then(Value::as_str) {
+            return matches!(
+                code,
+                "identity_not_current"
+                    | "refresh_token_invalid"
+                    | "refresh_token_expired"
+                    | "refresh_token_revoked"
+                    | "refresh_token_reused"
+            );
         }
     }
-    if persist_in_keyring {
-        let cred_base = base.clone();
-        let cred_token = token.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            security::entry(&cred_base)?
-                .set_password(&cred_token)
-                .map_err(|_| "credential_store_unavailable".to_owned())
+    false
+}
+
+fn is_password_mismatch_401(reply: &Reply) -> bool {
+    reply.status == 401
+        && reply.body.get("code").and_then(Value::as_str) == Some("invalid_credentials")
+}
+
+type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+pub(crate) trait RefreshHooks: Send + Sync {
+    fn persist_refreshed<'a>(
+        &'a self,
+        account_id: String,
+        old_refresh_token: String,
+        new_refresh_token: String,
+        username: Option<String>,
+        display_name: String,
+        session_still_current: bool,
+    ) -> BoxFuture<'a, ()>;
+
+    fn emit_refreshed(&self, generation: &str, identity: Value);
+
+    fn revoke_session<'a>(
+        &'a self,
+        state: &'a HubState,
+        generation: String,
+        account: String,
+        account_id: String,
+        code: String,
+    ) -> BoxFuture<'a, ()>;
+}
+
+struct AppRefreshHooks<'a>(&'a AppHandle);
+
+impl<'a> RefreshHooks for AppRefreshHooks<'a> {
+    fn persist_refreshed<'b>(
+        &'b self,
+        account_id: String,
+        old_refresh_token: String,
+        new_refresh_token: String,
+        username: Option<String>,
+        display_name: String,
+        session_still_current: bool,
+    ) -> BoxFuture<'b, ()> {
+        let app = self.0.clone();
+        Box::pin(async move {
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let should_write = if session_still_current {
+                    true
+                } else {
+                    // 若刷新期间用户做了切号（forget=false），仅当 keyring 仍存有旧令牌时才更新，
+                    // 绝不把已被登出/忘记清理掉的令牌重新写回。
+                    accounts::load_refresh_token(&account_id)
+                        .ok()
+                        .flatten()
+                        .as_deref()
+                        == Some(old_refresh_token.as_str())
+                };
+                if should_write {
+                    let _ = accounts::store_refresh_token(&account_id, &new_refresh_token);
+                    let _ = accounts::update_saved_account_profile(
+                        &app,
+                        &account_id,
+                        username,
+                        display_name,
+                        None,
+                    );
+                }
+            })
+            .await;
+        })
+    }
+
+    fn emit_refreshed(&self, generation: &str, identity: Value) {
+        let _ = self.0.emit_to(
+            "main",
+            SESSION_REFRESHED_EVENT,
+            json!({
+                "generation": generation,
+                "identity": identity,
+            }),
+        );
+    }
+
+    fn revoke_session<'b>(
+        &'b self,
+        state: &'b HubState,
+        generation: String,
+        account: String,
+        account_id: String,
+        code: String,
+    ) -> BoxFuture<'b, ()> {
+        let app = self.0.clone();
+        Box::pin(async move {
+            let Some((detached_cache, streams)) = detach_session_for_revocation(state, &generation)
+            else {
+                return;
+            };
+            crate::preview::close_all(&app);
+            crate::deployed_app::close_all(&app);
+            let _ = app.emit_to(
+                "main",
+                SESSION_REVOKED_EVENT,
+                json!({
+                    "generation": generation,
+                    "code": code,
+                }),
+            );
+            let cache_root = conv_cache_root(&app).ok();
+            let scope_id = compute_scope_id_from_account(&account);
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _ = accounts::delete_refresh_token(&account_id);
+                if let Some(cache) = detached_cache {
+                    let _ = cache.close_and_destroy();
+                } else if let Some(root) = cache_root {
+                    let _ = ConvCacheHandle::destroy_scope_dir(&root, &scope_id);
+                }
+            })
+            .await;
+            // 最后再中止流句柄，确保从 SSE 任务内触发清理时不会在中途自中止。
+            for handle in streams {
+                handle.abort();
+            }
+        })
+    }
+}
+
+impl Session {
+    #[allow(dead_code)]
+    pub async fn current_access_token(&self) -> (String, u64) {
+        let guard = self.tokens.read().await;
+        (guard.access_token.clone(), guard.version)
+    }
+
+    pub async fn ensure_fresh_access_token(
+        &self,
+        app: &AppHandle,
+        state: &HubState,
+    ) -> Result<(String, u64), String> {
+        let hooks = AppRefreshHooks(app);
+        self.ensure_fresh_access_token_with_hooks(state, &hooks, accounts::now_epoch_ms())
+            .await
+    }
+
+    pub async fn refresh_after_401(
+        &self,
+        app: &AppHandle,
+        state: &HubState,
+        failed_version: u64,
+    ) -> Result<String, String> {
+        self.refresh_after_401_with_version(app, state, failed_version)
+            .await
+            .map(|(token, _)| token)
+    }
+
+    pub async fn refresh_after_401_with_version(
+        &self,
+        app: &AppHandle,
+        state: &HubState,
+        failed_version: u64,
+    ) -> Result<(String, u64), String> {
+        let hooks = AppRefreshHooks(app);
+        self.refresh_after_401_with_hooks(state, &hooks, failed_version)
+            .await
+    }
+
+    pub(crate) async fn ensure_fresh_access_token_with_hooks(
+        &self,
+        state: &HubState,
+        hooks: &dyn RefreshHooks,
+        now_ms: i64,
+    ) -> Result<(String, u64), String> {
+        selected_session(state, &self.generation)?;
+        let seen_version = {
+            let guard = self.tokens.read().await;
+            if now_ms.saturating_add(PREEMPTIVE_REFRESH_LEAD_MS) < guard.access_expires_at_epoch_ms
+            {
+                return Ok((guard.access_token.clone(), guard.version));
+            }
+            guard.version
+        };
+        self.refresh_single_flight_with_hooks(state, hooks, seen_version, false, now_ms)
+            .await
+    }
+
+    pub(crate) async fn refresh_after_401_with_hooks(
+        &self,
+        state: &HubState,
+        hooks: &dyn RefreshHooks,
+        failed_version: u64,
+    ) -> Result<(String, u64), String> {
+        self.refresh_single_flight_with_hooks(
+            state,
+            hooks,
+            failed_version,
+            true,
+            accounts::now_epoch_ms(),
+        )
+        .await
+    }
+
+    async fn refresh_single_flight_with_hooks(
+        &self,
+        state: &HubState,
+        hooks: &dyn RefreshHooks,
+        expected_version: u64,
+        force_on_same_version: bool,
+        now_ms: i64,
+    ) -> Result<(String, u64), String> {
+        let _lock = self.refresh_lock.lock().await;
+        selected_session(state, &self.generation)?;
+
+        let (old_refresh_token, current_version) = {
+            let guard = self.tokens.read().await;
+            if guard.version != expected_version {
+                return Ok((guard.access_token.clone(), guard.version));
+            }
+            if !force_on_same_version
+                && now_ms.saturating_add(PREEMPTIVE_REFRESH_LEAD_MS)
+                    < guard.access_expires_at_epoch_ms
+            {
+                return Ok((guard.access_token.clone(), guard.version));
+            }
+            (guard.refresh_token.clone(), guard.version)
+        };
+
+        let response = self
+            .client
+            .post(format!("{}/api/auth/refresh", self.base))
+            .header("X-CloudHelm-Api-Schema", API_SCHEMA)
+            .timeout(Duration::from_secs(15))
+            .json(&json!({ "refresh_token": old_refresh_token }))
+            .send()
+            .await
+            .map_err(|_| "hub_unreachable".to_owned())?;
+
+        let reply = bounded_reply(response).await?;
+        if reply.status == 200 {
+            let parsed = parse_login_result(&reply.body)?;
+            if accounts::compute_account_id(&self.base, &parsed.user_id) != self.account_id {
+                return Err("response_schema_invalid".into());
+            }
+            let still_current = selected_session(state, &self.generation).is_ok();
+            let next_version = current_version.saturating_add(1);
+            if still_current {
+                let mut guard = self.tokens.write().await;
+                guard.access_token = parsed.access_token.clone();
+                guard.access_expires_at_epoch_ms = parsed.access_expires_at_epoch_ms;
+                guard.refresh_token = parsed.refresh_token.clone();
+                guard.version = next_version;
+            }
+            if self.remember_account {
+                hooks
+                    .persist_refreshed(
+                        self.account_id.clone(),
+                        old_refresh_token,
+                        parsed.refresh_token,
+                        parsed.username,
+                        parsed.display_name,
+                        still_current,
+                    )
+                    .await;
+            }
+            if !still_current {
+                return Err("session_changed".into());
+            }
+            hooks.emit_refreshed(&self.generation, parsed.identity);
+            return Ok((parsed.access_token, next_version));
+        }
+
+        if is_permanent_refresh_rejection(&reply) {
+            let code = extract_error_code(&reply, "refresh_token_invalid");
+            let ipc_error = format_api_error_for_ipc(&reply, "refresh_token_invalid");
+            hooks
+                .revoke_session(
+                    state,
+                    self.generation.clone(),
+                    self.account.clone(),
+                    self.account_id.clone(),
+                    code,
+                )
+                .await;
+            return Err(ipc_error);
+        }
+
+        Err(format_api_error_for_ipc(&reply, "authentication_failed"))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn establish_authenticated_session(
+    app: &AppHandle,
+    state: &HubState,
+    generation: String,
+    base: String,
+    dev_loopback: bool,
+    client: reqwest::Client,
+    parsed: ParsedLoginResult,
+    remember_account: bool,
+    auto_login: bool,
+    persist_now: bool,
+) -> Result<Connected, String> {
+    let account = format!("{base}|{}", parsed.user_id);
+    let account_id = compute_scope_id_from_account(&account);
+
+    ensure_unconnected_generation(state, &generation)?;
+
+    if remember_account && persist_now {
+        let save_app = app.clone();
+        let stored = StoredAccount {
+            account_id: account_id.clone(),
+            base_url: base.clone(),
+            dev_loopback,
+            user_id: parsed.user_id.clone(),
+            username: parsed.username.clone(),
+            display_name: parsed.display_name.clone(),
+            last_used_at: accounts::now_rfc3339_utc(),
+            auto_login,
+        };
+        let cred_token = parsed.refresh_token.clone();
+        let cred_account_id = account_id.clone();
+        tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+            accounts::store_refresh_token(&cred_account_id, &cred_token)?;
+            let _ = accounts::upsert_saved_account(&save_app, stored)?;
+            Ok(())
         })
         .await
         .map_err(|_| "credential_store_unavailable")??;
@@ -520,15 +943,24 @@ async fn establish_authenticated_session(
     let opened_cache = match conv_cache_root(app) {
         Ok(cache_root) => {
             let cache_base = base.clone();
-            let cache_user = user.to_owned();
+            let cache_user = parsed.user_id.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                ConvCacheHandle::open(&cache_root, &cache_base, &cache_user).ok().map(Arc::new)
+                ConvCacheHandle::open(&cache_root, &cache_base, &cache_user)
+                    .ok()
+                    .map(Arc::new)
             })
             .await
             .ok()
             .flatten()
         }
         Err(_) => None,
+    };
+
+    let token_pair = TokenPair {
+        access_token: parsed.access_token,
+        access_expires_at_epoch_ms: parsed.access_expires_at_epoch_ms,
+        refresh_token: parsed.refresh_token,
+        version: 1,
     };
 
     let previous_cache = {
@@ -541,11 +973,14 @@ async fn establish_authenticated_session(
             return Err("session_changed".into());
         }
         guard.current = Some(Session {
-            base,
+            base: base.clone(),
             client,
             generation: generation.clone(),
             account,
-            token,
+            account_id: account_id.clone(),
+            remember_account,
+            tokens: Arc::new(tokio::sync::RwLock::new(token_pair)),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
         });
         let mut cache_guard = state.conv_cache.lock().map_err(|_| "session_unavailable")?;
         match opened_cache {
@@ -557,8 +992,11 @@ async fn establish_authenticated_session(
         old_cache.close();
     }
     Ok(Connected {
-        identity,
+        identity: parsed.identity,
         generation,
+        base_url: base,
+        account_id,
+        saved: remember_account,
     })
 }
 
@@ -571,6 +1009,7 @@ fn ensure_unconnected_generation(state: &HubState, generation: &str) -> Result<(
 }
 
 // 单独的串行状态切换，用于立即作废进行中的旧连接。
+// forget=false（切换账号）绝不吊销服务端会话，也绝不删 keyring 中的 refresh_token。
 #[tauri::command]
 pub fn hub_transition(
     window: WebviewWindow,
@@ -582,63 +1021,14 @@ pub fn hub_transition(
     if forget {
         if let Some(current) = previous {
             destroy_conv_cache_for_account(window.app_handle(), &current.account);
-            delete_keyring_credential(&current.base)?;
+            accounts::delete_refresh_token(&current.account_id)?;
         }
     }
     Ok(next_generation)
 }
 
 #[tauri::command]
-pub async fn hub_connect(
-    window: WebviewWindow,
-    state: State<'_, HubState>,
-    generation: String,
-    base_url: String,
-    import_credential: bool,
-    dev_loopback: bool,
-) -> Result<Connected, String> {
-    security::trusted(&window)?;
-    ensure_unconnected_generation(&state, &generation)?;
-    let base = security::endpoint(&base_url, dev_loopback)?;
-    let credential_base = base.clone();
-    let token = tauri::async_runtime::spawn_blocking(move || {
-        if import_credential {
-            security::import_credential()
-        } else {
-            security::credential(&credential_base)
-        }
-    })
-    .await
-    .map_err(|_| "credential_store_unavailable")??;
-    let client = security::client()?;
-    let reply = bounded_reply(
-        client
-            .get(format!("{base}/api/auth/me"))
-            .bearer_auth(&token)
-            .header("X-CloudHelm-Api-Schema", API_SCHEMA)
-            .timeout(Duration::from_secs(15))
-            .send()
-            .await
-            .map_err(|_| "hub_unreachable")?,
-    )
-    .await?;
-    if reply.status != 200 {
-        return Err(format_api_error_for_ipc(&reply, "authentication_failed"));
-    }
-    establish_authenticated_session(
-        window.app_handle(),
-        &state,
-        generation,
-        base,
-        client,
-        token,
-        reply.body,
-        import_credential,
-    )
-    .await
-}
-
-#[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn hub_login_password(
     window: WebviewWindow,
     state: State<'_, HubState>,
@@ -647,6 +1037,8 @@ pub async fn hub_login_password(
     username: String,
     password: String,
     dev_loopback: bool,
+    remember_account: bool,
+    auto_login: bool,
 ) -> Result<Connected, String> {
     security::trusted(&window)?;
     ensure_unconnected_generation(&state, &generation)?;
@@ -675,32 +1067,24 @@ pub async fn hub_login_password(
     if reply.status != 200 {
         return Err(format_api_error_for_ipc(&reply, "authentication_failed"));
     }
-    let token = reply
-        .body
-        .get("token")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= 128)
-        .ok_or("response_schema_invalid")?
-        .to_owned();
-    let identity = reply
-        .body
-        .get("identity")
-        .cloned()
-        .ok_or("response_schema_invalid")?;
+    let parsed = parse_login_result(&reply.body)?;
     establish_authenticated_session(
         window.app_handle(),
         &state,
         generation,
         base,
+        dev_loopback,
         client,
-        token,
-        identity,
-        true,
+        parsed,
+        remember_account,
+        auto_login,
+        remember_account,
     )
     .await
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn hub_login_pairing(
     window: WebviewWindow,
     state: State<'_, HubState>,
@@ -708,6 +1092,8 @@ pub async fn hub_login_pairing(
     base_url: String,
     pairing_code: String,
     dev_loopback: bool,
+    remember_account: bool,
+    auto_login: bool,
 ) -> Result<Connected, String> {
     security::trusted(&window)?;
     ensure_unconnected_generation(&state, &generation)?;
@@ -731,29 +1117,223 @@ pub async fn hub_login_pairing(
     if reply.status != 200 {
         return Err(format_api_error_for_ipc(&reply, "authentication_failed"));
     }
-    let token = reply
-        .body
-        .get("token")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= 128)
-        .ok_or("response_schema_invalid")?
-        .to_owned();
-    let identity = reply
-        .body
-        .get("identity")
-        .cloned()
-        .ok_or("response_schema_invalid")?;
+    let parsed = parse_login_result(&reply.body)?;
     establish_authenticated_session(
         window.app_handle(),
         &state,
         generation,
         base,
+        dev_loopback,
         client,
-        token,
-        identity,
-        true,
+        parsed,
+        remember_account,
+        auto_login,
+        remember_account,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn hub_saved_accounts_list(window: WebviewWindow) -> Result<Vec<SavedAccount>, String> {
+    security::trusted(&window)?;
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || accounts::list_saved_accounts(&app))
+        .await
+        .map_err(|_| "accounts_store_unavailable")?
+}
+
+#[tauri::command]
+pub async fn hub_login_saved_account(
+    window: WebviewWindow,
+    state: State<'_, HubState>,
+    generation: String,
+    account_id: String,
+) -> Result<Connected, String> {
+    security::trusted(&window)?;
+    ensure_unconnected_generation(&state, &generation)?;
+    if account_id.is_empty() || !security::is_safe_segment(&account_id) {
+        return Err("saved_account_not_found".into());
+    }
+    let app = window.app_handle().clone();
+    let lookup_id = account_id.clone();
+    let (stored, refresh_token) = tauri::async_runtime::spawn_blocking(move || {
+        let Some(stored) = accounts::get_saved_account(&app, &lookup_id)? else {
+            return Err("saved_account_not_found".to_owned());
+        };
+        let Some(token) = accounts::load_refresh_token(&lookup_id)? else {
+            return Err("saved_session_unavailable".to_owned());
+        };
+        Ok((stored, token))
+    })
+    .await
+    .map_err(|_| "credential_store_unavailable")??;
+
+    let base = security::endpoint(&stored.base_url, stored.dev_loopback)?;
+    let client = security::client()?;
+    let reply = bounded_reply(
+        client
+            .post(format!("{base}/api/auth/refresh"))
+            .header("X-CloudHelm-Api-Schema", API_SCHEMA)
+            .timeout(Duration::from_secs(15))
+            .json(&json!({ "refresh_token": refresh_token }))
+            .send()
+            .await
+            .map_err(|_| "hub_unreachable")?,
+    )
+    .await?;
+
+    if reply.status != 200 {
+        if is_permanent_refresh_rejection(&reply) {
+            let cleanup_app = window.app_handle().clone();
+            let cleanup_id = account_id.clone();
+            let cleanup_account = format!("{base}|{}", stored.user_id);
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _ = accounts::delete_refresh_token(&cleanup_id);
+                destroy_conv_cache_for_account(&cleanup_app, &cleanup_account);
+            })
+            .await;
+            return Err(format_api_error_for_ipc(&reply, "refresh_token_invalid"));
+        }
+        return Err(format_api_error_for_ipc(&reply, "authentication_failed"));
+    }
+
+    let parsed = parse_login_result(&reply.body)?;
+    if accounts::compute_account_id(&base, &parsed.user_id) != account_id {
+        return Err("response_schema_invalid".into());
+    }
+
+    let save_app = window.app_handle().clone();
+    let save_id = account_id.clone();
+    let rotated_refresh = parsed.refresh_token.clone();
+    let next_username = parsed.username.clone();
+    let next_display_name = parsed.display_name.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        accounts::store_refresh_token(&save_id, &rotated_refresh)?;
+        let _ = accounts::update_saved_account_profile(
+            &save_app,
+            &save_id,
+            next_username,
+            next_display_name,
+            Some(accounts::now_rfc3339_utc()),
+        )?;
+        Ok(())
+    })
+    .await
+    .map_err(|_| "credential_store_unavailable")??;
+
+    establish_authenticated_session(
+        window.app_handle(),
+        &state,
+        generation,
+        base,
+        stored.dev_loopback,
+        client,
+        parsed,
+        true,
+        stored.auto_login,
+        false,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn hub_remove_saved_account(
+    window: WebviewWindow,
+    state: State<'_, HubState>,
+    account_id: String,
+    revoke_remote: bool,
+    purge_cache: bool,
+) -> Result<(), String> {
+    security::trusted(&window)?;
+    if account_id.is_empty() || !security::is_safe_segment(&account_id) {
+        return Ok(());
+    }
+    let app = window.app_handle().clone();
+    let lookup_id = account_id.clone();
+    let (stored, refresh_token) = tauri::async_runtime::spawn_blocking(move || {
+        let stored = accounts::get_saved_account(&app, &lookup_id)?;
+        let token = if revoke_remote {
+            accounts::load_refresh_token(&lookup_id).ok().flatten()
+        } else {
+            None
+        };
+        Ok::<_, String>((stored, token))
+    })
+    .await
+    .map_err(|_| "accounts_store_unavailable")??;
+
+    if revoke_remote {
+        if let (Some(acc), Some(token)) = (stored.as_ref(), refresh_token) {
+            if let (Ok(base), Ok(client)) = (
+                security::endpoint(&acc.base_url, acc.dev_loopback),
+                security::client(),
+            ) {
+                let _ = client
+                    .post(format!("{base}/api/auth/revoke"))
+                    .header("X-CloudHelm-Api-Schema", API_SCHEMA)
+                    .timeout(Duration::from_secs(5))
+                    .json(&json!({ "refresh_token": token }))
+                    .send()
+                    .await;
+            }
+        }
+    }
+
+    let active_cache_to_destroy = if purge_cache {
+        let session_guard = state.session.lock().map_err(|_| "session_unavailable")?;
+        if session_guard
+            .current
+            .as_ref()
+            .is_some_and(|s| s.account_id == account_id)
+        {
+            let mut cache_guard = state.conv_cache.lock().map_err(|_| "session_unavailable")?;
+            cache_guard.take()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let cleanup_app = window.app_handle().clone();
+    let cleanup_id = account_id;
+    let stored_for_cache = stored;
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let del_res = accounts::delete_refresh_token(&cleanup_id);
+        let _ = accounts::remove_saved_account(&cleanup_app, &cleanup_id)?;
+        if purge_cache {
+            if let Some(cache) = active_cache_to_destroy {
+                let _ = cache.close_and_destroy();
+            } else if let Some(acc) = stored_for_cache {
+                destroy_conv_cache_for_account(
+                    &cleanup_app,
+                    &format!("{}|{}", acc.base_url, acc.user_id),
+                );
+            }
+        }
+        del_res
+    })
+    .await
+    .map_err(|_| "accounts_store_unavailable")??;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn hub_set_account_auto_login(
+    window: WebviewWindow,
+    account_id: String,
+    enabled: bool,
+) -> Result<Vec<SavedAccount>, String> {
+    security::trusted(&window)?;
+    if account_id.is_empty() || !security::is_safe_segment(&account_id) {
+        return Err("saved_account_not_found".into());
+    }
+    let app = window.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        accounts::set_account_auto_login(&app, &account_id, enabled)
+    })
+    .await
+    .map_err(|_| "accounts_store_unavailable")?
 }
 
 #[tauri::command]
@@ -773,28 +1353,46 @@ pub async fn hub_change_password(
         return Err("password_invalid".into());
     }
     let session = selected_session(&state, &generation)?;
+    let (access_token, token_version) = session
+        .ensure_fresh_access_token(window.app_handle(), &state)
+        .await?;
+    let payload = json!({
+        "current_password": current_password,
+        "new_password": new_password,
+    });
     // 自助改密绕开 SQLite 命令账本，确保新旧密码明文绝不落盘。
-    let reply = bounded_reply(
+    let mut reply = bounded_reply(
         session
             .client
             .post(format!("{}/api/auth/password", session.base))
-            .bearer_auth(&session.token)
+            .bearer_auth(&access_token)
             .header("X-CloudHelm-Api-Schema", API_SCHEMA)
             .timeout(Duration::from_secs(15))
-            .json(&json!({
-                "current_password": current_password,
-                "new_password": new_password,
-            }))
+            .json(&payload)
             .send()
             .await
             .map_err(|_| "hub_unreachable")?,
     )
     .await?;
-    selected_session(&state, &session.generation)?;
-    if reply.status == 401 {
-        revoke_conv_cache_on_401(window.app_handle(), &state, &session.generation, &session.account)
-            .await;
+    if reply.status == 401 && !is_password_mismatch_401(&reply) {
+        let refreshed_token = session
+            .refresh_after_401(window.app_handle(), &state, token_version)
+            .await?;
+        reply = bounded_reply(
+            session
+                .client
+                .post(format!("{}/api/auth/password", session.base))
+                .bearer_auth(&refreshed_token)
+                .header("X-CloudHelm-Api-Schema", API_SCHEMA)
+                .timeout(Duration::from_secs(15))
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|_| "hub_unreachable")?,
+        )
+        .await?;
     }
+    selected_session(&state, &session.generation)?;
     if reply.status != 200 {
         return Err(format_api_error_for_ipc(&reply, "request_failed"));
     }
@@ -805,41 +1403,55 @@ pub async fn hub_change_password(
 pub async fn hub_logout(
     window: WebviewWindow,
     state: State<'_, HubState>,
-    forget: bool,
+    remove_account: bool,
 ) -> Result<String, String> {
     security::trusted(&window)?;
     let snapshot = {
         let guard = state.session.lock().map_err(|_| "session_unavailable")?;
         guard.current.clone()
     };
-    // 尝试向服务端吊销当前会话；即使网络不可达也继续完成本地清理与代次递增。
+    // 尝试向服务端吊销当前会话；若 /api/auth/logout 失败或返回 401，补调免 Bearer 的 /api/auth/revoke。
     if let Some(session) = snapshot {
-        let _ = session
+        let tokens = session.tokens.read().await.clone();
+        let logout_ok = match session
             .client
             .post(format!("{}/api/auth/logout", session.base))
-            .bearer_auth(&session.token)
+            .bearer_auth(&tokens.access_token)
             .header("X-CloudHelm-Api-Schema", API_SCHEMA)
             .timeout(Duration::from_secs(5))
             .json(&json!({}))
             .send()
-            .await;
+            .await
+        {
+            Ok(resp) => resp.status().is_success(),
+            Err(_) => false,
+        };
+        if !logout_ok && !tokens.refresh_token.is_empty() {
+            let _ = session
+                .client
+                .post(format!("{}/api/auth/revoke", session.base))
+                .header("X-CloudHelm-Api-Schema", API_SCHEMA)
+                .timeout(Duration::from_secs(5))
+                .json(&json!({ "refresh_token": tokens.refresh_token }))
+                .send()
+                .await;
+        }
     }
     let (next_generation, previous) = close_session_locally(window.app_handle(), &state)?;
-    if forget {
-        if let Some(current) = previous {
-            let base = current.base;
-            let account = current.account;
-            let cache_root = conv_cache_root(window.app_handle()).ok();
-            tauri::async_runtime::spawn_blocking(move || {
-                if let Some(root) = cache_root {
-                    let scope_id = compute_scope_id_from_account(&account);
-                    let _ = ConvCacheHandle::destroy_scope_dir(&root, &scope_id);
-                }
-                delete_keyring_credential(&base)
-            })
-            .await
-            .map_err(|_| "credential_delete_failed")??;
-        }
+    if let Some(current) = previous {
+        let app = window.app_handle().clone();
+        let account_id = current.account_id;
+        let account = current.account;
+        tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+            let del_res = accounts::delete_refresh_token(&account_id);
+            if remove_account {
+                let _ = accounts::remove_saved_account(&app, &account_id);
+                destroy_conv_cache_for_account(&app, &account);
+            }
+            del_res
+        })
+        .await
+        .map_err(|_| "credential_delete_failed")??;
     }
     Ok(next_generation)
 }
@@ -1203,46 +1815,50 @@ async fn send(
     } else {
         15
     };
-    let mut builder = session
-        .client
-        .request(method, format!("{}{}", session.base, request.route))
-        .bearer_auth(&session.token)
-        .header("X-CloudHelm-Api-Schema", API_SCHEMA)
-        .timeout(Duration::from_secs(timeout));
-    let (command_key, journaled) = match validated {
-        ValidatedRequest::Get => (None, false),
-        ValidatedRequest::Direct(opt_body) => {
-            if let Some(body) = opt_body {
-                builder = builder.json(body);
-            }
-            (None, false)
-        }
-        ValidatedRequest::DirectCommand(key, opt_body) => {
-            builder = builder.header("Idempotency-Key", key);
-            if let Some(body) = opt_body {
-                builder = builder.json(body);
-            }
-            (Some(key), false)
-        }
-        ValidatedRequest::Command(key, opt_body) => {
-            builder = builder.header("Idempotency-Key", key);
-            if let Some(body) = opt_body {
-                builder = builder.json(body);
-            }
-            (Some(key), true)
-        }
-    };
-    selected_session(state, &session.generation)?;
-    let response = builder.send().await.map_err(|_| "request_unconfirmed")?;
+    let url = format!("{}{}", session.base, request.route);
     let allow_markdown = security::is_markdown_route(&request.method, &request.route);
     let max_reply_bytes = if is_file_read {
         MAX_FILE_READ_BYTES
     } else {
         MAX_BYTES
     };
-    let reply = bounded_reply_with_mode(response, allow_markdown, max_reply_bytes).await?;
+    let (command_key, journaled, request_body) = match validated {
+        ValidatedRequest::Get => (None, false, None),
+        ValidatedRequest::Direct(opt_body) => (None, false, opt_body),
+        ValidatedRequest::DirectCommand(key, opt_body) => (Some(key), false, opt_body),
+        ValidatedRequest::Command(key, opt_body) => (Some(key), true, opt_body),
+    };
+    let build_request = |bearer: &str| {
+        let mut builder = session
+            .client
+            .request(method.clone(), &url)
+            .bearer_auth(bearer)
+            .header("X-CloudHelm-Api-Schema", API_SCHEMA)
+            .timeout(Duration::from_secs(timeout));
+        if let Some(key) = command_key {
+            builder = builder.header("Idempotency-Key", key);
+        }
+        if let Some(body) = request_body {
+            builder = builder.json(body);
+        }
+        builder
+    };
+
+    let (access_token, token_version) = session.ensure_fresh_access_token(app, state).await?;
+    selected_session(state, &session.generation)?;
+    let response = build_request(&access_token)
+        .send()
+        .await
+        .map_err(|_| "request_unconfirmed")?;
+    let mut reply = bounded_reply_with_mode(response, allow_markdown, max_reply_bytes).await?;
     if reply.status == 401 {
-        revoke_conv_cache_on_401(app, state, &session.generation, &session.account).await;
+        let refreshed_token = session.refresh_after_401(app, state, token_version).await?;
+        selected_session(state, &session.generation)?;
+        let retry_response = build_request(&refreshed_token)
+            .send()
+            .await
+            .map_err(|_| "request_unconfirmed")?;
+        reply = bounded_reply_with_mode(retry_response, allow_markdown, max_reply_bytes).await?;
     }
     let result = if let Some((key, command_id)) = command_key
         .and_then(|key| registered_command_id(&reply).map(|id| (key, id.to_owned())))
@@ -1400,22 +2016,38 @@ pub async fn hub_submit_secret(
         None
     };
     let client = long_client.as_ref().unwrap_or(&session.client);
+    let url = format!("{}{}", session.base, route);
+    let (access_token, token_version) = session
+        .ensure_fresh_access_token(window.app_handle(), &state)
+        .await?;
     // 刻意绕开 commands.sqlite3，确保 API 密钥与 SSH 凭据明文绝不落盘。
     let response = client
-        .post(format!("{}{}", session.base, route))
-        .bearer_auth(&session.token)
+        .post(&url)
+        .bearer_auth(&access_token)
         .header("X-CloudHelm-Api-Schema", API_SCHEMA)
         .timeout(timeout)
         .json(&body)
         .send()
         .await
         .map_err(|_| "request_unconfirmed")?;
-    let reply = bounded_reply(response).await?;
-    selected_session(&state, &session.generation)?;
+    let mut reply = bounded_reply(response).await?;
     if reply.status == 401 {
-        revoke_conv_cache_on_401(window.app_handle(), &state, &session.generation, &session.account)
-            .await;
+        let refreshed_token = session
+            .refresh_after_401(window.app_handle(), &state, token_version)
+            .await?;
+        selected_session(&state, &session.generation)?;
+        let retry_response = client
+            .post(&url)
+            .bearer_auth(&refreshed_token)
+            .header("X-CloudHelm-Api-Schema", API_SCHEMA)
+            .timeout(timeout)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| "request_unconfirmed")?;
+        reply = bounded_reply(retry_response).await?;
     }
+    selected_session(&state, &session.generation)?;
     Ok(reply)
 }
 
@@ -2144,12 +2776,22 @@ mod tests {
         let state = HubState::default();
         let mut guard = state.session.lock().unwrap();
         guard.generation = 1;
+        let account = "https://hub.example.test|u1".to_owned();
+        let account_id = crate::conv_crypto::compute_scope_id_from_account(&account);
         guard.current = Some(Session {
             base: "https://hub.example.test".into(),
             client: reqwest::Client::new(),
             generation: generation.into(),
-            account: "https://hub.example.test|u1".into(),
-            token: "test-token".into(),
+            account,
+            account_id,
+            remember_account: true,
+            tokens: Arc::new(tokio::sync::RwLock::new(super::TokenPair {
+                access_token: "cha1_test_access_token".into(),
+                access_expires_at_epoch_ms: i64::MAX / 2,
+                refresh_token: "chr1_test_refresh_token".into(),
+                version: 1,
+            })),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
         });
         drop(guard);
         state
@@ -2478,5 +3120,633 @@ mod tests {
         assert_eq!(resolve_session(&active, None).unwrap().generation, "1");
         assert_eq!(resolve_session(&active, Some("1")).unwrap().generation, "1");
         assert_eq!(resolve_session(&active, Some("2")).err().as_deref(), Some("session_changed"));
+    }
+
+    // ── 双令牌解析、单飞自动刷新与 401 吊销清理单元测试 ─────────────────────────
+
+    #[derive(Default)]
+    struct MockRefreshHooks {
+        token_store: crate::accounts::test_support::InMemoryTokenStore,
+        persisted: std::sync::Mutex<Vec<(String, String, Option<String>, String)>>,
+        refreshed_events: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+        revoked_events: std::sync::Mutex<Vec<(String, String)>>,
+        cache_root: std::sync::Mutex<Option<std::path::PathBuf>>,
+    }
+
+    impl super::RefreshHooks for MockRefreshHooks {
+        fn persist_refreshed<'a>(
+            &'a self,
+            account_id: String,
+            old_refresh_token: String,
+            new_refresh_token: String,
+            username: Option<String>,
+            display_name: String,
+            session_still_current: bool,
+        ) -> super::BoxFuture<'a, ()> {
+            Box::pin(async move {
+                use crate::accounts::RefreshTokenStore;
+                let should_write = if session_still_current {
+                    true
+                } else {
+                    self.token_store.snapshot(&account_id).as_deref()
+                        == Some(old_refresh_token.as_str())
+                };
+                if should_write {
+                    let _ = self
+                        .token_store
+                        .store_refresh_token(&account_id, &new_refresh_token);
+                    self.persisted.lock().unwrap().push((
+                        account_id,
+                        new_refresh_token,
+                        username,
+                        display_name,
+                    ));
+                }
+            })
+        }
+
+        fn emit_refreshed(&self, generation: &str, identity: serde_json::Value) {
+            self.refreshed_events
+                .lock()
+                .unwrap()
+                .push((generation.to_owned(), identity));
+        }
+
+        fn revoke_session<'a>(
+            &'a self,
+            state: &'a HubState,
+            generation: String,
+            account: String,
+            account_id: String,
+            code: String,
+        ) -> super::BoxFuture<'a, ()> {
+            Box::pin(async move {
+                use crate::accounts::RefreshTokenStore;
+                use crate::conv_cache::ConvCacheHandle;
+                use crate::conv_crypto::compute_scope_id_from_account;
+                let Some((detached_cache, streams)) =
+                    super::detach_session_for_revocation(state, &generation)
+                else {
+                    return;
+                };
+                self.revoked_events
+                    .lock()
+                    .unwrap()
+                    .push((generation, code));
+                let _ = self.token_store.delete_refresh_token(&account_id);
+                if let Some(cache) = detached_cache {
+                    let _ = cache.close_and_destroy();
+                } else if let Some(root) = self.cache_root.lock().unwrap().clone() {
+                    let scope_id = compute_scope_id_from_account(&account);
+                    let _ = ConvCacheHandle::destroy_scope_dir(&root, &scope_id);
+                }
+                for handle in streams {
+                    handle.abort();
+                }
+            })
+        }
+    }
+
+    struct MockHttpResponse {
+        status: u16,
+        reason: &'static str,
+        body: serde_json::Value,
+    }
+
+    fn spawn_mock_hub_server<F>(max_requests: usize, handler: F) -> (String, std::thread::JoinHandle<()>)
+    where
+        F: Fn(&str, &str, &str, &str) -> MockHttpResponse + Send + Sync + 'static,
+    {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let handler = Arc::new(handler);
+        let handle = std::thread::spawn(move || {
+            for _ in 0..max_requests {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let handler = Arc::clone(&handler);
+                std::thread::spawn(move || {
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let header_end;
+                    loop {
+                        let Ok(n) = stream.read(&mut chunk) else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = pos + 4;
+                            break;
+                        }
+                    }
+                    let header_text = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+                    let mut lines = header_text.lines();
+                    let req_line = lines.next().unwrap_or("");
+                    let mut parts = req_line.split_whitespace();
+                    let method = parts.next().unwrap_or("").to_owned();
+                    let path = parts.next().unwrap_or("").to_owned();
+                    let mut content_length = 0usize;
+                    let mut auth_header = String::new();
+                    for line in lines {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.eq_ignore_ascii_case("content-length") {
+                                content_length = v.trim().parse().unwrap_or(0);
+                            } else if k.eq_ignore_ascii_case("authorization") {
+                                auth_header = v.trim().to_owned();
+                            }
+                        }
+                    }
+                    while buf.len() < header_end + content_length {
+                        let Ok(n) = stream.read(&mut chunk) else {
+                            break;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    let body_str = String::from_utf8_lossy(
+                        &buf[header_end..(header_end + content_length).min(buf.len())],
+                    )
+                    .into_owned();
+                    let resp = handler(&method, &path, &auth_header, &body_str);
+                    let resp_body = serde_json::to_vec(&resp.body).unwrap();
+                    let raw = format!(
+                        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nX-CloudHelm-Api-Schema: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        resp.status,
+                        resp.reason,
+                        crate::security::API_SCHEMA,
+                        resp_body.len()
+                    );
+                    let _ = stream.write_all(raw.as_bytes());
+                    let _ = stream.write_all(&resp_body);
+                    let _ = stream.flush();
+                });
+            }
+        });
+        (base, handle)
+    }
+
+    fn make_session_for_base(
+        base: &str,
+        access_token: &str,
+        refresh_token: &str,
+        access_expires_at_epoch_ms: i64,
+        remember_account: bool,
+    ) -> (Arc<HubState>, Session) {
+        let state = Arc::new(HubState::default());
+        let account = format!("{base}|user-1");
+        let account_id = crate::conv_crypto::compute_scope_id_from_account(&account);
+        let session = Session {
+            base: base.to_owned(),
+            client: crate::security::client().unwrap(),
+            generation: "1".into(),
+            account,
+            account_id,
+            remember_account,
+            tokens: Arc::new(tokio::sync::RwLock::new(super::TokenPair {
+                access_token: access_token.to_owned(),
+                access_expires_at_epoch_ms,
+                refresh_token: refresh_token.to_owned(),
+                version: 1,
+            })),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        {
+            let mut guard = state.session.lock().unwrap();
+            guard.generation = 1;
+            guard.current = Some(session.clone());
+        }
+        (state, session)
+    }
+
+    #[test]
+    fn parses_dual_token_login_result_and_classifies_auth_errors() {
+        let valid = json!({
+            "access_token": "cha1_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "access_expires_at": "2026-12-30T02:15:00Z",
+            "refresh_token": "chr1_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "refresh_expires_at": "2027-01-29T02:00:00Z",
+            "identity": {
+                "schema_revision": "identity-r1",
+                "user_id": "u1",
+                "username": null,
+                "display_name": "开发者",
+                "session_id": "sess-1",
+                "expires_at": "2027-01-29T02:00:00Z",
+                "access_expires_at": "2026-12-30T02:15:00Z"
+            }
+        });
+        let parsed = super::parse_login_result(&valid).unwrap();
+        assert_eq!(parsed.user_id, "u1");
+        assert_eq!(parsed.username, None);
+        assert_eq!(parsed.display_name, "开发者");
+        assert!(parsed.access_expires_at_epoch_ms > 0);
+
+        // 旧单 token 格式必须被拒绝
+        let legacy = json!({
+            "token": "old-single-token",
+            "identity": { "user_id": "u1", "display_name": "A", "session_id": "s1" }
+        });
+        assert_eq!(
+            super::parse_login_result(&legacy).err().as_deref(),
+            Some("response_schema_invalid")
+        );
+
+        // 永久刷新拒绝识别：401 全拒绝，403 仅 identity_not_current / refresh_token_* 拒绝
+        assert!(super::is_permanent_refresh_rejection(&make_reply(
+            401,
+            json!({ "code": "refresh_token_revoked" }),
+            None
+        )));
+        assert!(super::is_permanent_refresh_rejection(&make_reply(
+            403,
+            json!({ "code": "identity_not_current" }),
+            None
+        )));
+        assert!(!super::is_permanent_refresh_rejection(&make_reply(
+            403,
+            json!({ "code": "permission_denied" }),
+            None
+        )));
+        assert!(!super::is_permanent_refresh_rejection(&make_reply(
+            503,
+            json!({ "code": "database_unavailable" }),
+            None
+        )));
+
+        // 改密密码错误 401（invalid_credentials）不得误触发令牌刷新
+        assert!(super::is_password_mismatch_401(&make_reply(
+            401,
+            json!({ "code": "invalid_credentials" }),
+            None
+        )));
+        assert!(!super::is_password_mismatch_401(&make_reply(
+            401,
+            json!({ "code": "authentication_failed" }),
+            None
+        )));
+    }
+
+    #[test]
+    fn single_flight_refresh_coalesces_concurrent_401_callers_to_one_http_call() {
+        use std::sync::atomic::AtomicUsize;
+
+        let refresh_hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&refresh_hits);
+        let (base, server_handle) = spawn_mock_hub_server(4, move |method, path, _auth, body| {
+            assert_eq!(method, "POST");
+            assert_eq!(path, "/api/auth/refresh");
+            let parsed_req: serde_json::Value = serde_json::from_str(body).unwrap();
+            assert_eq!(parsed_req["refresh_token"], "chr1_initial_refresh");
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(60));
+            MockHttpResponse {
+                status: 200,
+                reason: "OK",
+                body: json!({
+                    "access_token": "cha1_rotated_access_v2",
+                    "access_expires_at": "2027-01-01T00:15:00Z",
+                    "refresh_token": "chr1_rotated_refresh_v2",
+                    "refresh_expires_at": "2027-02-01T00:00:00Z",
+                    "identity": {
+                        "schema_revision": "identity-r1",
+                        "user_id": "user-1",
+                        "username": "alice",
+                        "display_name": "Alice V2",
+                        "session_id": "sess-1",
+                        "expires_at": "2027-02-01T00:00:00Z",
+                        "access_expires_at": "2027-01-01T00:15:00Z"
+                    }
+                }),
+            }
+        });
+
+        let (state, session) = make_session_for_base(
+            &base,
+            "cha1_expired_v1",
+            "chr1_initial_refresh",
+            1_000,
+            true,
+        );
+        let hooks = Arc::new(MockRefreshHooks::default());
+
+        tauri::async_runtime::block_on(async {
+            let mut tasks = Vec::new();
+            for _ in 0..8 {
+                let st = Arc::clone(&state);
+                let sess = session.clone();
+                let hk = Arc::clone(&hooks);
+                tasks.push(tauri::async_runtime::spawn(async move {
+                    sess.refresh_after_401_with_hooks(&st, hk.as_ref(), 1).await
+                }));
+            }
+            for task in tasks {
+                let (token, version) = task.await.unwrap().expect("并发单飞刷新应全部拿到新令牌");
+                assert_eq!(token, "cha1_rotated_access_v2");
+                assert_eq!(version, 2);
+            }
+        });
+
+        assert_eq!(refresh_hits.load(Ordering::SeqCst), 1, "并发刷新只能向服务端发起一次 /api/auth/refresh");
+        assert_eq!(hooks.refreshed_events.lock().unwrap().len(), 1);
+        assert_eq!(hooks.persisted.lock().unwrap().len(), 1);
+        assert_eq!(
+            hooks.token_store.snapshot(&session.account_id).as_deref(),
+            Some("chr1_rotated_refresh_v2")
+        );
+        assert!(hooks.revoked_events.lock().unwrap().is_empty());
+        drop(server_handle);
+    }
+
+    #[test]
+    fn preemptive_refresh_triggers_only_within_60_seconds_and_skips_persistence_when_unremembered() {
+        use std::sync::atomic::AtomicUsize;
+
+        let refresh_hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&refresh_hits);
+        let (base, _server_handle) = spawn_mock_hub_server(4, move |_method, path, _auth, _body| {
+            assert_eq!(path, "/api/auth/refresh");
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+            MockHttpResponse {
+                status: 200,
+                reason: "OK",
+                body: json!({
+                    "access_token": "cha1_preemptive_v2",
+                    "access_expires_at": "2027-01-01T00:15:00Z",
+                    "refresh_token": "chr1_preemptive_refresh_v2",
+                    "refresh_expires_at": "2027-02-01T00:00:00Z",
+                    "identity": {
+                        "schema_revision": "identity-r1",
+                        "user_id": "user-1",
+                        "username": "bob",
+                        "display_name": "Bob",
+                        "session_id": "sess-1",
+                        "expires_at": "2027-02-01T00:00:00Z",
+                        "access_expires_at": "2027-01-01T00:15:00Z"
+                    }
+                }),
+            }
+        });
+
+        let now_ms = 1_800_000_000_000i64;
+        // 剩余 120 秒（> 60s）：不触发预刷新
+        let (state_fresh, session_fresh) = make_session_for_base(
+            &base,
+            "cha1_still_fresh",
+            "chr1_fresh",
+            now_ms + 120_000,
+            false,
+        );
+        let hooks = MockRefreshHooks::default();
+        tauri::async_runtime::block_on(async {
+            let (tok, ver) = session_fresh
+                .ensure_fresh_access_token_with_hooks(&state_fresh, &hooks, now_ms)
+                .await
+                .unwrap();
+            assert_eq!(tok, "cha1_still_fresh");
+            assert_eq!(ver, 1);
+        });
+        assert_eq!(refresh_hits.load(Ordering::SeqCst), 0);
+
+        // 剩余 30 秒（< 60s）且 remember_account=false：触发预刷新但不写入 keyring/accounts.json
+        let (state_expiring, session_expiring) = make_session_for_base(
+            &base,
+            "cha1_expiring_soon",
+            "chr1_temp_refresh",
+            now_ms + 30_000,
+            false,
+        );
+        tauri::async_runtime::block_on(async {
+            let (tok, ver) = session_expiring
+                .ensure_fresh_access_token_with_hooks(&state_expiring, &hooks, now_ms)
+                .await
+                .unwrap();
+            assert_eq!(tok, "cha1_preemptive_v2");
+            assert_eq!(ver, 2);
+        });
+        assert_eq!(refresh_hits.load(Ordering::SeqCst), 1);
+        assert!(hooks.persisted.lock().unwrap().is_empty(), "remember_account=false 不得落盘刷新令牌");
+        assert_eq!(hooks.refreshed_events.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn http_401_triggers_refresh_and_retry_succeeds_transparently() {
+        let (base, _server_handle) = spawn_mock_hub_server(4, move |method, path, auth, _body| {
+            if method == "GET" && path == "/api/projects" {
+                if auth == "Bearer cha1_stale_access" {
+                    return MockHttpResponse {
+                        status: 401,
+                        reason: "Unauthorized",
+                        body: json!({ "code": "authentication_failed" }),
+                    };
+                }
+                if auth == "Bearer cha1_fresh_after_401" {
+                    return MockHttpResponse {
+                        status: 200,
+                        reason: "OK",
+                        body: json!({ "items": [{ "project_id": "p1" }] }),
+                    };
+                }
+            }
+            if method == "POST" && path == "/api/auth/refresh" {
+                return MockHttpResponse {
+                    status: 200,
+                    reason: "OK",
+                    body: json!({
+                        "access_token": "cha1_fresh_after_401",
+                        "access_expires_at": "2027-01-01T00:15:00Z",
+                        "refresh_token": "chr1_rotated_after_401",
+                        "refresh_expires_at": "2027-02-01T00:00:00Z",
+                        "identity": {
+                            "schema_revision": "identity-r1",
+                            "user_id": "user-1",
+                            "username": "alice",
+                            "display_name": "Alice",
+                            "session_id": "sess-1",
+                            "expires_at": "2027-02-01T00:00:00Z",
+                            "access_expires_at": "2027-01-01T00:15:00Z"
+                        }
+                    }),
+                };
+            }
+            MockHttpResponse {
+                status: 500,
+                reason: "Internal Server Error",
+                body: json!({ "code": "unexpected" }),
+            }
+        });
+
+        let (state, session) = make_session_for_base(
+            &base,
+            "cha1_stale_access",
+            "chr1_valid_refresh",
+            i64::MAX / 2,
+            true,
+        );
+        let hooks = MockRefreshHooks::default();
+
+        tauri::async_runtime::block_on(async {
+            let (tok, ver) = session.current_access_token().await;
+            let first = super::bounded_reply(
+                session
+                    .client
+                    .get(format!("{base}/api/projects"))
+                    .bearer_auth(&tok)
+                    .send()
+                    .await
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(first.status, 401);
+
+            let (new_tok, new_ver) = session
+                .refresh_after_401_with_hooks(&state, &hooks, ver)
+                .await
+                .unwrap();
+            assert_eq!(new_tok, "cha1_fresh_after_401");
+            assert_eq!(new_ver, 2);
+
+            let retry = super::bounded_reply(
+                session
+                    .client
+                    .get(format!("{base}/api/projects"))
+                    .bearer_auth(&new_tok)
+                    .send()
+                    .await
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(retry.status, 200);
+            assert_eq!(retry.body["items"][0]["project_id"], "p1");
+        });
+    }
+
+    #[test]
+    fn refresh_401_failure_triggers_full_revocation_cleanup_while_network_error_preserves_session() {
+        use crate::accounts::RefreshTokenStore;
+        use crate::conv_cache::{ConvCacheHandle, DEFAULT_MAX_ACCOUNT_BYTES};
+        use crate::conv_crypto::{compute_scope_id_from_account, random_key};
+        use zeroize::Zeroizing;
+
+        let (base, _server_handle) = spawn_mock_hub_server(2, move |_method, path, _auth, _body| {
+            assert_eq!(path, "/api/auth/refresh");
+            MockHttpResponse {
+                status: 401,
+                reason: "Unauthorized",
+                body: json!({
+                    "code": "refresh_token_revoked",
+                    "message": "登录会话已失效",
+                    "hint": "请重新登录"
+                }),
+            }
+        });
+
+        let (state, session) = make_session_for_base(
+            &base,
+            "cha1_expired",
+            "chr1_revoked_token",
+            1_000,
+            true,
+        );
+        let root = std::env::temp_dir().join(format!(
+            "cloudhelm-bridge-revoke-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let kek = random_key().unwrap();
+        let scope_id = compute_scope_id_from_account(&session.account);
+        let cache = Arc::new(
+            ConvCacheHandle::open_with_kek(
+                &root,
+                scope_id,
+                Zeroizing::new(*kek),
+                DEFAULT_MAX_ACCOUNT_BYTES,
+            )
+            .unwrap(),
+        );
+        let scope_dir = cache.scope_dir().to_path_buf();
+        *state.conv_cache.lock().unwrap() = Some(Arc::clone(&cache));
+
+        let (stream_handle, _dropped, stream_rx) = spawn_tracked_task();
+        replace_stream(&state, "1", "sync-revoke".into(), stream_handle).unwrap();
+
+        let hooks = MockRefreshHooks::default();
+        *hooks.cache_root.lock().unwrap() = Some(root.clone());
+        hooks
+            .token_store
+            .store_refresh_token(&session.account_id, "chr1_revoked_token")
+            .unwrap();
+
+        tauri::async_runtime::block_on(async {
+            let err = session
+                .refresh_after_401_with_hooks(&state, &hooks, 1)
+                .await
+                .unwrap_err();
+            let parsed: serde_json::Value = serde_json::from_str(&err).unwrap();
+            assert_eq!(parsed["code"], "refresh_token_revoked");
+            assert_eq!(parsed["status"], 401);
+        });
+
+        // 验证清理：keyring 令牌已删、conv_cache 已销毁、会话已清空并递增代次、流已中止、广播 hub-session-revoked
+        assert!(hooks.token_store.snapshot(&session.account_id).is_none());
+        assert!(!cache.is_open());
+        assert!(!scope_dir.exists());
+        assert!(state.session.lock().unwrap().current.is_none());
+        assert_eq!(state.session.lock().unwrap().generation, 2);
+        stream_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("吊销清理应中止活跃 SSE 流");
+        assert_eq!(
+            hooks.revoked_events.lock().unwrap().as_slice(),
+            &[("1".to_owned(), "refresh_token_revoked".to_owned())]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+
+        // 网络不可达（hub_unreachable）：绝不删除 refresh_token，也不吊销当前会话
+        let dead_port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let (offline_state, offline_session) = make_session_for_base(
+            &format!("http://127.0.0.1:{dead_port}"),
+            "cha1_offline",
+            "chr1_keep_me",
+            1_000,
+            true,
+        );
+        let offline_hooks = MockRefreshHooks::default();
+        offline_hooks
+            .token_store
+            .store_refresh_token(&offline_session.account_id, "chr1_keep_me")
+            .unwrap();
+        tauri::async_runtime::block_on(async {
+            let err = offline_session
+                .refresh_after_401_with_hooks(&offline_state, &offline_hooks, 1)
+                .await
+                .unwrap_err();
+            assert_eq!(err, "hub_unreachable");
+        });
+        assert_eq!(
+            offline_hooks
+                .token_store
+                .snapshot(&offline_session.account_id)
+                .as_deref(),
+            Some("chr1_keep_me"),
+            "网络错误绝不能删除本机 refresh_token"
+        );
+        assert!(offline_state.session.lock().unwrap().current.is_some());
+        assert!(offline_hooks.revoked_events.lock().unwrap().is_empty());
     }
 }

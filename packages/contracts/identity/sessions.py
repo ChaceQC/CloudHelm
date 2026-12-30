@@ -17,6 +17,7 @@ IdentityErrorCode = Literal[
     "invalid_credentials", "account_temporarily_locked", "password_not_configured",
     "password_too_short", "password_invalid",
     "pairing_code_invalid", "pairing_code_expired", "pairing_code_consumed",
+    "refresh_token_invalid", "refresh_token_expired", "refresh_token_revoked", "refresh_token_reused",
 ]
 
 
@@ -28,10 +29,12 @@ class CurrentIdentity(Contract):
     schema_revision: Literal["identity-r1"] = IDENTITY_SCHEMA_REVISION
     user_id: Identifier
     display_name: str = Field(min_length=1, max_length=160)
+    username: Annotated[str, Field(min_length=1, max_length=160)] | None = None
     session_id: Identifier
     expires_at: datetime
+    access_expires_at: datetime
 
-    @field_validator("expires_at")
+    @field_validator("expires_at", "access_expires_at")
     @classmethod
     def aware_expiry(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.utcoffset() is None:
@@ -97,12 +100,6 @@ class CreateUserRequest(Contract):
     display_name: str = Field(min_length=1, max_length=160)
 
 
-class IssueSessionRequest(Contract):
-    user_id: Identifier
-    credential_file: str = Field(min_length=1, max_length=4096)
-    lifetime_seconds: int = Field(default=28800, strict=True, ge=60, le=2592000)
-
-
 class DisableUserRequest(Contract):
     user_id: Identifier
 
@@ -112,7 +109,7 @@ class RevokeSessionRequest(Contract):
 
 
 MaintenanceAction = Literal[
-    "maintenance.user.create", "maintenance.project.create", "maintenance.session.issue",
+    "maintenance.user.create", "maintenance.project.create",
     "maintenance.user.disable", "maintenance.session.revoke",
     "maintenance.user.set_password", "maintenance.pairing.issue",
 ]
@@ -138,7 +135,6 @@ class MaintenanceResult(Contract):
     user_id: Identifier
     project_id: Identifier | None = None
     session_id: Identifier | None = None
-    credential_file: str | None = Field(default=None, max_length=4096)
     pairing_id: Identifier | None = None
     pairing_code: str | None = Field(default=None, max_length=32)
     lifetime_seconds: int | None = None
@@ -152,14 +148,14 @@ class SetPasswordRequest(Contract):
 
 class MaintenanceIssuePairingCodeRequest(Contract):
     user_id: Identifier
-    lifetime_seconds: int = Field(default=28800, strict=True, ge=60, le=2592000)
+    lifetime_seconds: int = Field(default=2592000, strict=True, ge=60, le=2592000)
     code_ttl_seconds: int = Field(default=600, strict=True, ge=60, le=3600)
 
 
 class PasswordLoginRequest(Contract):
     username: str = Field(min_length=1, max_length=160)
     password: SecretStr = Field(min_length=1, max_length=128)
-    lifetime_seconds: int = Field(default=28800, strict=True, ge=60, le=2592000)
+    lifetime_seconds: int = Field(default=2592000, strict=True, ge=60, le=2592000)
 
 
 class PairingExchangeRequest(Contract):
@@ -167,12 +163,42 @@ class PairingExchangeRequest(Contract):
 
 
 class LoginResult(Contract):
-    token: str = Field(min_length=1, max_length=128)
+    access_token: str = Field(min_length=1, max_length=128)
+    access_expires_at: datetime
+    refresh_token: str = Field(min_length=1, max_length=128)
+    refresh_expires_at: datetime
     identity: CurrentIdentity
+
+    @field_validator("access_expires_at", "refresh_expires_at")
+    @classmethod
+    def aware_expiry(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("timezone_required")
+        return value
+
+
+class RefreshSessionRequest(Contract):
+    refresh_token: SecretStr = Field(min_length=1, max_length=128)
+
+
+class RevokeRefreshTokenRequest(Contract):
+    refresh_token: SecretStr = Field(min_length=1, max_length=128)
+
+
+class RevokeRefreshTokenResult(Contract):
+    session_id: Identifier
+    revoked_at: datetime
+
+    @field_validator("revoked_at")
+    @classmethod
+    def aware_revoked_at(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("timezone_required")
+        return value
 
 
 class IssuePairingCodeRequest(Contract):
-    lifetime_seconds: int = Field(default=28800, strict=True, ge=60, le=2592000)
+    lifetime_seconds: int = Field(default=2592000, strict=True, ge=60, le=2592000)
     code_ttl_seconds: int = Field(default=600, strict=True, ge=60, le=3600)
 
 

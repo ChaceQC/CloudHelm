@@ -48,7 +48,6 @@ from packages.contracts.identity.sessions import (
     CreateUserRequest,
     DisableUserRequest,
     GrantProjectRoleRequest,
-    IssueSessionRequest,
     RevokeProjectRoleRequest,
 )
 from packages.contracts.projects.settings import CreateProjectRequest, RenameProjectRequest
@@ -56,6 +55,7 @@ from packages.contracts.queries.sync import SYNC_SCHEMA
 from packages.contracts.tasks.facts import MethodMetadata, RegisteredReference, SourceMetadata, TaskFactSource
 from packages.contracts.tasks.requests import CreateTaskRequest, DeleteTaskRequest, TaskBudget, TaskDeclaration
 from tests.fixtures.database import database_fixture
+from tests.fixtures.hub import issue_test_session
 
 ROOT = Path(__file__).resolve().parents[3]
 API_SCHEMA = importlib.import_module("services.hub-api.contracts").API_SCHEMA_REVISION
@@ -243,9 +243,8 @@ def check(fixture) -> dict[str, object]:
         actors, bearers = {}, {}
         for user in ("sync-owner", "sync-member", "sync-outsider"):
             maintenance.create_user(CreateUserRequest(user_id=user, display_name=user))
-            path = fixture.runtime_dir / (user + "-session")
-            maintenance.issue_session(IssueSessionRequest(user_id=user, credential_file=str(path)))
-            bearer = SecretStr(Path(path).read_text(encoding="utf-8").strip())
+            issued = issue_test_session(admin, pools.control, user)
+            bearer = SecretStr(issued.access_token)
             with UnitOfWork(pools.control) as uow:
                 actors[user] = authenticate_current(uow, bearer)
             bearers[user] = bearer

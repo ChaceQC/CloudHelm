@@ -14,7 +14,7 @@ Linux 后端在 WSL `Ubuntu-24.04` 运行，使用 Python `3.12` 与根目录 `u
 cd /mnt/e/Project/CloudHelm
 bash scripts/cloudhelm.sh doctor
 bash scripts/cloudhelm.sh up
-bash scripts/cloudhelm.sh bootstrap-demo   # 幂等创建用户/项目、授予 developer 角色并输出 Desktop 凭据文件
+bash scripts/cloudhelm.sh bootstrap-demo   # 幂等创建用户/项目、授予 developer 角色并输出一次性登录配对码
 bash scripts/cloudhelm.sh status
 bash scripts/cloudhelm.sh down --stop-db
 ```
@@ -67,7 +67,7 @@ API 与 Worker 均无建库、建角色或 DDL 权限；Runner 与 Remote Agent 
 
 ## 2. 数据库初始化、增量迁移与 10 个 DBOS 队列
 
-平台数据库采用标准 Alembic 线性迁移链（位于 [`database/migrations/versions/`](../../database/migrations/versions/)），以 `0001_hub_baseline`（对应冻结的 `database/migrations/hub_baseline.sql`）为初装基线，经 7 步线性升级至当前最新版本 `0007_source_verifications`，共包含 **126 张业务表、110 个索引**。最新迁移 `0007_source_verifications` 在流游标与指标增强迁移之上新增 `source_verifications` 表及两张项目/源码查询索引，用于支撑独立的源码验收、自定义命令测试与只读 AI 代码审查；后续结构变更均通过顺序迁移脚本平滑升级：
+平台数据库采用标准 Alembic 线性迁移链（位于 [`database/migrations/versions/`](../../database/migrations/versions/)），以 `0001_hub_baseline`（对应冻结的 `database/migrations/hub_baseline.sql`）为初装基线，经 8 步线性升级至当前最新版本 `0008_dual_token_sessions`，共包含 **127 张业务表、111 个索引**。最新迁移 `0008_dual_token_sessions` 将 `device_sessions` 升级为双令牌轮换结构，并新增短访问令牌表 `session_access_tokens` 与过期索引 `ix_session_access_tokens_session_expires`；后续结构变更均通过顺序迁移脚本平滑升级：
 
 ```bash
 uv sync --locked
@@ -135,19 +135,15 @@ uv run --locked python -m modules.identity.cli create-user \
 uv run --locked python -m modules.identity.cli set-password \
   --user-id owner --username owner --password-stdin
 uv run --locked python -m modules.identity.cli issue-pairing-code \
-  --user-id owner --lifetime-seconds 28800 --code-ttl-seconds 600
+  --user-id owner --lifetime-seconds 2592000 --code-ttl-seconds 600
 uv run --locked python -m modules.identity.cli create-project \
   --project-id example --owner-user-id owner --name '示例项目'
-uv run --locked python -m modules.identity.cli issue-session \
-  --user-id owner \
-  --credential-file "$HOME/.local/share/cloudhelm/credentials/owner-session" \
-  --lifetime-seconds 28800
 ```
 
-- **登录方式**：支持桌面端直接使用账号密码（`POST /api/auth/login`，scrypt 派生存储，连续输错 5 次锁定 5 分钟）或一次性短配对码（`POST /api/auth/pairing/exchange`，如 `CH-XXXX-XXXX`，默认 10 分钟有效、用后立即作废）签发会话令牌；已登录用户可通过 `POST /api/auth/pairing-codes` 生成配对码、`POST /api/auth/password` 改密、`POST /api/auth/logout` 吊销当前会话。
-- **文件凭据与会话有效期**：会话有效期 60～2,592,000 秒（默认 28,800 秒），数据库只存令牌哈希。保留 `issue-session` 用于自动化脚本，凭据文件必须位于当前用户的 Linux 原生目录（父目录 `0700`、新文件 `0600`），拒绝覆盖已有文件、符号链接与 Windows 挂载路径。
-- 提交结果不明时 CLI 保留凭据文件并返回 `session_issue_unconfirmed` 与核对 ID，请先核对再使用。
-- 吊销会话或禁用用户使用 `revoke-session --session-id <ID>` 与 `disable-user --user-id <ID>`；撤销会话拦截后续请求但不自动取消已受理任务。
+- **登录与双令牌机制**：桌面端通过账号密码（`POST /api/auth/login`，scrypt 哈希校验，连续输错 5 次锁定 5 分钟）或一次性配对码（`POST /api/auth/pairing/exchange`，格式 `CH-XXXX-XXXX`，默认 10 分钟有效、用后即废）登录。登录成功后同时返回短访问令牌（`cha1_` 前缀，默认 15 分钟有效）与长刷新令牌（`chr1_` 前缀，默认 30 天有效），数据库仅保存两者的 SHA-256 摘要，不再签发或导入磁盘用户会话令牌文件，也不再接受旧版 `ch1_` 令牌。
+- **令牌刷新、重放保护与环境变量**：短令牌临近过期时调用 `POST /api/auth/refresh`（免 Bearer）轮换一组新的短访问令牌与长刷新令牌，刷新不递增会话版本号。若检测到已被轮换的旧刷新令牌再次提交，服务端立即返回 `401 refresh_token_reused` 并自动吊销整条会话及全部短令牌。可通过 `CLOUDHELM_ACCESS_TOKEN_TTL_SECONDS`（默认 `900`，允许 `60..3600` 秒）和 `CLOUDHELM_REFRESH_TOKEN_TTL_SECONDS`（默认 `2592000`，允许 `60..2592000` 秒）调整有效期。
+- **会话操作与演示引导**：已登录用户可通过 `POST /api/auth/pairing-codes` 为自己生成一次性配对码、`POST /api/auth/password` 修改密码（保留当前会话并自动吊销同一用户的其他活跃会话）、`POST /api/auth/logout` 退出当前会话；也可凭刷新令牌免 Bearer 调用 `POST /api/auth/revoke` 吊销会话。运行 `bash scripts/cloudhelm.sh bootstrap-demo` 会自动建好演示用户、项目和 `developer` 角色，并返回一个全新的一次性登录配对码（`pairing_code`）；如需改为账号密码登录，执行 `modules.identity.cli set-password` 设置密码即可。
+- **维护吊销**：吊销指定会话或禁用用户使用 `revoke-session --session-id <ID>` 与 `disable-user --user-id <ID>`；撤销会话拦截后续请求但不自动取消已受理任务。
 
 ## 4. 启动 API、Worker 与调用规则
 
@@ -165,12 +161,12 @@ API 启动校验 socket 父目录 `0700`、文件 `0600` 且位于 Linux 原生�
 
 HTTP 接口调用规则：
 
-- **认证、协议头与统一错误体**：登录后携带 `Authorization: Bearer <token>`；JSON 写请求带 `Content-Type: application/json`、`Idempotency-Key` 与 `X-CloudHelm-Api-Schema: hub-api-r43`。旧协议版本报 `api_schema_not_supported`，重复 JSON 键、未知字段与超长正文均拒收。写命令响应统一返回 `X-CloudHelm-Command-Id` 头（有事件时同时返回 `X-CloudHelm-Affected-Domains` 与 `X-CloudHelm-Affected-Bindings`）；所有错误响应通过 `ApiErrorResponse` 返回 `{ code, message, hint, blocking_object_ids }`，直接提供简体中文说明与排障提示；`sync-r1` 事件流同步下发 `affected_domains` 与 `affected_binding_ids`。
+- **认证、协议头与统一错误体**：登录后携带短访问令牌 `Authorization: Bearer <access_token>`；JSON 写请求带 `Content-Type: application/json`、`Idempotency-Key` 与 `X-CloudHelm-Api-Schema: hub-api-r44`。旧协议版本报 `api_schema_not_supported`，重复 JSON 键、未知字段与超长正文均拒收。写命令响应统一返回 `X-CloudHelm-Command-Id` 头（有事件时同时返回 `X-CloudHelm-Affected-Domains` 与 `X-CloudHelm-Affected-Bindings`）；所有错误响应通过 `ApiErrorResponse` 返回 `{ code, message, hint, blocking_object_ids }`，直接提供简体中文说明与排障提示；`sync-r1` 事件流同步下发 `affected_domains` 与 `affected_binding_ids`。
 - **完整接口定义**：见 [hub.json](../../packages/contracts/openapi/hub.json) 与[契约目录总览](contracts-overview.md)。所有核心写接口校验预期版本号与 `control_revision`；HTTP `202` 仅表示请求已受理，业务完成状态以对应查询接口或完成报告为准。
 
 | 功能域 | 常用接口入口 |
 | --- | --- |
-| 认证、会话与项目 | `POST /api/auth/{login,pairing/exchange,pairing-codes,password,logout}`、`GET /api/auth/me`、`GET/POST /api/projects`、`PATCH /api/projects/{project_id}`、`GET/POST .../automation-settings`、`.../role-bindings` |
+| 认证、会话与项目 | `POST /api/auth/{login,pairing/exchange,refresh,revoke,pairing-codes,password,logout}`、`GET /api/auth/me`、`GET/POST /api/projects`、`PATCH /api/projects/{project_id}`、`GET/POST .../automation-settings`、`.../role-bindings` |
 | 查询与增量同步 | `GET /api/projects/{project_id}/{overview,inbox,events,tasks,releases,deployment-plans,incidents,operations,deliveries}`、`GET .../deliveries/{delivery_id}` |
 | 源码、构建与分析 | `GET/POST .../repositories`、`POST .../repositories/{repository_id}/{fetches,pushes}`、`GET .../source-revisions`、`POST .../source-revisions/{source_revision_id}/deployment-requirements`、`.../deployment-analyses`、`GET/POST .../builds`（见[工程手册](engineering.md)） |
 | 任务与 Agent | `POST /api/projects/{project_id}/{tasks,project-tasks}`、`PATCH /api/tasks/{task_id}`（改标题与置顶）、`POST /api/tasks/{task_id}/{start,pause,resume,complete,cancel,reconcile,delete}`、`GET .../agent-sessions/{session_id}/{timeline,stream,tools/{tool_call_id}}`、`POST .../agent-sessions/{session_id}/{messages,stop,delete}`、`PATCH/DELETE .../agent-sessions/{session_id}/messages/{input_id}`、`GET .../agent-summary` 与 `GET .../agent-runs/{run_id}`（见[Agent 运行时](agent-runtime.md)） |

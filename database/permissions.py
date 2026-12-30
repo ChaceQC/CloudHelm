@@ -87,6 +87,21 @@ def apply_runtime_permissions(connection: Connection) -> None:
     has_source_verifications = bool(
         connection.scalar(text("SELECT to_regclass('cloudhelm.source_verifications') IS NOT NULL"))
     )
+    has_session_access_tokens = bool(
+        connection.scalar(text("SELECT to_regclass('cloudhelm.session_access_tokens') IS NOT NULL"))
+    )
+    has_dual_token_sessions = bool(
+        connection.scalar(
+            text(
+                "SELECT EXISTS ("
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_schema = 'cloudhelm' "
+                "AND table_name = 'device_sessions' "
+                "AND column_name = 'refresh_token_digest'"
+                ")"
+            )
+        )
+    )
     for role in ("api", "worker"):
         name = ROLE_NAMES[role]
         connection.exec_driver_sql(f"REVOKE ALL ON SCHEMA cloudhelm FROM {name}")
@@ -350,6 +365,17 @@ def apply_runtime_permissions(connection: Connection) -> None:
             )
         if role == "api":
             connection.exec_driver_sql(f"GRANT INSERT ON cloudhelm.device_sessions TO {name}")
+            if has_dual_token_sessions:
+                connection.exec_driver_sql(
+                    "GRANT UPDATE (revoked_at, revision, refresh_token_digest, "
+                    "previous_refresh_token_digest, last_refreshed_at) "
+                    f"ON cloudhelm.device_sessions TO {name}"
+                )
+            if has_session_access_tokens:
+                connection.exec_driver_sql(
+                    "GRANT SELECT, INSERT, UPDATE (expires_at), DELETE "
+                    f"ON cloudhelm.session_access_tokens TO {name}"
+                )
             if has_user_credentials:
                 connection.exec_driver_sql(
                     "GRANT SELECT, UPDATE (failed_attempts, locked_until, password_hash, "

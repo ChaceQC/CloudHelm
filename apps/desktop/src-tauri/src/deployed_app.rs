@@ -105,6 +105,55 @@ fn extract_hub_error_code(reply: &ProxyReply) -> Option<String> {
     Some(code.to_owned())
 }
 
+fn is_hub_auth_401(
+    status: u16,
+    headers: &reqwest::header::HeaderMap,
+    body: &[u8],
+) -> bool {
+    if status != 401 {
+        return false;
+    }
+    let is_json = headers
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|ct| ct.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("application/json"));
+    if !is_json {
+        return false;
+    }
+    let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    if map
+        .keys()
+        .any(|k| !matches!(k.as_str(), "code" | "message" | "hint" | "blocking_object_ids"))
+    {
+        return false;
+    }
+    if let Some(message) = map.get("message") {
+        if !(message.is_string() || message.is_null()) {
+            return false;
+        }
+    }
+    if let Some(hint) = map.get("hint") {
+        if !(hint.is_string() || hint.is_null()) {
+            return false;
+        }
+    }
+    if let Some(ids) = map.get("blocking_object_ids") {
+        if !ids
+            .as_array()
+            .is_some_and(|arr| arr.iter().all(|v| v.is_string()))
+        {
+            return false;
+        }
+    }
+    matches!(
+        map.get("code").and_then(Value::as_str),
+        Some("authentication_required" | "authentication_failed")
+    )
+}
+
 impl Target {
     fn session(&self) -> Result<bridge::Session, String> {
         if self.scope != SCOPE.load(Ordering::Acquire) {
@@ -143,25 +192,19 @@ impl Target {
         Ok(parsed)
     }
 
-    async fn forward(
+    async fn forward_once(
         &self,
-        method: &str,
-        raw_path: &str,
-        query: Option<&str>,
+        session: &bridge::Session,
+        req_method: reqwest::Method,
+        url: Url,
+        access_token: &str,
         req_headers: &[(String, Vec<u8>)],
         body: Vec<u8>,
-    ) -> Result<ProxyReply, String> {
-        if body.len() > MAX_REQUEST_BYTES {
-            return Err("deployed_app_request_too_large".into());
-        }
-        let url = self.build_url(method, raw_path, query)?;
-        let req_method = reqwest::Method::from_bytes(method.as_bytes())
-            .map_err(|_| "deployed_app_route_denied")?;
-        let session = self.session()?;
+    ) -> Result<(ProxyReply, bool), String> {
         let mut builder = session
             .client
             .request(req_method, url)
-            .bearer_auth(&session.token)
+            .bearer_auth(access_token)
             .header("X-CloudHelm-Api-Schema", security::API_SCHEMA);
 
         if let Some(ref svc) = self.service {
@@ -205,8 +248,9 @@ impl Target {
         }
 
         let status = response.status().as_u16();
+        let raw_response_headers = response.headers().clone();
         let mut connection_nominated = HashSet::new();
-        for conn in response.headers().get_all(reqwest::header::CONNECTION) {
+        for conn in raw_response_headers.get_all(reqwest::header::CONNECTION) {
             if let Ok(text) = conn.to_str() {
                 for token in text.split(',') {
                     let trimmed = token.trim().to_ascii_lowercase();
@@ -219,7 +263,7 @@ impl Target {
 
         let mut headers = Vec::new();
         let mut cache_controls: Vec<Vec<u8>> = Vec::new();
-        for (name, value) in response.headers() {
+        for (name, value) in &raw_response_headers {
             let lower = name.as_str().to_ascii_lowercase();
             if is_hop_or_blocked_response_header(&lower, &connection_nominated) {
                 continue;
@@ -257,7 +301,57 @@ impl Target {
             bytes.extend_from_slice(&chunk);
         }
 
-        Ok(ProxyReply { status, headers, body: bytes })
+        let hub_auth_401 = is_hub_auth_401(status, &raw_response_headers, &bytes);
+        Ok((ProxyReply { status, headers, body: bytes }, hub_auth_401))
+    }
+
+    async fn forward(
+        &self,
+        method: &str,
+        raw_path: &str,
+        query: Option<&str>,
+        req_headers: &[(String, Vec<u8>)],
+        body: Vec<u8>,
+    ) -> Result<ProxyReply, String> {
+        if body.len() > MAX_REQUEST_BYTES {
+            return Err("deployed_app_request_too_large".into());
+        }
+        let url = self.build_url(method, raw_path, query)?;
+        let req_method = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|_| "deployed_app_route_denied")?;
+        let hub_state = self.app.state::<bridge::HubState>();
+        let session = self.session()?;
+        let (access_token, token_version) = session
+            .ensure_fresh_access_token(&self.app, &hub_state)
+            .await?;
+
+        let (reply, hub_auth_401) = self
+            .forward_once(
+                &session,
+                req_method.clone(),
+                url.clone(),
+                &access_token,
+                req_headers,
+                body.clone(),
+            )
+            .await?;
+        if hub_auth_401 {
+            let refreshed_token = session
+                .refresh_after_401(&self.app, &hub_state, token_version)
+                .await?;
+            let (retry_reply, _) = self
+                .forward_once(
+                    &session,
+                    req_method,
+                    url,
+                    &refreshed_token,
+                    req_headers,
+                    body,
+                )
+                .await?;
+            return Ok(retry_reply);
+        }
+        Ok(reply)
     }
 }
 
@@ -532,7 +626,49 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
-    use super::{extract_hub_error_code, safe_location_header, set_cookie_has_domain_attr, ProxyReply};
+    use super::{
+        extract_hub_error_code, is_hub_auth_401, safe_location_header, set_cookie_has_domain_attr,
+        ProxyReply,
+    };
+    use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE};
+
+    #[test]
+    fn distinguishes_hub_auth_401_from_upstream_app_401() {
+        let mut json_headers = HeaderMap::new();
+        json_headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
+
+        assert!(is_hub_auth_401(
+            401,
+            &json_headers,
+            r#"{"code":"authentication_failed","message":"需要重新登录","hint":"请重试"}"#.as_bytes(),
+        ));
+        assert!(is_hub_auth_401(
+            401,
+            &json_headers,
+            br#"{"code":"authentication_required"}"#,
+        ));
+
+        // 上游业务应用自身的 401（非 Hub 鉴权失败）不得误触发 Hub 刷新
+        assert!(!is_hub_auth_401(
+            401,
+            &json_headers,
+            br#"{"error":"invalid_jwt","message":"app login expired"}"#,
+        ));
+        assert!(!is_hub_auth_401(
+            401,
+            &json_headers,
+            br#"{"code":"authentication_failed","extra_upstream_field":true}"#,
+        ));
+        assert!(!is_hub_auth_401(
+            403,
+            &json_headers,
+            br#"{"code":"authentication_failed"}"#,
+        ));
+
+        let mut html_headers = HeaderMap::new();
+        html_headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+        assert!(!is_hub_auth_401(401, &html_headers, b"<h1>401 Unauthorized</h1>"));
+    }
 
     #[test]
     fn distinguishes_hub_error_json_from_upstream_responses() {

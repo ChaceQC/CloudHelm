@@ -71,9 +71,9 @@ def start_page(
 <style>body{font:16px system-ui;max-width:680px;margin:4rem auto;padding:1rem;color:#18202c}
 label,input,button{display:block;margin:1rem 0}input{width:95%;padding:.7rem}button{padding:.65rem 1.3rem}
 pre{white-space:pre-wrap}small{color:#59677a}</style>
-<h1>进入固定环境预览</h1><p>请用当前管理会话验证身份。访问仅适用于本环境；人测结论仍在 Task 页明确提交。</p>
-<small>会话凭据仅在本页内存中用于当前请求，不保存到浏览器存储。环境回收后未提交的页面内容可能丢失。</small>
-<form id="access"><label>管理会话凭据<input id="credential" type="password" required autocomplete="off"></label>
+<h1>进入环境预览</h1><p>请使用当前登录的访问令牌验证身份。访问权限仅限当前预览环境，人工测试结论请在任务页面提交。</p>
+<small>访问令牌仅在本页内存中用于当前请求，不会保存到浏览器存储。环境回收后，未提交的页面内容可能会丢失。</small>
+<form id="access"><label>当前访问令牌（Access Token）<input id="credential" type="password" required autocomplete="off"></label>
 <button>核验并进入预览</button></form><button id="revoke" hidden>撤销本次访问</button><pre id="status"></pre>
 <script>
 const environmentId = document.body.dataset.environment;
@@ -104,7 +104,7 @@ document.getElementById('access').onsubmit = async event => {
 };
 document.getElementById('revoke').onclick = async () => {
   let credential = document.getElementById('credential').value;
-  if (!credential || !authorizationId) { status.textContent = '请填写当前管理会话凭据后撤销。'; return; }
+  if (!credential || !authorizationId) { status.textContent = '请先填写当前访问令牌再撤销。'; return; }
   try { await call('/api/preview-authorizations/' + encodeURIComponent(authorizationId) + '/revoke', credential,
     {method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},body:'{}'});
     status.textContent = '撤销已请求；须等待全部入口关闭确认。';

@@ -1,6 +1,7 @@
 """Internal authenticated identities; none of these are public request schemas."""
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Literal
 
 from sqlalchemy import select
@@ -22,6 +23,8 @@ class AuthenticatedActor:
     session_id: str
     session_revision: int
     _proof: object = field(repr=False, compare=False)
+    username: str | None = None
+    access_expires_at: datetime | None = None
 
     def __post_init__(self) -> None:
         if self._proof is not _HTTP_PROOF or self.principal.kind != "human":
@@ -110,10 +113,21 @@ class AuthorizationDecision:
     delegation_id: str | None
 
 
-def _authenticated_actor(user_id: str, session_id: str, revision: int) -> AuthenticatedActor:
+def _authenticated_actor(
+    user_id: str,
+    session_id: str,
+    revision: int,
+    *,
+    username: str | None = None,
+    access_expires_at: datetime | None = None,
+) -> AuthenticatedActor:
     return AuthenticatedActor(
         principal=Principal(kind="human", subject_id=user_id),
-        session_id=session_id, session_revision=revision, _proof=_HTTP_PROOF,
+        session_id=session_id,
+        session_revision=revision,
+        _proof=_HTTP_PROOF,
+        username=username,
+        access_expires_at=access_expires_at,
     )
 
 

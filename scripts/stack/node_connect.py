@@ -45,11 +45,18 @@ from modules.execution.tables import (
     resource_runners,
 )
 from modules.identity.authentication import authenticate_current
+from modules.identity.bootstrap import IdentityMaintenance
+from modules.identity.password_auth import exchange_pairing_code, logout_current_session
 from modules.sync.events import append_event
 from packages.contracts.execution.protocol import PoolRegistration, engineering_reservation_id
 from packages.contracts.execution.resources import ResourceVector, verified_host_capacity
 from packages.contracts.execution.storage import MAX_STORAGE_BYTES
 from packages.contracts.identity.auth import CommandEnvelope, CommandIntent, request_digest
+from packages.contracts.identity.sessions import (
+    MaintenanceIssuePairingCodeRequest,
+    PairingExchangeRequest,
+    RevokeSessionRequest,
+)
 from packages.contracts.nodes.remote_bootstrap import RemoteReconcileExecutorRequest
 from packages.contracts.nodes.runner_channel import RunnerBinding
 from scripts.stack.node_tools import (
@@ -118,7 +125,7 @@ class ConnectOptions:
     storage_gib: int
     runner_name: str
     hub_url: str | None
-    session_file: Path | None
+    user_id: str | None
     with_browser: bool
 
 
@@ -164,8 +171,8 @@ def resolve_connect_options(args) -> ConnectOptions:
 
     raw_hub_url = getattr(args, "hub_url", None)
     hub_url = None if raw_hub_url is None or raw_hub_url == "" else validate_https_url(raw_hub_url, label="Hub 地址")
-    raw_session = getattr(args, "session_file", None)
-    session_file = None if raw_session is None or str(raw_session) == "" else Path(raw_session)
+    raw_user_id = getattr(args, "user_id", None)
+    user_id = None if raw_user_id is None or raw_user_id == "" else _require_non_empty(raw_user_id, label="管理用户 ID")
     with_browser = bool(getattr(args, "with_browser", False))
 
     socket_path = f"{tools_dir}/{runner_name}/host.sock"
@@ -183,7 +190,7 @@ def resolve_connect_options(args) -> ConnectOptions:
         storage_gib=storage_gib,
         runner_name=runner_name,
         hub_url=hub_url,
-        session_file=session_file,
+        user_id=user_id,
         with_browser=with_browser,
     )
 
@@ -589,66 +596,79 @@ def connect_runner(cfg, args):
 
 def _connect(cfg, options: ConnectOptions, api, maintenance):
     project, target_id = options.project_id, options.target_id
-    session_file = options.session_file or cfg.secrets_dir / f"session-{cfg.demo_user_id}.token"
-    with UnitOfWork(api) as uow:
-        actor = authenticate_current(uow, SecretStr(session_file.read_text(encoding="utf-8").strip()))
-        delivery_context(uow, actor, project, "project.manage")
-        incarnation = assert_schema_ready(uow.connection).installation_id
-        installation = uow.connection.scalar(select(delivery_targets.c.installation_id).where(
-            delivery_targets.c.project_id == project, delivery_targets.c.target_id == target_id))
-        target = read_target(uow.connection, project, target_id, installation)
-        stopped_binding_operations(uow.connection, installation)
-        existing_pool_row = uow.connection.execute(
-            select(resource_pools).where(resource_pools.c.physical_host_id == target.physical_host_id)
-        ).mappings().first()
-        existing_pool = None
-        if existing_pool_row is not None:
-            existing_pool = is_reusable_deployment_pool(
-                uow.connection,
-                existing_pool_row,
-                physical_host_id=target.physical_host_id,
-                incarnation=incarnation,
-            )
-            if existing_pool is None:
-                raise RuntimeError("这台宿主机已登记资源池，请先核对原操作和归档库，再绑定已有 Runner。")
-    directory = _directory(project, target_id, installation)
-    if options.hub_url is None and inspect_tunnel(project, target_id, installation).status != "connected":
-        raise RuntimeError("请先在桌面端连接这次安装的 SSH 反向隧道，或通过 --hub-url 指定可达的 HTTPS 地址。")
-    login = TunnelLogin.model_validate_json((directory / "login.json").read_text(encoding="utf-8"))
-    if login.username != "root":
-        raise RuntimeError("接入构建盘需要目标机 root 登录。")
-    if options.hub_url is None and login.local_port != cfg.remote_port:
-        raise RuntimeError("当前 SSH 反向隧道本地端口与实例的 Runner 通道端口不一致。")
-    hub_url = options.hub_url or f"https://127.0.0.1:{login.remote_port}"
-    hosts = directory / "known_hosts"
-    fingerprint = subprocess.check_output(["ssh-keygen", "-lf", hosts], encoding="utf-8").split()[1]
-    access = dict(
-        host=login.host, port=login.port, username=login.username, auth_mode="private_key",
-        private_key=SecretStr(options.identity_file.read_text(encoding="utf-8")),
-    )
-    with SshSession(**access, known_hosts_line=hosts.read_text(encoding="utf-8").strip()) as session:
-        builder, artifacts, size, uid, gid = _install(
-            session, cfg, actor, api, maintenance, incarnation, options, hub_url, target,
-            existing_pool=existing_pool,
+    target_user_id = options.user_id or cfg.demo_user_id
+    maint = IdentityMaintenance(maintenance)
+    pairing = maint.issue_pairing_code(MaintenanceIssuePairingCodeRequest(
+        user_id=target_user_id, lifetime_seconds=7200, code_ttl_seconds=300,
+    ))
+    assert pairing.pairing_code is not None
+    temp_login = exchange_pairing_code(api, PairingExchangeRequest(pairing_code=pairing.pairing_code))
+    actor = None
+    try:
+        with UnitOfWork(api) as uow:
+            actor = authenticate_current(uow, SecretStr(temp_login.access_token))
+            delivery_context(uow, actor, project, "project.manage")
+            incarnation = assert_schema_ready(uow.connection).installation_id
+            installation = uow.connection.scalar(select(delivery_targets.c.installation_id).where(
+                delivery_targets.c.project_id == project, delivery_targets.c.target_id == target_id))
+            target = read_target(uow.connection, project, target_id, installation)
+            stopped_binding_operations(uow.connection, installation)
+            existing_pool_row = uow.connection.execute(
+                select(resource_pools).where(resource_pools.c.physical_host_id == target.physical_host_id)
+            ).mappings().first()
+            existing_pool = None
+            if existing_pool_row is not None:
+                existing_pool = is_reusable_deployment_pool(
+                    uow.connection,
+                    existing_pool_row,
+                    physical_host_id=target.physical_host_id,
+                    incarnation=incarnation,
+                )
+                if existing_pool is None:
+                    raise RuntimeError("这台宿主机已登记资源池，请先核对原操作和归档库，再绑定已有 Runner。")
+        directory = _directory(project, target_id, installation)
+        if options.hub_url is None and inspect_tunnel(project, target_id, installation).status != "connected":
+            raise RuntimeError("请先在桌面端连接这次安装的 SSH 反向隧道，或通过 --hub-url 指定可达的 HTTPS 地址。")
+        login = TunnelLogin.model_validate_json((directory / "login.json").read_text(encoding="utf-8"))
+        if login.username != "root":
+            raise RuntimeError("接入构建盘需要目标机 root 登录。")
+        if options.hub_url is None and login.local_port != cfg.remote_port:
+            raise RuntimeError("当前 SSH 反向隧道本地端口与实例的 Runner 通道端口不一致。")
+        hub_url = options.hub_url or f"https://127.0.0.1:{login.remote_port}"
+        hosts = directory / "known_hosts"
+        fingerprint = subprocess.check_output(["ssh-keygen", "-lf", hosts], encoding="utf-8").split()[1]
+        access = dict(
+            host=login.host, port=login.port, username=login.username, auth_mode="private_key",
+            private_key=SecretStr(options.identity_file.read_text(encoding="utf-8")),
         )
-        _attach(session, target, options.runner_name, artifacts, builder.archive_store_id)
-    result = RemoteBootstrapApplication(api, api).reconcile_executor(
-        actor, project, target_id,
-        RemoteReconcileExecutorRequest(
-            **access, expected_installation_id=installation,
-            expected_generation=target.generation, expected_host_key_sha256=fingerprint,
-        ),
-    )
-    identity = dict(
-        project_id=project, target_id=target_id, installation_id=installation,
-        runner_id=builder.executor_instance_id, archive_store_id=builder.archive_store_id,
-    )
-    with UnitOfWork(maintenance) as uow:
-        register_build_binding(uow, **identity)
-    return dict(
-        status="connected", **identity, runner_name=options.runner_name,
-        state_root=options.state_root, runtime_uid=uid, runtime_gid=gid,
-        storage_gib=options.storage_gib, hub_url=hub_url,
-        physical_host_id=target.physical_host_id, platform=target.platform,
-        generation=result.generation, runner_setup_bytes=size,
-    )
+        with SshSession(**access, known_hosts_line=hosts.read_text(encoding="utf-8").strip()) as session:
+            builder, artifacts, size, uid, gid = _install(
+                session, cfg, actor, api, maintenance, incarnation, options, hub_url, target,
+                existing_pool=existing_pool,
+            )
+            _attach(session, target, options.runner_name, artifacts, builder.archive_store_id)
+        result = RemoteBootstrapApplication(api, api).reconcile_executor(
+            actor, project, target_id,
+            RemoteReconcileExecutorRequest(
+                **access, expected_installation_id=installation,
+                expected_generation=target.generation, expected_host_key_sha256=fingerprint,
+            ),
+        )
+        identity = dict(
+            project_id=project, target_id=target_id, installation_id=installation,
+            runner_id=builder.executor_instance_id, archive_store_id=builder.archive_store_id,
+        )
+        with UnitOfWork(maintenance) as uow:
+            register_build_binding(uow, **identity)
+        return dict(
+            status="connected", **identity, runner_name=options.runner_name,
+            state_root=options.state_root, runtime_uid=uid, runtime_gid=gid,
+            storage_gib=options.storage_gib, hub_url=hub_url,
+            physical_host_id=target.physical_host_id, platform=target.platform,
+            generation=result.generation, runner_setup_bytes=size,
+        )
+    finally:
+        if actor is not None:
+            logout_current_session(api, actor)
+        else:
+            maint.revoke_session(RevokeSessionRequest(session_id=temp_login.identity.session_id))

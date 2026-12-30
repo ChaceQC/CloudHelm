@@ -1594,7 +1594,7 @@ def _run_full_e2e_checks(
 
         fixture, owner_session_id = stack.enter_context(isolated_hub())
         hub = stack.enter_context(services(fixture, owner_session_id))
-        owner_token = (fixture.runtime_dir / "owner-session").read_text(encoding="utf-8").strip()
+        owner_token = fixture.owner_access_token
 
         projects = ProjectApplication(hub.api.normal)
         projects.create_project(

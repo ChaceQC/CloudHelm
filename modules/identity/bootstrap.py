@@ -1,18 +1,12 @@
 """Explicit local maintenance operations with a distinct database authority."""
 
-from datetime import timedelta
-import secrets
-from uuid import uuid4
-
 from pydantic import SecretStr
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.engine import Engine
 
 from database.notifications import AGENT_STREAM_CHANNEL, SYNC_EVENTS_CHANNEL, notify_in_uow
 from database.uow import UnitOfWork
-from modules.identity.authentication import TOKEN_PREFIX, _token_digest
 from modules.identity.bootstrap_support import MaintenanceError, require_active_user, require_maintenance
-from modules.identity.credential_files import validate_destination, write_credential_file
 from modules.identity.grants import MAX_REVISION
 from modules.identity.maintenance_audit import record_maintenance
 from modules.common.errors import IdentityError
@@ -22,11 +16,10 @@ from modules.identity.password_auth import (
     hash_password,
     normalize_username,
 )
-from modules.identity.tables import device_sessions, user_credentials, users
+from modules.identity.tables import device_sessions, session_access_tokens, user_credentials, users
 from packages.contracts.identity.sessions import (
     CreateUserRequest,
     DisableUserRequest,
-    IssueSessionRequest,
     MaintenanceIssuePairingCodeRequest,
     MaintenanceResource,
     MaintenanceResult,
@@ -104,6 +97,14 @@ class IdentityMaintenance:
                 revision = _next_revision(revision)
                 uow.connection.execute(update(users).where(users.c.user_id == request.user_id)
                     .values(status="disabled", revision=revision))
+                user_session_ids = select(device_sessions.c.session_id).where(
+                    device_sessions.c.user_id == request.user_id,
+                )
+                uow.connection.execute(
+                    delete(session_access_tokens).where(
+                        session_access_tokens.c.session_id.in_(user_session_ids),
+                    )
+                )
                 uow.invalidate_auth_cache(all_entries=True)
                 notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, "auth:*")
                 notify_in_uow(uow.connection, SYNC_EVENTS_CHANNEL, "*")
@@ -119,32 +120,6 @@ class IdentityMaintenance:
         with UnitOfWork(self.engine) as uow:
             require_maintenance(uow)
             return _revoke_session(uow, request.session_id)
-
-    def issue_session(self, request: IssueSessionRequest) -> MaintenanceResult:
-        request = _validated(request, IssueSessionRequest)
-        validate_destination(request.credential_file)
-        with UnitOfWork(self.engine) as uow:
-            require_maintenance(uow)
-            require_active_user(uow, request.user_id)
-        session_id = uuid4().hex
-        bearer = SecretStr(TOKEN_PREFIX + secrets.token_urlsafe(32))
-        path = write_credential_file(request.credential_file, bearer)
-        digest = _token_digest(bearer)
-        try:
-            return self._persist_session(request, session_id, path, digest)
-        except Exception:
-            raise MaintenanceError("session_issue_unconfirmed", references={
-                "user_id": request.user_id, "session_id": session_id, "credential_file": path,
-            }) from None
-
-    def _persist_session(self, request, session_id: str, path: str, digest: bytes) -> MaintenanceResult:
-        with UnitOfWork(self.engine) as uow:
-            require_maintenance(uow)
-            operation_id, expires_at = _insert_session(uow, request.user_id, session_id, digest, request.lifetime_seconds)
-            return MaintenanceResult(
-                operation_id=operation_id, outcome="issued", user_id=request.user_id,
-                session_id=session_id, credential_file=path, expires_at=expires_at,
-            )
 
     def set_password(self, request: SetPasswordRequest, *, password: SecretStr) -> MaintenanceResult:
         request = _validated(request, SetPasswordRequest)
@@ -238,20 +213,6 @@ class IdentityMaintenance:
             )
 
 
-def _insert_session(uow, user_id, session_id, digest, lifetime_seconds):
-    require_active_user(uow, user_id, lock=True)
-    now = uow.connection.scalar(select(func.clock_timestamp()))
-    expires_at = now + timedelta(seconds=lifetime_seconds)
-    uow.connection.execute(insert(device_sessions).values(
-        session_id=session_id, user_id=user_id, token_digest=digest,
-        issued_at=now, expires_at=expires_at, revision=1,
-    ))
-    operation_id = record_maintenance(uow, "maintenance.session.issue", MaintenanceResource(
-        resource_kind="device_session", resource_id=session_id, user_id=user_id,
-    ), revision=1)
-    return operation_id, expires_at
-
-
 def _revoke_session(uow, session_id):
     user_id = uow.connection.scalar(select(device_sessions.c.user_id).where(
         device_sessions.c.session_id == session_id,
@@ -267,6 +228,11 @@ def _revoke_session(uow, session_id):
         revision = _next_revision(revision)
         uow.connection.execute(update(device_sessions).where(device_sessions.c.session_id == session_id)
             .values(revoked_at=func.clock_timestamp(), revision=revision))
+        uow.connection.execute(
+            delete(session_access_tokens).where(
+                session_access_tokens.c.session_id == session_id,
+            )
+        )
         uow.invalidate_auth_cache(all_entries=True)
         notify_in_uow(uow.connection, AGENT_STREAM_CHANNEL, "auth:*")
         notify_in_uow(uow.connection, SYNC_EVENTS_CHANNEL, "*")

@@ -30,6 +30,10 @@ function createDeferred<T>() {
 function createMockHub(queryImpl: Hub["query"], overrides: Partial<Hub> = {}): Hub {
   return {
     identity: null,
+    savedAccounts: [],
+    currentHubUrl: "",
+    currentAccountId: null,
+    autoLoggingInAccount: null,
     projects: [],
     projectsNextCursor: null,
     loadingMoreProjects: false,
@@ -64,9 +68,14 @@ function createMockHub(queryImpl: Hub["query"], overrides: Partial<Hub> = {}): H
     pending: [],
     inFlightKeys: new Set<string>(),
     isBusy: vi.fn(() => false),
-    connect: vi.fn(async () => {}),
+    refreshSavedAccounts: vi.fn(async () => []),
     loginPassword: vi.fn(async () => ({ ok: true })),
     loginPairing: vi.fn(async () => ({ ok: true })),
+    loginSavedAccount: vi.fn(async () => ({ ok: true })),
+    removeSavedAccount: vi.fn(async () => {}),
+    setAccountAutoLogin: vi.fn(async () => {}),
+    cancelAutoLogin: vi.fn(async () => {}),
+    switchToLoginPicker: vi.fn(async () => {}),
     changePassword: vi.fn(async () => ({
       user_id: "user-demo",
       password_updated_at: "2026-12-28T02:00:00Z",

@@ -22,8 +22,8 @@ npm.cmd run desktop:package
 
 ## 协议与连接机制
 
-- 客户端与 Hub API 保持同版配对（现行协议版本见[支持矩阵 §1](../../docs/acceptance/support-matrix.md#1-当前组件与协议基线)），由 `scripts/generate-hub-contract.mjs` 从 `packages/contracts/openapi/hub.json` 全量生成 TypeScript 接口类型（520 个模型 + 3 别名）与 Rust 路由白名单（219 条路由）。
-- 支持账号密码登录与一次性配对码（`CH-XXXX-XXXX`）登录，也保留折叠的高级选项导入旧版会话凭据文件；会话令牌由 Rust 原生层加密存入 Windows 凭据管理器。
+- 客户端与 Hub API 保持同版配对（现行协议版本见[支持矩阵 §1](../../docs/acceptance/support-matrix.md#1-当前组件与协议基线)），由 `scripts/generate-hub-contract.mjs` 从 `packages/contracts/openapi/hub.json` 全量生成 TypeScript 接口类型（536 个模型 + 3 别名）与 Rust 路由白名单（229 条路由）。
+- 支持账号密码登录与一次性配对码（`CH-XXXX-XXXX`）登录，采用双令牌（短访问令牌 `cha1_` + 长刷新令牌 `chr1_`）无感自动刷新；内置类似 QQ 的多账号保存与一键登录，登录后可在侧边栏底部直接切换账号或退出登录；令牌由 Rust 原生层加密存入 Windows 凭据管理器，不再支持导入旧版会话令牌文件。
 - 首页使用轻量概览协议 `overview-r1`、待办聚合协议 `inbox-r1` 与游标分页列表；增量事件流 `sync-r1` 与写命令响应头直接返回 `affected_domains` 与 `affected_binding_ids`，客户端按域精准刷新并做短窗去重。
 - Agent 会话实时流采用 `agent-session-stream-r1` 协议（取消 4096 硬上限并改用单调会话游标 `session_seq`），由 Rust 原生命令 `hub_subscribe_agent_session` / `hub_unsubscribe_agent_session` 管理（`hub-agent-stream` 事件、512 KiB 帧缓冲、25 秒窗口自动续连，游标过期时收到 `reset` 自动重拉时间线，前端 `rAF` 合帧渲染）。
 - Rust 原生层内置按账号隔离的本地加密对话缓存（Windows CNG AES-256-GCM + DPAPI + HKDF-SHA256 + SQLite，单账号上限 256 MiB 按 LRU 淘汰）：普通登出清零内存密钥并保留密文，忘记凭据、`401`、权限回收或删除任务/会话时彻底销毁。

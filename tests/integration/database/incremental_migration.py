@@ -540,6 +540,11 @@ def _verify_runtime_roles_after_upgrade(fixture: DatabaseFixture, expected_snaps
                     "UPDATE cloudhelm.user_credentials SET username = username WHERE false",
                     "DELETE FROM cloudhelm.user_credentials WHERE false",
                     "DELETE FROM cloudhelm.login_pairing_codes WHERE false",
+                    "DELETE FROM cloudhelm.device_sessions WHERE false",
+                    "UPDATE cloudhelm.device_sessions SET user_id = user_id WHERE false",
+                    "UPDATE cloudhelm.device_sessions SET expires_at = expires_at WHERE false",
+                    "UPDATE cloudhelm.session_access_tokens SET token_digest = token_digest WHERE false",
+                    "UPDATE cloudhelm.session_access_tokens SET session_id = session_id WHERE false",
                     "DELETE FROM cloudhelm.agent_session_inputs WHERE false",
                     "UPDATE cloudhelm.agent_session_inputs SET consumed_by_run_id = NULL WHERE false",
                     "INSERT INTO cloudhelm.agent_tool_io "
@@ -557,6 +562,15 @@ def _verify_runtime_roles_after_upgrade(fixture: DatabaseFixture, expected_snaps
                     "DELETE FROM cloudhelm.user_credentials WHERE false",
                     "UPDATE cloudhelm.login_pairing_codes SET consumed_at = now() WHERE false",
                     "DELETE FROM cloudhelm.login_pairing_codes WHERE false",
+                    "UPDATE cloudhelm.device_sessions SET refresh_token_digest = refresh_token_digest WHERE false",
+                    "UPDATE cloudhelm.device_sessions SET previous_refresh_token_digest = NULL WHERE false",
+                    "UPDATE cloudhelm.device_sessions SET last_refreshed_at = now() WHERE false",
+                    "DELETE FROM cloudhelm.device_sessions WHERE false",
+                    "INSERT INTO cloudhelm.session_access_tokens "
+                    "(access_token_id, session_id, token_digest, expires_at) "
+                    "VALUES ('denied', 'denied', decode(repeat('00', 32), 'hex'), now() + interval '10 minutes')",
+                    "UPDATE cloudhelm.session_access_tokens SET expires_at = expires_at WHERE false",
+                    "DELETE FROM cloudhelm.session_access_tokens WHERE false",
                     "DELETE FROM cloudhelm.agent_session_inputs WHERE false",
                     "UPDATE cloudhelm.agent_session_inputs SET content = content WHERE false",
                     "UPDATE cloudhelm.agent_tool_io SET tool_name = tool_name WHERE false",
@@ -1021,6 +1035,125 @@ def _verify_0003_to_0004_upgrade(fixture: DatabaseFixture) -> dict[str, object]:
         engine.dispose()
 
 
+def _verify_0007_to_0008_upgrade(fixture: DatabaseFixture) -> dict[str, object]:
+    """验证从 0007_source_verifications 增量升级到 0008_dual_token_sessions。"""
+    settings = fixture.settings("migrator")
+    engine = create_engine_from_settings(settings, purpose="maintenance")
+    try:
+        config = _alembic_config()
+        now = datetime.now(timezone.utc)
+        with engine.begin() as connection:
+            actual_pg = int(connection.scalar(text("SHOW server_version_num")))
+            connection.exec_driver_sql("CREATE SCHEMA cloudhelm AUTHORIZATION cloudhelm_migrator")
+            config.attributes["connection"] = connection
+            command.upgrade(config, "0007_source_verifications")
+            connection.execute(
+                text(
+                    "INSERT INTO cloudhelm.runtime_baseline ("
+                    "installation_id, singleton_key, mode, initialization_operation_id, "
+                    "business_revision, application_name, application_version, "
+                    "dbos_sdk_version, dbos_schema, dbos_schema_version, dbos_initialized, "
+                    "postgresql_version_num, initialized_at"
+                    ") VALUES ("
+                    ":installation_id, 1, 'ready', :init_op_id, '0007_source_verifications', :app_name, :app_version, "
+                    ":sdk_version, :dbos_schema, NULL, TRUE, :pg_version, :initialized_at"
+                    ")"
+                ),
+                {
+                    "installation_id": "install-legacy-0007",
+                    "init_op_id": "init-legacy-0007",
+                    "app_name": APPLICATION_NAME,
+                    "app_version": APPLICATION_VERSION,
+                    "sdk_version": DBOS_SDK_VERSION,
+                    "dbos_schema": DBOS_SCHEMA,
+                    "pg_version": actual_pg,
+                    "initialized_at": now,
+                },
+            )
+            connection.execute(insert(users).values(
+                user_id="user-from-0007",
+                display_name="0007 升级保留用户",
+                status="active",
+                revision=1,
+            ))
+            connection.execute(
+                text(
+                    "INSERT INTO cloudhelm.device_sessions ("
+                    "session_id, user_id, token_digest, issued_at, expires_at, revoked_at, revision"
+                    ") VALUES ("
+                    "'sess-legacy-0007', 'user-from-0007', decode(repeat('ab', 32), 'hex'), "
+                    "now() - interval '1 hour', now() + interval '1 day', NULL, 1"
+                    ")"
+                )
+            )
+        _initialize_dbos(settings)
+        with engine.begin() as connection:
+            apply_runtime_permissions(connection)
+            inspector = inspect(connection)
+            if inspector.has_table("session_access_tokens", schema=BUSINESS_SCHEMA):
+                raise MigrationCheckFailure("0007 数据库不应预先存在 session_access_tokens 表")
+            ds_cols_before = {col["name"] for col in inspector.get_columns("device_sessions", schema=BUSINESS_SCHEMA)}
+            if "token_digest" not in ds_cols_before or "refresh_token_digest" in ds_cols_before:
+                raise MigrationCheckFailure(f"0007 device_sessions 列不符合预期：{sorted(ds_cols_before)}")
+
+        upgraded = upgrade_database(settings, operation_id="upgrade-0007-to-0008")
+        if upgraded.business_revision != BUSINESS_REVISION:
+            raise MigrationCheckFailure(f"0007 升级后版本不匹配：{upgraded.business_revision}")
+        with engine.connect() as connection:
+            inspector = inspect(connection)
+            if not inspector.has_table("session_access_tokens", schema=BUSINESS_SCHEMA):
+                raise MigrationCheckFailure("升级到 0008 后缺少 session_access_tokens 表")
+            sat_indexes = {idx["name"] for idx in inspector.get_indexes("session_access_tokens", schema=BUSINESS_SCHEMA)}
+            if "ix_session_access_tokens_session_expires" not in sat_indexes:
+                raise MigrationCheckFailure(f"session_access_tokens 缺少预期索引：{sorted(sat_indexes)}")
+            ds_cols_after = {col["name"] for col in inspector.get_columns("device_sessions", schema=BUSINESS_SCHEMA)}
+            if "token_digest" in ds_cols_after:
+                raise MigrationCheckFailure("升级到 0008 后 device_sessions.token_digest 未重命名")
+            for required_col in ("refresh_token_digest", "previous_refresh_token_digest", "last_refreshed_at"):
+                if required_col not in ds_cols_after:
+                    raise MigrationCheckFailure(f"升级到 0008 后 device_sessions 缺少列：{required_col}")
+            legacy_session = connection.execute(
+                text(
+                    "SELECT user_id, revoked_at, previous_refresh_token_digest, last_refreshed_at "
+                    "FROM cloudhelm.device_sessions WHERE session_id = 'sess-legacy-0007'"
+                )
+            ).mappings().one()
+            if legacy_session["user_id"] != "user-from-0007" or legacy_session["revoked_at"] is None:
+                raise MigrationCheckFailure(f"升级到 0008 后旧未吊销会话未被自动作废：{dict(legacy_session)}")
+            counts = _verify_schema_matches_metadata(connection)
+
+        # 验证升级后 api/worker 角色在 session_access_tokens 与 device_sessions 上的分权隔离
+        for role in ("api", "worker"):
+            pools = create_business_pools(fixture.settings(role))
+            try:
+                if role == "api":
+                    _expect_denied(pools.normal, "DELETE FROM cloudhelm.device_sessions WHERE false")
+                    _expect_denied(pools.normal, "UPDATE cloudhelm.device_sessions SET user_id = user_id WHERE false")
+                    _expect_denied(pools.normal, "UPDATE cloudhelm.session_access_tokens SET token_digest = token_digest WHERE false")
+                else:
+                    _expect_denied(pools.normal, "UPDATE cloudhelm.device_sessions SET refresh_token_digest = refresh_token_digest WHERE false")
+                    _expect_denied(pools.normal, "DELETE FROM cloudhelm.session_access_tokens WHERE false")
+            finally:
+                pools.dispose()
+
+        history = migration_history(settings)
+        if (
+            len(history) != 1
+            or history[0]["from_revision"] != "0007_source_verifications"
+            or history[0]["to_revision"] != BUSINESS_REVISION
+            or history[0]["status"] != "succeeded"
+        ):
+            raise MigrationCheckFailure(f"0007 -> 0008 迁移历史不符合预期：{history}")
+        return {
+            "from_revision": "0007_source_verifications",
+            "to_revision": BUSINESS_REVISION,
+            "legacy_session_revoked": True,
+            "schema": counts,
+        }
+    finally:
+        engine.dispose()
+
+
 def main() -> int:
     started_at = datetime.now(timezone.utc).isoformat()
     load_business_metadata()
@@ -1032,6 +1165,8 @@ def main() -> int:
             step_0002 = _verify_0002_to_0003_upgrade(fixture_0002)
         with database_fixture(port=55436, initialize=False) as fixture_0003:
             step_0003 = _verify_0003_to_0004_upgrade(fixture_0003)
+        with database_fixture(port=55437, initialize=False) as fixture_0007:
+            step_0007 = _verify_0007_to_0008_upgrade(fixture_0007)
         print(json.dumps({
             "status": "passed",
             "method": "database-incremental-migration",
@@ -1041,6 +1176,7 @@ def main() -> int:
             **report,
             "upgrade_0002_to_0003": step_0002,
             "upgrade_0003_to_0004": step_0003,
+            "upgrade_0007_to_0008": step_0007,
         }, ensure_ascii=False, sort_keys=True))
         return 0
     except Exception as failure:

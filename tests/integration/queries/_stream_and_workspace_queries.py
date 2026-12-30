@@ -43,14 +43,13 @@ from packages.contracts.agent.subagents import AgentSpawnRequest
 from packages.contracts.identity.sessions import (
     CreateUserRequest,
     GrantProjectRoleRequest,
-    IssueSessionRequest,
     RevokeProjectRoleRequest,
 )
 from packages.contracts.tasks.requests import CancelTaskRequest
 from packages.contracts.workspaces.candidates import workspace_runtime_scope_id
 from packages.contracts.workspaces.git import WorkspaceBinding
 from packages.contracts.workspaces.requests import MaterializeWorkspaceRequest
-from tests.fixtures.hub import guard
+from tests.fixtures.hub import guard, issue_test_session
 from tests.fixtures.task_project import PROJECT, task_project
 from tests.fixtures.workspace import engineering, execute, workspace_guard
 from tests.integration.queries._support import (
@@ -97,10 +96,9 @@ def run_stream_and_workspace_queries(fixture, hub) -> dict[str, object]:
 
     try:
         maintenance.create_user(CreateUserRequest(user_id="stream-reader", display_name="日志订阅成员"))
-        reader_cred = fixture.runtime_dir / "stream-reader-session"
-        maintenance.issue_session(IssueSessionRequest(user_id="stream-reader", credential_file=str(reader_cred)))
-        reader_bearer = SecretStr(Path(reader_cred).read_text(encoding="utf-8").strip())
-        owner_bearer = SecretStr((fixture.runtime_dir / "owner-session").read_text(encoding="utf-8").strip())
+        reader_session = issue_test_session(admin, hub.api.control, "stream-reader")
+        reader_bearer = SecretStr(reader_session.access_token)
+        owner_bearer = SecretStr(fixture.owner_access_token)
         with UnitOfWork(hub.api.control) as uow:
             reader_actor = authenticate_current(uow, reader_bearer)
 

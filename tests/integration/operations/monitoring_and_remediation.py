@@ -151,7 +151,6 @@ from packages.contracts.execution.resources import ResourceVector
 from packages.contracts.identity.sessions import (
     CreateUserRequest,
     GrantProjectRoleRequest,
-    IssueSessionRequest,
     RevokeProjectRoleRequest,
 )
 from packages.contracts.maintenance.emergency import (
@@ -190,7 +189,7 @@ from packages.contracts.projects.settings import (
 )
 from packages.contracts.projects.sources import FetchGitSourceRequest, ImportGitSourceRequest
 from tests.fixtures.agent_mock import _sse_tool_call
-from tests.fixtures.hub import isolated_hub, seed_release_in_uow, services
+from tests.fixtures.hub import isolated_hub, issue_test_session, seed_release_in_uow, services
 from tests.fixtures.workspace import engineering
 
 API_SCHEMA = import_module("services.hub-api.contracts").API_SCHEMA_REVISION
@@ -3028,12 +3027,7 @@ def run_group4_investigation_repair_and_backmerge(hub, fixture) -> dict:
             try:
                 maint = IdentityMaintenance(maint_eng)
                 maint.create_user(CreateUserRequest(user_id="ops-collab", display_name="运维协作者"))
-                collab_sess = maint.issue_session(
-                    IssueSessionRequest(
-                        user_id="ops-collab",
-                        credential_file=str(fixture.runtime_dir / "ops-collab-session"),
-                    )
-                )
+                collab_sess = issue_test_session(maint_eng, hub.api.control, "ops-collab")
             finally:
                 maint_eng.dispose()
             proj_app = ProjectApplication(hub.api.normal)
@@ -3064,7 +3058,7 @@ def run_group4_investigation_repair_and_backmerge(hub, fixture) -> dict:
             assert rv.status_code == 200, rv.body
 
             fresh_obs_a = _send_observation(remote, tok_a, target_a, env_a, state_a_down)
-            actor_box["actor"] = _authenticated_actor("ops-collab", collab_sess.session_id, 1)
+            actor_box["actor"] = _authenticated_actor("ops-collab", collab_sess.identity.session_id, 1)
             try:
                 denied_rep = api.post(
                     f"/api/projects/{project_id}/incidents/{inc_id}/repair",

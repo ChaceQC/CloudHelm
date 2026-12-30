@@ -42,7 +42,6 @@ from packages.contracts.deployments.records import EnvironmentState
 from packages.contracts.identity.sessions import (
     CreateUserRequest,
     GrantProjectRoleRequest,
-    IssueSessionRequest,
     RevokeProjectRoleRequest,
 )
 from packages.contracts.operations.incidents import Incident
@@ -54,7 +53,7 @@ from packages.contracts.projects.settings import (
 )
 from packages.contracts.releases.build_requests import BuildDefinition
 from tests.e2e import universal_compose_release as compose_release
-from tests.fixtures.hub import seed_release_in_uow
+from tests.fixtures.hub import issue_test_session, seed_release_in_uow
 from tests.fixtures.workspace import engineering
 from tests.integration.queries._support import (
     API_SCHEMA,
@@ -191,9 +190,8 @@ def run_pagination_and_overview_summary(fixture, hub) -> dict[str, object]:
     try:
         # 准备项目成员用于权限隔离测试
         maintenance.create_user(CreateUserRequest(user_id="qry-member", display_name="只读成员"))
-        member_cred = fixture.runtime_dir / "qry-member-session"
-        maintenance.issue_session(IssueSessionRequest(user_id="qry-member", credential_file=str(member_cred)))
-        member_bearer = SecretStr(Path(member_cred).read_text(encoding="utf-8").strip())
+        member_session = issue_test_session(admin, hub.api.control, "qry-member")
+        member_bearer = SecretStr(member_session.access_token)
         with UnitOfWork(hub.api.control) as uow:
             member_actor = authenticate_current(uow, member_bearer)
 

@@ -20,6 +20,8 @@ const EXCLUDED_OPERATIONS = new Set([
   "POST /api/preview-environments/{environment_id}/access",
   "POST /api/auth/login",
   "POST /api/auth/pairing/exchange",
+  "POST /api/auth/refresh",
+  "POST /api/auth/revoke",
   "POST /api/auth/password",
   "POST /api/auth/logout",
   // 以下与 security::is_secret_route 严格一致，严禁经普通命令账本通道提交。

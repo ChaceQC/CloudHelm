@@ -57,7 +57,7 @@ from packages.contracts.deployments.records import (
 )
 from packages.contracts.deployments.requests import ApproveDeploymentPlanRequest, CreateEnvironmentRequest
 from packages.contracts.execution.resources import ResourceVector
-from packages.contracts.identity.sessions import CreateUserRequest, IssueSessionRequest
+from packages.contracts.identity.sessions import CreateUserRequest
 from packages.contracts.projects.descriptor import ProjectAcceptanceConfig, ProjectHttpCheck, ProjectPreviewConfig
 from packages.contracts.projects.settings import CreateProjectApiRequest
 from packages.contracts.releases.build_records import BuildArtifactRecord
@@ -68,7 +68,7 @@ from packages.contracts.releases.compose import (
     EnvironmentConfigFileRef,
 )
 from packages.contracts.workspaces.git import content_digest
-from tests.fixtures.hub import PROJECT, isolated_hub, seed_release_in_uow, services
+from tests.fixtures.hub import PROJECT, isolated_hub, issue_test_session, seed_release_in_uow, services
 
 remote_backend = import_module("services.remote-agent.backend")
 remote_channel = import_module("services.remote-agent.channel")
@@ -350,13 +350,11 @@ x-cloudhelm:
             try:
                 identity = IdentityMaintenance(admin)
                 identity.create_user(CreateUserRequest(user_id="outsider", display_name="外部成员"))
-                outsider_tok_file = fixture.runtime_dir / "outsider-tok"
-                identity.issue_session(IssueSessionRequest(user_id="outsider", credential_file=str(outsider_tok_file)))
-                outsider_token = outsider_tok_file.read_text(encoding="utf-8").strip()
+                outsider_token = issue_test_session(admin, hub.api.control, "outsider").access_token
             finally:
                 admin.dispose()
 
-            owner_token = (fixture.runtime_dir / "owner-session").read_text(encoding="utf-8").strip()
+            owner_token = fixture.owner_access_token
             projects = ProjectApplication(hub.api.normal)
             projects.create_project(
                 hub.actor, CreateProjectApiRequest(project_id=PROJECT, name="阶段C密钥与配置验证"),

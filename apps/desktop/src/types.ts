@@ -96,9 +96,34 @@ export interface PendingCommand extends HubRequest {
   generation: string;
 }
 
+export interface SavedAccount {
+  account_id: string;
+  base_url: string;
+  dev_loopback: boolean;
+  user_id: string;
+  username: string | null;
+  display_name: string;
+  last_used_at: string;
+  auto_login: boolean;
+  has_saved_session: boolean;
+}
+
 export interface Connected {
   identity: CurrentIdentity;
   generation: string;
+  base_url: string;
+  account_id: string;
+  saved: boolean;
+}
+
+export interface HubSessionRefreshedPayload {
+  generation: string;
+  identity: CurrentIdentity;
+}
+
+export interface HubSessionRevokedPayload {
+  generation: string;
+  code: string;
 }
 
 export interface CommandReceipt {

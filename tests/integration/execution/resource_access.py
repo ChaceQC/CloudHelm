@@ -3,14 +3,12 @@
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
-from secrets import token_urlsafe
 from types import SimpleNamespace
 from unittest import TestCase
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from pydantic import SecretStr
-from sqlalchemy import insert, select
+from sqlalchemy import select
 
 from database.connection import create_engine_from_settings
 from database.uow import UnitOfWork
@@ -19,9 +17,8 @@ from modules.execution.dispatch import ResourceDispatcher
 from modules.execution.operation_index import read_operation, register_operation
 from modules.execution.registry import register_pool_in_uow, register_runner_in_uow
 from modules.execution.tables import live_in_pool, resource_reservations
-from modules.identity.authentication import TOKEN_PREFIX, _token_digest
 from modules.identity.bootstrap import IdentityMaintenance
-from modules.identity.tables import audit_records, device_sessions
+from modules.identity.tables import audit_records
 from modules.orchestration.deployment_adoption import create_project_task
 from packages.contracts.execution.protocol import (
     DEVELOPMENT_BACKEND,
@@ -38,7 +35,7 @@ from packages.contracts.execution.storage import DevelopmentStorageRef
 from packages.contracts.identity.sessions import CreateUserRequest
 from tests.fixtures.task_project import PROJECT, task_project
 from tests.fixtures.runner import configuration, request
-from tests.fixtures.hub import isolated_hub, services
+from tests.fixtures.hub import isolated_hub, issue_test_session, services
 
 
 def register_host(uow, entry, *, preview=False):
@@ -124,13 +121,11 @@ def main():
                     request_digest=canonical_digest({"command": task.command_id, "operation": key}), record_id=key,
                     authorization_action="operation.request", input_version=str(task.input_validity_revision),
                     control_revision=task.control_revision)
-            # 临时 HTTP 会话只在内存中生成凭据，数据库仅保存摘要。
-            for user in ("owner", "outsider"):
-                token = SecretStr(TOKEN_PREFIX + token_urlsafe(32))
-                uow.connection.execute(insert(device_sessions).values(
-                    session_id="resources-" + user, user_id=user,
-                    token_digest=_token_digest(token), expires_at=expiry))
-                headers[user] = {"Authorization": "Bearer " + token.get_secret_value()}
+        # 临时 HTTP 会话只在内存中生成双令牌凭据，数据库仅保存摘要。
+        for user in ("owner", "outsider"):
+            issued = issue_test_session(admin, hub.api.control, user, lifetime_seconds=600)
+            assert issued.access_token.startswith("cha1_")
+            headers[user] = {"Authorization": "Bearer " + issued.access_token}
 
         app = FastAPI()
         app.include_router(import_module("services.hub-api.routes_resources").router)

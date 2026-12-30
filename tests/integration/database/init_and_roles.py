@@ -82,6 +82,11 @@ def _runtime_role(fixture: DatabaseFixture, role: str) -> dict[str, object]:
             forbidden.append("UPDATE cloudhelm.user_credentials SET username = username WHERE false")
             forbidden.append("DELETE FROM cloudhelm.user_credentials WHERE false")
             forbidden.append("DELETE FROM cloudhelm.login_pairing_codes WHERE false")
+            forbidden.append("DELETE FROM cloudhelm.device_sessions WHERE false")
+            forbidden.append("UPDATE cloudhelm.device_sessions SET user_id = user_id WHERE false")
+            forbidden.append("UPDATE cloudhelm.device_sessions SET expires_at = expires_at WHERE false")
+            forbidden.append("UPDATE cloudhelm.session_access_tokens SET token_digest = token_digest WHERE false")
+            forbidden.append("UPDATE cloudhelm.session_access_tokens SET session_id = session_id WHERE false")
             forbidden.append("DELETE FROM cloudhelm.agent_session_inputs WHERE false")
             forbidden.append("UPDATE cloudhelm.agent_session_inputs SET consumed_by_run_id = NULL WHERE false")
             forbidden.append(
@@ -98,6 +103,17 @@ def _runtime_role(fixture: DatabaseFixture, role: str) -> dict[str, object]:
             forbidden.append("DELETE FROM cloudhelm.user_credentials WHERE false")
             forbidden.append("UPDATE cloudhelm.login_pairing_codes SET consumed_at = now() WHERE false")
             forbidden.append("DELETE FROM cloudhelm.login_pairing_codes WHERE false")
+            forbidden.append("UPDATE cloudhelm.device_sessions SET refresh_token_digest = refresh_token_digest WHERE false")
+            forbidden.append("UPDATE cloudhelm.device_sessions SET previous_refresh_token_digest = NULL WHERE false")
+            forbidden.append("UPDATE cloudhelm.device_sessions SET last_refreshed_at = now() WHERE false")
+            forbidden.append("DELETE FROM cloudhelm.device_sessions WHERE false")
+            forbidden.append(
+                "INSERT INTO cloudhelm.session_access_tokens "
+                "(access_token_id, session_id, token_digest, expires_at) "
+                "VALUES ('denied', 'denied', decode(repeat('00', 32), 'hex'), now() + interval '10 minutes')"
+            )
+            forbidden.append("UPDATE cloudhelm.session_access_tokens SET expires_at = expires_at WHERE false")
+            forbidden.append("DELETE FROM cloudhelm.session_access_tokens WHERE false")
             forbidden.append("DELETE FROM cloudhelm.agent_session_inputs WHERE false")
             forbidden.append("UPDATE cloudhelm.agent_session_inputs SET content = content WHERE false")
             forbidden.append("UPDATE cloudhelm.agent_tool_io SET tool_name = tool_name WHERE false")

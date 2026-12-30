@@ -65,7 +65,6 @@ from packages.contracts.execution.storage import DevelopmentStorageRef
 from packages.contracts.identity.sessions import (
     CreateUserRequest,
     GrantProjectRoleRequest,
-    IssueSessionRequest,
 )
 from packages.contracts.sandboxes.development import (
     WorkspaceDevelopmentEnvironmentObservation,
@@ -84,7 +83,7 @@ from packages.contracts.workspaces.requests import (
     CreateWorkspaceRequest,
     MaterializeWorkspaceRequest,
 )
-from tests.fixtures.hub import guard, isolated_hub, services
+from tests.fixtures.hub import guard, isolated_hub, issue_test_session, services
 from tests.fixtures.task_project import PROJECT, task_project
 from tests.fixtures.workspace import engineering, execute, status, workspace_guard
 
@@ -279,10 +278,7 @@ def _register_dev_pool(admin_engine, storage_ref: DevelopmentStorageRef):
 def _create_developer_actor(admin_engine, hub, project_id: str, user_id: str):
     maintenance = IdentityMaintenance(admin_engine)
     maintenance.create_user(CreateUserRequest(user_id=user_id, display_name="测试开发者"))
-    session = maintenance.issue_session(IssueSessionRequest(
-        user_id=user_id,
-        credential_file=str(hub.directory / f"{user_id}-session"),
-    ))
+    session = issue_test_session(admin_engine, hub.api.control, user_id)
     with UnitOfWork(hub.api.normal) as uow:
         project = get_project(uow, hub.actor, project_id)
     granted = ProjectApplication(hub.api.normal).grant_role(
@@ -309,7 +305,7 @@ def _create_developer_actor(admin_engine, hub, project_id: str, user_id: str):
         idempotency_key=f"grant-{user_id}",
     )
     assert granted.status_code == 200, granted.body
-    return _authenticated_actor(user_id, session.session_id, 1)
+    return _authenticated_actor(user_id, session.identity.session_id, 1)
 
 
 def _create_workspace_for_task(hub, worker, owner_actor, dev_actor, body, tag: str):
